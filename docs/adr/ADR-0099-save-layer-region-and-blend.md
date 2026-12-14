@@ -77,7 +77,8 @@ clip, and the mix in the anti-aliased edge of a clip is ADR-0102 §5's. "Layers,
 compositing" in `crates/flui-engine/ARCHITECTURE.md` is the implementation detail.
 
 The engine implements (4) through an isolated group and a terminal shader draw
-with the requested mode (engine mapping decision 21). Unsupported shader variants
+with the requested mode (`flui-engine`'s `ARCHITECTURE.md`, "Layers, effects and compositing").
+Unsupported shader variants
 return typed errors rather than an alpha-only substitute.
 
 ## Pinned by

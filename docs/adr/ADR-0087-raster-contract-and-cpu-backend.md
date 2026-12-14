@@ -173,7 +173,7 @@ present-damage hint (`VK_KHR_incremental_present`, DXGI dirty rects) is used yet
 one through `Queue::present_with_damage`, which the engine does not call
 ([gaps](../gaps.md#no-present-mode-queue-depth-vrr-or-tearing-control)).
 Measured on one desktop adapter at 1920×1080: the retained target is 8.3 MB per window and the
-blit alone 144 µs; see `flui-engine`'s `ARCHITECTURE.md`, mapping decision 18.
+blit alone 144 µs; see `flui-engine`'s `ARCHITECTURE.md`, "Damage and the retained target".
 
 ### 5. Timing
 
@@ -200,8 +200,8 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
 
 ## Consequences
 
-- `crates/flui-engine/ARCHITECTURE.md`'s introduction is rewritten, and its "The frame path"
-  section records the move of the contract and the lowering, in the change that performs it.
+- `crates/flui-engine/ARCHITECTURE.md`'s introduction is rewritten, and the document
+  records the move of the contract and the lowering, in the change that performs it.
   `flui-layer`'s `ARCHITECTURE.md` gains the contract, the lowering and the differ.
 - ADR-0061's decision stands and gains its producer; its "pairing does not exist" context is
   historical. ADR-0006 §5 stays true inside the engine (no device trait); the scene-level trait

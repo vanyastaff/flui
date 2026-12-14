@@ -2,7 +2,8 @@
 //!
 //! - An opaque `Multiply` layer matches the CPU oracle.
 //! - A layer composites its whole region with its recorded mode
-//!   (`ARCHITECTURE.md` mapping decision 19): the region is the bounds mapped
+//!   (`ARCHITECTURE.md`, "Layers, effects and compositing"): the region is the bounds
+//!   mapped
 //!   through the transform, cut by the clip, and a destination-replacing mode
 //!   changes every pixel of it, the ones the content left transparent
 //!   included.

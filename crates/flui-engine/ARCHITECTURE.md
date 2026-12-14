@@ -4,6 +4,7 @@
 for every window and offscreen target of a process. Everything above it (the widget tree, the
 display list, `Layer`) is data; this crate lowers that data, owns the GPU resources it needs and
 presents the result. wgpu is the engine, not a backend behind one: no other rasteriser is planned,
+nothing here exists to make one pluggable,
 and the crate re-exports the `wgpu` it links (`flui_engine::wgpu`).
 
 [`flui_layer::Scene`]: ../flui-layer/src/scene.rs
@@ -17,14 +18,16 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    is one `SlotRecord` (`gpu_context/slots.rs`), so a detach is one removal and a stale id reaches
    nothing.
 2. **Every concept has one path.** A frame's items and an opacity layer's items replay through
-   one loop (`replay/items.rs`); the open segment is sealed only by `RecordTarget::seal`; a frame,
+   one loop (`replay/items.rs`); the painter's open segment is sealed only by
+   `RecordTarget::seal`; a frame,
    a tick and a lent scene ask the backend through one `draw` (`executor/draw.rs`); each trigger
    that gives memory back has one reclaim call.
 3. **Data flows down without forwarding.** `Scene` → `layers::walk` → `LayerDispatcher` →
    `FramePainter` → Command IR → `GpuReplay` → wgpu, each stage handing the next a narrow
    borrow bundle (`RecordBorrows`, `RecordTarget`, `ReplayContext`, `RenderTarget`,
-   `FrameTarget`) rather than a long argument list. A trait marks a seam with more than one implementation
-   (`RasterBackend`, `SurfaceAcquireBackend`, `FrameSteps`, `SceneVisitor`); `SideRecording`,
+   `FrameTarget`) rather than a long argument list. A trait marks a seam a test double or a
+   second implementation stands behind (`RasterBackend`, `FrameSteps`, and `SurfaceAcquireBackend`
+   and `SceneVisitor`, whose other implementations are test doubles); `SideRecording`,
    implemented only by `Scene3dRecording`, is the encode worker's job type.
 4. **The executor owns time, not frames.** Rebuild backoff, track ticks and the idle release
    read the executor's `MonotonicClock`; caches age by frames (`EVICTION_THRESHOLD`,
@@ -32,14 +35,15 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    and pressure and idle reach the backend through `RasterBackend::reclaim` and
    `reclaim_transient`.
 5. **An error says what happened, and one place decides what follows.**
-   `Error::recoverability` classifies every variant with no wildcard, and `classify` in
+   `Error::recoverability` names every variant of `Error` with no wildcard arm, and `classify` in
    `executor/draw.rs` turns an error into a frame verdict and a surface loss. A variant's text
    (`reason`, `resource`) is for the reader; no production code matches on it.
 6. **Threads follow [ADR-0323].** Owner-thread state is `Rc`, `Cell` and `RefCell` (the owner's
    slot table in `executor/sender.rs`, `HeadlessRenderer`'s `RefCell<Capture>`); `GpuContext` and
    `HeadlessRenderer` are `Send` and `!Sync` by assertion. State two threads share sits behind
-   `parking_lot` mutexes held only to swap values (`executor/shared.rs`, `executor/inbox.rs`,
-   `device/domain.rs`), whose move to `CrossThreadMutex` is open in
+   `parking_lot` mutexes held only to swap values (`executor/shared.rs`, `executor/inbox.rs`)
+   and the submit gate of `device/domain.rs`, held across `queue.submit` to order submissions;
+   their move to `CrossThreadMutex` is open in
    [gaps](../../docs/gaps.md#crates-still-lock-with-raw-parking_lot-types). Code the engine does
    not own runs under `flui_foundation::panic` (`FirstPanic`, `discard_payload`); a site that
    catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]`.
@@ -112,9 +116,10 @@ present                           the pre-present hook runs only for a frame tha
                                   will present, before it does
 ```
 
-- **A frame is synchronous.** A slot's frame runs on the executor's one mutator; the only `async`
-  is at acquisition (`GpuContext::bootstrap`, `DeviceProbe::probe`, a device rebuild,
-  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are.
+- **A frame is synchronous.** A slot's frame runs on the executor's one mutator; `async` appears
+  only at acquisition (`GpuContext::bootstrap`, `DeviceProbe::probe`, a device rebuild,
+  `HeadlessRenderer::try_new`), because wgpu's adapter and device requests are, and where a
+  stored pipeline cache is read (`GpuContext::load_pipeline_cache`).
 - **The walk is iterative.** Window slots and `HeadlessRenderer` share the explicit-stack
   traversal of `layers/walk.rs` over a `SceneVisitor` (`enter` answers `Descend` or
   `SkipSubtree`, `exit` cleans up), since a stack overflow aborts the process
@@ -134,13 +139,14 @@ present                           the pre-present hook runs only for a frame tha
 - **A display list is one state scope.** `dispatch_commands` is the only way a command reaches
   the painter; each list opens and closes a scope, so its clips and CTM do not leak into a
   sibling picture. A run of commands under one transform entry installs its CTM once, matched by
+  value or by
   the entry's address while the list is borrowed (ADR-0306 §5). A command matrix is cached apart
   from the ambient layer CTM and does not save or restore clips; a clip lives until its own scope
   closes (`command_transform_changes_preserve_captured_clips`,
   `display_list_and_save_layer_scopes_own_their_clips`). A command `SaveLayer` owns a state scope
   and compositor state, and `RestoreLayer` closes both. The scopes assume a balanced list.
 - **The painter coordinates; the batcher records.** `FramePainter` holds `GpuStateStack`,
-  `LayerCompositor`, `GpuResources`, `PipelineSet`, the open `DrawSegment`, `draw_order`, the
+  `LayerCompositor`, `GpuResources`, `PipelineLibrary`, the open `DrawSegment`, `draw_order`, the
   `SegmentPool` and `GpuReplay`. Its draws split `self` (`FramePainter::recording`) and hand
   `DrawBatcher` disjoint borrows, never `&mut FramePainter`.
 - **Transforms enter as `glam` once.** `FramePainter::transform`, called by
@@ -168,11 +174,11 @@ worker records 3D scenes (ADR-0432).
 | `GpuContext::slots` | `SlotTable` of `SlotRecord`s, indexed by the owner's `SlotId` | Owned. A record holds the slot's target, kept external textures, frame GPU timer and unread counters, reached only under the id's generation. A detach takes the record out, drops its target first and runs every later step when one unwinds, resuming the first panic at the end (`a_detach_that_unwinds_has_released_the_slots_surface`) |
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration, asserted beside `GpuContext: Send` |
 | `WindowSlot::lease` | `SurfaceLease<wgpu::Surface<'static>>` | Owned; keeps the target alive while the surface exists and drops the surface first. A released lease never gets a surface back: a restored one arrives in its own lease from the owner's `SurfaceFactory` |
-| `TexturePool` | `Vec<GpuTexture>` | A single-mutator inventory with no lock; a `PooledTexture` returns through `TexturePool::release` |
+| `TexturePool` | a `Vec` of idle textures | A single-mutator inventory with no lock; a `PooledTexture` returns through `TexturePool::release` |
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
 | `GpuContext::warmup` | `Option<PipelineWarmup>` | The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope`, a `WarmupStart`) and answers with a `PipelineLibrary` or a copy of its `PipelineSet`, which `PipelineSet::absorb` merges. Each frame orders what the context lacks before it takes its painter. Dropping the warm-up closes the channel and joins the worker, which checks for the close before each order and entry, so no build outlives the device. A panicked worker stays ended and takes no order |
 | `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0420 §1). The worker saves the cache after each set it hands over; a rebuild starts a cold cache on the new device; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
-| `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record, atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
+| `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
 - **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
@@ -183,8 +189,12 @@ worker records 3D scenes (ADR-0432).
   imports a producer's memory through wgpu's hal (ADR-0444). There is no manual `Send` or `Sync`
   impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare an unused
   `unsafe fn from_raw`.
+- **A headless renderer is its own context.** A re-entrant `&self` call on one
+  `HeadlessRenderer` fails at once with `FrameAlreadyActive`, distinct from GPU backpressure, and
+  two renderers own independent contexts (`twin_renderers_tear_down_without_blocking`).
 - **The crate is flat**: no `wgpu` module and no feature that selects a backend. `RasterBackend`
-  is the executor's GPU-free seam: `GpuContext` implements it, `ScriptedSlots` drives the
+  is a GPU-free test seam for the application frame loop, not a plugin point: `GpuContext`
+  implements it, `ScriptedSlots` drives the
   executor and flui-app's raster host without a GPU, and its `Box<dyn RasterBackend>` impl is the
   one `dyn` on the frame path, called once per slot operation.
 
@@ -207,7 +217,8 @@ worker records 3D scenes (ADR-0432).
   minimised to zero is a pause.
 - **The raster seam's outcome enums are closed.** `PresentOutcome`, `SendOutcome` and
   `FrameStatus` carry `#[expect(clippy::exhaustive_enums, reason = "…")]` instead of
-  `#[non_exhaustive]` (ADR-0068 §2): flui-app's raster host matches each, and a new variant must
+  `#[non_exhaustive]` (ADR-0068 §2): the executor and flui-app's raster host match them, and a
+  new variant must
   stop compiling there rather than fall into a default that drops owed work.
 - **A frame's report.** The painter every slot shares keeps one `PainterReports` per context.
   `WindowReport::of` decides what a window frame reports, for `GpuContext::draw_window` and the
@@ -373,19 +384,21 @@ chunk replays it instead of recording again.
   names a pipeline. A hit marks its glyphs used (`GlyphAtlas::retain`); a glyph gone since is a
   miss. An admitted capture that is refused starts its key over.
 - **Eviction.** Entries past `BUDGET_BYTES` (64 MiB) or past `PER_CONTENT` per chunk are evicted
-  least recently rastered first, from a `RecencyList` indexed by content version and by lineage,
-  both `TalliedMap`s that count every entry they touch in a test build; an eviction touches only
+  least recently rastered first, from a `RecencyList` indexed by content version, lineage, chunk
+  slot and node,
+  each a `TalliedMap` that counts every entry they touch in a test build; an eviction touches only
   what it evicts (`a_cache_over_its_budget_looks_only_at_what_each_frame_evicts`,
   `an_eviction_looks_only_at_the_recordings_it_evicts`). An entry is charged its recording's
-  capacity, its list node and one place in each index; an emptied cache lets the room of all
-  three go (`a_cache_emptied_lets_its_room_go`).
+  capacity, its list node and one place in each index; an emptied cache lets all of that room
+  go (`a_cache_emptied_lets_its_room_go`). A repainted chunk evicts the version it replaced on
+  admission, a chunk slot removed from its node evicts on the node's sync, and a node gone from
+  the scene evicts through `RecordingCache::evict_retired_nodes`.
 - **Lineages.** A content version compares equal only within its lineage. Once no target draws a
   lineage (`DrawnLineages`), its entries drop that frame through the lineage index
   (`a_lineage_no_target_draws_drops_its_recordings`,
   `a_slot_that_draws_another_owners_version_drops_the_first_owners_recordings`,
   `a_renderer_frame_of_another_owners_version_drops_the_first_owners_recordings`). A context's
-  slots note their lineage in the context; the headless capture notes its own in
-  `FrameProtocol::plan_scene`.
+  slots, a headless renderer's offscreen slots included, note their lineage in the context.
 - **A `Full(DamageOff)` frame does not read the cache.**
 
 ### External textures
@@ -791,14 +804,16 @@ and a glyph run is a primitive family of the segment.
   one rect and captures at its first writing member
   ([ADR-0230](../../docs/adr/ADR-0230-backdrop-groups.md);
   `a_backdrop_group_takes_one_rect_of_a_region_frame`,
-  `a_backdrop_group_outside_the_damage_still_captures_at_its_first_member`). A
+  `a_backdrop_group_outside_the_damage_still_captures_at_its_first_member`). Backdrop snapshots are
+  keyed by pass, so no pass reads a capture another pass took before it cleared its rect. A
   destination-reading shape across a rect is redrawn whole (ADR-0304 §6,
   `a_destination_reading_shape_across_a_region_pass_is_redrawn_whole`).
 - **A partial frame never renders into the swapchain**
   ([ADR-0087 §4](../../docs/adr/ADR-0087-raster-contract-and-cpu-backend.md)): wgpu exposes no
   image age, so `damage::plan_frame` sends it into `RetainedTarget`, blitted whole to the surface.
   A full frame renders directly and invalidates the target; the next partial frame renders in
-  full into it. A surface without `COPY_SRC` always goes through the target.
+  full into it. A surface without `COPY_SRC`, and one whose output encoding is not the identity
+  (wide gamut, HDR), always goes through the target (`WindowSlot::needs_intermediate`).
 - **The retained target commits only after submission**
   ([ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)). A partial
   candidate copies the committed pixels and repaints the damage; a failed candidate keeps the
