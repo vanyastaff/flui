@@ -170,6 +170,16 @@ impl RenderBox for RenderLimitedBox {
         true
     }
 
+    fn constraints_hold(
+        &self,
+        cached_constraints: &BoxConstraints,
+        cached_size: Size,
+        incoming_constraints: &BoxConstraints,
+    ) -> bool {
+        self.limit_constraints(*cached_constraints) == self.limit_constraints(*incoming_constraints)
+            && incoming_constraints.constrain(cached_size) == cached_size
+    }
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
