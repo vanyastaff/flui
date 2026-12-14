@@ -39,7 +39,7 @@ keeps wgpu the only rasteriser and `RasterBackend` in `flui-engine`.
 
 ### There is one rasteriser, by stated policy
 
-`crates/flui-engine/ARCHITECTURE.md:8-13` says wgpu "is the engine, not a backend behind one",
+`crates/flui-engine/ARCHITECTURE.md`'s introduction says wgpu "is the engine, not a backend behind one",
 that no other rasteriser is planned, and that `RasterBackend` is "a GPU-free test seam for the
 application frame loop, not a plugin point". The seam is real and already used that way:
 `RasterBackend: Send` (then `crates/flui-engine/src/raster.rs:100`) returns
@@ -200,8 +200,8 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
 
 ## Consequences
 
-- `crates/flui-engine/ARCHITECTURE.md`'s introduction is rewritten, and a `## Mapping decisions`
-  entry records the move of the contract and the lowering, in the change that performs it.
+- `crates/flui-engine/ARCHITECTURE.md`'s introduction is rewritten, and its "The frame path"
+  section records the move of the contract and the lowering, in the change that performs it.
   `flui-layer`'s `ARCHITECTURE.md` gains the contract, the lowering and the differ.
 - ADR-0061's decision stands and gains its producer; its "pairing does not exist" context is
   historical. ADR-0006 §5 stays true inside the engine (no device trait); the scene-level trait

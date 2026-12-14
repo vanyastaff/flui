@@ -1046,6 +1046,23 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
 
+### The engine's limits its code does not lift yet
+
+**Missing:** seven limits of `flui-engine`, each stated where the code holds it:
+
+- a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
+  changes the frame contract and needs its own ADR;
+- clip mask atlases are not bounded and a mask is not reused across frames;
+- no cap covers the engine's whole memory: `DrawItem` metadata is admitted by no budget;
+- an external texture has no managed producer factory and the engine keeps no ledger of them;
+- a blur under a non-uniform affine transform is not directional, a filter's foreground input
+  is not read outside the viewport, and a backdrop takes one filter, not a chain;
+- elliptical local corner radii are drawn with a max-radius approximation;
+- the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
+
+**Who it hurts:** an application with many clipped or filtered layers on a memory-constrained
+device, and one that draws elliptical corners under a transform.
+
 ### The engine's goldens hold on one adapter, and cover part of the engine
 
 > **Environments:** all · **Who it hurts:** Contributors, whose rendering changes the goldens hold only on the CI image's lavapipe and only for the domains they cover · **Parity:** none (a test tier)
