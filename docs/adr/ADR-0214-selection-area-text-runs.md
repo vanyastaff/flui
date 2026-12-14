@@ -11,7 +11,7 @@
 - **Related:** [ADR-0203](ADR-0203-semantics-vocabulary.md) (`SetTextSelection`, `Document`),
   [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (selection handles are
   `Sequenced`), [ADR-0090](ADR-0090-ime-pull-text-store-contract.md); the
-  [semantics-model spec](../plans/specs/semantics-model/design.md), (h); the
+  [semantics-model spec](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/semantics-model/design.md), (h); the
   [interaction completeness spec](../plans/specs/flui-interaction/completeness/design.md) §13, §14.
 
 ## Context

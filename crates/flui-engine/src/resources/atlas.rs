@@ -288,3 +288,7 @@ mod tests {
         );
     }
 }
+
+// The atlas moves to the raster thread and is used there alone (ADR-0091 §4).
+static_assertions::assert_impl_all!(TextureAtlas: Send);
+static_assertions::assert_not_impl_any!(TextureAtlas: Sync);

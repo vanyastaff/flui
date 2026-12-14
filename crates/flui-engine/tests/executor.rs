@@ -1058,6 +1058,24 @@ fn every_render_outcome_settles_its_frame() {
             restamp: true,
         },
         Case {
+            answer: ScriptedAnswer::Fail(Error::GpuUnavailable),
+            verdict: FrameStatus::DeviceLost,
+            next_damage: RESET,
+            restamp: false,
+        },
+        Case {
+            answer: ScriptedAnswer::Fail(Error::SurfaceValidation),
+            verdict: FrameStatus::SurfaceStale,
+            next_damage: RESET,
+            restamp: true,
+        },
+        Case {
+            answer: ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded),
+            verdict: FrameStatus::NotShown,
+            next_damage: RESET,
+            restamp: true,
+        },
+        Case {
             answer: ScriptedAnswer::Fail(Error::UnsupportedMaskShader),
             verdict: FrameStatus::Failed,
             next_damage: RESET,
@@ -2915,9 +2933,9 @@ fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_no
     );
 }
 
-/// A render the backend was asked for counts as a draw whatever came of it:
-/// a frame that failed at its present filled the pools all the same, and a
-/// scene lent to `render_immediate` is drawn like a frame.
+/// A draw that reached the painter counts whatever came of it: a frame that
+/// failed at its present filled the pools all the same, and a scene lent to
+/// `render_immediate` is drawn like a frame.
 ///
 /// Red-check: with only a presented frame counted, a released executor whose
 /// next frame fails, or that draws only lent scenes, stays released and keeps
@@ -2947,6 +2965,55 @@ fn a_failed_frame_and_a_lent_scene_count_as_draws() {
         rig.executor.idle_release_at(),
         Some(after_failure + Duration::from_secs(1)),
         "the lent scene's draw moved the release to its own time"
+    );
+}
+
+/// A draw counts toward the idle release only when it reached the painter: a
+/// frame the backend refused with its surface kept filled the pools like one
+/// that drew, while a frame the surface turned away (an occluded window's "not
+/// shown", a lost or dropped surface) and a frame of a hidden slot painted
+/// nothing, so a window that animates behind another still gives its pools
+/// back.
+///
+/// Red-check: with every frame the backend was asked for counted, the three
+/// surface rows arm the release; with only shown frames counted, the timeout
+/// row leaves the executor released.
+#[test]
+fn a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter() {
+    let rows = [
+        (ScriptedAnswer::Fail(Error::Timeout), true),
+        (ScriptedAnswer::Answer(PresentOutcome::NoDamage), true),
+        (ScriptedAnswer::Answer(PresentOutcome::NotShown), false),
+        (ScriptedAnswer::Fail(Error::SurfaceLost), false),
+        (ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded), false),
+    ];
+    for (row, (answer, painted)) in rows.into_iter().enumerate() {
+        let mut rig = rig();
+        let at = attached(&mut rig, 1);
+        rig.backend.script_render(answer);
+        let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+        assert_eq!(
+            rig.executor.step().idle_release_at.is_some(),
+            painted,
+            "row {row}"
+        );
+    }
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let _ = rig
+        .sender
+        .send(RasterCommand::Configure {
+            slot: at.slot,
+            change: SlotChange::Visibility(SlotVisibility::Hidden),
+        })
+        .expect("accepted");
+    let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+    let turn = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(1, FrameStatus::NotShown)]);
+    assert_eq!(
+        turn.idle_release_at, None,
+        "the backend was asked for nothing"
     );
 }
 

@@ -189,7 +189,8 @@ pub(crate) struct SavedLayer {
     pub(crate) layer_opacity: f32,
     /// The layer's region in device space `[x, y, w, h]`: its bounds mapped
     /// through the transform and already cut by the clip, which a composite
-    /// changes in full (mapping decision 19). `None` falls back to the full
+    /// changes in full (`ARCHITECTURE.md`, "Layers, effects and compositing"). `None` falls back
+    /// to the full
     /// viewport, which only filter layers ask for.
     pub(crate) bounds: Option<[f32; 4]>,
     /// Blend mode to apply when compositing this layer onto its parent.
