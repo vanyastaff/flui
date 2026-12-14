@@ -405,7 +405,7 @@ pub(crate) fn apply_lut(
     });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..6, 0..1);
+    pass.draw(0..3, 0..1);
 }
 
 #[cfg(all(test, feature = "testing"))]
