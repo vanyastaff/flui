@@ -1023,6 +1023,8 @@ mod flatten {
     }
 }
 
+pub use annotations::AnnotationScratch;
+
 mod annotations {
     use std::any::Any;
     use std::sync::Arc;
@@ -1035,6 +1037,19 @@ mod annotations {
     use crate::scene::content::{Entry, EntryIndex};
     use crate::scene::id::SceneNodeId;
 
+    /// The working vector of [`SceneVersion::find_annotation_with`], kept by
+    /// a caller that probes every frame so a probe allocates only when the
+    /// scene outgrows what an earlier one held: one point per effect of the
+    /// boundaries on the walk's path, the first 32 inline.
+    #[derive(Debug, Default)]
+    pub struct AnnotationScratch {
+        /// Each effect's point in its own space, by its position among its
+        /// content's effects, each walked content's after its parent's.
+        points: Points,
+    }
+
+    type Points = SmallVec<[Option<Point<f64>>; 32]>;
+
     impl SceneVersion {
         /// The topmost `T` an annotated region holds at `point` on the
         /// surface, as the `testing` feature's `LayerTree::find_annotation`
@@ -1042,6 +1057,18 @@ mod annotations {
         /// building it.
         #[must_use]
         pub fn find_annotation<T: Any + Send + Sync>(&self, point: Point<f64>) -> Option<Arc<T>> {
+            self.find_annotation_with(point, &mut AnnotationScratch::default())
+        }
+
+        /// [`Self::find_annotation`], walking in `scratch`'s vector: a probe
+        /// made every frame keeps one and asks the heap for nothing once it
+        /// holds room for the scene's effects.
+        #[must_use]
+        pub fn find_annotation_with<T: Any + Send + Sync>(
+            &self,
+            point: Point<f64>,
+            scratch: &mut AnnotationScratch,
+        ) -> Option<Arc<T>> {
             if !(point.x.is_finite() && point.y.is_finite()) {
                 return None;
             }
@@ -1051,15 +1078,33 @@ mod annotations {
             if !(local.x.is_finite() && local.y.is_finite()) {
                 return None;
             }
-            self.annotation_in(self.root(), local)
+            self.annotation_in(self.root(), local, &mut scratch.points)
         }
 
         /// The topmost `T` in `node`'s content at `point`, in the node's own
-        /// space.
+        /// space. Its effects' points go into `points` past what it holds,
+        /// which is left as it was found, so the walk holds the points of
+        /// one path of boundaries at a time.
         fn annotation_in<T: Any + Send + Sync>(
             &self,
             node: SceneNodeId,
             point: Point<f64>,
+            points: &mut Points,
+        ) -> Option<Arc<T>> {
+            let base = points.len();
+            let found = self.annotation_in_content(node, point, points, base);
+            points.truncate(base);
+            found
+        }
+
+        /// [`Self::annotation_in`]'s walk, its content's effects at
+        /// `points[base..]`.
+        fn annotation_in_content<T: Any + Send + Sync>(
+            &self,
+            node: SceneNodeId,
+            point: Point<f64>,
+            points: &mut Points,
+            base: usize,
         ) -> Option<Arc<T>> {
             let content = Arc::clone(self.node(node)?.content());
             let entries = content.entries();
@@ -1070,34 +1115,36 @@ mod annotations {
             let structural = content.structural();
             let layers = content.layers();
             // Each effect's point in its own space, by its position among the
-            // effects, `None` where the effect, or one it sits under, does not
-            // take `point`. An entry's parent is always an effect.
-            let mut local: SmallVec<[Option<Point<f64>>; 32]> = SmallVec::new();
+            // effects (`points[base..]`), `None` where the effect, or one it
+            // sits under, does not take `point`. An entry's parent is always
+            // an effect.
             let point_under =
-                |local: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
+                |points: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
                     None => Some(point),
-                    Some(parent) => content.effect_position(parent).and_then(|at| local[at]),
+                    Some(parent) => content
+                        .effect_position(parent)
+                        .and_then(|at| points[base + at]),
                 };
             for &index in structural {
                 let entry = &entries[index.get()];
                 if let Entry::Effect { .. } = entry {
-                    let layer = layers[local.len()].as_layer();
-                    let at = point_under(&local, entry.parent()).and_then(|under| {
+                    let layer = layers[points.len() - base].as_layer();
+                    let at = point_under(points, entry.parent()).and_then(|under| {
                         self.point_in_effect(node, index.get(), layer, under)
                             .filter(|at| layer.clip_admits(*at))
                     });
-                    local.push(at);
+                    points.push(at);
                 }
             }
             // Reversed paint order is the tree's topmost-first order: an
             // effect's descendants and later siblings come before it.
-            let mut effect = local.len();
+            let mut effect = points.len() - base;
             for &index in structural.iter().rev() {
                 match &entries[index.get()] {
                     Entry::Effect { .. } => {
                         effect -= 1;
                         if let Layer::AnnotatedRegion(region) = layers[effect].as_layer()
-                            && let Some(at) = local[effect]
+                            && let Some(at) = points[base + effect]
                             && (region.is_sized_by_parent() || region.bounds().contains(at))
                             && let Some(value) = region.value().downcast::<T>()
                         {
@@ -1108,16 +1155,19 @@ mod annotations {
                         node: child,
                         parent,
                     } => {
-                        let Some(under) = point_under(&local, *parent) else {
+                        let Some(under) = point_under(points, *parent) else {
                             continue;
                         };
                         let Some(placed) = self.node(*child) else {
                             continue;
                         };
                         let offset = placed.placement().offset();
+                        // The child's effects go past this content's and are
+                        // let go when it returns.
                         if let Some(found) = self.annotation_in(
                             *child,
                             Point::new(under.x - offset.dx, under.y - offset.dy),
+                            points,
                         ) {
                             return Some(found);
                         }
