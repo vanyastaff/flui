@@ -98,8 +98,9 @@ const STYLE_BYTES: usize = 128;
 #[derive(Default)]
 pub(super) struct Shaping {
     pub(super) layout: Layout<SpanBrush>,
-    /// The text the layout holds, an appended ellipsis included.
-    pub(super) text: String,
+    /// The text the layout holds, an appended ellipsis included, shared with
+    /// every paragraph painted from the shaping.
+    pub(super) text: Arc<str>,
     pub(super) spans: Vec<ShapedSpan>,
     /// The colour each paint run paints with, by the run's index in its
     /// glyph runs' [`SpanBrush`], as the spans gave them.

@@ -2,6 +2,8 @@
 //! [`ParagraphLayout`] paints, its runs naming their faces by blob, its glyphs
 //! placed in logical pixels, and the box its glyphs can ink (ADR-0416 §4).
 
+use std::sync::Arc;
+
 use parley::FontData;
 use parley::layout::PositionedLayoutItem;
 use smallvec::SmallVec;
@@ -147,7 +149,7 @@ impl ParagraphLayout {
             .map(|span| span.description(span.paint_run.and_then(run_color)))
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
         ShapedParagraph {
-            text: self.shaping.text.as_str().into(),
+            text: Arc::clone(&self.shaping.text),
             // The box `metrics` reports, without the walk its widest line takes.
             size: Size::new(
                 f64::from(self.alignment_width),
