@@ -22,6 +22,7 @@ use flui_native::testing::{
     HeadlessPreferences,
 };
 use flui_platform::CloseDecision;
+use flui_platform::input::keyboard::KeyEvent;
 use flui_platform::text::store::TextStore;
 use flui_platform::{
     CapabilityAbsence, DisplayId, DisplayKey, DisplayParts, DisplayRegistry, Headroom, ImeEvent,
@@ -102,6 +103,12 @@ impl WindowTarget {
 impl ReplayTarget for WindowTarget {
     fn ime(&mut self, event: &ImeEvent) -> Result<(), Unsupported> {
         self.window.inject_event(PlatformInput::Ime(event.clone()));
+        Ok(())
+    }
+
+    fn key(&mut self, event: &KeyEvent) -> Result<(), Unsupported> {
+        self.window
+            .inject_event(PlatformInput::Keyboard(event.clone()));
         Ok(())
     }
 
@@ -1615,8 +1622,8 @@ pub(super) const CASES: [(&str, fn()); 16] = [
 struct Captured {
     /// The application's calls.
     calls: Vec<AppCall>,
-    /// The window's input method events.
-    ime: Vec<ImeEvent>,
+    /// The keys and input method events the window delivered, in order.
+    window_inputs: Vec<Delivered>,
     /// What the application read of the system.
     reads: Vec<Read>,
     /// What the window published, its first snapshot included.
@@ -1655,16 +1662,21 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
     events.notice(SystemNotice::Wake);
     let _answer = events.session_end(SessionEndPhase::Query);
     events.reopen();
-    for event in [
-        ImeEvent::Enabled,
-        ImeEvent::Preedit {
+    let [shifted, accent, repeated, released] = session_keys();
+    for input in [
+        PlatformInput::Keyboard(shifted),
+        PlatformInput::Keyboard(accent),
+        PlatformInput::Ime(ImeEvent::Enabled),
+        PlatformInput::Ime(ImeEvent::Preedit {
             text: "か".to_owned(),
             cursor: Some((3, 3)),
-        },
-        ImeEvent::Commit("漢".to_owned()),
-        ImeEvent::Disabled,
+        }),
+        PlatformInput::Keyboard(repeated),
+        PlatformInput::Ime(ImeEvent::Commit("漢".to_owned())),
+        PlatformInput::Ime(ImeEvent::Disabled),
+        PlatformInput::Keyboard(released),
     ] {
-        window.inject_event(PlatformInput::Ime(event));
+        window.inject_event(input);
     }
     let preferences = || Read::Preferences(read_preferences(&owner));
     let displays = || Read::Displays(read_displays(&owner, DisplayId::get));
@@ -1725,11 +1737,71 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
     states.push(window.simulate_state(minimized));
     Captured {
         calls: log.calls(),
-        ime: ime_events(&handler),
+        window_inputs: window_inputs(&handler),
         reads,
         states,
         recordings: recorder.finish(),
     }
+}
+
+/// A key or an input method event a window delivered.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+#[derive(Debug, Clone, PartialEq)]
+enum Delivered {
+    Key(KeyEvent),
+    Ime(ImeEvent),
+}
+
+/// The keys and input method events `handler` heard, in order.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn window_inputs(handler: &RecordingWindowHandler) -> Vec<Delivered> {
+    handler
+        .inputs()
+        .into_iter()
+        .filter_map(|input| match input {
+            PlatformInput::Keyboard(key) => Some(Delivered::Key(key)),
+            PlatformInput::Ime(ime) => Some(Delivered::Ime(ime)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The keys a captured session types around its composition: a shifted
+/// character, an accent left pending, a repeated named key on the keypad
+/// while the input method composes, and the character's release.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn session_keys() -> [KeyEvent; 4] {
+    use flui_platform::EventTime;
+    use flui_platform::input::keyboard::{
+        Code, ImeComposition, Key, KeyPress, KeyState, Location, Modifiers, NamedKey,
+    };
+    let at = EventTime::from_nanos;
+    [
+        KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::character("K"),
+            Code::KeyK,
+            at(1_000),
+        )
+        .with_modifiers(Modifiers::SHIFT),
+        KeyEvent::new(
+            KeyState::Down(KeyPress::Unpaired),
+            Key::Dead(Some('\u{b4}')),
+            Code::Quote,
+            at(2_000),
+        ),
+        KeyEvent::new(
+            KeyState::Down(KeyPress::AutoRepeat),
+            Key::Named(NamedKey::Enter),
+            Code::NumpadEnter,
+            at(3_000),
+        )
+        .with_location(Location::Numpad)
+        .with_modifiers(Modifiers::CONTROL | Modifiers::NUM_LOCK)
+        .with_composition(ImeComposition::Active),
+        KeyEvent::new(KeyState::Up, Key::character("K"), Code::KeyK, at(4_000))
+            .with_modifiers(Modifiers::SHIFT),
+    ]
 }
 
 /// The one recording of `stream` among `recordings`.
@@ -1827,7 +1899,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
             .replay_into(&mut WindowTarget::new(mock))
             .expect("the window stream replays"),
     );
-    assert_eq!(ime_events(&handler), session.ime);
+    assert_eq!(window_inputs(&handler), session.window_inputs);
     let labels = Labels::default();
     let mut target = PlatformTarget::new(sources, &owner, &labels);
     whole(
@@ -1902,26 +1974,60 @@ fn captured_streams_replay_to_what_the_session_delivered() {
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| matches!(row, Row::Ime { redacted: true, .. }))
+        .filter(|(_, row)| {
+            matches!(
+                row,
+                Row::Ime { redacted: true, .. } | Row::Key { redacted: true, .. }
+            )
+        })
         .map(|(index, _)| index)
         .collect();
-    assert_eq!(lost, [1, 2], "the preedit and the commit lost their text");
+    assert_eq!(
+        lost,
+        [0, 3, 5, 7],
+        "the typed character's press and release, the preedit and the commit lost their text"
+    );
+    let [shifted, accent, repeated, _] = session_keys();
+    let mut hidden = shifted.clone();
+    hidden.key = flui_platform::input::keyboard::Key::character("\u{fffd}");
+    assert_eq!(
+        window.rows[0],
+        Row::Key {
+            event: hidden,
+            redacted: true
+        },
+        "a redacted key keeps its code, modifiers and time: only its text goes"
+    );
+    for (row, kept) in [(1, accent), (4, repeated)] {
+        assert_eq!(
+            window.rows[row],
+            Row::Key {
+                event: kept,
+                redacted: false
+            },
+            "a dead or named key has no typed text to lose"
+        );
+    }
     assert!(
         matches!(
-            &window.rows[1],
+            &window.rows[3],
             Row::Ime { event: ImeEvent::Preedit { text, cursor: Some((start, end)) }, .. }
                 if start == end && *end == text.len()
         ),
         "a redacted preedit selects no clause, its caret after the replacement: {:?}",
-        window.rows[1]
+        window.rows[3]
     );
-    let (mock, _) = headless_window(&owner);
+    let (mock, handler) = headless_window(&owner);
     assert_eq!(
         window.replay_into(&mut WindowTarget::new(mock)),
         Err(ReplayError::Redacted {
-            line: 3,
-            row: "ime"
+            line: 2,
+            row: "key"
         })
+    );
+    assert!(
+        window_inputs(&handler).is_empty(),
+        "nothing after the redacted key replayed"
     );
     let states = only(&redacted.recordings, Stream::WindowState);
     assert!(

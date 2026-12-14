@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
+use flui_platform::input::keyboard::{Key, KeyEvent};
 use flui_protocol::native_recording::{Budget, Line};
 
 use super::capture::{CaptureGuard, CaptureSource, Captured, capture};
@@ -272,6 +273,16 @@ pub(super) fn fold(
                 Row::Ime { event, redacted }
             }
         },
+        Captured::Key(event) => match privacy {
+            Privacy::KeepText => Row::Key {
+                event: event.clone(),
+                redacted: false,
+            },
+            Privacy::Redact => {
+                let (event, redacted) = redacted_key(event);
+                Row::Key { event, redacted }
+            }
+        },
         Captured::Preferences(read) => Row::Preferences(match read {
             Ok(values) => PreferenceRead::Observed(values.clone()),
             Err(error) => PreferenceRead::Failed(ReadFailure::of(error)),
@@ -341,6 +352,18 @@ pub(super) fn fold(
         }
     };
     Some(row)
+}
+
+/// `event` with its text replaced, and whether it had any to replace: a
+/// character key's text is what was typed, while a named or dead key, its
+/// code and its modifiers stay, as the input recording keeps them.
+fn redacted_key(event: &KeyEvent) -> (KeyEvent, bool) {
+    let mut event = event.clone();
+    let redacted = matches!(event.key, Key::Character(_));
+    if redacted {
+        event.key = Key::character(REDACTED);
+    }
+    (event, redacted)
 }
 
 /// `event` with its text replaced, and whether it had any to replace.

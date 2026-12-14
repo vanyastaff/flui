@@ -83,6 +83,7 @@ pub fn shape(recording: &NativeRecording) -> Vec<String> {
             | Row::SessionEnd(_)
             | Row::Reopen
             | Row::Ime { .. }
+            | Row::Key { .. }
             | Row::Preferences(_)
             | Row::Displays { .. }
             | Row::State { .. }

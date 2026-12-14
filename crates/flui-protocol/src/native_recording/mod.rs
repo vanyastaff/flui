@@ -443,6 +443,18 @@ pub enum Row {
         )]
         redacted: bool,
     },
+    /// The window delivered a key event, whichever host translated it (a `window` recording,
+    /// ADR-0445).
+    Key {
+        /// The event, in the input recording's form.
+        event: crate::input_recording::KeyEvent,
+        /// Its text was replaced before writing (ADR-0215 §5): replay refuses the row.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "std::ops::Not::not")
+        )]
+        redacted: bool,
+    },
     /// The window was told which text store its input method serves, or that it serves none
     /// (a `window` recording).
     StoreFocus {
