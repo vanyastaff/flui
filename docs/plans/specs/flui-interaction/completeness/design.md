@@ -12,7 +12,7 @@
 
 Правило (N2): устоявшийся термин экосистемы в конвенциях Rust; колонка «Где принят» обязательна.
 Существующие семейства (`TapGestureRecognizer` и т.п.) переименовывает общий проход
-[naming](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/naming/tasks.md); имена semantics — из ADR-0203.
+[naming](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/naming/tasks.md); имена semantics берутся из ADR-0203.
 
 ### 0.1 Публичные имена
 
