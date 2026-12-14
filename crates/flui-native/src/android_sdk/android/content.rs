@@ -74,6 +74,7 @@ bind_java_type! {
         fn check_self_permission(arg0: JString) -> jint,
         fn get_class_loader() -> JClassLoader,
         fn get_content_resolver() -> "android.content.ContentResolver",
+        fn get_package_name() -> JString,
         fn get_resources() -> crate::android_sdk::android::content::res::Resources,
         fn get_system_service(arg0: JString) -> JObject,
         fn get_theme() -> crate::android_sdk::android::content::res::ResourcesTheme,

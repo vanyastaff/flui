@@ -191,14 +191,10 @@ pub enum DrawOp {
     ///
     /// Same shape carrier as [`Self::ClipRRect`]; the *intent* is the
     /// rounded-superellipse (iOS-squircle) corner curve, which has a
-    /// smoother falloff than the elliptical arcs used by `RRect`. Exact
-    /// rendering is backend-dependent: the `CommandRenderer::clip_rsuperellipse`
-    /// default falls back to an `RRect` approximation built from the
-    /// superellipse's outer rect plus per-corner radii, and a backend may
-    /// override with a real superellipse SDF for pixel-perfect parity, which
-    /// the wgpu backend does. Note the direction of that approximation: the
-    /// rrect built from the same outer rect and radii is INSCRIBED in the
-    /// squircle, so it clips more, not less.
+    /// smoother falloff than the elliptical arcs used by `RRect`. The engine
+    /// clips to the squircle itself, never to the `RRect` built from the same
+    /// outer rect and per-corner radii: that rrect is INSCRIBED in the
+    /// squircle, so it would clip more, not less.
     ClipRSuperellipse {
         /// Rounded superellipse to clip to.
         rsuperellipse: PayloadId<RSuperellipse>,

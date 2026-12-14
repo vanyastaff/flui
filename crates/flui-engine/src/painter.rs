@@ -15,6 +15,7 @@ use flui_foundation::memory::MemoryPressureLevel;
 use crate::{
     layers::compositor::LayerCompositor,
     pipelines::library::PipelineLibrary,
+    record::batches::{DrawBatcher, RecordTarget, SegmentPool},
     record::command_ir::{DrawItem, DrawSegment},
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
@@ -24,6 +25,17 @@ use crate::{
 
 /// Maximum number of parked `DrawSegment` arenas recycled across frames.
 pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
+
+/// The painter's fields a draw records with, borrowed apart: the batcher, the
+/// target it records into, the state it reads, and the stores a glyph or an
+/// image is placed in ([`FramePainter::recording`]).
+struct RecordBorrows<'a> {
+    batcher: &'a mut DrawBatcher,
+    target: RecordTarget<'a>,
+    state: &'a GpuStateStack,
+    glyph_atlas: &'a mut TextAtlas,
+    resources: &'a mut GpuResources,
+}
 
 /// GPU painter for wgpu-based rendering.
 ///
@@ -76,8 +88,9 @@ pub struct FramePainter {
     /// mutable-but-non-GPU assets used only during draw recording.
     ///
     /// Separated from the flush-side fields so the borrow checker can split
-    /// `&mut batcher` from `&mut current_segment`, `&mut draw_order`, and
-    /// `&state` in the same call. See `record/batches.rs` for the borrow seam contract.
+    /// `&mut batcher` from the [`RecordTarget`] (`current_segment`, `draw_order`,
+    /// `segment_pool`) and `&state` in the same call ([`Self::recording`]). See
+    /// `record/batches.rs` for the borrow seam contract.
     pub(crate) batcher: crate::record::batches::DrawBatcher,
 
     // ===== Text =====
@@ -117,6 +130,11 @@ pub struct FramePainter {
 
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
+
+    /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
+    /// `SsaaPathOp` buffers. Beside `current_segment` rather than in the
+    /// batcher, so a [`RecordTarget`] borrows it while the batcher is borrowed.
+    segment_pool: SegmentPool,
 
     /// The chunks' recordings kept past their frame. Beside the glyph atlas
     /// and the image cache whose texels they name: a new painter (device
@@ -237,10 +255,10 @@ impl FramePainter {
             .finish_external_frame(self.resources.layer_texture_pool_mut());
         self.end_frame_maintenance();
         if !self.current_segment.has_retained_capacity()
-            && let Some(recycled) = self.batcher.pool.take_warm_segment()
+            && let Some(recycled) = self.segment_pool.take_warm_segment()
         {
             let cold = std::mem::replace(&mut self.current_segment, recycled);
-            self.batcher.pool.park_segment(cold);
+            self.segment_pool.park_segment(cold);
         }
         self.current_segment.clear_for_new_frame();
         self.draw_order.clear();
@@ -363,6 +381,7 @@ impl FramePainter {
             track_time: flui_layer::TrackTime::REST,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
+            segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
@@ -456,6 +475,7 @@ impl FramePainter {
             });
         self.batcher.reclaim(level);
         if level != MemoryPressureLevel::Moderate {
+            self.segment_pool.clear();
             self.pipelines.reclaim_fragment_programs();
             self.glyph_atlas.reset();
             self.state.clear_clip_pool();
@@ -476,6 +496,7 @@ impl FramePainter {
             });
         self.state.clear_clip_pool();
         self.batcher.reclaim_scratch();
+        self.segment_pool.clear();
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -648,7 +669,7 @@ impl FramePainter {
         self.resources.uniform_pool_mut().begin_batch();
         let result = self.replay.submit(
             &mut items,
-            &mut self.batcher.pool,
+            &mut self.segment_pool,
             self.size,
             self.surface_format,
             &self.device,
@@ -902,25 +923,34 @@ impl FramePainter {
         self.state.current_transform_matrix()
     }
 
-    /// Seal the current segment and start a fresh one.
-    ///
-    /// Forwards to `DrawBatcher::finish_current_segment`.  Called explicitly
-    /// by the flush path to finalize the last segment before GPU submission.
+    /// Takes the open segment unsealed and opens its successor from the pool,
+    /// on the same budget: a layer or an isolation keeps the taken segment to
+    /// restore, or as the content it composites.
     pub(super) fn take_current_segment(&mut self) -> Box<DrawSegment> {
-        let budget = self.current_segment.budget.clone();
-        let replacement = if let Some(mut recycled) = self.batcher.pool.take_segment() {
-            recycled.clear_for_reuse(budget);
-            recycled
-        } else {
-            Box::new(DrawSegment::with_budget(budget))
-        };
-        std::mem::replace(&mut self.current_segment, replacement)
+        let successor = self
+            .segment_pool
+            .successor(self.current_segment.budget.clone());
+        std::mem::replace(&mut self.current_segment, successor)
     }
 
+    /// Seals the open segment into the draw order ([`RecordTarget::seal`]).
     pub(super) fn finish_current_segment(&mut self) {
-        self.batcher
-            .pool
-            .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
+        self.recording().target.seal();
+    }
+
+    /// The fields a draw records with, borrowed apart.
+    fn recording(&mut self) -> RecordBorrows<'_> {
+        RecordBorrows {
+            batcher: &mut self.batcher,
+            target: RecordTarget {
+                segment: &mut self.current_segment,
+                order: &mut self.draw_order,
+                pool: &mut self.segment_pool,
+            },
+            state: &self.state,
+            glyph_atlas: &mut self.glyph_atlas,
+            resources: &mut self.resources,
+        }
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {
@@ -1079,9 +1109,14 @@ impl FramePainter {
             if self.glyph_atlas.retain(recording.glyph_keys()) {
                 let active_clip = self.state.active_clip();
                 if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
-                    self.batcher
-                        .pool
-                        .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
+                    // `recording` borrows the cache, so the target is built
+                    // from the fields it names rather than by `Self::recording`.
+                    RecordTarget {
+                        segment: &mut self.current_segment,
+                        order: &mut self.draw_order,
+                        pool: &mut self.segment_pool,
+                    }
+                    .seal();
                 }
                 let chain = self.state.clip_chain();
                 self.current_segment.splice(

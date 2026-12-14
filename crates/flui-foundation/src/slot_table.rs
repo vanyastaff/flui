@@ -236,8 +236,8 @@ impl<K: SlotKey> SlotIndex<K> {
 const SLOT_SET_LINEAR_LIMIT: usize = 32;
 
 /// An insertion-ordered set of keys: O(1) insert and membership once indexed,
-/// linear scan below [`SLOT_SET_LINEAR_LIMIT`] with no dense slot table, and a
-/// `clear` that costs the keys it holds.
+/// a linear scan with no dense slot table while it holds 32 keys or fewer,
+/// and a `clear` that costs the keys it holds.
 #[derive(Debug)]
 pub struct SlotSet<K> {
     keys: Vec<K>,

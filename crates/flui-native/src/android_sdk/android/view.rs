@@ -2,6 +2,8 @@
 // platforms;android-36 revision 2 (sha256 d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a).
 // Do not edit: change members.txt beside it and run the script again.
 
+pub mod accessibility;
+
 use jni::bind_java_type;
 
 bind_java_type! {
@@ -65,8 +67,13 @@ bind_java_type! {
 
 bind_java_type! {
     pub View => "android.view.View",
+    type_map = {
+        crate::android_sdk::android::view::ViewParent => "android.view.ViewParent",
+    },
     methods {
+        fn get_context() -> "android.content.Context",
         fn get_height() -> jint,
+        fn get_parent() -> crate::android_sdk::android::view::ViewParent,
         fn get_root_window_insets() -> "android.view.WindowInsets",
         fn get_system_ui_visibility() -> jint,
         fn get_width() -> jint,
@@ -115,9 +122,25 @@ bind_java_type! {
 
 bind_java_type! {
     pub ViewGroup => "android.view.ViewGroup",
+    type_map = {
+        crate::android_sdk::android::view::ViewParent => "android.view.ViewParent",
+    },
     methods {
         fn get_child_at(arg0: jint) -> "android.view.View",
         fn get_child_count() -> jint,
+    },
+    is_instance_of = {
+        crate::android_sdk::android::view::ViewParent,
+    },
+}
+
+bind_java_type! {
+    pub ViewParent => "android.view.ViewParent",
+    type_map = {
+        crate::android_sdk::android::view::accessibility::AccessibilityEvent => "android.view.accessibility.AccessibilityEvent",
+    },
+    methods {
+        fn request_send_accessibility_event(arg0: "android.view.View", arg1: crate::android_sdk::android::view::accessibility::AccessibilityEvent) -> jboolean,
     },
 }
 
