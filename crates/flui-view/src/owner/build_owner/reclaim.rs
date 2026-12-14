@@ -71,6 +71,15 @@ mod tests {
         let grown = owner.dirty_queue_room_bytes();
         owner.reclaim(MemoryPressureLevel::Critical);
         assert!(owner.dirty_queue_room_bytes() < grown);
+        // The heap shrinks to the 10 entries it holds; the reasons' table
+        // keeps the buckets its 10 entries need.
+        let entry =
+            std::mem::size_of::<std::cmp::Reverse<crate::owner::dirty_queue::DirtyElement>>();
+        let reason = std::mem::size_of::<(ElementId, flui_foundation::RebuildReasons)>();
+        assert_eq!(
+            owner.dirty_queue_room_bytes(),
+            10 * entry + owner.dirty_reasons.capacity() * reason
+        );
         assert_eq!(owner.dirty_count(), 10);
         assert_eq!(owner.dirty_reasons.len(), 10);
         for raw in 1..=10 {
