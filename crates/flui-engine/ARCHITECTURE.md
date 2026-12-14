@@ -355,8 +355,8 @@ checker is what keeps record logic out of the coordinator.
 
 `GpuStateStack` stores transforms as `glam::Mat4`; the conversion from
 `flui_foundation::geometry::Matrix4` happens once, where `LayerDispatcher`'s per-command
-methods install a command's matrix (`layers/dispatcher/commands.rs`), and `Matrix4` never
-appears in `record/batches/`, `pipelines/`, or `replay/`. Direct `glam` is expected in the GPU
+methods install a command's matrix (`layers/dispatcher/commands.rs`), and `Matrix4` does not
+appear in `pipelines/` or `replay/`; in `record/batches/` only the image recorder names it. Direct `glam` is expected in the GPU
 modules and kept out of the GPU-free ones (`executor`, `layers::routing`, `error`, `fonts`,
 `superellipse`).
 
