@@ -406,6 +406,29 @@ impl ToValue for Value<'_> {
     }
 }
 
+/// Builds a [`Value::Variant`] for `ty` whose name begins at byte `start` of the space-separated
+/// `names` table `#[derive(Inspect)]` emits for a fieldless enum.
+///
+/// Yielding a `usize` byte offset from `match` shares one MIR local across all arms instead of
+/// creating a string-reference temporary per variant, and byte scanning with [`str::get`] avoids
+/// linking UTF-8 split iterators and `slice_error_fail_rt`.
+#[doc(hidden)]
+#[must_use]
+pub fn variant_at(ty: &'static str, names: &'static str, start: usize) -> Value<'static> {
+    let tail = names
+        .get(start..)
+        .expect("BUG: variant offset is within the derive's name table");
+    let end = tail
+        .as_bytes()
+        .iter()
+        .position(|&byte| byte == b' ')
+        .unwrap_or(tail.len());
+    let name = tail
+        .get(..end)
+        .expect("BUG: ASCII space delimiter in the derive's name table is a UTF-8 boundary");
+    Value::Variant { ty, name }
+}
+
 impl<T: ToValue + ?Sized> ToValue for &T {
     fn to_value(&self) -> Value<'_> {
         (**self).to_value()

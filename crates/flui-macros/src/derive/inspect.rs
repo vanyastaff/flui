@@ -324,6 +324,14 @@ fn variant_binding(index: usize) -> Ident {
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let shape = Shape::parse(input)?;
     let foundation = crate::runtime_path::Runtime::Foundation.resolve(input.ident.span())?;
+    Ok(expand_with_foundation(input, &shape, &foundation))
+}
+
+fn expand_with_foundation(
+    input: &DeriveInput,
+    shape: &Shape<'_>,
+    foundation: &Path,
+) -> TokenStream {
     let runtime: Path = parse_quote!(#foundation::inspect);
     let ident = &input.ident;
     let kind = ident.unraw().to_string();
@@ -340,12 +348,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     // The `Fields` the generated `inspect` writes to.
     let out = local("out");
 
+    let is_fieldless_enum = shape.fieldless_variants().is_some();
     let body = match &shape {
         Shape::Struct(fields) => {
             let calls = field_calls(fields, &runtime, &type_params, &out, &mut bounds);
             quote!(#(#calls)*)
         }
         Shape::Enum(variants) if variants.is_empty() => quote!(match *self {}),
+        Shape::Enum(_) if is_fieldless_enum => {
+            quote!(#out.value("variant", <Self as #runtime::ToValue>::to_value(self));)
+        }
         Shape::Enum(variants) => {
             let arms = variants.iter().map(|(variant, fields)| {
                 let variant_ident = &variant.ident;
@@ -401,25 +413,47 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     });
 
     let to_value = shape.fieldless_variants().map(|variants| {
-        let arms = variants.map(|variant| {
-            let variant_ident = &variant.ident;
+        let variants: Vec<&syn::Variant> = variants.collect();
+        let value_expr = if let [only] = variants.as_slice() {
+            let variant_ident = &only.ident;
             let name = variant_ident.unraw().to_string();
-            quote!(Self::#variant_ident => #name)
-        });
+            quote! {
+                match self {
+                    Self::#variant_ident => #runtime::Value::Variant {
+                        ty: #kind,
+                        name: #name,
+                    },
+                }
+            }
+        } else {
+            let mut names = String::new();
+            let arms: Vec<TokenStream> = variants
+                .iter()
+                .map(|variant| {
+                    if !names.is_empty() {
+                        names.push(' ');
+                    }
+                    let start = names.len();
+                    names.push_str(&variant.ident.unraw().to_string());
+                    let variant_ident = &variant.ident;
+                    quote!(Self::#variant_ident => #start)
+                })
+                .collect();
+            quote! {
+                #runtime::variant_at(#kind, #names, match self { #(#arms,)* })
+            }
+        };
         quote! {
             #[automatically_derived]
             impl #impl_generics #runtime::ToValue for #ident #ty_generics #where_clause {
                 fn to_value(&self) -> #runtime::Value<'_> {
-                    #runtime::Value::Variant {
-                        ty: #kind,
-                        name: match self { #(#arms,)* },
-                    }
+                    #value_expr
                 }
             }
         }
     });
 
-    Ok(quote! {
+    quote! {
         #[automatically_derived]
         impl #impl_generics #runtime::Inspect for #ident #ty_generics #where_clause {
             fn kind(&self) -> &'static str {
@@ -434,7 +468,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         #to_value
-    })
+    }
 }
 
 /// The fields to describe, with their attributes; skipped fields are left out.
@@ -735,6 +769,48 @@ mod tests {
                 "expected `,`",
                 "unsupported inspect attribute",
             ],
+        );
+    }
+
+    #[test]
+    fn a_fieldless_enum_delegates_inspect_and_indexes_one_name_table() {
+        let foundation: Path = parse_quote!(::flui_foundation);
+        let input: DeriveInput = parse_quote! {
+            enum Role {
+                Button,
+                r#type,
+                Café,
+                Tab,
+            }
+        };
+        let shape = Shape::parse(&input).expect("BUG: valid fieldless enum");
+        let expanded = expand_with_foundation(&input, &shape, &foundation).to_string();
+        assert_eq!(
+            expanded.matches("match ").count(),
+            1,
+            "a fieldless enum emits one match in `ToValue` and delegates `Inspect::inspect`: {expanded}"
+        );
+        assert!(
+            expanded.contains("variant_at") && expanded.contains("\"Button type Café Tab\""),
+            "multi-variant fieldless enum indexes one concatenated name table: {expanded}"
+        );
+
+        let single: DeriveInput = parse_quote! {
+            enum Only {
+                One,
+            }
+        };
+        let single_shape = Shape::parse(&single).expect("BUG: valid single-variant enum");
+        let single_expanded =
+            expand_with_foundation(&single, &single_shape, &foundation).to_string();
+        assert_eq!(
+            single_expanded.matches("match ").count(),
+            1,
+            "a single-variant fieldless enum emits one match: {single_expanded}"
+        );
+        assert!(
+            !single_expanded.contains("variant_at"),
+            "a single-variant fieldless enum needs no name table scan: {single_expanded}"
         );
     }
 }

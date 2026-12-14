@@ -588,6 +588,10 @@ proptest = "1"
 libfuzzer-sys = "0.4"
 
 # Workspace-wide lints inherited by every member
+[workspace.lints.cargo]
+# Cargo 1.100: report normal and build dependencies no target of a package links.
+unused_dependencies = "warn"
+
 [workspace.lints.rust]
 unsafe_code = "warn"
 missing_docs = "warn"
