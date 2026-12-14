@@ -481,11 +481,17 @@ publication; a `ListTile` title keeps `body_large`/`on_surface`).
 ### A button's state colours are one record its surface reads at paint
 
 `ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
-one allocation the button makes for its painted state: it holds the style tiers, the build fields
-of the last build and a `NotifyingCell<PaintedFields>`, the background and the elevation as one
-record. The source is the `Listenable` the `Material` surface's `RenderPhysicalShape` subscribes
-to, once for both values, and the `PaintField` types `SurfaceFill` and `SurfaceElevation` read the
-record at paint; a commit that changes either field notifies once. This is the first step of
+one allocation the button makes for its painted state: `HostedNotifier::host` builds it, and it
+holds the style tiers with the computed default style inline, the build fields of the last build,
+`PaintedFields` (the background and the elevation as one `Cell` record) and the `HostedNotifier`
+whose listener list lives in the same allocation. The source is the `Listenable` the `Material`
+surface's `RenderPhysicalShape` subscribes to, once for both values, so the surface's relay is
+the subscription's one allocation; the `PaintField` types `SurfaceFill` and `SurfaceElevation`
+read the record at paint, and a commit that changes either field notifies once. A resolve reads
+the tiers under a shared borrow: only `did_update_view` replaces them, and it never runs inside a
+resolve. After the first hover, a hover and a press allocate nothing on this path
+(`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
+`CountingAllocator`). This is the first step of
 ADR-0423, which is Proposed: §4 adds the label's foreground to the record and §5 returns the
 source from a painter's `repaint`, each with its first reader.
 One function resolves every painted and build field of the style against the controller's states

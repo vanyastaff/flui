@@ -403,22 +403,24 @@ Items below are concrete cleanups visible from `flui-foundation` outward. Each i
 
 ## Mapping decisions
 
-### A value its readers hold beside its writer is a `NotifyingCell`
+### A value shared through one `Rc` holds its listeners in a `HostedNotifier`
 
-`NotifyingCell<T: Copy + PartialEq>` holds a `Cell<T>` and a `ChangeNotifier`: `get` reads by
-value and `set(&self)` stores, then notifies only when the value changed, with no borrow held
-while the listeners run (ADR-0287 §1). It is ADR-0423 §1; that ADR is Proposed, and this cell,
-`PaintValue` and the M3 buttons' surface are its first step. An owner keeps the cell inline in the
-allocation it shares with its readers, with `T` the whole record of what it paints, so one `set`
-notifies once for every field that changed and a reader that reads several fields holds one
-listener; the M3 buttons' `ButtonStyleSource` holds their background and elevation that way, and
-their surface reads both at paint. `ValueNotifier` cannot be shared that way, since its
-`set_value` takes `&mut self` and its `value` lends a reference. The cell is not `Clone`: a clone
-would copy the value and share the listeners. `set` notifies directly rather than through
-`panic::commit`, whose queued call boxes one closure per change, because a hover writes the cell
-and allocates nothing. `notifying_cell_contract` (`tests/notifying_cell.rs`) covers an equal
-value, the committed value a listener reads, a panicking listener and a listener that sets the
-cell again.
+`HostedNotifier` is a `ChangeNotifier`'s listener list held inline in the allocation of the value
+it notifies for, which implements `NotifierHost`. `HostedNotifier::host(make)` builds that value
+with `Rc::new_cyclic` and hands `make` the notifier bound to a weak reference to it; a
+`Subscription` holds that weak reference as its channel and detaches through
+`NotifierHost::notifier`, so the list needs no allocation of its own, where a `ChangeNotifier`
+allocates its list apart the first time it is listened to. `host` refuses (panics) a value whose
+`notifier` returns another notifier, since its subscriptions would detach from a list they are
+not on. `notify` delivers as `ChangeNotifier::notify_listeners` does, through the channel's own
+`deliver` (registration order, each listener contained, the first panic resumed after the round,
+ADR-0287), and holds the host for the round. It is ADR-0423 §1, Proposed, and the M3 buttons'
+`ButtonStyleSource` is its first user: the source, its painted record and the notifier its
+surface listens to are one allocation. The notifier is not `Clone`: a clone would be a second list
+for one host. `hosted_notifier_contract` (`tests/hosted_notifier.rs`) covers the order and the
+committed value a listener reads, a detach, a panicking listener, a listener that notifies again,
+a listener detached during a round, a subscription that outlives its host and a host that returns
+another notifier.
 
 ### Notification channels retain only the surfaces they serve
 

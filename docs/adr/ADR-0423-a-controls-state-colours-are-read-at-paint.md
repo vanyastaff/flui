@@ -77,18 +77,20 @@ change still rebuild?
 Option 3.
 
 1. **One paint source per control.** A control family's painted fields are one `Copy` record
-   (`PaintedFields` for the buttons: background and elevation), held in a
-   `flui_foundation::NotifyingCell<T: Copy + PartialEq>` inside the one allocation the control's
-   state already shares with its controller's listener (`ButtonStyleSource`). The cell holds a
-   `Cell<T>` and a `ChangeNotifier`: `get()` reads by value, `set(value)` commits and then
-   notifies when the value changed (ADR-0287), and it is a `Listenable`. The source is the
-   `Listenable` its readers subscribe to, its notifier the record's, so a commit that changes any
-   field notifies once and the source holds one listener entry per render object that reads it.
-   `ValueNotifier` does not serve: its `set_value` takes `&mut self` and its `value` lends a
-   reference, so no reader can hold it beside the writer. A cell of its own per field does not
-   serve either: each is an allocation and a listener table of its own, and each reader
-   subscribes to each, so a button paid two cells, two tables and a subscription per cell for
-   what one record and one subscription carry.
+   (`PaintedFields` for the buttons: background and elevation), held in a `Cell` inside the one
+   allocation the control's state shares with its controller's listener (`ButtonStyleSource`),
+   beside a `flui_foundation::HostedNotifier`, the listener list of that allocation.
+   `HostedNotifier::host` builds the source with `Rc::new_cyclic` and binds the notifier to a weak
+   reference to it, which each `Subscription` holds and detaches through (`NotifierHost`), so the
+   list costs no allocation of its own. The owner stores the record and then notifies when a field
+   changed (ADR-0287), and the source is the `Listenable` its readers subscribe to: a commit that
+   changes any field notifies once, the source holds one listener entry per render object that
+   reads it, and a reader's subscription costs its relay. The source keeps the default style it
+   computed inline too, so a button's painted state is that one allocation. `ValueNotifier` does
+   not serve: its `set_value` takes `&mut self` and its `value` lends a reference, so no reader
+   can hold it beside the writer. A cell with a `ChangeNotifier` of its own does not serve either:
+   the notifier allocates its list apart the first time it is listened to, and a cell per field is
+   a list and a subscription per field for what one record and one subscription carry.
 2. **The owner resolves, then commits.** A control's state owns its painted record (one per
    family: background, foreground, elevation and the family's own fields, such as a switch's
    colours at both `Selected` ends, which its painter interpolates by the thumb's position) and
@@ -180,9 +182,11 @@ Option 3.
   button's icon theme no longer hides the ambient one's other fields.
 - Bad, because `IconThemeData`'s colour changes type and `DefaultTextStyle` gains a second colour
   slot beside its style's, which its constructor keeps exclusive.
-- Bad, because every control family holds its painted record and a mirror of its inputs per
-  instance, in the one allocation its state shares with its listener, and each render object
-  that reads it one subscription, whose relay is an allocation.
+- Bad, because every control family holds its painted record, a mirror of its inputs and the
+  fields of its last build per instance, in the one allocation its state shares with its
+  listener, and each render object that reads it one subscription, whose relay is an allocation:
+  a button costs that relay and the source's bytes beyond a button that rebuilds, whose default
+  style the source holds inline in place of an allocation of its own.
 - Neutral, because a state-dependent padding or size still rebuilds, as it must.
 
 ### Confirmation
@@ -193,9 +197,12 @@ Option 3.
   bare colour.
 - A perf scenario hovers and presses a button and a checkbox: `Frame::report` counts no build but
   `InkWell`'s attach and detach, and `flui_testing::perf::Baselines` holds the scenario's
-  allocation and byte counts; the hovers after the first allocate only what that attach and
-  detach do. A button's painted state is one allocation, the source its state already shares,
-  and its surface one subscription.
+  allocation and byte counts. A button's painted state is one allocation, the source its state
+  already shares, and its surface one subscription; after the first hover, a hover and a press
+  allocate nothing on the owner's path from the controller to the surface's relay
+  (`a_hover_and_press_after_the_first_allocate_nothing`, counted per thread by
+  `CountingAllocator`), since a pointer step through the scenario tester also counts the frame's
+  own input routing, paint and scene.
 - Per family, through `flui_testing::scenario::Tester`: a hover and a press repaint the control
   with its resolved colours and build nothing else; a style or theme change with no state change
   repaints with the new colours; an error checkbox paints its error fill; a switch's track and

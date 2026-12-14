@@ -1,8 +1,8 @@
 ### Added
 
-- **`flui-foundation`**: `NotifyingCell<T>`, a `Copy` value its owner writes with `set(&self)` and
-  holds inline in what it shares with its readers, which it notifies when the value changes; it is
-  a `Listenable`, and the facade exports it as `flui::foundation::NotifyingCell`
+- **`flui-foundation`**: `HostedNotifier` and `NotifierHost`, a listener list held inline in the
+  `Rc` allocation of the value it notifies for, built by `HostedNotifier::host`, so a shared value
+  and its listener list are one allocation; the facade exports both from `flui::foundation`
   ([ADR-0423](/docs/adr/ADR-0423-a-controls-state-colours-are-read-at-paint.md) §1, Proposed;
   this is its first step).
 - **`flui-painting`**: `PaintValue<T>`, a painted value that is `Fixed` or `Live`; a `LiveValue`
@@ -23,8 +23,9 @@
   `impl Into<PaintValue<_>>`. The M3 buttons (`ElevatedButton`, `FilledButton`,
   `OutlinedButton`, `TextButton`, `IconButton`) resolve their style when their states change and
   when they build, and write the background and elevation as one record their surface reads at
-  paint through one subscription: a hover or a press repaints the surface and builds nothing
-  beyond `InkWell`'s attach and detach of its painter. A state that changes the padding, a size,
-  the shape, the text style or `Disabled` still rebuilds the button. The label still takes the
+  paint through one subscription, from one allocation that also holds their default style: a
+  hover or a press repaints the surface, allocates nothing on the button's own path and builds
+  nothing beyond `InkWell`'s attach and detach of its painter. A state that changes the padding, a
+  size, the shape, the text style or `Disabled` still rebuilds the button. The label still takes the
   foreground at build, folded into its text style, so a style whose foreground varies by state
   rebuilds on that change (ADR-0423 §4 is not built yet).
