@@ -1,6 +1,6 @@
 # ADR-0429: A frame's image filters and path shadows lower onto one render graph before replay
 
-- **Status:** Accepted (owner-approved roadmap step P1.3, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Supersedes:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
   §3 for the order of the schedule and for where a 2D filter builds its graph;

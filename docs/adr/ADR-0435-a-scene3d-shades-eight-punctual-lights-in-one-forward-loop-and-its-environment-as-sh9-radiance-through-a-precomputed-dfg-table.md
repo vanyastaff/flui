@@ -1,6 +1,6 @@
 # ADR-0435: A `Scene3d` shades eight punctual lights in one forward loop, and its environment as SH9 radiance through a precomputed DFG table
 
-- **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (instanced batches and the scene's region of the frame buffer, which these uniforms open),
@@ -24,7 +24,7 @@
 ## Context and problem statement
 
 After ADR-0434 a `Scene3d` is lit by at most four directional lights and a two-colour hemisphere
-whose specular term is a hand-tuned `1 - 0.75·roughness`. The roadmap step asks for point and spot
+whose specular term is a hand-tuned `1 - 0.75·roughness`. The targets are point and spot
 lights, image-based light with a split-sum BRDF table and spherical-harmonic or cubemap
 irradiance, and a readback of 1 000 instances lit by point and spot lights through WBOIT. How
 many lights does a scene shade, how does it find them per fragment, and where does the
