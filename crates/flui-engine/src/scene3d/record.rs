@@ -52,18 +52,20 @@ pub(crate) fn record_spatial_draw(
     if !len_x.is_finite() || !len_y.is_finite() || len_x <= 1e-6 || len_y <= 1e-6 {
         return;
     }
+    let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
+    let max_dim_f64 = f64::from(max_dim);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive pixel bounds"
     )]
-    let px_w = len_x.round().clamp(1.0, 4096.0) as u32;
+    let px_w = len_x.round().clamp(1.0, max_dim_f64) as u32;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive pixel bounds"
     )]
-    let px_h = len_y.round().clamp(1.0, 4096.0) as u32;
+    let px_h = len_y.round().clamp(1.0, max_dim_f64) as u32;
 
     #[expect(
         clippy::cast_possible_truncation,
@@ -105,8 +107,8 @@ pub(crate) fn record_spatial_draw(
             for inst in scene.instances() {
                 let surface_idx = match &inst.material.base_color_texture {
                     Some(SurfaceContent::Picture { list, background }) => {
-                        let w = inst.material.surface_size.0.clamp(1, 4096);
-                        let h = inst.material.surface_size.1.clamp(1, 4096);
+                        let w = inst.material.surface_size.0.clamp(1, max_dim);
+                        let h = inst.material.surface_size.1.clamp(1, max_dim);
                         let key = (
                             Arc::as_ptr(list.as_arc()) as usize,
                             w,
@@ -209,18 +211,19 @@ fn record_card_2d_surface(
     dedup: &mut FxHashMap<SharedSurfaceKey, u16>,
     card_surfaces: &mut smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
 ) -> Option<u16> {
+    let max_dim_f64 = f64::from(painter.device().limits().max_texture_dimension_2d.min(4096));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive pixel bounds"
     )]
-    let cw = (card.width * scale_x).round().clamp(1.0, 4096.0) as u32;
+    let cw = (card.width * scale_x).round().clamp(1.0, max_dim_f64) as u32;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive pixel bounds"
     )]
-    let ch = (card.height * scale_y).round().clamp(1.0, 4096.0) as u32;
+    let ch = (card.height * scale_y).round().clamp(1.0, max_dim_f64) as u32;
 
     match (&card.content, &card.custom_shader) {
         (SurfaceContent::Picture { list, background }, None) => {

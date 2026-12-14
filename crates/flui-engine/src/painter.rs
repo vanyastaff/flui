@@ -564,7 +564,6 @@ impl FramePainter {
 
     /// Returns a reference to the wgpu device.
     #[must_use]
-    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn device(&self) -> &Arc<wgpu::Device> {
         &self.device
     }

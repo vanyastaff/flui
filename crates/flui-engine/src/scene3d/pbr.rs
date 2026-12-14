@@ -30,7 +30,7 @@ use super::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
         TimestampSlots, WboitAccumPass, WboitResolvePass,
     },
-    resources::{AttachmentKey, CachedAttachment, MaterialViews, Scene3dResources},
+    resources::{AttachmentKey, MaterialViews, Scene3dResources},
     uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
 };
 
@@ -543,7 +543,7 @@ impl GpuReplay {
         let (depth_view, msaa_view, wboit_views) = {
             let s3d = resources.scene3d_mut();
             let frame = s3d.current_frame();
-            let attachment = |slot: &mut Option<CachedAttachment>,
+            let attachment = |slot: &mut super::resources::AttachmentCache,
                               label: &'static str,
                               format: wgpu::TextureFormat,
                               samples: u32,

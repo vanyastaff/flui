@@ -35,11 +35,100 @@ pub(super) struct AttachmentKey {
     pub(super) samples: u32,
 }
 
+const MAX_CACHED_ATTACHMENTS: usize = 4;
+
 pub(super) struct CachedAttachment {
     key: AttachmentKey,
     _texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
     last_used_frame: u64,
+}
+
+/// Bounded LRU cache of reusable 3D render target attachments, so a frame with
+/// multiple 3D viewports of different sizes or MSAA sample counts keeps each
+/// viewport's attachment resident instead of recreating GPU textures every frame.
+#[derive(Default)]
+pub(super) struct AttachmentCache {
+    entries: Vec<CachedAttachment>,
+    #[cfg(all(test, feature = "testing"))]
+    creations: u64,
+}
+
+impl AttachmentCache {
+    pub(super) fn ensure(
+        &mut self,
+        device: &wgpu::Device,
+        label: &'static str,
+        key: AttachmentKey,
+        bindable: bool,
+        frame: u64,
+    ) -> &wgpu::TextureView {
+        if let Some(idx) = self.entries.iter().position(|c| c.key == key) {
+            self.entries[idx].last_used_frame = frame;
+            // Maintain strict LRU order (oldest at index 0, most recent at back).
+            let entry = self.entries.remove(idx);
+            self.entries.push(entry);
+            return &self
+                .entries
+                .last()
+                .expect("BUG: entry just moved to back of AttachmentCache")
+                .view;
+        }
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if bindable {
+            usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: key.width,
+                height: key.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: key.samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: key.format,
+            usage,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(all(test, feature = "testing"))]
+        {
+            self.creations += 1;
+        }
+        let entry = CachedAttachment {
+            key,
+            _texture: texture,
+            view,
+            last_used_frame: frame,
+        };
+        if self.entries.len() == MAX_CACHED_ATTACHMENTS {
+            self.entries.remove(0);
+        }
+        self.entries.push(entry);
+        &self
+            .entries
+            .last()
+            .expect("BUG: entry just pushed to AttachmentCache")
+            .view
+    }
+
+    pub(super) fn evict_idle(&mut self, frame: u64, max_idle: u64) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|att| frame.saturating_sub(att.last_used_frame) <= max_idle);
+        self.entries.len() < before
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 pub(super) struct FallbackTextures {
@@ -76,14 +165,14 @@ pub(crate) struct Scene3dResources {
     pub(super) linear_repeat_sampler: wgpu::Sampler,
     /// Bilinear and clamped to the edge: the DFG table's sampler.
     pub(super) clamp_linear_sampler: wgpu::Sampler,
-    pub(super) msaa_color: Option<CachedAttachment>,
-    pub(super) depth_attachment: Option<CachedAttachment>,
-    pub(super) wboit_accum: Option<CachedAttachment>,
-    pub(super) wboit_reveal: Option<CachedAttachment>,
+    pub(super) msaa_color: AttachmentCache,
+    pub(super) depth_attachment: AttachmentCache,
+    pub(super) wboit_accum: AttachmentCache,
+    pub(super) wboit_reveal: AttachmentCache,
     /// The 4x WBOIT targets of a multisampled scene, resolved into
     /// `wboit_accum` and `wboit_reveal`.
-    pub(super) wboit_accum_msaa: Option<CachedAttachment>,
-    pub(super) wboit_reveal_msaa: Option<CachedAttachment>,
+    pub(super) wboit_accum_msaa: AttachmentCache,
+    pub(super) wboit_reveal_msaa: AttachmentCache,
     pub(super) graph: RenderGraph,
     /// Prepared recordings handed back after they were encoded, so their
     /// vectors keep their capacity across frames.
@@ -151,12 +240,12 @@ impl Scene3dResources {
             shadow_sampler,
             linear_repeat_sampler,
             clamp_linear_sampler,
-            msaa_color: None,
-            depth_attachment: None,
-            wboit_accum: None,
-            wboit_reveal: None,
-            wboit_accum_msaa: None,
-            wboit_reveal_msaa: None,
+            msaa_color: AttachmentCache::default(),
+            depth_attachment: AttachmentCache::default(),
+            wboit_accum: AttachmentCache::default(),
+            wboit_reveal: AttachmentCache::default(),
+            wboit_accum_msaa: AttachmentCache::default(),
+            wboit_reveal_msaa: AttachmentCache::default(),
             graph: RenderGraph::default(),
             spare_recordings: Vec::new(),
             held_live: Vec::new(),
@@ -195,22 +284,20 @@ impl Scene3dResources {
         self.bind_groups.end_frame(self.current_frame);
         self.current_frame = self.current_frame.saturating_add(1);
         let frame = self.current_frame;
-        let evict_if_idle = |slot: &mut Option<CachedAttachment>| {
-            if slot.as_ref().is_some_and(|att| {
-                frame.saturating_sub(att.last_used_frame) > MAX_ATTACHMENT_IDLE_FRAMES
-            }) {
-                *slot = None;
-                true
-            } else {
-                false
-            }
-        };
-        evict_if_idle(&mut self.msaa_color);
-        evict_if_idle(&mut self.depth_attachment);
-        let wboit_evicted =
-            evict_if_idle(&mut self.wboit_accum) | evict_if_idle(&mut self.wboit_reveal);
-        evict_if_idle(&mut self.wboit_accum_msaa);
-        evict_if_idle(&mut self.wboit_reveal_msaa);
+        self.msaa_color
+            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
+        self.depth_attachment
+            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
+        let wboit_evicted = self
+            .wboit_accum
+            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES)
+            | self
+                .wboit_reveal
+                .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
+        self.wboit_accum_msaa
+            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
+        self.wboit_reveal_msaa
+            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
         self.frame_data.end_frame();
         let shadow_evicted = self
             .shadow_map
@@ -231,12 +318,12 @@ impl Scene3dResources {
 
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
         self.frame_overflow_meshes.clear();
-        self.msaa_color = None;
-        self.depth_attachment = None;
-        self.wboit_accum = None;
-        self.wboit_reveal = None;
-        self.wboit_accum_msaa = None;
-        self.wboit_reveal_msaa = None;
+        self.msaa_color.clear();
+        self.depth_attachment.clear();
+        self.wboit_accum.clear();
+        self.wboit_reveal.clear();
+        self.wboit_accum_msaa.clear();
+        self.wboit_reveal_msaa.clear();
         self.bind_groups.clear();
         self.frame_data.reclaim();
         self.shadow_map = None;
@@ -469,46 +556,14 @@ impl Scene3dResources {
     }
 
     pub(super) fn ensure_attachment<'a>(
-        slot: &'a mut Option<CachedAttachment>,
+        cache: &'a mut AttachmentCache,
         device: &wgpu::Device,
         label: &'static str,
         key: AttachmentKey,
         bindable: bool,
         frame: u64,
     ) -> &'a wgpu::TextureView {
-        if slot.as_ref().is_none_or(|c| c.key != key) {
-            let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-            if bindable {
-                usage |= wgpu::TextureUsages::TEXTURE_BINDING;
-            }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: key.width,
-                    height: key.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: key.samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: key.format,
-                usage,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            *slot = Some(CachedAttachment {
-                key,
-                _texture: texture,
-                view,
-                last_used_frame: frame,
-            });
-        } else if let Some(att) = slot.as_mut() {
-            att.last_used_frame = frame;
-        }
-        &slot
-            .as_ref()
-            .expect("BUG: CachedAttachment initialized above")
-            .view
+        cache.ensure(device, label, key, bindable, frame)
     }
 }
 
@@ -590,7 +645,7 @@ mod tests {
         for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
             resources.end_frame();
         }
-        assert!(resources.shadow_map.is_none() && resources.wboit_accum.is_none());
+        assert!(resources.shadow_map.is_none() && resources.wboit_accum.is_empty());
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 0, false),
@@ -659,5 +714,53 @@ mod tests {
             (false, 1, false),
             "only the new buffer's scene group is kept"
         );
+    }
+
+    #[test]
+    fn attachment_cache_retains_multiple_viewports_without_thrashing() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("Scene3d AttachmentCache LRU")
+        else {
+            return;
+        };
+        let mut cache = AttachmentCache::default();
+        let small = AttachmentKey {
+            width: 32,
+            height: 32,
+            format: super::super::DEPTH_FORMAT,
+            samples: 4,
+        };
+        let large = AttachmentKey {
+            width: 64,
+            height: 48,
+            format: super::super::DEPTH_FORMAT,
+            samples: 1,
+        };
+
+        for frame in 0..4_u64 {
+            let _ = cache.ensure(&device, "depth", small, false, frame);
+            let _ = cache.ensure(&device, "depth", large, false, frame);
+        }
+        assert_eq!(
+            cache.creations, 2,
+            "alternating two 3D viewports must reuse both attachments without recreating textures"
+        );
+
+        // Filling beyond MAX_CACHED_ATTACHMENTS evicts the least-recently-used entry.
+        for i in 0..MAX_CACHED_ATTACHMENTS as u32 {
+            let key = AttachmentKey {
+                width: 16 + i,
+                height: 16,
+                format: super::super::DEPTH_FORMAT,
+                samples: 1,
+            };
+            let _ = cache.ensure(&device, "depth", key, false, 10 + u64::from(i));
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_ATTACHMENTS);
+        assert!(cache.evict_idle(
+            10 + MAX_ATTACHMENT_IDLE_FRAMES + 10,
+            MAX_ATTACHMENT_IDLE_FRAMES
+        ));
+        assert!(cache.is_empty());
     }
 }

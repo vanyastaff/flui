@@ -17,7 +17,8 @@ use flui_painting::ShapedParagraph;
 use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin};
 use flui_painting::styling::Color;
 
-use self::route::{GlyphRoute, ParagraphRoute, field_quad_bounds};
+pub(crate) use self::route::field_quad_bounds;
+use self::route::{GlyphRoute, ParagraphRoute};
 use super::DrawBatcher;
 use crate::{
     record::command_ir::{DrawItem, DrawRun, DrawSegment},
