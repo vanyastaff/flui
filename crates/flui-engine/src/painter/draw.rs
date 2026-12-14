@@ -2,9 +2,9 @@
 //! rrect, circle, oval, arc, line, path, paragraph, image, shadow, vertices,
 //! texture), each recording into the current segment through `DrawBatcher`.
 //!
-//! These are inherent methods, not a trait: `LayerDispatcher` (the
-//! `CommandRenderer` impl), the engine's tests and its benches are the callers,
-//! and there is no second painter for a trait to abstract.
+//! These are inherent methods, not a trait: `LayerDispatcher`'s per-command
+//! methods, the engine's tests and its benches are the callers, and there is
+//! no second painter for a trait to abstract.
 //!
 //! GPU rendering routinely converts between f32/u8/u32/i32 for pixel
 //! coordinates, color channels, and buffer indices. These truncations are

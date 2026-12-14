@@ -270,8 +270,8 @@ pub enum FragmentOp { /* … */ PushTransform(PaintTransform), /* … */ }
 an application and an official package can state `Transform::motion`.
 
 `TransformLayer::new` is removed, not deprecated, and no seam that carries a transform scope
-takes a bare matrix: `LayerStateStack::push_transform`
-(`crates/flui-engine/src/layers/state_stack.rs:79`) and `LayerBuilder::push_transform`
+takes a bare matrix: `LayerDispatcher::push_transform`
+(`crates/flui-engine/src/layers/dispatcher/state_stack.rs`) and `LayerBuilder::push_transform`
 (`crates/flui-layer/src/compositor/builder.rs:109`) take a `&TransformLayer` and a
 `TransformLayer`, and the scene's link holds the motion (§3). Every site that builds a
 transform layer, tests, benches and `packages/flui-hot-reload/examples/scene_render/effects.rs`
