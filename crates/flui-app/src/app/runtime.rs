@@ -282,6 +282,107 @@ pub enum WindowPolicy {
 type RedrawRequesters =
     Arc<CrossThreadMutex<Vec<(flui_platform::WindowId, Arc<dyn RedrawRequester>)>>>;
 
+/// Window and requester handles displaced or removed from [`RedrawRegistry`],
+/// returned so callers drop them only after releasing [`APP_RUNTIME`] and mutex
+/// borrows (ADR-0287).
+#[must_use = "drop released redraw handles only after releasing TLS borrows"]
+#[derive(Default)]
+pub(super) struct ReleasedRedraw {
+    windows: Vec<Rc<dyn PlatformWindow>>,
+    requesters: Vec<Arc<dyn RedrawRequester>>,
+}
+
+impl ReleasedRedraw {
+    #[cfg(test)]
+    pub(super) fn has_window(&self) -> bool {
+        !self.windows.is_empty()
+    }
+}
+
+/// Owner-thread windows and their cross-thread redraw requesters registered for
+/// loop-level wakes (`AppRuntime::frame_wake_callback`), kept in sync under one
+/// owner keyed by `WindowId`.
+struct RedrawRegistry {
+    windows: Rc<RefCell<Vec<Rc<dyn PlatformWindow>>>>,
+    requesters: RedrawRequesters,
+}
+
+impl Default for RedrawRegistry {
+    fn default() -> Self {
+        Self {
+            windows: Rc::default(),
+            requesters: Arc::new(CrossThreadMutex::new(Vec::new())),
+        }
+    }
+}
+
+impl RedrawRegistry {
+    fn upsert(&self, window: Rc<dyn PlatformWindow>) -> ReleasedRedraw {
+        let id = window.id();
+        let requester = window.redraw_requester();
+        let mut released = ReleasedRedraw::default();
+        {
+            let mut requesters = self.requesters.lock();
+            if let Some(slot) = requesters
+                .iter_mut()
+                .find(|(existing_id, _)| *existing_id == id)
+            {
+                released
+                    .requesters
+                    .push(std::mem::replace(&mut slot.1, requester));
+            } else {
+                requesters.push((id, requester));
+            }
+        }
+        {
+            let mut windows = self.windows.borrow_mut();
+            if let Some(slot) = windows.iter_mut().find(|existing| existing.id() == id) {
+                released.windows.push(std::mem::replace(slot, window));
+            } else {
+                windows.push(window);
+            }
+        }
+        released
+    }
+
+    fn remove(&self, id: flui_platform::WindowId) -> ReleasedRedraw {
+        let mut released = ReleasedRedraw::default();
+        {
+            let mut requesters = self.requesters.lock();
+            if let Some(index) = requesters
+                .iter()
+                .position(|(existing_id, _)| *existing_id == id)
+            {
+                released.requesters.push(requesters.remove(index).1);
+            }
+        }
+        {
+            let mut windows = self.windows.borrow_mut();
+            if let Some(index) = windows.iter().position(|window| window.id() == id) {
+                released.windows.push(windows.remove(index));
+            }
+        }
+        released
+    }
+
+    fn take_all(&self) -> ReleasedRedraw {
+        let requesters = std::mem::take(&mut *self.requesters.lock())
+            .into_iter()
+            .map(|(_, requester)| requester)
+            .collect();
+        let windows = std::mem::take(&mut *self.windows.borrow_mut());
+        ReleasedRedraw {
+            windows,
+            requesters,
+        }
+    }
+
+    #[cfg(test)]
+    fn snapshot_windows(&self) -> Vec<Rc<dyn PlatformWindow>> {
+        self.windows.borrow().iter().cloned().collect()
+    }
+}
+
 #[derive(Clone)]
 struct FrameWakeHandle {
     needs_redraw: Arc<AtomicBool>,
@@ -297,10 +398,14 @@ impl FrameWakeHandle {
             .iter()
             .map(|(_, requester)| Arc::clone(requester))
             .collect();
+        let mut first = flui_foundation::panic::FirstPanic::new();
         for redraw in requesters {
-            redraw.request_redraw();
-            tracing::trace!("wake_frame: platform window request_redraw sent");
+            first.contain(|| {
+                redraw.request_redraw();
+                tracing::trace!("wake_frame: platform window request_redraw sent");
+            });
         }
+        first.resume();
     }
 
     fn into_callback(self) -> Arc<dyn Fn() + Send + Sync> {
@@ -500,17 +605,9 @@ pub(crate) struct AppRuntime {
     /// pending redraw request, and [`Self::frame_wake_callback`] hands a
     /// clone of this exact `Arc` to callbacks that may fire from any thread.
     needs_redraw: Arc<AtomicBool>,
-    /// The open windows [`Self::wake_frame`] pokes, installed by
-    /// [`Self::set_redraw_window`] once each UI runtime's window is open and
-    /// removed by [`Self::release_redraw_window_for`] on window close or
-    /// [`Self::clear_redraw_window`] at loop teardown. Distinct from
-    /// `PresentationState.window` (per-presentation, `Weak`, used for
-    /// cursor/haptics/close). The windows belong to the owner thread.
-    redraw_windows: Rc<RefCell<Vec<Rc<dyn PlatformWindow>>>>,
-    /// Those windows' redraw requesters, keyed by `WindowId`, which
-    /// [`Self::frame_wake_callback`] hands to callbacks that fire off the owner
-    /// thread (ADR-0254 §5).
-    redraw_requesters: RedrawRequesters,
+    /// The open windows and cross-thread redraw requesters registered for
+    /// loop-level wakes ([`Self::frame_wake_callback`]).
+    redraw_registry: RedrawRegistry,
     /// The platform's clipboard capability, moved here from the retired
     /// `AppBinding` — a process/loop-scoped OS-session capability,
     /// vended to presentations rather than owned by one. `set_platform_clipboard`/
@@ -623,8 +720,7 @@ impl AppRuntime {
             execution: OnceCell::new(),
             pending_host_executors: None,
             needs_redraw: Arc::new(AtomicBool::new(false)),
-            redraw_windows: Rc::default(),
-            redraw_requesters: Arc::new(CrossThreadMutex::new(Vec::new())),
+            redraw_registry: RedrawRegistry::default(),
             platform_clipboard: Rc::default(),
             platform_primary_selection: Rc::default(),
             host_bridge: flui_platform::capability::HostBridge::new(),
@@ -1297,7 +1393,7 @@ impl AppRuntime {
     fn wake_handle(&self) -> FrameWakeHandle {
         FrameWakeHandle {
             needs_redraw: Arc::clone(&self.needs_redraw),
-            redraw: Arc::clone(&self.redraw_requesters),
+            redraw: Arc::clone(&self.redraw_registry.requesters),
         }
     }
 
@@ -1306,17 +1402,19 @@ impl AppRuntime {
     /// request a frame themselves when their effects require one.
     #[cfg(target_os = "android")]
     pub(super) fn owner_turn_window_poke(&self) -> Rc<dyn Fn() -> bool> {
-        let redraw_windows = Rc::clone(&self.redraw_windows);
+        let redraw_windows = Rc::clone(&self.redraw_registry.windows);
         Rc::new(move || {
             let windows: Vec<Rc<dyn PlatformWindow>> =
                 redraw_windows.borrow().iter().cloned().collect();
             let mut poked = false;
+            let mut first = flui_foundation::panic::FirstPanic::new();
             for window in windows {
                 if window.state().execution == WindowExecutionState::Running {
-                    window.request_redraw();
                     poked = true;
+                    first.contain(|| window.request_redraw());
                 }
             }
+            first.resume();
             poked
         })
     }
@@ -1350,25 +1448,31 @@ impl AppRuntime {
     /// This method stays a direct, same-thread convenience —
     /// exercised today by this module's own tests and the ordering proof in
     /// `runner.rs`'s `desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "production call sites go through frame_wake_callback()'s \
-                      Send + Sync closure instead of this direct, same-thread form"
-        )
-    )]
-    pub(super) fn wake_frame(&self) {
-        self.needs_redraw
-            .store(true, std::sync::atomic::Ordering::Release);
-        let windows: Vec<Rc<dyn PlatformWindow>> =
-            self.redraw_windows.borrow().iter().cloned().collect();
+    /// Snapshots registered owner-thread windows and sets `needs_redraw` under
+    /// `slot.borrow()`, then drops the TLS borrow before invoking
+    /// `PlatformWindow::request_redraw` on each window under `FirstPanic`.
+    #[cfg(test)]
+    pub(super) fn wake_frame_on_current_thread(
+        slot: &'static std::thread::LocalKey<RefCell<Self>>,
+    ) {
+        let (windows, fallback) = slot.with(|cell| {
+            let state = cell.borrow();
+            state
+                .needs_redraw
+                .store(true, std::sync::atomic::Ordering::Release);
+            (
+                state.redraw_registry.snapshot_windows(),
+                state.wake_handle(),
+            )
+        });
         if windows.is_empty() {
-            self.wake_handle().wake_frame();
+            fallback.wake_frame();
         } else {
+            let mut first = flui_foundation::panic::FirstPanic::new();
             for window in windows {
-                window.request_redraw();
+                first.contain(|| window.request_redraw());
             }
+            first.resume();
         }
     }
 
@@ -1377,59 +1481,27 @@ impl AppRuntime {
         Arc::clone(&self.needs_redraw)
     }
 
-    /// Install a window [`Self::wake_frame`] pokes. Called once the
-    /// UI runtime's window is open, before anything that could synchronously
-    /// observe it (the initial redraw request, `Lifecycle::Started`) runs,
-    /// replacing any existing entry with the same `WindowId` in place.
-    pub(super) fn set_redraw_window(&self, window: Rc<dyn PlatformWindow>) {
-        let id = window.id();
-        let requester = window.redraw_requester();
-        let displaced_requester = {
-            let mut requesters = self.redraw_requesters.lock();
-            if let Some(slot) = requesters
-                .iter_mut()
-                .find(|(existing_id, _)| *existing_id == id)
-            {
-                Some(std::mem::replace(&mut slot.1, requester))
-            } else {
-                requesters.push((id, requester));
-                None
-            }
-        };
-        let displaced_window = {
-            let mut windows = self.redraw_windows.borrow_mut();
-            if let Some(slot) = windows.iter_mut().find(|existing| existing.id() == id) {
-                Some(std::mem::replace(slot, window))
-            } else {
-                windows.push(window);
-                None
-            }
-        };
-        drop(displaced_requester);
-        drop(displaced_window);
+    /// Register or replace an open window in the loop's redraw registry.
+    ///
+    /// Returns any displaced handles so the caller drops them outside the
+    /// [`APP_RUNTIME`] borrow (ADR-0287).
+    pub(super) fn register_redraw_window(&self, window: Rc<dyn PlatformWindow>) -> ReleasedRedraw {
+        self.redraw_registry.upsert(window)
     }
 
-    /// Test-only: read-only access to the most recently installed redraw-poke
-    /// window, without going through [`Self::wake_frame`]'s poke.
+    /// Test-only: read-only access to the most recently registered redraw-poke
+    /// window, without going through a redraw poke.
     #[cfg(test)]
-    pub(super) fn with_redraw_window<R>(
+    pub(super) fn with_latest_redraw_window<R>(
         &self,
         f: impl FnOnce(&dyn PlatformWindow) -> R,
     ) -> Option<R> {
-        let window = self.redraw_windows.borrow().last().cloned();
+        let window = self.redraw_registry.windows.borrow().last().cloned();
         window.map(|w| f(w.as_ref()))
     }
 
-    /// Remove all installed redraw-poke windows at teardown, so torn-down
-    /// UI runtimes' windows are not kept artificially alive by this list.
-    ///
-    /// Returns the removed windows instead of dropping them under the lock:
-    /// the caller drops them only after every TLS borrow has been released
-    /// (destructors may re-enter platform/framework code), and, for the
-    /// post-loop `teardown_platform_ui_runtime` caller, with the knowledge that
-    /// the platform event loop is already gone, which is why the primary
-    /// release path is [`Self::release_redraw_window_for`] at window close,
-    /// while the loop is still alive.
+    /// Remove all registered redraw-poke windows at teardown, returning them
+    /// for drop outside every TLS borrow.
     #[cfg_attr(
         all(target_arch = "wasm32", not(test)),
         expect(
@@ -1439,44 +1511,22 @@ impl AppRuntime {
                       resident for the page's lifetime)"
         )
     )]
-    #[must_use = "drop the returned windows only after releasing TLS borrows"]
-    pub(super) fn clear_redraw_window(&self) -> Vec<Rc<dyn PlatformWindow>> {
-        let requesters = std::mem::take(&mut *self.redraw_requesters.lock());
-        let windows = std::mem::take(&mut *self.redraw_windows.borrow_mut());
-        drop(requesters);
-        windows
+    pub(super) fn clear_redraw_windows(&self) -> ReleasedRedraw {
+        self.redraw_registry.take_all()
     }
 
-    /// Remove the installed redraw-poke window identified by `id` on window
-    /// close, keeping every other open window registered for loop wakes.
-    ///
-    /// Returns the removed window for the caller to drop outside any TLS borrow.
-    #[cfg(all(
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    ))]
-    #[must_use = "drop the returned window only after releasing TLS borrows"]
-    pub(super) fn release_redraw_window_for(
-        &self,
-        id: flui_platform::WindowId,
-    ) -> Option<Rc<dyn PlatformWindow>> {
-        let removed_requester = {
-            let mut requesters = self.redraw_requesters.lock();
-            requesters
-                .iter()
-                .position(|(existing_id, _)| *existing_id == id)
-                .map(|index| requesters.remove(index).1)
-        };
-        let removed_window = {
-            let mut windows = self.redraw_windows.borrow_mut();
-            windows
-                .iter()
-                .position(|window| window.id() == id)
-                .map(|index| windows.remove(index))
-        };
-        drop(removed_requester);
-        removed_window
+    /// Remove the registered redraw-poke window identified by `id` on window
+    /// close, keeping every other open window registered for loop wakes and
+    /// returning the removed handles for drop outside any TLS borrow.
+    #[cfg_attr(
+        all(any(target_os = "android", target_arch = "wasm32"), not(test)),
+        expect(
+            dead_code,
+            reason = "single-window Android/Web hosts tear down through clear_redraw_windows"
+        )
+    )]
+    pub(super) fn release_redraw_window_for(&self, id: flui_platform::WindowId) -> ReleasedRedraw {
+        self.redraw_registry.remove(id)
     }
 
     // ========================================================================

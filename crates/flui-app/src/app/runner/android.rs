@@ -359,7 +359,8 @@ where
         // seeded from the snapshot read right after it, so a fact that changed
         // during bootstrap is not lost.
         installation.observe_window();
-        APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(window));
+        let displaced = APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(window));
+        drop(displaced);
 
         // Seed the host's own lifecycle as Resumed. It does not decide what a
         // presentation is: the window's visible, running and focused facts,

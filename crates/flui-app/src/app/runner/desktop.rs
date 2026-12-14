@@ -29,25 +29,6 @@ pub(super) struct RenderedMain {
     pub(super) installation: super::installed_host::Installation,
 }
 
-struct InstallRollback {
-    window: Rc<dyn PlatformWindow>,
-    dispatcher: Option<PresentationDispatcher>,
-    committed: bool,
-}
-impl Drop for InstallRollback {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        if let Some(dispatcher) = self.dispatcher {
-            crate::app::application_control::contain(|| close_this_window(dispatcher));
-        }
-        crate::app::application_control::contain(|| {
-            super::discard_window(self.window.as_ref(), "a rolled-back main window");
-        });
-    }
-}
-
 /// What a window this module's runner renders into carries from its open to
 /// its installation: the handler it is opened with, and the placement it
 /// opens from when it remembers one.
@@ -160,11 +141,20 @@ where
     let presentation_window = super::presentation_window(Rc::clone(&host_window))
         .with_pointer_resampling(config.pointer_resampling);
     let window = Rc::clone(presentation_window.window());
-    let mut rollback = InstallRollback {
-        window: Rc::clone(&window),
-        dispatcher: None,
-        committed: false,
-    };
+    let mut rollback = std::mem::DropGuard::new(
+        (Rc::clone(&window), None::<PresentationDispatcher>),
+        |(window, dispatcher)| {
+            let released =
+                APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(window.id()));
+            crate::app::application_control::contain(|| drop(released));
+            if let Some(dispatcher) = dispatcher {
+                crate::app::application_control::contain(|| close_this_window(dispatcher));
+            }
+            crate::app::application_control::contain(|| {
+                super::discard_window(window.as_ref(), "a rolled-back main window");
+            });
+        },
+    );
     // The reveal deadline belongs to this presentation. The native frame
     // registry retains its metadata even while its driver is leased.
 
@@ -254,7 +244,7 @@ where
     let mut installation = prepare_ui_runtime_alongside(ui_runtime, Rc::clone(&window));
     installation.lend_opened(opened);
     let owner_dispatch = installation.dispatcher();
-    rollback.dispatcher = Some(owner_dispatch);
+    rollback.1 = Some(owner_dispatch);
 
     // 3c1. Wire this presentation into the close-request seam: the
     // application's own answer to "may this window close?", plus the entry
@@ -424,7 +414,9 @@ where
     // `dispatch_platform_ui_runtime`; if the slot were still empty at that
     // point, anything resolving it during that frame would silently
     // no-op instead of waking the loop.
-    APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(Rc::clone(&window)));
+    let displaced =
+        APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(Rc::clone(&window)));
+    drop(displaced);
 
     // Start the host through the shared lifecycle dispatch. Each
     // presentation derives its initial state from observed native facts,
@@ -440,7 +432,7 @@ where
     // Publication applies the initial observations before waking or announcing
     // the window. Reentrant callers retain the pending completion receipt.
     let installation = installation.submit();
-    rollback.committed = true;
+    let _ = std::mem::DropGuard::dismiss(rollback);
     Ok(RenderedMain {
         window: host_window,
         address: owner_dispatch.address,

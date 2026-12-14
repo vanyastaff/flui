@@ -226,7 +226,7 @@ bitflags! {
         const CHILDREN_STAY_IN_SIZE = 1 << 16;
 
         /// The node's last layout pass kept [`Self::NEEDS_LAYOUT`] set because a
-        /// descendant failed with an open retriable error.
+        /// direct child failed with an open retriable error.
         ///
         /// Paint skips the node while [`Self::NEEDS_LAYOUT`] remains set from
         /// that pass, whereas a settled node marked `mark_needs_layout` between
@@ -234,7 +234,7 @@ bitflags! {
         /// next layout runs (ADR-0424 §3). Set only when a layout pass leaves
         /// [`Self::NEEDS_LAYOUT`] on for retry, and cleared by
         /// [`RenderFlagsCell::clear_needs_layout`] when a pass succeeds or
-        /// every failing child poisons.
+        /// every failing direct child poisons.
         const LAYOUT_UNSETTLED = 1 << 17;
     }
 }
@@ -583,17 +583,17 @@ impl RenderFlagsCell {
     }
 
     /// Records that a layout pass left [`RenderFlags::NEEDS_LAYOUT`] set
-    /// because an unpoisoned descendant failed during it, including when the
+    /// because an unpoisoned direct child failed during it, including when the
     /// parent entered layout clean under changed constraints.
     #[inline]
-    pub fn mark_layout_unsettled(&self) {
+    pub(crate) fn mark_layout_unsettled(&self) {
         self.insert(RenderFlags::NEEDS_LAYOUT | RenderFlags::LAYOUT_UNSETTLED);
     }
 
     /// Whether the last layout pass left this node needing layout for retry
     /// ([`RenderFlags::LAYOUT_UNSETTLED`]).
     #[inline]
-    pub fn layout_unsettled(&self) -> bool {
+    pub(crate) fn layout_unsettled(&self) -> bool {
         self.contains(RenderFlags::LAYOUT_UNSETTLED)
     }
 

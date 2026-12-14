@@ -391,7 +391,9 @@ impl WindowInstall {
         // The subscription precedes the seed. Keep redraw ownership published
         // before lifecycle reconciliation can synchronously request a frame.
         self.observe_window();
-        super::host::APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(window));
+        let displaced =
+            super::host::APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(window));
+        drop(displaced);
         self.submit()
             .outcome()
             .expect("BUG: the fresh web host completes its initial installation synchronously")?;

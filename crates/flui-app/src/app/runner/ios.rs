@@ -111,16 +111,20 @@ fn scene_event(event: IOSSceneEvent) -> Result<(), flui_native::BootstrapError> 
         } => {
             controller.connect(session.clone(), window, reconnect, installation)?;
             if !APP_RUNTIME.with(|slot| slot.borrow().ios_running) {
-                controller.discard(&session);
+                if let Some(id) = controller.discard(&session) {
+                    let old = APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(id));
+                    drop(old);
+                }
                 return Err(anyhow::anyhow!("iOS process stopped during installation").into());
             }
         }
         IOSSceneEvent::Disconnected { .. } => {}
         IOSSceneEvent::Discarded { session }
         | IOSSceneEvent::InstallationAborted { session, .. } => {
-            controller.discard(&session);
-            let old = APP_RUNTIME.with(|slot| slot.borrow().clear_redraw_window());
-            drop(old);
+            if let Some(id) = controller.discard(&session) {
+                let old = APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(id));
+                drop(old);
+            }
         }
     }
     Ok(())
@@ -457,12 +461,22 @@ where
     // bootstrap cannot be replaced by a synthetic Resumed observation.
     installation.observe_window();
 
+    let closing_window_id = window.id();
     installation.on_close(move || {
-        close_this_window(owner_dispatch);
+        let closed = flui_foundation::panic::catch(|| {
+            close_this_window(owner_dispatch);
+        });
+        let released =
+            APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(closing_window_id));
+        drop(released);
+        if let Err(payload) = closed {
+            payload.raise();
+        }
     });
 
     // 9. Store the window in the redraw-poke slot BEFORE the initial redraw.
-    APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(window));
+    let displaced = APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(window));
+    drop(displaced);
 
     debug_assert_eq!(
         std::thread::current().id(),

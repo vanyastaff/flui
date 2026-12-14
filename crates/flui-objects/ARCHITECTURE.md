@@ -426,10 +426,11 @@ fills never fits and belongs last.
 The shown child and its baselines are one record, cleared when a layout starts and written when
 it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
 succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
-pass in which a probe fails commits the last alternative; while the probe has open retriable
-failures the walk keeps the object unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so paint, hit
-testing and semantics all skip it until the probe poisons or recovers, after which the last
-alternative is shown across all three walks.
+pass in which a probe fails commits the last alternative; while the direct probe child itself has
+open retriable failures the walk keeps the object unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so
+paint, hit testing and semantics all skip it until the probe poisons or recovers, whereas a
+deeper failure contained by a wrapper probe leaves the wrapper unsettled while this object settles
+on and paints the last alternative.
 The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `tests/harness/first_that_fits.rs` and the shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
