@@ -10,7 +10,6 @@
 //! for a backdrop read alike (ADR-0429).
 
 use crate::pixel_space::AttachmentOrigin;
-use std::sync::Arc;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
@@ -19,7 +18,11 @@ use smallvec::SmallVec;
 
 pub(crate) use pipeline::BlurPipeline;
 
-use crate::{graph::PassTarget, resources::uniform_pool::UniformPool};
+use crate::{
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    resources::uniform_pool::UniformPool,
+};
 
 mod generated;
 mod pipeline;
@@ -145,7 +148,7 @@ pub(crate) struct BlurEncoder<'a> {
     pub(crate) pipeline: &'a BlurPipeline,
     pub(crate) uniform_pool: &'a mut UniformPool,
     pub(crate) profiler: &'a mut crate::device::pass_profiler::GpuPassProfiler,
-    pub(crate) device: &'a Arc<wgpu::Device>,
+    pub(crate) device: &'a wgpu::Device,
     pub(crate) encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
@@ -215,26 +218,27 @@ pub(crate) fn apply_blur(
         for ((sigma, direction, uv_clamp, src_view, label), target) in
             passes.into_iter().zip(targets)
         {
-            run_blur_sub_pass(
-                blur::BlurUniforms::new(
-                    [fb_w as f32, fb_h as f32],
-                    sigma,
-                    direction,
-                    uv_clamp,
-                    [0.0, 0.0],
-                    tile_code,
-                    0,
-                ),
-                BlurPassTarget {
-                    src_view,
-                    dst_view: &target.view,
-                    ops: target.ops,
-                    render_pipeline: &pipeline.pipeline,
+            let uniform = blur::BlurUniforms::new(
+                [fb_w as f32, fb_h as f32],
+                sigma,
+                direction,
+                uv_clamp,
+                [0.0, 0.0],
+                tile_code,
+                0,
+            );
+            encode_single_source_filter(
+                SingleSourceFilterPass {
                     label,
+                    pipeline: &pipeline.pipeline,
+                    bind_group_layout: &pipeline.bind_group_layout,
+                    sampler: &pipeline.sampler,
+                    uniform_bytes: cast_slice(&[uniform]),
+                    source: src_view,
+                    target,
+                    timestamp_writes: profiler.pass_writes(label),
                 },
-                pipeline,
                 uniform_pool,
-                profiler,
                 device,
                 encoder,
             );
@@ -258,96 +262,31 @@ pub(crate) fn apply_blur(
         } else {
             (full_uv, &pipeline.kawase_down_pipeline, "Blur Kawase Down")
         };
-        run_blur_sub_pass(
-            blur::BlurUniforms::new(
-                [src_dim.0 as f32, src_dim.1 as f32],
-                0.0,
-                0.0,
-                uv_clamp,
-                kawase_offset,
-                tile_code,
-                0,
-            ),
-            BlurPassTarget {
-                src_view,
-                dst_view: &target.view,
-                ops: target.ops,
-                render_pipeline,
+        let uniform = blur::BlurUniforms::new(
+            [src_dim.0 as f32, src_dim.1 as f32],
+            0.0,
+            0.0,
+            uv_clamp,
+            kawase_offset,
+            tile_code,
+            0,
+        );
+        encode_single_source_filter(
+            SingleSourceFilterPass {
                 label,
+                pipeline: render_pipeline,
+                bind_group_layout: &pipeline.bind_group_layout,
+                sampler: &pipeline.sampler,
+                uniform_bytes: cast_slice(&[uniform]),
+                source: src_view,
+                target,
+                timestamp_writes: profiler.pass_writes(label),
             },
-            pipeline,
             uniform_pool,
-            profiler,
             device,
             encoder,
         );
         src_view = &target.view;
         src_dim = size;
     }
-}
-
-#[derive(Clone, Copy)]
-struct BlurPassTarget<'a> {
-    src_view: &'a wgpu::TextureView,
-    dst_view: &'a wgpu::TextureView,
-    ops: wgpu::Operations<wgpu::Color>,
-    render_pipeline: &'a wgpu::RenderPipeline,
-    label: &'static str,
-}
-
-fn run_blur_sub_pass(
-    uniform: blur::BlurUniforms,
-    target: BlurPassTarget<'_>,
-    pipeline: &BlurPipeline,
-    uniform_pool: &mut UniformPool,
-    profiler: &mut crate::device::pass_profiler::GpuPassProfiler,
-    device: &Arc<wgpu::Device>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-) {
-    let BlurPassTarget {
-        src_view,
-        dst_view,
-        ops,
-        render_pipeline,
-        label: pass_label,
-    } = target;
-    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
-
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(pass_label),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(src_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-            },
-        ],
-    });
-
-    let ts = profiler.pass_writes(pass_label);
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(pass_label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: dst_view,
-            resolve_target: None,
-            depth_slice: None,
-            ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: ts,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    pass.set_pipeline(render_pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..6, 0..1);
 }

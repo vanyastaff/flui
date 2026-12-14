@@ -1190,17 +1190,19 @@ impl PipelineSet {
             translucent_depth_test(),
         );
 
+        let filter_samplers = crate::filters::pass::FilterSamplers::new(device);
         let advanced_blend = AdvancedBlendPipeline::new(
             gpu,
             surface_format,
             shape_cache.viewport_bind_group_layout(),
+            &filter_samplers,
         );
-        let color_matrix = ColorMatrixPipeline::new(gpu, surface_format);
-        let morphology = MorphologyPipeline::new(gpu, surface_format);
-        let resample = ResamplePipeline::new(gpu, surface_format);
-        let blur = BlurPipeline::new(gpu, surface_format);
-        let mode = ModePipeline::new(gpu, surface_format);
-        let gamma = GammaPipeline::new(gpu, surface_format);
+        let color_matrix = ColorMatrixPipeline::new(gpu, surface_format, &filter_samplers);
+        let morphology = MorphologyPipeline::new(gpu, surface_format, &filter_samplers);
+        let resample = ResamplePipeline::new(gpu, surface_format, &filter_samplers);
+        let blur = BlurPipeline::new(gpu, surface_format, &filter_samplers);
+        let mode = ModePipeline::new(gpu, surface_format, &filter_samplers);
+        let gamma = GammaPipeline::new(gpu, surface_format, &filter_samplers);
         let ssaa_downsample = SsaaDownsamplePipeline::new(gpu, surface_format);
 
         // ── SSAA tile composite: shared layout + lazy pipeline cache ──────────
@@ -1272,7 +1274,7 @@ impl PipelineSet {
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
             .is_ok()
             .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(gpu));
-        let lut = crate::filters::lut::LutPipeline::new(gpu, surface_format);
+        let lut = crate::filters::lut::LutPipeline::new(gpu, surface_format, &filter_samplers);
         let fragment_programs = None;
         let scene3d = None;
 

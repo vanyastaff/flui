@@ -19,14 +19,16 @@
 //! the frame graph bound to the pass: an image filter's pass or a step of a
 //! layer's filter chain (ADR-0429). The two are distinct textures.
 
-use std::sync::Arc;
-
 use bytemuck::cast_slice;
 
 pub(crate) use pipeline::ColorMatrixPipeline;
 use pipeline::color_matrix_uniform_from_values;
 
-use crate::{graph::PassTarget, resources::uniform_pool::UniformPool};
+use crate::{
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    resources::uniform_pool::UniformPool,
+};
 
 mod generated;
 mod pipeline;
@@ -42,50 +44,23 @@ pub(crate) fn apply_color_matrix(
     target: &PassTarget,
     pipeline: &ColorMatrixPipeline,
     uniform_pool: &mut UniformPool,
-    device: &Arc<wgpu::Device>,
+    device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) {
-    // The uniform is written into a frame-distinct slice of the uniform pool:
-    // each filtered layer binds its own matrix.
     let uniform = color_matrix_uniform_from_values(matrix_values);
-    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
-
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Color Matrix Bind Group"),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-            },
-        ],
-    });
-
-    // A first write clears to TRANSPARENT, so pixels outside the source
-    // content are transparent (R3).
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Color Matrix Filter Pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &target.view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: target.ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    render_pass.set_pipeline(&pipeline.pipeline);
-    render_pass.set_bind_group(0, &bind_group, &[]);
-    // 6 vertices synthesised in the VS, no vertex buffer.
-    render_pass.draw(0..6, 0..1);
+    encode_single_source_filter(
+        SingleSourceFilterPass {
+            label: "Color Matrix Filter Pass",
+            pipeline: &pipeline.pipeline,
+            bind_group_layout: &pipeline.bind_group_layout,
+            sampler: &pipeline.sampler,
+            uniform_bytes: cast_slice(&[uniform]),
+            source,
+            target,
+            timestamp_writes: None,
+        },
+        uniform_pool,
+        device,
+        encoder,
+    );
 }
