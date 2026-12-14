@@ -189,6 +189,9 @@ impl Layer {
     /// it. Hit-style reads (annotations, a follower's `LeaderClip::Hide`)
     /// share this one answer.
     pub(crate) fn clip_admits(&self, point: Point<f64>) -> bool {
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return false;
+        }
         let clips = |behavior: Clip| behavior != Clip::None;
         match self {
             Layer::ClipRect(clip) => {

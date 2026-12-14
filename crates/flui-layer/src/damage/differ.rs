@@ -569,10 +569,10 @@ fn compare(
         other => return other,
     };
     let surface_area = f64::from(current.surface.0) * f64::from(current.surface.1);
-    if rect.area() as f64 > full_above * surface_area {
-        DamageRegion::Full(FullReason::AboveThreshold)
-    } else {
+    if rect.area() as f64 <= full_above * surface_area {
         DamageRegion::Region(Region::new(rect))
+    } else {
+        DamageRegion::Full(FullReason::AboveThreshold)
     }
 }
 
