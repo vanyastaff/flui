@@ -106,6 +106,9 @@ impl RoutePath {
         let Some(rest) = path_part.strip_prefix('/') else {
             return Err(malformed("it does not start with `/`"));
         };
+        if rest == "/" {
+            return Err(malformed("it has an empty segment"));
+        }
         let mut path = Self::root();
         let rest = rest.trim_suffix('/');
         if !rest.is_empty() {
@@ -290,4 +293,28 @@ pub enum RouteParseError {
         /// The decoded segment that did not parse.
         segment: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_slash_and_double_slash_query_are_rejected_as_malformed() {
+        assert!(matches!(
+            RoutePath::parse("//"),
+            Err(RouteParseError::Malformed {
+                reason: "it has an empty segment",
+                ..
+            })
+        ));
+        assert!(matches!(
+            RoutePath::parse("//?q=1"),
+            Err(RouteParseError::Malformed {
+                reason: "it has an empty segment",
+                ..
+            })
+        ));
+        assert_eq!(RoutePath::parse("/").expect("root").as_str(), "/");
+    }
 }

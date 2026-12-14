@@ -302,7 +302,7 @@ impl BackgroundPace {
     /// A pump at `now` left work that asks for another wake: the next pump
     /// waits until one pace later.
     pub(super) fn defer(&self, now: web_time::Instant) {
-        self.deadline.set(Some(now + BACKGROUNDED_PUMP_PACE));
+        self.deadline.set(now.checked_add(BACKGROUNDED_PUMP_PACE));
     }
 
     /// Frames are enabled again: no pump is deferred any more, and a deadline
@@ -498,9 +498,9 @@ impl FallbackWake {
         self.update(|state| {
             let anchored = state
                 .last_present_at
-                .map(|at| at + interval)
+                .and_then(|at| at.checked_add(interval))
                 .filter(|deadline| *deadline > now)
-                .unwrap_or(now + interval);
+                .unwrap_or_else(|| now.checked_add(interval).unwrap_or(now));
             state.deadline = Some(anchored);
             state.delivered_at = None;
             state.holds_work = left_work;
@@ -575,8 +575,9 @@ impl FallbackWake {
             };
             // Reported already: the platform has a period to answer it, and
             // the loop waits for that period, not for `now` over and over.
-            let expiry = delivered_at + period;
-            if expiry > now {
+            if let Some(expiry) = delivered_at.checked_add(period)
+                && expiry > now
+            {
                 return Found::WakeAt(expiry);
             }
             // The wake this deadline asked for is not coming (a hidden
@@ -1059,5 +1060,14 @@ mod background_pace_tests {
         pace.clear();
         assert_eq!(pace.next_wake(), None, "frames enabled again drop the pace");
         assert!(pace.admit(deadline));
+    }
+
+    #[test]
+    fn fallback_wake_handles_duration_max_without_panicking() {
+        let wake = super::FallbackWake::new();
+        let now = web_time::Instant::now();
+        let _ = wake.arm_after_no_present(now, std::time::Duration::MAX, true);
+        let _ = wake.next_wake(now, std::time::Duration::MAX);
+        let _ = wake.next_wake(now, std::time::Duration::MAX);
     }
 }

@@ -71,15 +71,13 @@ impl<'a> Matcher<'a> {
     /// `field`; `None` after recording the first that did not parse.
     pub fn query_repeated<T: FromStr>(&mut self, field: &'static str, key: &str) -> Option<Vec<T>> {
         let path = self.path;
-        let values: Vec<Cow<'_, str>> = path
-            .query()
-            .filter(|(candidate, _)| candidate == key)
-            .map(|(_, value)| value)
-            .collect();
-        values
-            .iter()
-            .map(|value| self.field(field, value))
-            .collect::<Option<Vec<T>>>()
+        let mut out = Vec::new();
+        for (candidate, value) in path.query() {
+            if candidate == key {
+                out.push(self.field(field, &value)?);
+            }
+        }
+        Some(out)
     }
 
     /// The first value of the query key `key` parsed as the field `field`,
