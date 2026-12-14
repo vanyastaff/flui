@@ -955,9 +955,14 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
         now,
     );
     let foreign = exchange(&mut other, &mut host, now, &waker);
+    let foreign = foreign.last().expect("the stop is answered");
     assert_eq!(
-        foreign.last().map(|line| &line["error"]["code"]),
-        Some(&json!("invalid_argument")),
+        (
+            &foreign["error"]["code"],
+            &foreign["error"]["kind"],
+            &foreign["error"]["handle"]
+        ),
+        (&json!("unknown_handle"), &json!("recording"), &json!("1")),
         "{foreign:?}"
     );
     assert!(

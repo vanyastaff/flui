@@ -216,6 +216,15 @@ pub(crate) enum AgentError {
         /// What the numbers name.
         kind: &'static str,
     },
+    /// The call's lease holds no recording or subscription of that number in this window: never
+    /// given there, given to another lease, or ended already.
+    #[error("this lease holds no {} {number} in this window", kind.name())]
+    UnknownHold {
+        /// What the number names: [`HandleKind::Recording`] or [`HandleKind::Subscription`].
+        kind: HandleKind,
+        /// The number the call named.
+        number: u64,
+    },
     /// A lease that observes asked a row that changes the app: only the driver's lease acts.
     #[error("{method} changes the app, and this lease observes: only the window's driver acts")]
     NotDriver {
@@ -288,9 +297,9 @@ impl AgentError {
             | Self::LeaseEnded
             | Self::NodeNotFound { issued: true, .. }
             | Self::NodeGone { .. } => ErrorCode::Gone,
-            Self::NodeNotFound { issued: false, .. } | Self::UnknownPresentation { .. } => {
-                ErrorCode::UnknownHandle
-            }
+            Self::NodeNotFound { issued: false, .. }
+            | Self::UnknownPresentation { .. }
+            | Self::UnknownHold { .. } => ErrorCode::UnknownHandle,
             Self::ActionUnsupported { .. } => ErrorCode::ActionUnsupported,
             Self::Disabled { .. } => ErrorCode::Disabled,
             Self::InvalidArgument { .. } | Self::UnplayableInput(_) => ErrorCode::InvalidArgument,
@@ -379,6 +388,9 @@ impl AgentError {
             }
             Self::UnknownPresentation { window: named } => {
                 ErrorObject::new(code, message).handle(HandleKind::Window, named.to_string())
+            }
+            Self::UnknownHold { kind, number } => {
+                ErrorObject::new(code, message).handle(kind, number.to_string())
             }
             Self::NodeNotFound { element, .. } => {
                 ErrorObject::new(code, message).handle(HandleKind::Element, element.to_string())

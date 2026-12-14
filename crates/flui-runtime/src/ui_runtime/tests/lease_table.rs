@@ -500,6 +500,22 @@ fn a_subscription_is_one_hold_of_one_lease() {
             .expect("room"),
     )
     .expect("the subscription ends");
+    let refused = served(
+        &ui_runtime,
+        lease
+            .call::<method::EventsUnsubscribe>(made[0])
+            .expect("room"),
+    )
+    .expect_err("a subscription ended already");
+    assert_eq!(
+        (refused.code, refused.kind, refused.handle.as_deref()),
+        (
+            ErrorCode::UnknownHandle,
+            Some(flui_protocol::error::HandleKind::Subscription),
+            Some(made[0].subscription.to_string().as_str()),
+        ),
+        "{refused:?}"
+    );
     subscribe(subscribe_frames(at)).expect("the place it left");
 
     // A filter naming no window selects the lease's own.
@@ -567,7 +583,8 @@ fn a_subscription_is_one_hold_of_one_lease() {
 }
 
 /// A stop names the window and the recording's number there, and answers the summary the
-/// recording counted as it wrote; a stop naming a number the window never gave is refused.
+/// recording counted as it wrote; a stop naming a number the window never gave is refused
+/// `unknown_handle`, naming the recording.
 ///
 /// Fails if a stop is matched to a recording by its number alone, or answers a count of its
 /// own.
@@ -592,7 +609,21 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
             .expect("room"),
     )
     .expect_err("a number the window never gave");
-    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+    assert_eq!(
+        (refused.code, refused.kind, refused.handle.as_deref()),
+        (
+            ErrorCode::UnknownHandle,
+            Some(flui_protocol::error::HandleKind::Recording),
+            Some((recording.recording + 7).to_string().as_str()),
+        ),
+        "{refused:?}"
+    );
+    for revision in 1..=3 {
+        ui_runtime.record_preferences(
+            revision,
+            std::sync::Arc::new(flui_platform::SystemPreferences::default()),
+        );
+    }
 
     let summary = served(
         &ui_runtime,
@@ -616,7 +647,11 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
             }
         }
     }
-    assert_eq!(summary.rows, rows, "the summary counts the rows written");
+    assert_eq!(
+        (summary.rows, rows),
+        (3, 3),
+        "the summary counts the rows written"
+    );
 }
 
 /// A runtime keeps an end's place for 256 leases over all its windows: with 256 windows each

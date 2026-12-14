@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Weak};
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input_recording::{self as rec, Row};
 use flui_protocol::method;
@@ -708,8 +709,9 @@ impl Serve for method::RecordingStop {
                 .recordings
                 .iter()
                 .position(|hold| hold.number == params.recording)
-                .ok_or(AgentError::InvalidArgument {
-                    reason: "this lease holds no recording of that number in this window",
+                .ok_or(AgentError::UnknownHold {
+                    kind: HandleKind::Recording,
+                    number: params.recording,
                 })?;
             Ok(holds.recordings.remove(at))
         });

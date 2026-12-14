@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use flui_protocol::error::HandleKind;
 use flui_protocol::events::{
     Event, EventFilter, EventName, FrameEvent, SemanticsEvent, SubscribeParams, Subscription,
     WindowEvent,
@@ -313,8 +314,9 @@ impl Serve for method::EventsUnsubscribe {
                 .subscriptions
                 .iter()
                 .position(|subscriber| subscriber.number == params.subscription)
-                .ok_or(AgentError::InvalidArgument {
-                    reason: "this lease holds no subscription of that number in this window",
+                .ok_or(AgentError::UnknownHold {
+                    kind: HandleKind::Subscription,
+                    number: params.subscription,
                 })?;
             Ok(holds.subscriptions.remove(at))
         });
