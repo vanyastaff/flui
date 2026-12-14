@@ -14,8 +14,10 @@
 //! window its opener let go. A host implements [`WindowHost`] to create and
 //! destroy native windows and reports back through the table's
 //! [`installed`](WindowTable::installed), [`failed`](WindowTable::failed) and
-//! [`closed`](WindowTable::closed). Every type is owner-thread state
-//! (ADR-0266), so none of them is `Send` and nothing here is locked.
+//! [`closed`](WindowTable::closed). The table, the host seam and
+//! [`OpenTicket`] are reached through `__runtime` only. Every type is
+//! owner-thread state (ADR-0266), so none of them is `Send` and nothing here
+//! is locked.
 
 use std::error::Error;
 use std::fmt;
@@ -111,7 +113,7 @@ pub enum OpenError {
     /// an open still pending.
     #[error("the application is quitting")]
     Quitting,
-    /// [`WindowTable::MAX_OPEN`] windows are open or opening already.
+    /// 64 windows are open or opening already.
     #[error("{} windows are open or opening already", WindowTable::MAX_OPEN)]
     TooMany,
     /// The native window could not be created.
@@ -165,6 +167,13 @@ pub struct OpenTicket(NonZeroU64);
 /// [`closed`](WindowTable::closed), and may open or drop windows there.
 /// The table holds its host strongly: a host that holds the table does so
 /// through a [`Weak`], or the two never drop.
+///
+/// A host answers each admitted open in this order: at most one
+/// [`installed`](WindowTable::installed) or one
+/// [`failed`](WindowTable::failed) before installation; once a window is
+/// installed, its end is [`closed`](WindowTable::closed) with its address or
+/// [`failed`](WindowTable::failed) with its ticket; and `closed` names only
+/// a window it reported installed.
 pub trait WindowHost {
     /// Admit an open and start it: create the native window `window`
     /// describes and mount `root` in a new UI runtime, then answer `ticket`
@@ -174,15 +183,23 @@ pub trait WindowHost {
     ///
     /// The refusals the host decides at admission:
     /// [`OpenError::LoopGone`] once its loop shut down and
-    /// [`OpenError::Quitting`] while the application quits. Nothing opens
-    /// then, and the table keeps no record of `ticket`.
+    /// [`OpenError::Quitting`] while the application quits. The table then
+    /// keeps no record of `ticket`, and a window the host installed from
+    /// inside this call is closed without asking, as after a panic here.
     fn open(&self, ticket: OpenTicket, window: NewWindow, root: BoxedView)
     -> Result<(), OpenError>;
 
-    /// Cancel the open of `ticket`, whose owner let it go. `true` when its
-    /// installation had not begun and nothing will appear; `false` when it
-    /// continues, and is then answered as any open is.
-    fn cancel(&self, ticket: OpenTicket) -> bool;
+    /// Cancel the open of `ticket`, whose owner let it go.
+    ///
+    /// Returns the root [`open`](Self::open) received when the installation
+    /// had not begun: nothing will appear, and the table drops the root once
+    /// its record is committed. `None` when the installation has begun: the
+    /// open continues and is answered as any open is.
+    ///
+    /// A host drops no user value inside `cancel`: the root, and every value
+    /// it owns, is user code whose destructor may reach the table. A panic
+    /// here hands back no root, so the open is not cancelled.
+    fn cancel(&self, ticket: OpenTicket) -> Option<BoxedView>;
 
     /// Ask the window at `address` to close, through its close guard and the
     /// application's close-request handler, either of which may keep it
@@ -194,8 +211,8 @@ pub trait WindowHost {
     fn close_now(&self, address: PresentationAddress);
 }
 
-/// The capability to open windows: a weak reference to the loop's
-/// [`WindowTable`], as a [`WindowHandle`] is to one window.
+/// The capability to open windows: a weak reference to the loop's window
+/// table, as a [`WindowHandle`] is to one window.
 ///
 /// Acquired with [`LifecycleContext::windows`](crate::LifecycleContext::windows)
 /// in `create_state`, `init_state` or `did_change_dependencies`, never in
@@ -203,6 +220,7 @@ pub trait WindowHost {
 /// only.
 #[derive(Clone)]
 pub struct Windows {
+    /// Built by [`WindowTable::windows`].
     table: Weak<WindowTable>,
 }
 
@@ -215,14 +233,6 @@ impl fmt::Debug for Windows {
 }
 
 impl Windows {
-    /// The capability over `table`, for the host that keeps the table.
-    #[must_use]
-    pub fn new(table: &Rc<WindowTable>) -> Self {
-        Self {
-            table: Rc::downgrade(table),
-        }
-    }
-
     /// Open a window described by `window` with `root` as its content, in a
     /// UI runtime of its own (ADR-0266).
     ///
@@ -232,15 +242,15 @@ impl Windows {
     ///
     /// # Errors
     ///
-    /// [`OpenError::LoopGone`] once the loop's table is gone,
-    /// [`OpenError::TooMany`] while [`WindowTable::MAX_OPEN`] windows are
-    /// open or opening, and the host's own refusals
-    /// ([`WindowHost::open`]).
+    /// [`OpenError::LoopGone`] once the loop has shut down,
+    /// [`OpenError::TooMany`] while 64 windows are open or opening, and
+    /// [`OpenError::Quitting`] while the application quits.
     ///
     /// # Panics
     ///
-    /// Resumes a panic of the host's [`WindowHost::open`], after the open's
-    /// record is removed.
+    /// Resumes a panic of the host that opens the window, after the open's
+    /// record is removed and its place freed. Panics with `BUG:` once the
+    /// loop has admitted 2^64 opens, since a ticket is never issued twice.
     #[must_use = "dropping the OpenWindow asks its window to close; `detach` keeps it"]
     pub fn open(&self, window: NewWindow, root: impl View) -> Result<OpenWindow, OpenError> {
         let table = self.table.upgrade().ok_or(OpenError::LoopGone)?;
@@ -252,7 +262,7 @@ impl Windows {
     }
 }
 
-/// How a window its opener lets go is closed once it is open.
+/// What the loop does with a window its opener lets go, once it is open.
 #[derive(Clone, Copy)]
 enum Release {
     /// Asked through the window's close guard and close-request handler.
@@ -265,9 +275,10 @@ enum Release {
 /// that opened it.
 ///
 /// Dropping it asks the window to close: an open whose installation had not
-/// begun is cancelled and nothing appears, an open already installing closes
-/// once it is open, and an open window is asked through its close guard and
-/// the application's close-request handler, which may keep it. A window kept
+/// begun is cancelled and nothing appears, an open already installing is
+/// asked to close once it is open, and an open window is asked at once. The
+/// window is asked through its close guard and the application's
+/// close-request handler, either of which may keep it. A window kept
 /// that way, or one let go with [`detach`](Self::detach), stays with the loop
 /// until it closes. Owner-thread only.
 #[must_use = "dropping the OpenWindow asks its window to close; `detach` keeps it"]
@@ -296,7 +307,10 @@ impl OpenWindow {
     /// [`state`](Self::state) after it was taken. Owner-thread only.
     ///
     /// Take the future first, then read the state: a change between the two
-    /// still resolves it.
+    /// still resolves it. Once the state is [`Failed`](OpenState::Failed) or
+    /// [`Closed`](OpenState::Closed), the last state a window has, the
+    /// future resolves at once, as it does when the loop has shut down,
+    /// which ends every window's state.
     pub fn changed(&self) -> OpenChanged {
         let taken_at = self.entry.record.borrow().changes;
         OpenChanged {
@@ -372,7 +386,7 @@ impl Future for OpenChanged {
         let this = self.get_mut();
         {
             let record = this.entry.record.borrow();
-            if record.changes > this.taken_at {
+            if record.changes > this.taken_at || record.has_ended() {
                 return Poll::Ready(());
             }
             if record.waits_with(this.waiter, ctx.waker()) {
@@ -385,7 +399,7 @@ impl Future for OpenChanged {
         let taken_at = this.taken_at;
         let waiter = &mut this.waiter;
         commit(&this.entry.record, |record, outbox| {
-            if record.changes > taken_at {
+            if record.changes > taken_at || record.has_ended() {
                 outbox.release(waker);
                 return Poll::Ready(());
             }

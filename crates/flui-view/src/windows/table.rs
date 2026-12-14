@@ -18,7 +18,7 @@ use std::task::Waker;
 use flui_foundation::panic::{FirstPanic, Outbox, catch, commit};
 use flui_foundation::{IdMint, PresentationAddress};
 
-use super::{NewWindow, OpenError, OpenState, OpenTicket, Release, WindowHost};
+use super::{NewWindow, OpenError, OpenState, OpenTicket, Release, WindowHost, Windows};
 use crate::view::BoxedView;
 use crate::window_handle::WindowHandle;
 
@@ -92,6 +92,23 @@ impl Record {
         }
     }
 
+    /// End the record in `state`, `Failed` or `Closed`: its handle is
+    /// released after the borrow, and the address of a window that was open
+    /// is returned for the caller to close or forget.
+    fn end(&mut self, state: OpenState, outbox: &mut Outbox) -> Option<PresentationAddress> {
+        self.keeper = Keeper::Loop;
+        if let Some(handle) = self.handle.take() {
+            outbox.release(handle);
+        }
+        self.set_state(state, outbox);
+        self.address.take()
+    }
+
+    /// Whether the state is `Failed` or `Closed`, which no change follows.
+    pub(super) fn has_ended(&self) -> bool {
+        matches!(self.state, OpenState::Failed(_) | OpenState::Closed)
+    }
+
     /// Whether the future registered as `waiter` waits with a waker that
     /// wakes the same task as `waker`.
     pub(super) fn waits_with(&self, waiter: Option<NonZeroU64>, waker: &Waker) -> bool {
@@ -151,15 +168,18 @@ impl Release {
 /// The loop's table of the windows opened through
 /// [`Windows`](super::Windows), and the rules over them (ADR-0446).
 ///
-/// A host keeps it in an `Rc`, hands [`Windows::new`](super::Windows::new)
-/// to the code that may open windows, and answers each admitted open through
+/// A host keeps it in an `Rc`, hands [`windows`](Self::windows) to the code
+/// that may open windows, and answers each admitted open through
 /// [`installed`](Self::installed) or [`failed`](Self::failed), and each close
 /// through [`closed`](Self::closed), on the owner thread. It holds a record
 /// while its window is opening or open, at most [`Self::MAX_OPEN`] of them,
 /// whether the opener keeps the window or let it go; a window that failed or
-/// closed leaves the table at once. Dropping the table, when the loop shuts
-/// down, ends every record: an open still pending fails with
-/// [`OpenError::LoopGone`] and an open window reads as closed.
+/// closed leaves the table at once. A window the host reports that no record
+/// keeps (a second installation of one open, one installed before the host
+/// refused or panicked, one whose open failed after it was installed) is
+/// closed without asking. Dropping the table, when the loop shuts down, ends
+/// every record: an open still pending fails with [`OpenError::LoopGone`]
+/// and an open window reads as closed.
 pub struct WindowTable {
     host: Rc<dyn WindowHost>,
     tickets: IdMint<NonZeroU64>,
@@ -191,6 +211,15 @@ impl WindowTable {
         }
     }
 
+    /// The capability over this table, which the host hands to the code that
+    /// may open windows. It holds the table weakly.
+    #[must_use]
+    pub fn windows(self: &Rc<Self>) -> Windows {
+        Windows {
+            table: Rc::downgrade(self),
+        }
+    }
+
     /// How many windows are opening or open, whether their openers keep them
     /// or let them go.
     #[must_use]
@@ -206,11 +235,14 @@ impl WindowTable {
 
     /// The host installed the window of `ticket` at `address`: it is on
     /// screen with its root mounted. A window whose opener let it go while it
-    /// was installing is closed at once, as that opener asked.
+    /// was installing is then asked to close, or closed without asking after
+    /// [`OpenWindow::close_now`](super::OpenWindow::close_now), as that
+    /// opener let it go.
     ///
-    /// A `ticket` the table holds no open record of (an open cancelled, or
-    /// one that already failed) names a window nothing owns: it is closed
-    /// without asking.
+    /// A window no record keeps is closed without asking: one whose `ticket`
+    /// the table holds no record of (an open cancelled, or one that already
+    /// failed), and one at another address than the window the record of
+    /// `ticket` already has open.
     pub fn installed(
         &self,
         ticket: OpenTicket,
@@ -226,6 +258,9 @@ impl WindowTable {
         commit(&entry.record, |record, outbox| {
             if !matches!(record.state, OpenState::Opening) {
                 outbox.release(handle);
+                if record.address != Some(address) {
+                    outbox.call(move || host.close_now(address));
+                }
                 return;
             }
             record.address = Some(address);
@@ -241,19 +276,21 @@ impl WindowTable {
         });
     }
 
-    /// The open of `ticket` failed with `error`; its record leaves the table.
-    /// Ignored for a ticket the table holds no pending open of.
+    /// The open of `ticket` failed with `error`, before or after its window
+    /// was installed; its record leaves the table as
+    /// [`Failed`](OpenState::Failed). A window that was installed has no
+    /// owner then, so it is closed without asking. Ignored for a ticket the
+    /// table holds no record of.
     pub fn failed(&self, ticket: OpenTicket, error: OpenError) {
         let Some(entry) = self.find(|entry| entry.ticket == ticket) else {
             return;
         };
+        let host = Rc::clone(&self.host);
         commit(&entry.record, |record, outbox| {
-            if !matches!(record.state, OpenState::Opening) {
-                outbox.release(error);
-                return;
-            }
             self.unlist(&entry, outbox);
-            record.set_state(OpenState::Failed(error), outbox);
+            if let Some(address) = record.end(OpenState::Failed(error), outbox) {
+                outbox.call(move || host.close_now(address));
+            }
         });
     }
 
@@ -265,11 +302,7 @@ impl WindowTable {
         };
         commit(&entry.record, |record, outbox| {
             self.unlist(&entry, outbox);
-            record.address = None;
-            if let Some(handle) = record.handle.take() {
-                outbox.release(handle);
-            }
-            record.set_state(OpenState::Closed, outbox);
+            record.end(OpenState::Closed, outbox);
         });
     }
 
@@ -308,27 +341,23 @@ impl WindowTable {
         }
     }
 
-    /// Remove the record of an open the host refused at admission. A window
-    /// the host installed before refusing has no owner, so it is closed
-    /// without asking.
+    /// Remove the record of an open the host refused or panicked in at
+    /// admission. A window the host installed before that has no owner, so it
+    /// is closed without asking.
     fn refuse(&self, entry: &Rc<Entry>) {
         let host = Rc::clone(&self.host);
         commit(&entry.record, |record, outbox| {
             self.unlist(entry, outbox);
-            record.keeper = Keeper::Loop;
-            if let Some(address) = record.address.take() {
+            if let Some(address) = record.end(OpenState::Closed, outbox) {
                 outbox.call(move || host.close_now(address));
             }
-            if let Some(handle) = record.handle.take() {
-                outbox.release(handle);
-            }
-            record.set_state(OpenState::Closed, outbox);
         });
     }
 
     /// The opener of `entry` lets its window go: cancel the open if its
-    /// installation had not begun, close the window once it is open if it
-    /// had, close it now if it is open, and hand the window to the loop.
+    /// installation had not begun; if it had, have the window asked to close,
+    /// or closed under [`Release::Now`], once it is open; do that now if it
+    /// is open; and hand the window to the loop.
     pub(super) fn let_go(&self, entry: &Rc<Entry>, release: Release) {
         let opening = {
             let record = entry.record.borrow();
@@ -338,22 +367,28 @@ impl WindowTable {
             matches!(record.state, OpenState::Opening)
         };
         let mut first = FirstPanic::new();
-        // A host that panics while cancelling has not cancelled: the open
-        // stays owed, and its window closes once it is open.
-        let cancelled = opening
-            && first
-                .contain(|| self.host.cancel(entry.ticket))
-                .unwrap_or(false);
-        first.contain(|| self.hand_over(entry, cancelled, release));
+        // A host that panics while cancelling hands back no root, so it has
+        // not cancelled: the open stays owed, and its window is released as
+        // the opener asked once it is open.
+        let taken_back = if opening {
+            first.contain(|| self.host.cancel(entry.ticket)).flatten()
+        } else {
+            None
+        };
+        first.contain(|| self.hand_over(entry, taken_back, release));
         first.resume();
     }
 
     /// The second half of [`Self::let_go`], once the host answered the
-    /// cancel. The host may have installed or failed the window from inside
-    /// `cancel`, so the state is read again here.
-    fn hand_over(&self, entry: &Rc<Entry>, cancelled: bool, release: Release) {
+    /// cancel with the root it took back, if it cancelled. The host may have
+    /// installed or failed the window from inside `cancel`, so the state is
+    /// read again here.
+    fn hand_over(&self, entry: &Rc<Entry>, taken_back: Option<BoxedView>, release: Release) {
         let host = Rc::clone(&self.host);
+        let cancelled = taken_back.is_some();
         commit(&entry.record, |record, outbox| {
+            // The root is the opener's view: its destructor is user code.
+            outbox.release(taken_back);
             if record.keeper != Keeper::Opener {
                 return;
             }
@@ -361,7 +396,7 @@ impl WindowTable {
             match record.state {
                 OpenState::Opening if cancelled => {
                     self.unlist(entry, outbox);
-                    record.set_state(OpenState::Closed, outbox);
+                    record.end(OpenState::Closed, outbox);
                 }
                 OpenState::Opening => {
                     record.keeper = match release {
@@ -410,11 +445,7 @@ impl Drop for WindowTable {
                         OpenState::Open => OpenState::Closed,
                         OpenState::Failed(_) | OpenState::Closed => return,
                     };
-                    record.address = None;
-                    if let Some(handle) = record.handle.take() {
-                        outbox.release(handle);
-                    }
-                    record.set_state(ended, outbox);
+                    record.end(ended, outbox);
                 });
             });
             first.retire(entry);
