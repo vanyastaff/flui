@@ -1551,20 +1551,22 @@ list scrolls to its offset, and the row's `ListItemFocus` marker focuses it when
 marker pins its row (`KeepAliveHandle::pin`, ADR-0265) while the row holds focus or is the
 remembered row, so a row the pointer scrolls away stays built, focused and announced; the bound
 on built rows is the band, the cache and one pinned row. A list with nothing in it is one
-focusable node that announces its `empty_label`.
+focusable node named by its `empty_label`, or by its `semantics_label` when it has none.
 
 **Why:** a Tab stop per row makes a 10 000-row list 10 000 stops, and a focused row disposed when
 it leaves the band loses focus and its announcement, as Flutter's list does; growing the band to
-hold the row would move the sliver's geometry. **Tests:** `list_keyboard_navigation`,
-`focused_row_is_pinned_while_scrolled_away`, `sliver_keyboard_navigation`,
-`grid_keyboard_navigation`, `a_pinned_row_stays_announced_until_its_pin_is_released`.
+reach the row builds every row between the viewport and it (ADR-0265). **Tests:**
+`list_keyboard_navigation`, `focused_row_is_pinned_while_scrolled_away`,
+`sliver_keyboard_navigation`, `grid_keyboard_navigation`, and for the pin itself
+`a_pinned_row_stays_announced_until_its_pin_is_released`.
 
 ### The focus ring is two bands inside the control, shown only for visible focus
 
-**Choice:** a `Focus` built with `focus_ring()` sets its `RenderInteractive`'s ring while its node
-has visible focus (a key, traversal or assistive technology moved it), so a pointer press leaves
-no ring. The ring is painted after the child and inside the control's box, so a neighbour
-painted later cannot cover it: an outer band along the edge and an inner band within it, by
+**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) sets
+its `RenderInteractive`'s ring while its node has visible focus (a key, traversal or assistive
+technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
+bands around any child under a `Focus`. The ring is painted after the child and inside the
+control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
 default 2 px black and 1 px white (`FocusRingStyle::BUILT_IN`, the WinUI focus visual), so one
 band contrasts with any fill. The style is inherited from `DefaultFocusRingStyle`; Material's
 `Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
