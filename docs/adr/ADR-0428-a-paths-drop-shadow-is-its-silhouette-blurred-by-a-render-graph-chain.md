@@ -24,7 +24,7 @@ with less alpha. That shadow has hard edges, no penumbra above or left of the sh
 alpha and a different reach from the analytic one, so one shape drawn two ways casts two shadows.
 
 Scope: `flui-engine` (`record/batches/paths.rs`, `record/command_ir.rs`, `replay/path_shadow.rs`,
-`shaders/effects/path_shadow.wgsl`, `pipelines/set.rs`). How does a path no analytic instance fits
+`shaders/effects/path_shadow.wgsl`, `pipelines/set.rs`, `pipelines/deferred.rs`). How does a path no analytic instance fits
 cast the shadow the analytic instance casts?
 
 ## Decision drivers

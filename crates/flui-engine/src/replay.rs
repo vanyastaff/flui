@@ -19,8 +19,8 @@
 //! that `PipelineSet` was built against. A bind group binds under any
 //! pipeline whose layout at its index is group-equivalent (the same entries),
 //! so it also binds under the sets the painter builds for other target
-//! formats; a layout with other entries is a validation error. See the
-//! `pipelines/set.rs` module doc.
+//! formats; a layout with other entries is a validation error. See
+//! `PipelineLibrary` in `pipelines/library.rs` and `pipelines/set.rs`.
 //!
 //! ## No `Matrix4` in this module
 //!
