@@ -361,6 +361,8 @@ mod url_owner;
 mod varied_extent_list;
 #[path = "visibility.rs"]
 mod visibility;
+#[path = "visibility_observer.rs"]
+mod visibility_observer;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

@@ -249,7 +249,10 @@ pub use navigator::{
     RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteResultError, RouteSettings,
     RouteTransitionsBuilder,
 };
-pub use observe::{GeometryObserver, GeometryObserverState, ObservedGeometry};
+pub use observe::{
+    GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
+    VisibilityObserver, VisibilityObserverState, VisibilityThresholds, VisibilityThresholdsError,
+};
 pub use popup_menu::PlainSelectionMenu;
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
@@ -408,7 +411,7 @@ pub mod prelude {
         SliverToBoxAdapter, SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table,
         TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, Transform3d,
         UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility, VisibilityGate,
-        WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        VisibilityObserver, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
         WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
