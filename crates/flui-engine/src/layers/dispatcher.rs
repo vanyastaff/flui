@@ -29,7 +29,7 @@ pub(crate) struct LayerDispatcher<'frame> {
     active_transform: Option<CommandTransform>,
     /// One entry per clip layer that is currently open, innermost last.
     ///
-    /// [`LayerDispatcher::pop_clip`] serves all three `push_clip_*` variants
+    /// [`LayerDispatcher::pop_clip`] serves all four `push_clip_*` variants
     /// and takes no argument, so nothing in the call itself can say whether the
     /// matching push opened an offscreen. This stack is the only thing that
     /// can, and [`LayerDispatcher::open_clip_frame`] is the only writer: it performs
