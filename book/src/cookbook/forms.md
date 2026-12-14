@@ -1,8 +1,98 @@
 # Forms
 
-A form is a validated `TextField` with an inline error, and a Submit button that only enables once
-the field is valid.
+Flutter counterpart: `Form`, `TextFormField`, `GlobalKey<FormState>`.
 
-For the headless test pattern that exercises a form without a window, see
-[`docs/testing.md`](https://github.com/vanyastaff/flui/blob/main/docs/testing.md), and
-[Testing](testing.md) for the equivalent on the counter example.
+A `Form` groups fields that validate, save and reset together. Each field takes a validator that
+returns the error to show, or `None` when the value is valid. The form is driven through a
+`FormHandle` the state creates, where Flutter uses a `GlobalKey<FormState>`: `validate` runs every
+validator and shows each error, `save` hands each field's value to its `on_saved`.
+
+The screen below asks for an email address and shows an inline error until it is valid:
+
+```rust
+use flui::prelude::*;
+use flui::widgets::{AutovalidateMode, Form, FormHandle, RawTextFormField};
+
+#[derive(Clone, StatefulView)]
+struct SignUp;
+
+struct SignUpState {
+    form: FormHandle,
+    saved: Signal<Option<String>>,
+}
+
+impl StatefulView for SignUp {
+    type State = SignUpState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> SignUpState {
+        SignUpState {
+            form: FormHandle::new(),
+            saved: ctx.signal(None),
+        }
+    }
+}
+
+fn email_error(value: &String) -> Option<String> {
+    if value.trim().is_empty() {
+        Some("Enter an email address".to_owned())
+    } else if !value.contains('@') {
+        Some("An email address has an @".to_owned())
+    } else {
+        None
+    }
+}
+
+impl ViewState<SignUp> for SignUpState {
+    fn build(&self, _view: &SignUp, ctx: &dyn BuildContext) -> impl IntoView {
+        let saved = self.saved;
+        let form = self.form.clone();
+        let status = match saved.get(ctx) {
+            Some(email) => format!("Signed up as {email}"),
+            None => "Not signed up".to_owned(),
+        };
+        Form::new(Column::new((
+            Semantics::new().label("Email").identifier("email").child(
+                RawTextFormField::with_initial_value("")
+                    .validator(email_error)
+                    .on_saved(move |ctx, value| saved.set(ctx, Some(value.trim().to_owned()))),
+            ),
+            RawButton::new(Text::new("Sign up")).on_pressed(move |ctx| {
+                if form.validate() {
+                    form.save(ctx)?;
+                }
+                Ok(())
+            }),
+            Text::new(status),
+        )))
+        .handle(self.form.clone())
+        .autovalidate_mode(AutovalidateMode::OnUserInteractionIfError)
+    }
+}
+# use flui::testing::scenario::{Tester, find, matcher::exists};
+# let mut t = Tester::mount(SignUp);
+# // Submitting the empty form shows the first error and saves nothing.
+# t.tap(&find::button("Sign up"));
+# t.expect(&find::text("Enter an email address"), exists());
+# t.expect(&find::text("Not signed up"), exists());
+# // A value without an @ is refused with the second message.
+# t.type_text(&find::id("email"), "ada");
+# t.expect(&find::text("An email address has an @"), exists());
+# // Correcting it clears the error as the user types; submitting saves it.
+# t.type_text(&find::id("email"), "@example.com");
+# t.tap(&find::button("Sign up"));
+# t.expect(&find::text("Signed up as ada@example.com"), exists());
+```
+
+- `validate` runs on the press, so the empty form shows its error only after the user tries to
+  submit. `AutovalidateMode::OnUserInteractionIfError` then re-checks the field on every edit
+  while an error is shown, so a correction clears it as the user types, but no error appears
+  before the first submit. `OnUserInteraction` checks from the first keystroke, and `OnUnfocus`
+  when the field loses focus.
+- `save` takes the press's `ctx` and hands it to each `on_saved`, which writes the value into a
+  signal.
+- The error line is part of the field and is announced by screen readers as a live region.
+- With the `material` feature, `TextFormField` is the same field drawn with an `InputDecoration`.
+
+The validator runs again on every change only when the autovalidate mode asks; a field that has
+never been validated shows no error. `FormHandle::reset` puts every field back to its initial
+value and clears the errors.
