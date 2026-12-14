@@ -172,6 +172,9 @@ pub struct PipelineOwner {
     /// Ancestry buffers checked out by read-only transform queries. A pool
     /// allows reentrant queries without borrowing across authored transforms.
     transform_paths: buffer_pool::BufferPool<RenderId>,
+    /// The parents a batch of child-list edits changed, kept with their room
+    /// between batches.
+    child_edit_marks: tree_edit::ChildEditMarks,
 
     /// The root render object ID of this pipeline.
     root_id: Option<RenderId>,
