@@ -412,13 +412,39 @@ impl GpuReplay {
             pool.release(mask);
         }
         self.cached_standalone_bind_groups.clear();
+        self.external_bindings.clear();
+        self.clip_bindings.clear();
+        self.segment_clip_bindings.clear();
+        self.segment_clip_uses.clear();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
+            self.glyph_bind_group = None;
             self.cached_standalone_bind_groups.shrink_to_fit();
             self.cached_atlas_bind_groups.clear();
             self.cached_atlas_bind_groups.shrink_to_fit();
+            self.external_bindings.shrink_to_fit();
+            self.clip_bindings.shrink_to_fit();
+            self.segment_clip_bindings.shrink_to_fit();
+            self.segment_clip_uses.shrink_to_fit();
             self.depth_textures = [None, None];
             self.gradient_stop_pool.clear();
             self.gradient_stop_pool.shrink_to_fit();
+            self.gradient_stop_cursor = 0;
+            self.gradient_stop_scratch.clear();
+            self.gradient_stop_scratch.shrink_to_fit();
+            self.z_opaque_rects.clear();
+            self.z_opaque_rects.shrink_to_fit();
+            self.z_rounded_rects.clear();
+            self.z_rounded_rects.shrink_to_fit();
+            self.z_circles.clear();
+            self.z_circles.shrink_to_fit();
+            self.z_glyphs.clear();
+            self.z_glyphs.shrink_to_fit();
+            self.z_linear_gradients.clear();
+            self.z_linear_gradients.shrink_to_fit();
+            self.z_shadows.clear();
+            self.z_shadows.shrink_to_fit();
+            self.z_run_bounds.clear();
+            self.z_run_bounds.shrink_to_fit();
             self.unclipped_bindings.clear();
             self.identity_tess_clip_bind_group = None;
         }
@@ -1267,3 +1293,53 @@ pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 pub(crate) mod ssaa;
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn critical_reclaim_clears_glyph_bind_group_and_shrinks_scratch() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("GpuReplay reclaim")
+        else {
+            return;
+        };
+        let pipelines = PipelineSet::new(
+            crate::pipelines::PipelineDevice::ahead(&device, None),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);
+        let mut pool =
+            crate::resources::texture_pool::TexturePool::with_capacity(Arc::clone(&device), 8);
+
+        let dummy_bg = replay.identity_clip_table_bind_group.clone();
+        replay.glyph_bind_group = Some(dummy_bg.clone());
+        replay.segment_clip_bindings.push(dummy_bg);
+        replay.gradient_stop_cursor = 3;
+        replay.gradient_stop_scratch.extend_from_slice(&[0u8; 4096]);
+        replay.z_run_bounds.reserve(128);
+
+        replay.reclaim(
+            flui_foundation::memory::MemoryPressureLevel::Moderate,
+            &mut pool,
+        );
+        assert_eq!(replay.segment_clip_bindings.len(), 0);
+        assert!(
+            replay.glyph_bind_group.is_some(),
+            "moderate reclaim keeps glyph atlas bind group"
+        );
+
+        replay.reclaim(
+            flui_foundation::memory::MemoryPressureLevel::Critical,
+            &mut pool,
+        );
+        assert!(
+            replay.glyph_bind_group.is_none(),
+            "critical reclaim must drop glyph bind group so old atlas textures are freed"
+        );
+        assert_eq!(replay.gradient_stop_cursor, 0);
+        assert_eq!(replay.gradient_stop_scratch.capacity(), 0);
+        assert_eq!(replay.z_run_bounds.capacity(), 0);
+    }
+}
