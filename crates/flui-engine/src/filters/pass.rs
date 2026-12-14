@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Shared `ClampToEdge` nearest and bilinear samplers reused across all
-/// fullscreen filter pipelines in a [`crate::pipelines::PipelineSet`].
+/// fullscreen filter pipelines in a [`crate::pipelines::set::PipelineSet`].
 ///
 /// Cloning a `wgpu::Sampler` increments an internal reference count without
 /// allocating a new driver sampler object, so sharing one pair per pipeline set
