@@ -229,6 +229,11 @@ required-features = ["testing"]
 name = "first_frame"
 harness = false
 
+[[bench]]
+name = "engine_subsystems"
+harness = false
+required-features = ["testing"]
+
 [lints]
 workspace = true
 
