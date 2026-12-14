@@ -23,15 +23,10 @@
 // When the 2× texture is acquired from a pool bucket that is LARGER than the
 // exact supersample dimensions (rounded up to the nearest 64px), the shader
 // must only sample the content region. `crop_uv` is `(supersample_w/bucket_w,
-// supersample_h/bucket_h)`. The quad always covers NDC [-1,1], but UVs are
-// scaled to [0, crop_uv] so only the actual content is read. When the bucket
+// supersample_h/bucket_h)`. The fullscreen triangle covers NDC [-1, 1], over
+// which UVs span [0, crop_uv] so only the actual content is read. When the bucket
 // exactly equals the supersample (no padding), crop_uv = (1, 1) and the shader
 // is identical to the original.
-
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv:       vec2<f32>,
-}
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -54,12 +49,15 @@ var linear_sampler: sampler;
 @group(0) @binding(2)
 var<uniform> crop: CropUv;
 
+// Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    let x = f32(vertex_index & 2u);
+    let y = f32((vertex_index << 1u) & 2u);
     var out: VertexOutput;
-    out.position = vec4<f32>(in.position, 0.0, 1.0);
+    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
     // Scale UV into the content region of the (possibly oversized) bucket texture.
-    out.uv = in.uv * crop.uv;
+    out.uv = vec2<f32>(x, y) * crop.uv;
     return out;
 }
 

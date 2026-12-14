@@ -20,9 +20,9 @@ pub struct SurfaceBlitter {
     /// different formats, and a pipeline bakes its target's.
     blit_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, BlitPipeline>,
     transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
-    /// Shared nearest-neighbour sampler and fullscreen quad vertex buffer
-    /// reused across all swapchain formats and both blit pipeline kinds.
-    shared_quad: Option<SharedQuad>,
+    /// Shared nearest-neighbour sampler reused across all swapchain formats
+    /// and both presentation blit pipeline kinds.
+    sampler: Option<wgpu::Sampler>,
     /// The driver's pipeline cache both kinds of pipeline are created through.
     driver_cache: Option<wgpu::PipelineCache>,
     /// The pipelines a frame built because no attach had built them for its
@@ -38,11 +38,6 @@ impl std::fmt::Debug for SurfaceBlitter {
             .finish_non_exhaustive()
     }
 }
-struct SharedQuad {
-    sampler: wgpu::Sampler,
-    vertex_buffer: wgpu::Buffer,
-}
-
 struct BlitPipeline {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -71,7 +66,7 @@ impl SurfaceBlitter {
             device,
             blit_pipelines: rustc_hash::FxHashMap::default(),
             transform_pipelines: rustc_hash::FxHashMap::default(),
-            shared_quad: None,
+            sampler: None,
             driver_cache,
             demanded: std::cell::Cell::new(0),
         }
@@ -108,35 +103,23 @@ impl SurfaceBlitter {
         }
     }
 
-    /// Lazily create and return the shared nearest sampler and fullscreen-quad
-    /// vertex buffer reused by both identity and color-transform blit paths.
-    fn shared_quad(&mut self) -> (wgpu::Sampler, wgpu::Buffer) {
-        use wgpu::util::DeviceExt;
-        let quad = self.shared_quad.get_or_insert_with(|| {
-            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("SurfaceBlitter Nearest Sampler"),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
-            });
-            let vertices = FullscreenVertex::fullscreen_quad();
-            let vertex_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("SurfaceBlitter Fullscreen Quad Vertex Buffer"),
-                    contents: bytemuck::cast_slice(&vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-            SharedQuad {
-                sampler,
-                vertex_buffer,
-            }
-        });
-        (quad.sampler.clone(), quad.vertex_buffer.clone())
+    /// Lazily create and return the shared nearest sampler reused by both
+    /// identity and colour-transform presentation blit paths.
+    fn nearest_sampler(&mut self) -> wgpu::Sampler {
+        self.sampler
+            .get_or_insert_with(|| {
+                self.device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("SurfaceBlitter Nearest Sampler"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    address_mode_w: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: wgpu::FilterMode::Nearest,
+                    min_filter: wgpu::FilterMode::Nearest,
+                    mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                    ..Default::default()
+                })
+            })
+            .clone()
     }
 
     /// Release cached intermediate-texture bind groups under memory pressure.
@@ -145,7 +128,7 @@ impl SurfaceBlitter {
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
             self.blit_pipelines.clear();
             self.transform_pipelines.clear();
-            self.shared_quad = None;
+            self.sampler = None;
         }
     }
 }
@@ -172,97 +155,26 @@ fn creator<'a>(
     }
 }
 
-/// Vertex for fullscreen quad rendering
-///
-/// Used by the intermediate-to-surface presentation blit.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct FullscreenVertex {
-    pub position: [f32; 2],
-    pub tex_coords: [f32; 2],
-}
-
-impl FullscreenVertex {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x2,
-            offset: 0,
-            shader_location: 0,
-        },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x2,
-            offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-            shader_location: 1,
-        },
-    ];
-
-    /// Shared vertex buffer layout for [`FullscreenVertex`].
-    pub(crate) fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRIBUTES,
-        }
-    }
-
-    /// Create fullscreen quad vertices
-    ///
-    /// Returns 6 vertices forming 2 triangles that cover the entire screen.
-    pub(crate) fn fullscreen_quad() -> [Self; 6] {
-        [
-            // Triangle 1
-            Self {
-                position: [-1.0, -1.0],
-                tex_coords: [0.0, 1.0],
-            },
-            Self {
-                position: [1.0, -1.0],
-                tex_coords: [1.0, 1.0],
-            },
-            Self {
-                position: [-1.0, 1.0],
-                tex_coords: [0.0, 0.0],
-            },
-            // Triangle 2
-            Self {
-                position: [-1.0, 1.0],
-                tex_coords: [0.0, 0.0],
-            },
-            Self {
-                position: [1.0, -1.0],
-                tex_coords: [1.0, 1.0],
-            },
-            Self {
-                position: [1.0, 1.0],
-                tex_coords: [1.0, 0.0],
-            },
-        ]
-    }
-}
-
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
 
     #[test]
-    fn shared_quad_reused_across_calls_and_cleared_on_critical_reclaim() {
-        let Some((device, queue)) =
-            crate::tests::support::try_test_device_and_queue("SurfaceBlitter shared quad")
-        else {
-            return;
-        };
+    fn nearest_sampler_reused_across_calls_and_cleared_on_critical_reclaim() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut blitter = SurfaceBlitter::new(device, queue);
-        assert!(blitter.shared_quad.is_none());
+        assert!(blitter.sampler.is_none());
 
-        let (s1, v1) = blitter.shared_quad();
-        let (s2, v2) = blitter.shared_quad();
+        let s1 = blitter.nearest_sampler();
+        let s2 = blitter.nearest_sampler();
         assert_eq!(s1, s2, "shared nearest sampler must be reused");
-        assert_eq!(v1, v2, "shared fullscreen quad buffer must be reused");
 
         blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-        assert!(blitter.shared_quad.is_some());
+        assert!(blitter.sampler.is_some());
 
         blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
-        assert!(blitter.shared_quad.is_none());
+        assert!(blitter.sampler.is_none());
+        let s3 = blitter.nearest_sampler();
+        assert_ne!(s1, s3, "Critical reclaim forces a fresh nearest sampler");
     }
 }

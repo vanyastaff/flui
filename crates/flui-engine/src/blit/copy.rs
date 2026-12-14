@@ -8,7 +8,7 @@ use super::{PreparedCost, Result};
 
 use std::sync::Arc;
 
-use super::{BlitPipeline, FullscreenVertex, SurfaceBlitter};
+use super::{BlitPipeline, SurfaceBlitter};
 use crate::surface::color::OutputEncoding;
 
 impl SurfaceBlitter {
@@ -150,7 +150,7 @@ impl SurfaceBlitter {
                 vertex: wgpu::VertexState {
                     module: &shader_module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(FullscreenVertex::layout())],
+                    buffers: &[],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -255,7 +255,7 @@ impl SurfaceBlitter {
             ..PreparedCost::default()
         })?;
         let device = Arc::clone(&self.device);
-        let (sampler, vertex_buffer) = self.shared_quad();
+        let sampler = self.nearest_sampler();
         let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);
         let pipeline = blit.pipeline.clone();
         let bind_group_layout = &blit.bind_group_layout;
@@ -308,8 +308,7 @@ impl SurfaceBlitter {
             });
             blit_pass.set_pipeline(&pipeline);
             blit_pass.set_bind_group(0, &bind_group, &[]);
-            blit_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            blit_pass.draw(0..6, 0..1);
+            blit_pass.draw(0..3, 0..1);
         }
         Ok(permit)
     }
