@@ -65,26 +65,33 @@ impl ViewState<SignUp> for SignUpState {
         .autovalidate_mode(AutovalidateMode::OnUserInteractionIfError)
     }
 }
-# use flui::testing::scenario::{Tester, find, matcher::exists};
-# let mut t = Tester::mount(SignUp);
+# use flui::testing::scenario::{Tester, find, matcher::{exists, gone}};
 # // Submitting the empty form shows the first error and saves nothing.
+# let mut t = Tester::mount(SignUp);
 # t.tap(&find::button("Sign up"));
 # t.expect(&find::text("Enter an email address"), exists());
 # t.expect(&find::text("Not signed up"), exists());
-# // A value without an @ is refused with the second message.
+# // Nothing is validated before the first submit.
+# let mut t = Tester::mount(SignUp);
 # t.type_text(&find::id("email"), "ada");
+# t.expect(&find::text("An email address has an @"), gone());
+# // A value without an @ is refused on submit with the second message.
+# t.tap(&find::button("Sign up"));
 # t.expect(&find::text("An email address has an @"), exists());
+# t.expect(&find::text("Not signed up"), exists());
 # // Correcting it clears the error as the user types; submitting saves it.
 # t.type_text(&find::id("email"), "@example.com");
+# t.expect(&find::text("An email address has an @"), gone());
 # t.tap(&find::button("Sign up"));
 # t.expect(&find::text("Signed up as ada@example.com"), exists());
 ```
 
 - `validate` runs on the press, so the empty form shows its error only after the user tries to
-  submit. `AutovalidateMode::OnUserInteractionIfError` then re-checks the field on every edit
-  while an error is shown, so a correction clears it as the user types, but no error appears
-  before the first submit. `OnUserInteraction` checks from the first keystroke, and `OnUnfocus`
-  when the field loses focus.
+  submit. The form's `AutovalidateMode::OnUserInteractionIfError` then re-checks its fields on
+  every edit while any of them shows an error, so a correction clears it as the user types, but
+  no error appears before the first submit. `OnUserInteraction` checks every field from the first
+  edit, and `OnUnfocus` when a field loses focus. A mode set on one field instead of the form
+  re-checks that field alone.
 - `save` takes the press's `ctx` and hands it to each `on_saved`, which writes the value into a
   signal.
 - The error line is part of the field and is announced by screen readers as a live region.

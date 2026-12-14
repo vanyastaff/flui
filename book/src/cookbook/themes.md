@@ -51,8 +51,8 @@ fn app() -> MaterialApp {
 
 - `Theme::color_scheme_of(ctx)` makes the view depend on the colour scheme alone: a change of the
   text theme or a component theme does not rebuild it. `Theme::of(ctx)` depends on the whole
-  theme, and `Theme::text_theme_of(ctx)` on the text theme only. Flutter's `Theme.of` has only
-  the whole-theme form, so every reader of the theme rebuilds on any change to it.
+  theme, and `Theme::text_theme_of(ctx)` on the text theme only, so a view rebuilds only when
+  what it reads changes.
 - The `Theme` around the danger zone wraps one subtree; the catalog's widgets inside it
   (buttons, cards, app bars) read the overridden scheme too.
 - A component theme (`card_theme`, `elevated_button_theme`, `app_bar_theme`, …) changes one

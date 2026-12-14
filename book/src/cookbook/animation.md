@@ -58,7 +58,27 @@ impl ViewState<Panel> for PanelState {
 # t.tap(&find::button("Toggle"));
 # t.pump_for(Duration::from_millis(150));
 # let halfway = width(&mut t);
-# assert!(halfway > 100.0 && halfway < 300.0, "mid-animation width {halfway}");
+# // 150 ms into a 300 ms ease-in-out run is the middle of the curve.
+# assert!((170.0..230.0).contains(&halfway), "mid-animation width {halfway}");
+# let _settled = t.settle();
+# assert_eq!(width(&mut t), 300.0);
+# // Pressed again mid-run, the panel turns around from where it is: no frame jumps, and it
+# // never falls back to its closed width.
+# t.tap(&find::button("Toggle"));
+# t.pump_for(Duration::from_millis(150));
+# let closing = width(&mut t);
+# t.tap(&find::button("Toggle"));
+# let mut previous = width(&mut t);
+# assert!(previous > closing - 80.0 && previous < closing, "{closing} became {previous}");
+# let mut lowest = previous;
+# for _ in 0..30 {
+#     t.pump();
+#     let now = width(&mut t);
+#     assert!((now - previous).abs() < 30.0, "the width jumped from {previous} to {now}");
+#     lowest = lowest.min(now);
+#     previous = now;
+# }
+# assert!(lowest > 120.0, "the panel closed before it turned around: {lowest}");
 # let _settled = t.settle();
 # assert_eq!(width(&mut t), 300.0);
 ```
