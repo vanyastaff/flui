@@ -52,13 +52,6 @@ pub enum ExternalSampling {
         reason = "encoded coverage is opaque, straight or premultiplied"
     )
 )]
-#[cfg_attr(
-    not(feature = "testing"),
-    expect(
-        dead_code,
-        reason = "only the painter's tests and benches import a texture with opaque or premultiplied coverage"
-    )
-)]
 pub enum ExternalAlpha {
     /// Coverage is one; the stored alpha channel is ignored.
     Opaque,
@@ -690,7 +683,7 @@ impl Default for KeptTextures {
 impl KeptTextures {
     /// Kept textures whose surfaces `importer` imports, in place of the
     /// platform's.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn importing_through(importer: import::SurfaceImporter) -> Self {
         Self {
             importer,

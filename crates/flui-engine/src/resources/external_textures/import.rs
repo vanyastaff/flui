@@ -48,7 +48,7 @@ pub(crate) fn import_surface(
 ///
 /// # Errors
 /// Never.
-#[cfg(test)]
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the signature is `SurfaceImporter`'s, which a platform import fails through"
@@ -110,7 +110,7 @@ pub(crate) fn blank_planes(
 }
 
 /// Whether a device imports DMA-BUFs, for a test that expects its refusal.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, feature = "testing", target_os = "linux"))]
 pub(crate) use dma_buf::imports_dma_buf;
 
 #[cfg(target_os = "linux")]

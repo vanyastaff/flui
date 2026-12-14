@@ -16,7 +16,7 @@ impl GpuContext {
     /// Has `slot` import its surfaces through `importer` in place of the
     /// platform's import, for a test on a device no producer shares memory
     /// with.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn import_surfaces_through(
         &mut self,
         slot: SlotId,
