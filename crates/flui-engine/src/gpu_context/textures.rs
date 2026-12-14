@@ -13,6 +13,21 @@ use crate::{
 };
 
 impl GpuContext {
+    /// Has `slot` import its surfaces through `importer` in place of the
+    /// platform's import, for a test on a device no producer shares memory
+    /// with.
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn import_surfaces_through(
+        &mut self,
+        slot: SlotId,
+        importer: crate::resources::external_textures::import::SurfaceImporter,
+    ) {
+        self.textures.insert(
+            slot,
+            crate::resources::external_textures::KeptTextures::importing_through(importer),
+        );
+    }
+
     /// Apply `updates` to `slot`'s external textures.
     ///
     /// # Errors
@@ -27,7 +42,11 @@ impl GpuContext {
         if self.slots.get(slot).is_none() {
             return Err(not_attached());
         }
-        if updates.frames.is_empty() && !self.textures.contains_key(&slot) {
+        // A slot that never drew a texture keeps nothing for a retirement.
+        if updates.frames.is_empty()
+            && updates.surfaces.is_empty()
+            && !self.textures.contains_key(&slot)
+        {
             return Ok(());
         }
         self.textures

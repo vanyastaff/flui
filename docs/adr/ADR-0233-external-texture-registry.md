@@ -5,7 +5,9 @@
 - **Superseded-by:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §8 for the path of a frame to the screen only: a frame wakes the runtime, whose next frame
   publishes the held version with it, and the `Texture` widget neither listens nor rebuilds;
-  the registry, its ids, its updates and the slot's uploads stand
+  the registry, its ids, its updates and the slot's uploads stand;
+  [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
+  for the kind of a frame only: a frame is a CPU image or a GPU surface a producer lends
 - **Related:** ADR-0078 (lifecycle capabilities), ADR-0115 (image source regions)
 
 ## Context
