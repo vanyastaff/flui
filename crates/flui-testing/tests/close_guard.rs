@@ -23,6 +23,8 @@ struct Seen {
     holds: Rc<RefCell<Vec<CloseHold>>>,
     /// How many times its presentation was told it is detached.
     detached: Rc<Cell<usize>>,
+    /// The handle of the window the view is presented in.
+    window: Rc<RefCell<Option<flui_view::WindowHandle>>>,
 }
 
 /// Acquires its presentation's close guard, takes a hold over the close when
@@ -65,6 +67,7 @@ impl ViewState<Guarded> for GuardedState {
             seen.holds.borrow_mut().push(guard.hold());
         }
         seen.guard.replace(Some(guard));
+        seen.window.replace(ctx.window());
         let detached = Rc::clone(&seen.detached);
         let (_, observation) = ctx
             .lifecycle_handle()
@@ -1048,6 +1051,89 @@ pub(crate) fn a_quit_asks_every_windows_handler_and_waits_for_each_record() {
     );
 }
 
+/// A close a widget asks for through its window's handle is its owner's
+/// close: refused by the window's handler or by a hold, it is recorded for
+/// [`CloseReason::Owner`], and a quit asked after it still asks the window
+/// as the program's close and waits on that record. Keeping the window open
+/// for its owner leaves the quit waiting; carrying the quit's record out
+/// lets it go ahead.
+///
+/// Fails against a host that asks the handle's close as the program's: the
+/// record reads `Program`, and the quit finds it already recorded.
+pub(crate) fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks() {
+    for held in [false, true] {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+        let window = HeadlessWindow::new(10, 10);
+        let window = if held {
+            window
+        } else {
+            window.with_close_request_handler(keeping_open(&asked))
+        };
+        let second = host.open_window(window);
+        let seen = Seen::default();
+        host.attach_to(
+            second,
+            &Guarded {
+                hold: held,
+                seen: seen.clone(),
+            },
+        )
+        .expect("a fresh window has no root");
+        let _ = host.pump(Duration::ZERO);
+        let guard = seen.guard.borrow().clone().expect("guard acquired");
+        let pending_reason = || guard.pending().map(|pending| pending.reason());
+
+        seen.window
+            .borrow()
+            .as_ref()
+            .expect("a hosted window has a handle")
+            .request_close()
+            .expect("the window is open");
+        let _ = host.pump(Duration::ZERO);
+        assert!(!host.is_closed(second), "held={held}: the close was refused");
+        assert_eq!(
+            pending_reason(),
+            Some(CloseReason::Owner),
+            "held={held}: recorded as the owner's close"
+        );
+
+        host.request_quit();
+        let _ = host.pump(Duration::ZERO);
+        let expected_asks: &[CloseReason] = if held {
+            &[]
+        } else {
+            &[CloseReason::Owner, CloseReason::Program]
+        };
+        assert_eq!(*asked.borrow(), expected_asks, "held={held}");
+        assert!(!host.is_retired(), "held={held}: the quit waits");
+
+        guard
+            .pending()
+            .expect("the owner's close waits")
+            .stay_open()
+            .expect("the recording is current");
+        let _ = host.pump(Duration::ZERO);
+        assert!(
+            !host.is_retired() && !host.is_closed(second),
+            "held={held}: staying open for the owner neither ends nor cancels the quit"
+        );
+        assert_eq!(
+            pending_reason(),
+            Some(CloseReason::Program),
+            "held={held}: the quit's own record waits"
+        );
+
+        guard
+            .pending()
+            .expect("the quit's close waits")
+            .discard_and_close()
+            .expect("the recording is current");
+        let _ = host.pump(Duration::ZERO);
+        assert!(host.is_retired(), "held={held}: the quit went ahead");
+    }
+}
+
 #[test]
 fn close_guard_hosting() {
     crate::run_table(
@@ -1084,6 +1170,10 @@ fn close_guard_hosting() {
             (
                 "a_quit_asks_every_windows_handler_and_waits_for_each_record",
                 a_quit_asks_every_windows_handler_and_waits_for_each_record,
+            ),
+            (
+                "a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks",
+                a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks,
             ),
             (
                 "every_due_close_is_carried_out_past_one_that_panics",
