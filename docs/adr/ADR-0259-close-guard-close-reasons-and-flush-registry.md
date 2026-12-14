@@ -80,11 +80,14 @@ when the UI runtime cannot run.
 // flui-view; re-exported as flui::view::CloseReason and flui::app::CloseReason
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum CloseReason { User, Program, SessionEnd }
+pub enum CloseReason { User, Owner, Program, SessionEnd }
 ```
 
 `CloseRequest::reason()` carries it to the application's `CloseRequestHandler`, which stays
-synchronous (`Close` or `KeepOpen`). A platform with another kind of close adds a variant.
+synchronous (`Close` or `KeepOpen`). `Owner` is a close of one window that the code holding its
+handle asks for (`WindowHandle::request_close`, ADR-0446): its record is its own, so it neither
+answers a quit's `Program` close (§4) nor is declined as one. A platform with another kind of close
+adds a variant.
 
 ### §2. The close guard
 
@@ -94,7 +97,7 @@ pub trait LifecycleContext: BuildContext {
 }
 #[derive(Clone)] pub struct CloseGuard { /* Rc of the presentation's state; !Send */ }
 impl CloseGuard {
-    pub fn hold(&self) -> CloseHold;             // refuses User and Program; lets SessionEnd through
+    pub fn hold(&self) -> CloseHold;             // refuses User, Owner and Program; lets SessionEnd through
     pub fn require_decision(&self) -> CloseHold; // refuses every reason the platform lets it refuse
     pub fn pending(&self) -> Option<PendingClose>; // the earliest record; at most one per reason
     pub fn changed(&self) -> CloseChanged;         // resolves at the next change, on the owner's turn
@@ -112,10 +115,10 @@ impl PendingClose {
 - **One guard per presentation**, owner-local: every clone, hold, record and future of one
   presentation shares one state, and none leaves the owner thread.
 - **Two strengths of hold.** `hold` covers work that finishes by itself (a write in flight): it
-  refuses `User` and `Program`, and lets `SessionEnd` through, because the framework writes the
-  latest published bytes while the session ends (§5). `require_decision` covers a state only the
-  user can resolve (a failed write with unsaved edits): it refuses every reason the platform lets
-  the application refuse.
+  refuses `User`, `Owner` and `Program`, and lets `SessionEnd` through, because the framework writes
+  the latest published bytes while the session ends (§5). `require_decision` covers a state only
+  the user can resolve (a failed write with unsaved edits): it refuses every reason the platform
+  lets the application refuse.
 - **A refused close is recorded**, once per reason: a repeated request for the same reason records
   nothing more. A `KeepOpen` from the handler records the same way as a hold.
 - **Releasing the last hold carries the close out once.** When the last hold is released, records
@@ -148,9 +151,10 @@ neither the due close, which the owner already holds, nor the wakers after it.
 handler, on the owner's next turn; nothing is fenced before that. While any refuses, the quit is
 deferred and waits on the presentations whose refusal recorded a close: it proceeds, without asking
 again, once each record is carried out (its holds released, or `discard_and_close`) or its
-presentation is gone. A record resolved with `stay_open` cancels the quit; so does a refusal that
-records nothing (a handler that panicked, a presentation without a guard), because nothing would
-ever resolve it. A presentation's own recorded close outranks its recorded quit: carrying out the
+presentation is gone. A `Program` record resolved with `stay_open` cancels the quit, while a
+window's own record (`User`, `Owner`) resolved so leaves it waiting; a refusal that records nothing
+(a handler that panicked, a presentation without a guard) cancels it, because nothing would ever
+resolve it. A presentation's own recorded close outranks its recorded quit: carrying out the
 window's close is also its consent. A second `request_quit` while the quit is deferred asks again.
 The application's own failures (its first window, a service that does not start, `on_ready`
 panicking) quit without asking. `request_presentation_close` stays the application's
