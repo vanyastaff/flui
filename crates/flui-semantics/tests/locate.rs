@@ -397,7 +397,7 @@ fn max_matches_keeps_the_first_and_counts_the_rest() {
     let matches = f.owner.locate_wire(&params, placement()).expect("reads");
     assert_eq!(matches.matches.len(), 1);
     assert_eq!(matches.matches[0].element, element(2));
-    assert_eq!(matches.truncated, 2);
+    assert_eq!(matches.omitted, 2);
 }
 
 /// The one element a strict `locator` resolves to, read as a resolver reads it (no more matches
@@ -406,7 +406,7 @@ fn resolved(f: &Fixture, locator: Locator) -> Result<Option<Match>, Ambiguity> {
     let mut params = LocateParams::new(locator);
     params.max_matches = Some(STRICT_CANDIDATES);
     let matches = f.owner.locate_wire(&params, placement()).expect("reads");
-    resolve_strict(matches.matches.iter(), matches.truncated).map(Option::<&Match>::cloned)
+    resolve_strict(matches.matches.iter(), matches.omitted).map(Option::<&Match>::cloned)
 }
 
 #[test]

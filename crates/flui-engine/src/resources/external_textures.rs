@@ -1,11 +1,15 @@
-//! Validated, trusted imports for the current encoded-SDR texture pipeline.
+//! The textures a slot samples for its external textures: an image the slot
+//! uploaded, or the planes of a surface a producer lent (ADR-0444), which
+//! [`import`] brings to the device without copying a texel.
 //!
-//! Raw wgpu imports are a trusted boundary: callers must supply textures from
+//! A raw wgpu import is a trusted boundary: callers must supply textures from
 //! the painter's device and must not destroy them while recorded/submitted work
 //! uses them. wgpu exposes no device-provenance or destroyed-state query here.
 //! The owner stamp checks engine lease routing; it does not prove raw provenance.
 //! A lease freezes allocation and interpretation, not texels. Ordered writes to
 //! the same allocation remain visible at submission; no pixel snapshot is made.
+//! A lease of a lent surface also holds its `SurfaceAccess`, so the producer
+//! hears the surface's end only when no recorded or submitted work reads it.
 //!
 //! The registry is reached through the painter, so its public types reach the
 //! crate root with the painter: only under `testing`, for the benches.
@@ -17,10 +21,13 @@
     )
 )]
 
+pub(crate) mod import;
+
 use crate::{
     device::domain::DeviceDomain,
     error::{ExternalTextureError, Result},
 };
+use flui_layer::{SurfaceAccess, SurfaceAlpha, SurfaceFormat, SurfaceRefusal, YuvColor};
 use flui_painting::paint::TextureId;
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
@@ -45,13 +52,6 @@ pub enum ExternalSampling {
         reason = "encoded coverage is opaque, straight or premultiplied"
     )
 )]
-#[cfg_attr(
-    not(feature = "testing"),
-    expect(
-        dead_code,
-        reason = "only the painter's tests and benches import a texture with opaque or premultiplied coverage"
-    )
-)]
 pub enum ExternalAlpha {
     /// Coverage is one; the stored alpha channel is ignored.
     Opaque,
@@ -68,6 +68,10 @@ pub enum ExternalColorEncoding {
     /// Nonlinear sRGB components in an unorm view, blended in encoded space.
     /// This does not advertise a linear-light, wide-gamut or HDR pipeline.
     EncodedSrgb,
+    /// Two planes of 4:2:0 Y'CbCr, 8-bit luma and interleaved 8-bit chroma at
+    /// half its size, converted to nonlinear R'G'B' in the fragment that
+    /// samples them (ADR-0444).
+    Nv12(YuvColor),
 }
 
 /// Explicit interpretation of an imported allocation. Dimensions and format
@@ -103,6 +107,8 @@ impl ExternalTextureDescriptor {
 struct ExternalAllocation {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// The chroma plane of a two-plane allocation and its view.
+    chroma: Option<(wgpu::Texture, wgpu::TextureView)>,
     descriptor: ExternalTextureDescriptor,
     size: (u32, u32),
     format: wgpu::TextureFormat,
@@ -110,6 +116,10 @@ struct ExternalAllocation {
     _registry_owner: Arc<()>,
     _generation: u64,
     domain: Weak<DeviceDomain>,
+    /// The access to the producer's surface these planes were imported from.
+    /// Declared last: the planes above are released first, and the access
+    /// ends, telling the producer its buffer is free, only after them.
+    _access: Option<SurfaceAccess>,
 }
 
 /// Engine-only strong allocation snapshot captured at lowering/recording.
@@ -136,6 +146,15 @@ impl ExternalAllocationLease {
 
     pub(crate) fn view(&self) -> &wgpu::TextureView {
         &self.0.view
+    }
+    /// The chroma plane's view and the conversion of its samples, for a
+    /// two-plane Y'CbCr allocation.
+    pub(crate) fn chroma(&self) -> Option<(&wgpu::TextureView, YuvColor)> {
+        let (_, view) = self.0.chroma.as_ref()?;
+        match self.0.descriptor.color {
+            ExternalColorEncoding::Nv12(color) => Some((view, color)),
+            ExternalColorEncoding::EncodedSrgb => None,
+        }
     }
     pub(crate) fn descriptor(&self) -> ExternalTextureDescriptor {
         self.0.descriptor
@@ -250,7 +269,7 @@ impl ExternalTextureRegistry {
             depth_or_array_layers: 1,
         };
         // Refuse before allocating: wgpu rejects these extents itself.
-        check_frame_size(self.max_dimension, frame)?;
+        check_frame_size(self.max_dimension, (frame.width(), frame.height()))?;
         let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("external texture frame"),
             size,
@@ -323,8 +342,8 @@ impl ExternalTextureRegistry {
         if self.textures.contains_key(&id.get()) {
             return Err(ExternalTextureError::Duplicate { id: id.get() }.into());
         }
-        self.validate(&texture, descriptor.color)?;
-        let entry = self.allocate(texture, descriptor)?;
+        self.validate(&texture, None, descriptor.color)?;
+        let entry = self.allocate(texture, None, descriptor, None)?;
         self.textures.insert(id.get(), entry);
         Ok(())
     }
@@ -342,7 +361,7 @@ impl ExternalTextureRegistry {
             .textures
             .get(&id.get())
             .ok_or_else(|| ExternalTextureError::Unknown { id: id.get() })?;
-        self.validate(&texture, previous.descriptor().color)?;
+        self.validate(&texture, None, previous.descriptor().color)?;
         let size = (texture.width(), texture.height());
         let format = texture.format();
         if size != previous.size() || format != previous.lease.0.format {
@@ -355,12 +374,133 @@ impl ExternalTextureRegistry {
             .into());
         }
         let descriptor = previous.descriptor();
-        let entry = self.allocate(texture, descriptor)?;
+        let entry = self.allocate(texture, None, descriptor, None)?;
         self.textures.insert(id.get(), entry);
         Ok(())
     }
 
-    fn validate(&self, texture: &wgpu::Texture, color: ExternalColorEncoding) -> Result<()> {
+    /// Import `access`'s surface as `id`'s allocation through `importer`,
+    /// replacing whatever `id` showed: no texel is copied, and the allocation
+    /// holds the access until every frame that sampled it has run.
+    ///
+    /// # Errors
+    /// The refusal, also recorded on `access`; `id` keeps its previous
+    /// allocation.
+    pub(crate) fn import(
+        &mut self,
+        device: &wgpu::Device,
+        id: TextureId,
+        access: &SurfaceAccess,
+        importer: import::SurfaceImporter,
+    ) -> std::result::Result<(), SurfaceRefusal> {
+        let imported = (|| {
+            let (width, height) = access.size();
+            if width == 0
+                || height == 0
+                || width > self.max_dimension
+                || height > self.max_dimension
+            {
+                return Err(SurfaceRefusal::Size);
+            }
+            let planes = importer(device, access)?;
+            self.install(id, planes, access).map_err(|error| {
+                tracing::debug!(target: "flui.gpu", %error, "imported planes do not fit their surface");
+                SurfaceRefusal::Layout
+            })
+        })();
+        match imported {
+            Ok(()) => access.mark_sampled(),
+            Err(refusal) => access.refuse(refusal),
+        }
+        imported
+    }
+
+    /// Make `planes`, imported from `access`'s surface, `id`'s allocation.
+    ///
+    /// # Errors
+    /// Planes that do not fit the surface's format and size, or generation
+    /// exhaustion; `id` keeps its previous allocation.
+    pub(crate) fn install(
+        &mut self,
+        id: TextureId,
+        planes: import::SurfacePlanes,
+        access: &SurfaceAccess,
+    ) -> Result<()> {
+        let import::SurfacePlanes { first, chroma } = planes;
+        let (alpha, color) = match access.format() {
+            SurfaceFormat::Rgba8(alpha) | SurfaceFormat::Bgra8(alpha) => (
+                match alpha {
+                    SurfaceAlpha::Opaque => ExternalAlpha::Opaque,
+                    SurfaceAlpha::Premultiplied => ExternalAlpha::Premultiplied,
+                    SurfaceAlpha::Straight => ExternalAlpha::Straight,
+                },
+                ExternalColorEncoding::EncodedSrgb,
+            ),
+            SurfaceFormat::Nv12(color) => {
+                (ExternalAlpha::Opaque, ExternalColorEncoding::Nv12(color))
+            }
+            format => {
+                tracing::debug!(target: "flui.gpu", ?format, "no pipeline samples this surface format");
+                return Err(ExternalTextureError::UnsupportedFormat {
+                    format: first.format(),
+                }
+                .into());
+            }
+        };
+        self.validate(&first, chroma.as_ref(), color)?;
+        if (first.width(), first.height()) != access.size() {
+            return Err(ExternalTextureError::InvalidSize {
+                width: first.width(),
+                height: first.height(),
+            }
+            .into());
+        }
+        let descriptor = ExternalTextureDescriptor::new(ExternalSampling::Linear, alpha, color);
+        let entry = self.allocate(first, chroma, descriptor, Some(access.clone()))?;
+        self.textures.insert(id.get(), entry);
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        texture: &wgpu::Texture,
+        chroma: Option<&wgpu::Texture>,
+        color: ExternalColorEncoding,
+    ) -> Result<()> {
+        self.validate_plane(texture)?;
+        let format = texture.format();
+        let supported = match color {
+            ExternalColorEncoding::EncodedSrgb => matches!(
+                format,
+                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            ),
+            ExternalColorEncoding::Nv12(_) => format == wgpu::TextureFormat::R8Unorm,
+        };
+        if !supported {
+            return Err(ExternalTextureError::UnsupportedFormat { format }.into());
+        }
+        // 4:2:0 chroma: half the luma plane in each direction, rounded up.
+        let expected = matches!(color, ExternalColorEncoding::Nv12(_))
+            .then(|| (texture.width().div_ceil(2), texture.height().div_ceil(2)));
+        let actual = chroma.map(|plane| (plane.width(), plane.height()));
+        let chroma_fits = match (expected, chroma) {
+            (None, None) => true,
+            (Some(size), Some(plane)) => {
+                self.validate_plane(plane)?;
+                plane.format() == wgpu::TextureFormat::Rg8Unorm
+                    && (plane.width(), plane.height()) == size
+            }
+            (None, Some(_)) | (Some(_), None) => false,
+        };
+        if !chroma_fits {
+            return Err(ExternalTextureError::InvalidChromaPlane { expected, actual }.into());
+        }
+        Ok(())
+    }
+
+    /// What every sampled plane must be: one mip-zero 2D layer, one sample,
+    /// bindable, within the device's largest texture.
+    fn validate_plane(&self, texture: &wgpu::Texture) -> Result<()> {
         let actual = texture.dimension();
         if actual != wgpu::TextureDimension::D2 {
             return Err(ExternalTextureError::InvalidDimension { actual }.into());
@@ -395,16 +535,6 @@ impl ExternalTextureRegistry {
         {
             return Err(ExternalTextureError::MissingBindingUsage.into());
         }
-        let format = texture.format();
-        let supported = match color {
-            ExternalColorEncoding::EncodedSrgb => matches!(
-                format,
-                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
-            ),
-        };
-        if !supported {
-            return Err(ExternalTextureError::UnsupportedFormat { format }.into());
-        }
         Ok(())
     }
 
@@ -413,7 +543,9 @@ impl ExternalTextureRegistry {
     fn allocate(
         &mut self,
         texture: wgpu::Texture,
+        chroma: Option<wgpu::Texture>,
         descriptor: ExternalTextureDescriptor,
+        access: Option<SurfaceAccess>,
     ) -> Result<ExternalTextureEntry> {
         let generation = self
             .generation
@@ -422,21 +554,29 @@ impl ExternalTextureRegistry {
         let size = (texture.width(), texture.height());
         let format = texture.format();
         let usage = texture.usage();
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("FLUI validated external mip-zero view"),
-            format: Some(format),
-            dimension: Some(wgpu::TextureViewDimension::D2),
-            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-            aspect: wgpu::TextureAspect::All,
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            base_array_layer: 0,
-            array_layer_count: Some(1),
-            swizzle: wgpu::TextureComponentSwizzle::default(),
+        let plane_view = |plane: &wgpu::Texture| {
+            plane.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("FLUI validated external mip-zero view"),
+                format: Some(plane.format()),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                aspect: wgpu::TextureAspect::All,
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                base_array_layer: 0,
+                array_layer_count: Some(1),
+                swizzle: wgpu::TextureComponentSwizzle::default(),
+            })
+        };
+        let view = plane_view(&texture);
+        let chroma = chroma.map(|plane| {
+            let view = plane_view(&plane);
+            (plane, view)
         });
         let lease = ExternalAllocationLease(Arc::new(ExternalAllocation {
             _texture: texture,
             view,
+            chroma,
             descriptor,
             size,
             format,
@@ -444,6 +584,7 @@ impl ExternalTextureRegistry {
             _registry_owner: Arc::clone(&self.owner),
             _generation: generation,
             domain: self.domain.clone(),
+            _access: access,
         }));
         self.generation = generation;
         Ok(ExternalTextureEntry { lease })
@@ -483,14 +624,27 @@ impl ExternalTextureRegistry {
     }
 }
 
-/// Refuse a frame no texture of a device whose largest 2D texture side is
-/// `max_dimension` can hold.
-fn check_frame_size(max_dimension: u32, frame: &flui_painting::paint::Image) -> Result<()> {
-    let (width, height) = (frame.width(), frame.height());
+/// Refuse a frame or a surface of a size no texture of a device whose
+/// largest 2D texture side is `max_dimension` can hold.
+fn check_frame_size(max_dimension: u32, (width, height): (u32, u32)) -> Result<()> {
     if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
         return Err(ExternalTextureError::InvalidSize { width, height }.into());
     }
     Ok(())
+}
+
+/// A texture's newest image as a slot keeps it: a CPU frame to upload, or a
+/// producer's surface to import.
+#[derive(Clone, Debug)]
+enum KeptFrame {
+    Image(flui_painting::paint::Image),
+    Surface(SurfaceAccess),
+}
+
+/// Why a kept frame did not become its texture's allocation.
+enum Unplaced {
+    Upload(crate::error::Error),
+    Import(SurfaceRefusal),
 }
 
 /// One presentation's external textures in a context that shares its device
@@ -499,47 +653,83 @@ fn check_frame_size(max_dimension: u32, frame: &flui_painting::paint::Image) -> 
 /// A frame reaches the device only when the slot is about to draw
 /// ([`Self::prepare`]): `write_texture` holds staging memory until a queue
 /// submission, and a hidden slot submits nothing, so a producer streaming into
-/// it replaces one waiting image per texture instead of piling up uploads.
-#[derive(Debug, Default)]
+/// it replaces one waiting image per texture instead of piling up uploads. A
+/// surface waits the same way and is imported there, which writes nothing.
+#[derive(Debug)]
 pub(crate) struct KeptTextures {
     /// The allocations, `None` until the first draw and after the device
     /// they were on is replaced or a frame unwound with them lent.
     registry: Option<ExternalTextureRegistry>,
-    /// The image each texture's allocation holds, kept so a new device gets
-    /// it back.
-    drawn: FxHashMap<TextureId, flui_painting::paint::Image>,
+    /// What each texture's allocation holds, kept so a new device gets it
+    /// back: an image is uploaded again, a surface imported again.
+    drawn: FxHashMap<TextureId, KeptFrame>,
     /// The newest frame of each texture, not on the device yet.
-    waiting: FxHashMap<TextureId, flui_painting::paint::Image>,
+    waiting: FxHashMap<TextureId, KeptFrame>,
+    /// How a surface's memory becomes textures of the device.
+    importer: import::SurfaceImporter,
+}
+
+impl Default for KeptTextures {
+    fn default() -> Self {
+        Self {
+            registry: None,
+            drawn: FxHashMap::default(),
+            waiting: FxHashMap::default(),
+            importer: import::import_surface,
+        }
+    }
 }
 
 impl KeptTextures {
+    /// Kept textures whose surfaces `importer` imports, in place of the
+    /// platform's.
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn importing_through(importer: import::SurfaceImporter) -> Self {
+        Self {
+            importer,
+            ..Self::default()
+        }
+    }
+
     /// The newest image of each texture, the waiting one over the drawn one,
-    /// for a slot of another context to be given: the images are shared,
-    /// not copied.
+    /// for a slot of another context to be given: the images and the
+    /// accesses are shared, not copied.
     pub(crate) fn newest(&self) -> flui_layer::TextureUpdates {
-        let frames: Vec<(TextureId, flui_painting::paint::Image)> = self
+        let mut frames = Vec::new();
+        let mut surfaces = Vec::new();
+        let newest = self
             .drawn
             .iter()
             .filter(|(id, _)| !self.waiting.contains_key(id))
-            .chain(self.waiting.iter())
-            .map(|(id, image)| (*id, image.clone()))
-            .collect();
-        flui_layer::TextureUpdates::from_frames(frames)
+            .chain(self.waiting.iter());
+        for (id, frame) in newest {
+            match frame {
+                KeptFrame::Image(image) => frames.push((*id, image.clone())),
+                KeptFrame::Surface(access) => surfaces.push((*id, access.clone())),
+            }
+        }
+        let mut updates = flui_layer::TextureUpdates::from_frames(frames);
+        updates.surfaces = surfaces;
+        updates
     }
 
-    /// Keep each frame of `updates` that a texture of `domain`'s device can
-    /// hold as its texture's waiting image, and release the retired textures.
+    /// Keep each frame and surface of `updates` that a texture of `domain`'s
+    /// device can hold as its texture's waiting image, and release the
+    /// retired textures.
     ///
     /// # Errors
-    /// The first frame refused; the texture keeps its previous image, and
-    /// every other frame and retirement is still applied.
+    /// The first frame or surface refused; the texture keeps its previous
+    /// image, and every other frame and retirement is still applied.
     pub(crate) fn apply(
         &mut self,
         domain: &Arc<DeviceDomain>,
         updates: flui_layer::TextureUpdates,
     ) -> Result<()> {
         let flui_layer::TextureUpdates {
-            frames, retired, ..
+            frames,
+            surfaces,
+            retired,
+            ..
         } = updates;
         for id in retired {
             self.drawn.remove(&id);
@@ -551,11 +741,22 @@ impl KeptTextures {
         let max_dimension = domain.device().limits().max_texture_dimension_2d;
         let mut first_error = None;
         for (id, frame) in frames {
-            match check_frame_size(max_dimension, &frame) {
+            match check_frame_size(max_dimension, (frame.width(), frame.height())) {
                 Ok(()) => {
-                    self.waiting.insert(id, frame);
+                    self.waiting.insert(id, KeptFrame::Image(frame));
                 }
                 Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        for (id, access) in surfaces {
+            match check_frame_size(max_dimension, access.size()) {
+                Ok(()) => {
+                    self.waiting.insert(id, KeptFrame::Surface(access));
+                }
+                Err(error) => {
+                    access.refuse(SurfaceRefusal::Size);
                     first_error.get_or_insert(error);
                 }
             }
@@ -563,43 +764,64 @@ impl KeptTextures {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Whether [`Self::prepare`] would write to `domain`'s queue: there are
-    /// allocations to make on this device or waiting images to upload.
-    pub(crate) fn has_pending_writes(&self, domain: &Arc<DeviceDomain>) -> bool {
-        let on_device = self
-            .registry
+    fn is_on(&self, domain: &Arc<DeviceDomain>) -> bool {
+        self.registry
             .as_ref()
-            .is_some_and(|registry| registry.is_on(domain));
-        !on_device || !self.waiting.is_empty()
+            .is_some_and(|registry| registry.is_on(domain))
+    }
+
+    /// Whether [`Self::prepare`] would write to `domain`'s queue: a waiting
+    /// image is to be uploaded, or a drawn one again on a device that does
+    /// not hold it. A surface is imported without a write.
+    pub(crate) fn has_pending_writes(&self, domain: &Arc<DeviceDomain>) -> bool {
+        let images = |kept: &FxHashMap<TextureId, KeptFrame>| {
+            kept.values()
+                .any(|frame| matches!(frame, KeptFrame::Image(_)))
+        };
+        images(&self.waiting) || (!self.is_on(domain) && images(&self.drawn))
     }
 
     /// Put the textures on `domain`'s device for a draw, and answer whether
     /// it wrote to the queue, which the draw's submission, or a flush when
     /// the draw submits nothing, then carries.
     ///
-    /// Allocations on no device or another one are made again from the drawn
-    /// images; then each waiting image is uploaded. A frame the device
-    /// refuses (one past a new device's texture limit) leaves its texture's
-    /// previous image, reported as a warning.
+    /// Allocations on no device or another one are made again from what was
+    /// drawn; then each waiting image is uploaded and each waiting surface
+    /// imported. One the device refuses (a frame past a new device's texture
+    /// limit, a surface it cannot import) leaves its texture's previous
+    /// image, reported as a warning, and a refused surface ends with its
+    /// refusal.
     pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>) -> bool {
-        if !self.has_pending_writes(domain) {
+        let fresh = !self.is_on(domain);
+        if !fresh && self.waiting.is_empty() {
             return false;
         }
-        let fresh = !self
-            .registry
-            .as_ref()
-            .is_some_and(|registry| registry.is_on(domain));
         let Self {
             registry,
             drawn,
             waiting,
+            importer,
         } = self;
+        let mut wrote = false;
+        let mut place = |registry: &mut ExternalTextureRegistry,
+                         id: TextureId,
+                         frame: &KeptFrame| {
+            match frame {
+                KeptFrame::Image(image) => {
+                    wrote = true;
+                    registry.upload(domain, id, image).map_err(Unplaced::Upload)
+                }
+                KeptFrame::Surface(access) => registry
+                    .import(domain.device(), id, access, *importer)
+                    .map_err(Unplaced::Import),
+            }
+        };
         let mut refused = Vec::new();
         if fresh {
             // Installed only once whole, so a panic part way leaves the next
             // draw to start again.
             let mut made = ExternalTextureRegistry::new(domain);
-            drawn.retain(|id, frame| match made.upload(domain, *id, frame) {
+            drawn.retain(|id, frame| match place(&mut made, *id, frame) {
                 Ok(()) => true,
                 Err(error) => {
                     refused.push(error);
@@ -616,13 +838,13 @@ impl KeptTextures {
             let Some(frame) = waiting.get(&id) else {
                 continue;
             };
-            // Taken off the waiting list only once uploaded or refused, so a
-            // panic in the upload leaves it for the next draw.
-            let uploaded = registry.upload(domain, id, frame);
+            // Taken off the waiting list only once placed or refused, so a
+            // panic in the upload or the import leaves it for the next draw.
+            let placed = place(registry, id, frame);
             let frame = waiting
                 .remove(&id)
                 .expect("BUG: the waiting image was read above");
-            match uploaded {
+            match placed {
                 Ok(()) => {
                     drawn.insert(id, frame);
                 }
@@ -630,9 +852,16 @@ impl KeptTextures {
             }
         }
         for error in refused {
-            tracing::warn!(target: "flui.gpu", %error, "external texture upload refused a frame; the texture keeps its previous image");
+            match error {
+                Unplaced::Upload(error) => {
+                    tracing::warn!(target: "flui.gpu", %error, "external texture upload refused a frame; the texture keeps its previous image");
+                }
+                Unplaced::Import(refusal) => {
+                    tracing::warn!(target: "flui.gpu", %refusal, "an external surface was not imported; the texture keeps its previous image");
+                }
+            }
         }
-        true
+        wrote
     }
 
     /// The allocations on `domain`'s device, taken out for one frame after
@@ -755,11 +984,305 @@ mod tests {
             "the allocation keeps the drawn image"
         );
         assert_eq!(
-            kept.drawn
-                .get(&id)
-                .map(|image| (image.width(), image.height())),
+            kept.drawn.get(&id).map(drawn_size),
             Some((2, 2)),
             "the image kept for the next device is the drawn one"
         );
+    }
+
+    fn drawn_size(frame: &KeptFrame) -> (u32, u32) {
+        match frame {
+            KeptFrame::Image(image) => (image.width(), image.height()),
+            KeptFrame::Surface(access) => access.size(),
+        }
+    }
+
+    type Ends = Arc<flui_foundation::sync::CrossThreadMutex<Vec<flui_layer::SurfaceEnd>>>;
+
+    /// An opaque RGBA surface of `side` over no memory, whose end `ends`
+    /// records.
+    fn surface(side: u32, ends: &Ends) -> SurfaceAccess {
+        let log = Arc::clone(ends);
+        SurfaceAccess::begin(
+            flui_layer::ExternalSurface::new(
+                (side, side),
+                SurfaceFormat::Rgba8(SurfaceAlpha::Opaque),
+                flui_layer::SurfaceMemory::Unbacked,
+            )
+            .ended(move |end| log.lock().push(end)),
+        )
+    }
+
+    fn surface_update(id: TextureId, access: SurfaceAccess) -> flui_layer::TextureUpdates {
+        let mut updates = flui_layer::TextureUpdates::default();
+        updates.surfaces.push((id, access));
+        updates
+    }
+
+    /// A stream of surfaces reaches the device with no queue write: each
+    /// frame's surface replaces the texture's allocation by an import, the
+    /// slot owes the frame no upload and no flush, and the surface it
+    /// replaced ends once nothing reads it. A CPU frame of the same texture
+    /// is the control: it is an upload.
+    ///
+    /// Fails if a surface is routed through the upload path, or if the slot
+    /// reports a write for an import.
+    #[test]
+    fn a_stream_of_surfaces_writes_nothing_to_the_queue() {
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
+            "a_stream_of_surfaces_writes_nothing_to_the_queue",
+        ) else {
+            return;
+        };
+        let domain = DeviceDomain::new(device, queue);
+        let id = TextureId::new(1);
+        let mut kept = KeptTextures::importing_through(import::blank_planes);
+        let ends = Ends::default();
+        for frame in 0..3_u32 {
+            kept.apply(&domain, surface_update(id, surface(4 + frame, &ends)))
+                .expect("the surface fits");
+            assert!(
+                !kept.has_pending_writes(&domain),
+                "frame {frame}: a waiting surface owes no upload"
+            );
+            assert!(
+                !kept.prepare(&domain),
+                "frame {frame}: the import wrote nothing to the queue"
+            );
+            assert_eq!(kept.pending_count(), 0);
+            assert_eq!(
+                kept.registry
+                    .as_ref()
+                    .and_then(|registry| registry.get(id))
+                    .map(ExternalTextureEntry::size),
+                Some((4 + frame, 4 + frame)),
+                "frame {frame}: the texture shows the newest surface"
+            );
+            assert_eq!(
+                *ends.lock(),
+                vec![flui_layer::SurfaceEnd::Sampled; frame as usize],
+                "frame {frame}: each replaced surface ended, the shown one is held"
+            );
+        }
+
+        let image = flui_painting::paint::Image::from_rgba8(2, 2, [255, 0, 0, 255].repeat(4));
+        kept.apply(
+            &domain,
+            flui_layer::TextureUpdates::from_frames(vec![(id, image)]),
+        )
+        .expect("the frame fits");
+        assert!(kept.has_pending_writes(&domain));
+        assert!(kept.prepare(&domain), "a CPU frame is an upload");
+        assert_eq!(ends.lock().len(), 3, "the image replaced the last surface");
+    }
+
+    /// A surface still waiting when a newer one arrives was never taken by a
+    /// device and ends unused; one waiting when its texture is retired ends
+    /// the same way.
+    #[test]
+    fn a_waiting_surface_replaced_or_retired_ends_unused() {
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
+            "a_waiting_surface_replaced_or_retired_ends_unused",
+        ) else {
+            return;
+        };
+        let domain = DeviceDomain::new(device, queue);
+        let id = TextureId::new(1);
+        let mut kept = KeptTextures::importing_through(import::blank_planes);
+        let ends = Ends::default();
+        kept.apply(&domain, surface_update(id, surface(4, &ends)))
+            .expect("the surface fits");
+        kept.apply(&domain, surface_update(id, surface(4, &ends)))
+            .expect("the surface fits");
+        assert_eq!(*ends.lock(), [flui_layer::SurfaceEnd::Unused]);
+
+        let mut retire = flui_layer::TextureUpdates::default();
+        retire.retired.push(id);
+        kept.apply(&domain, retire).expect("a retirement applies");
+        assert_eq!(*ends.lock(), [flui_layer::SurfaceEnd::Unused; 2]);
+        assert!(!kept.prepare(&domain), "nothing is left to place");
+    }
+
+    /// A device that replaces the slot's device imports the surface each
+    /// texture shows again, with no queue write, and the surface stays lent
+    /// while the slot shows it. A device that cannot import it leaves the
+    /// texture without an image, and the surface ends once nothing holds it.
+    ///
+    /// Fails if the slot drops the access at its first import, if the new
+    /// device's registry is made without the surface, or if a surface no
+    /// device shows stays held.
+    #[test]
+    fn a_new_device_imports_the_drawn_surface_again() {
+        let name = "a_new_device_imports_the_drawn_surface_again";
+        let (Some(first), Some(second)) = (
+            crate::tests::support::try_test_device_and_queue(name),
+            crate::tests::support::try_test_device_and_queue(name),
+        ) else {
+            return;
+        };
+        let first = DeviceDomain::new(first.0, first.1);
+        let second = DeviceDomain::new(second.0, second.1);
+        let id = TextureId::new(1);
+        let mut kept = KeptTextures::importing_through(import::blank_planes);
+        let ends = Ends::default();
+        kept.apply(&first, surface_update(id, surface(4, &ends)))
+            .expect("the surface fits");
+        assert!(!kept.prepare(&first));
+
+        assert!(
+            !kept.has_pending_writes(&second),
+            "a surface is owed no upload on a new device"
+        );
+        assert!(!kept.prepare(&second), "the second import wrote nothing");
+        let on_second = kept
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.get(id))
+            .map(|entry| (entry.size(), entry.lease().is_for_domain(&second)));
+        assert_eq!(on_second, Some(((4, 4), true)));
+        assert_eq!(ends.lock().len(), 0, "the slot still shows the surface");
+
+        // Back on the first device, which now has the platform's import: no
+        // backend imports memory that is not there.
+        kept.importer = import::import_surface;
+        assert!(!kept.prepare(&first));
+        assert!(
+            kept.registry
+                .as_ref()
+                .is_some_and(|registry| registry.get(id).is_none()),
+            "a surface the device refuses leaves no allocation"
+        );
+        assert_eq!(kept.drawn.len(), 0);
+        assert_eq!(*ends.lock(), [flui_layer::SurfaceEnd::Sampled]);
+    }
+
+    /// A surface the device cannot import is refused with its reason, costs
+    /// the frame nothing, and leaves the texture the image it drew before,
+    /// in the allocation and in what is kept for the next device. The same
+    /// holds for one whose size no texture of the device has, refused before
+    /// it waits.
+    ///
+    /// Fails if a refused surface replaces the drawn image or stays waiting.
+    #[test]
+    fn a_surface_the_device_cannot_import_leaves_the_drawn_image() {
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
+            "a_surface_the_device_cannot_import_leaves_the_drawn_image",
+        ) else {
+            return;
+        };
+        let domain = DeviceDomain::new(device, queue);
+        let id = TextureId::new(1);
+        // The platform's import: no backend imports memory that is not there.
+        let mut kept = KeptTextures::default();
+        let image = flui_painting::paint::Image::from_rgba8(2, 2, [255, 0, 0, 255].repeat(4));
+        kept.apply(
+            &domain,
+            flui_layer::TextureUpdates::from_frames(vec![(id, image)]),
+        )
+        .expect("the frame fits");
+        assert!(kept.prepare(&domain));
+
+        let ends = Ends::default();
+        kept.apply(&domain, surface_update(id, surface(4, &ends)))
+            .expect("the surface's size fits");
+        assert!(!kept.prepare(&domain), "a refused import writes nothing");
+        assert_eq!(
+            *ends.lock(),
+            [flui_layer::SurfaceEnd::Refused(SurfaceRefusal::Unsupported)]
+        );
+        assert_eq!(
+            kept.pending_count(),
+            0,
+            "a refused surface does not wait again"
+        );
+        assert_eq!(
+            kept.registry
+                .as_ref()
+                .and_then(|registry| registry.get(id))
+                .map(ExternalTextureEntry::size),
+            Some((2, 2)),
+            "the allocation keeps the drawn image"
+        );
+        assert_eq!(kept.drawn.get(&id).map(drawn_size), Some((2, 2)));
+
+        let too_large = domain.device().limits().max_texture_dimension_2d + 1;
+        assert!(
+            kept.apply(&domain, surface_update(id, surface(too_large, &ends)))
+                .is_err(),
+            "a surface past the device's largest texture is refused"
+        );
+        assert_eq!(
+            ends.lock().last(),
+            Some(&flui_layer::SurfaceEnd::Refused(SurfaceRefusal::Size))
+        );
+        assert_eq!(kept.pending_count(), 0);
+    }
+
+    /// A descriptor that is not a DMA-BUF never becomes a texture: a device
+    /// without the import refuses the surface as unsupported, and one with it
+    /// hands the descriptor to the driver, which refuses it. The texels of a
+    /// real DMA-BUF sampled in place are owed to a run with a producer of
+    /// one (VA-API, V4L2 or udmabuf), which this host does not have.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descriptor_that_is_no_dma_buf_is_refused_by_the_device() {
+        use flui_layer::{DmaBuf, DmaBufPlane, SurfaceEnd, SurfaceMemory};
+        let Some((device, _queue)) = crate::tests::support::try_test_device_and_queue(
+            "a_descriptor_that_is_no_dma_buf_is_refused_by_the_device",
+        ) else {
+            return;
+        };
+        let plane = |stride: u32| DmaBufPlane {
+            fd: std::os::fd::OwnedFd::from(
+                std::fs::File::open("/dev/null").expect("the null device opens"),
+            ),
+            offset: 0,
+            stride,
+        };
+        let can_import = import::imports_dma_buf(&device);
+        let refusal_of = |format: SurfaceFormat, planes: Vec<DmaBufPlane>| {
+            let ends = Ends::default();
+            let log = Arc::clone(&ends);
+            let access = SurfaceAccess::begin(
+                flui_layer::ExternalSurface::new(
+                    (8, 8),
+                    format,
+                    SurfaceMemory::DmaBuf(DmaBuf::new(0, planes)),
+                )
+                .ended(move |end| log.lock().push(end)),
+            );
+            let refused = import::import_surface(&device, &access)
+                .expect_err("the null device is no DMA-BUF");
+            access.refuse(refused);
+            drop(access);
+            assert_eq!(*ends.lock(), [SurfaceEnd::Refused(refused)]);
+            refused
+        };
+        let nv12 = SurfaceFormat::Nv12(YuvColor::new(
+            flui_layer::YuvMatrix::Bt709,
+            flui_layer::YuvRange::Limited,
+        ));
+        let whole = if can_import {
+            SurfaceRefusal::Driver
+        } else {
+            SurfaceRefusal::Unsupported
+        };
+        assert_eq!(refusal_of(nv12, vec![plane(8), plane(8)]), whole);
+        assert_eq!(
+            refusal_of(
+                SurfaceFormat::Bgra8(SurfaceAlpha::Premultiplied),
+                vec![plane(32)]
+            ),
+            whole
+        );
+        if can_import {
+            // The layout is checked before the driver sees a descriptor.
+            assert_eq!(refusal_of(nv12, vec![plane(8)]), SurfaceRefusal::Layout);
+            assert_eq!(
+                refusal_of(SurfaceFormat::Rgba8(SurfaceAlpha::Opaque), vec![plane(31)]),
+                SurfaceRefusal::Layout,
+                "a row of eight RGBA texels is 32 bytes"
+            );
+        }
     }
 }

@@ -84,9 +84,8 @@ impl RasterHost {
         // Damage already full has nothing to add; the union is held to the
         // threshold the patch's damage was.
         if !matches!(damage, DamageRegion::Full(_)) && !updates.is_empty() {
-            let textures = updates.frames.iter().map(|(id, _)| *id);
             let users = publication.scene.texture_damage(
-                textures.chain(updates.retired.iter().copied()),
+                updates.changed(),
                 key.size,
                 &mut placed.texture_damage,
             );
@@ -324,7 +323,7 @@ impl RasterHost {
             slot,
             failure,
             FirstPanic::new(),
-            placed.sender.painter_epoch(),
+            placed.sender.device().painter_epoch,
         ) == SlotTurn::Panicked;
         if panicked {
             for held in &mut slot.pending {

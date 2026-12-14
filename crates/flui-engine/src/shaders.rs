@@ -300,6 +300,15 @@ shader_texts! {
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
     );
+    /// A two-plane Y'CbCr texture sampled in place and converted at the draw
+    /// (`pipelines::external_yuv`, ADR-0444).
+    TEXTURE_YUV = concat!(
+        clip_prelude!(),
+        wgsl_source!("include/clip_table.wgsl"),
+        "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("texture_instanced.wgsl"),
+        wgsl_source!("texture_yuv.wgsl")
+    );
     /// Instanced glyph rendering shader (the glyph atlas' consumer).
     GLYPH_INSTANCED = concat!(
         clip_prelude!(),

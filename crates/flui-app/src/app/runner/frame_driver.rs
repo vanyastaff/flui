@@ -244,7 +244,7 @@ impl FrameDriver {
                 deadlines.defer_after_no_present(
                     runtime,
                     record.binding.0.presentation_id,
-                    web_time::Instant::now(),
+                    crate::app::runner::run_now(),
                 );
             }
             #[cfg(all(
@@ -265,7 +265,8 @@ impl FrameDriver {
                 // frame draws through the slot, as the desktop driver's wake.
                 let (_settled, mut caught) = slot.settle(runtime);
                 runtime.mark_primary_needs_full_repaint();
-                let _ran = caught.contain(|| slot.pump(runtime, web_time::Instant::now(), None));
+                let _ran =
+                    caught.contain(|| slot.pump(runtime, crate::app::runner::run_now(), None));
                 caught.resume();
             }
             #[cfg(target_os = "android")]
@@ -279,7 +280,7 @@ impl FrameDriver {
                 if let Some(prelude) = driver.prelude.as_mut() {
                     prelude();
                 }
-                let now = web_time::Instant::now();
+                let now = crate::app::runner::run_now();
                 let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut driver.sink);
             }
         }

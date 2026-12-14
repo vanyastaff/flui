@@ -73,7 +73,7 @@ impl RasterHost {
         // took a thread's failures with their settlements: it is this
         // window's, while the turn's may be another window's work, and the
         // executor records no order between the two.
-        Self::hold_slot_failure(slot, failure, caught, placed.sender.painter_epoch())
+        Self::hold_slot_failure(slot, failure, caught, placed.sender.device().painter_epoch)
     }
 
     /// Settle `failure`, taken from `slot`'s executor slot, with `turned`,
@@ -159,7 +159,7 @@ impl RasterHost {
         let Some(placed) = self.placed.as_ref() else {
             return DeviceHealth::Healthy;
         };
-        let health = placed.sender.device_health();
+        let health = placed.sender.device().health;
         // A raster thread's backend rebuilds where it runs: a native one.
         let Some(backend) = placed.executor.inline().map(RasterExecutor::backend) else {
             return health;
@@ -178,7 +178,7 @@ impl RasterHost {
         self.placed
             .as_ref()
             .filter(|_| !self.executor_died())
-            .and_then(|placed| placed.sender.device_retry_at())
+            .and_then(|placed| placed.sender.device().retry_at)
     }
 
     /// Whether the executor died (ADR-0305 §9): terminal for every window.

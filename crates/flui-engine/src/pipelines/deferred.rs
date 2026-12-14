@@ -47,6 +47,8 @@ pub(crate) enum DeferredPipeline {
         /// Drawn over a mesh, not a quad.
         mesh: bool,
     },
+    /// The two-plane Y'CbCr pipeline of an external texture.
+    ExternalYuv,
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
@@ -96,6 +98,7 @@ impl PipelineSet {
                 deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
             }
         }
+        deferred.push(DeferredPipeline::ExternalYuv);
         deferred.push(DeferredPipeline::Scene3d);
         if can_isolate && can_filter_image {
             deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
@@ -173,6 +176,9 @@ impl PipelineSet {
                     let _ = programs.get_or_build_image_shader(gpu, mode, mesh);
                 }
             }
+            DeferredPipeline::ExternalYuv => {
+                let _ = self.external_yuv(device);
+            }
             DeferredPipeline::Scene3d => {
                 let _ = self.ensure_scene3d(device);
             }
@@ -192,6 +198,7 @@ impl PipelineSet {
             fragment_programs,
             scene3d,
             portable_coverage,
+            external_yuv,
             path_shadow,
             clip_mask,
             // The warm-up's builds are no frame's: its count is not taken.
@@ -256,6 +263,9 @@ impl PipelineSet {
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
         }
+        if self.external_yuv.is_none() {
+            self.external_yuv = external_yuv;
+        }
     }
 }
 
@@ -269,8 +279,8 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 98;
-    const DEFERRED_PIPELINES: u32 = 114;
+    const DEFERRED_ENTRIES: usize = 99;
+    const DEFERRED_PIPELINES: u32 = 115;
     const TWO_SOURCE_ENTRIES: usize = 21;
 
     fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {

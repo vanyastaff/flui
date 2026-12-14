@@ -384,7 +384,7 @@ const REPLACES_DESTINATION_OVERRIDE: &str = "replaces_destination";
 /// Pairs a texture pipeline's `BlendState` with the shader override constants
 /// required for clip coverage and transparent-texel handling to agree.
 #[derive(Clone, Copy, Debug)]
-enum TextureSourceAlpha {
+pub(super) enum TextureSourceAlpha {
     Straight,
     Premultiplied {
         blend: wgpu::BlendState,
@@ -441,7 +441,7 @@ fn create_instanced_texture_pipeline_for(
     )
 }
 
-fn create_instanced_texture_pipeline_from_module(
+pub(super) fn create_instanced_texture_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,

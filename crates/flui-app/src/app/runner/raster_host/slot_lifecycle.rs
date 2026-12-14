@@ -285,7 +285,7 @@ impl RasterHost {
                 redraw,
                 in_flight_limit: limit,
                 pending: Vec::with_capacity(self.placement.depth().get()),
-                painters: placed.sender.painter_epoch(),
+                painters: placed.sender.device().painter_epoch,
                 last_counters: None,
             },
         );
@@ -357,7 +357,7 @@ impl RasterHost {
                 // The owner drains a slot's settlements right after its turn,
                 // and reads the device's rebuild deadline for its wake.
                 let clock: Rc<dyn flui_foundation::MonotonicClock> =
-                    Rc::new(flui_foundation::SystemClock);
+                    Rc::new(super::super::run_clock());
                 let backend: Box<dyn RasterBackend> = backend;
                 // A lost device's replacement is asked for on a worker, which
                 // asks every attached window for a frame: the frame gate
@@ -382,7 +382,7 @@ impl RasterHost {
                         .flatten();
                 let (handle, sender) = RasterExecutor::spawn(
                     backend,
-                    Arc::new(flui_foundation::SystemClock),
+                    Arc::new(super::super::run_clock()),
                     move || woken.wake(),
                     owner_wait,
                 )

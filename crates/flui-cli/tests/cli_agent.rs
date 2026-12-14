@@ -55,17 +55,17 @@ fn main() {
             let id = field(&line, r#""id":"#).expect("id");
             let method = field(&line, r#""method":"#).expect("method");
             let reply = match method.as_str() {
-                "windows.list" => {
+                "window.list" => {
                     // An event and a late answer to some earlier request come first: the
                     // client takes the line that answers its own id.
-                    writeln!(writer, r#"{{"event":"gap","params":{{"missed":1}}}}"#).unwrap();
+                    writeln!(writer, r#"{{"event": "events.gap","params":{{"missed":1}}}}"#).unwrap();
                     writeln!(writer, r#"{{"id":999,"result":{{"windows":[]}}}}"#).unwrap();
                     format!(r#"{{"id":{id},"result":{{"windows":["w1"]}}}}"#)
                 }
-                "semantics.read" => format!(
+                "window.snapshot" => format!(
                     r#"{{"id":{id},"result":{{"protocol":"__PROTOCOL__","nodes":[{{"id":"e1","role":"button"}}]}}}}"#
                 ),
-                "semantics.act" => {
+                "element.perform_action" => {
                     writeln!(writer, r#"{{"id":{id},"result":{{"via":"semantic"}}}}"#).unwrap();
                     println!("FIXTURE_ACTED {line}");
                     return;
@@ -425,7 +425,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     );
 
     // A call that acts, which is never sent twice, reaches the restarted app, not the dead
-    // connection to the one the reload stopped: the fixture answers `motion.set` with its own
+    // connection to the one the reload stopped: the fixture answers `clock.set` with its own
     // error. A named window keeps the call from reading the windows first.
     let (_, motion) = tool(4, "flui_motion", serde_json::json!({ "window": "w1" }));
     assert_eq!(
@@ -648,7 +648,7 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
         writeln!(writer, r#"{{"hello":{{"protocol":"{protocol}"}}}}"#).unwrap();
         let request: serde_json::Value =
             serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        assert_eq!(request["method"], "windows.list");
+        assert_eq!(request["method"], "window.list");
         writeln!(
             writer,
             r#"{{"id":{},"result":{{"windows":["w1"]}}}}"#,
