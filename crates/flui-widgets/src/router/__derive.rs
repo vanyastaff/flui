@@ -11,7 +11,7 @@ use std::str::FromStr;
 // emits whichever facade the application reaches the crate through.
 pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
-pub use super::nested::Nested;
+use super::nested::Nested;
 use super::routable::Routable;
 
 /// The first `N` decoded segments of a location, read in place, and whether
@@ -72,6 +72,7 @@ impl<'a, const N: usize> Segments<'a, N> {
 /// named: a `NoMatch` costs no allocation, so a nested child that does not
 /// match lets the next candidate try for free.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParseFailure {
     /// No pattern matched.
     NoMatch,
@@ -190,11 +191,12 @@ impl<'a> Matcher<'a> {
             .map(Option::unwrap_or_default)
     }
 
-    /// The child route `suffix` names, for a `#[nest]` prefix that matched:
-    /// `None` when the child matches nothing, which lets the next candidate
-    /// try, or after recording the child's first failure that is not a miss.
-    pub fn nested<C: Routable>(&mut self, suffix: RoutePathRef<'_>) -> Option<Nested<C>> {
-        match C::__from_ref(suffix) {
+    /// The child of the `#[nest]` variant whose marker is `M`, read from
+    /// `suffix`, for a prefix that matched: `None` when the child matches
+    /// nothing, which lets the next candidate try, or after recording the
+    /// child's first failure that is not a miss.
+    pub fn nested<R: Nest<M>, M>(&mut self, suffix: RoutePathRef<'_>) -> Option<Nested<R::Child>> {
+        match <R::Child as Routable>::__from_ref(suffix) {
             Ok(child) => Some(Nested::new(child)),
             Err(ParseFailure::NoMatch) => None,
             Err(failure) => {
@@ -312,7 +314,21 @@ pub fn assert_segment<T: FromStr + Display>() {}
 #[inline]
 pub fn assert_query_defaulted<T: FromStr + Display + Default>() {}
 
-/// Compiles only when `C` is a route type a `Nested<C>` field can hold; the
-/// derive calls it with the field's span.
+/// `child` as the field of the `#[nest]` variant whose marker is `M`.
+///
+/// The derive reaches the child type through `R: Nest<M>` here and in
+/// [`child_path`] and [`Matcher::nested`], never by its spelling, so a child
+/// type that is not `Routable` is reported once, by the bound of
+/// [`Nest::Child`] on the variant's field.
 #[inline]
-pub fn assert_nested<C: Routable>() {}
+#[must_use]
+pub fn nested<R: Nest<M>, M>(child: R::Child) -> Nested<R::Child> {
+    Nested::new(child)
+}
+
+/// The path of the child of the `#[nest]` variant whose marker is `M`.
+#[inline]
+#[must_use]
+pub fn child_path<R: Nest<M>, M>(child: &R::Child) -> RoutePath {
+    child.to_path()
+}

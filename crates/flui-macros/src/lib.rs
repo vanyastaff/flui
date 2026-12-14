@@ -334,8 +334,12 @@ pub fn derive_lerp(input: TokenStream) -> TokenStream {
 /// `to_path` prints the prefix and joins the child's path, so a child at `/`
 /// prints the prefix alone; the query is the child's. `from_path` hands the
 /// rest of a location under the prefix, with its query, to `C`, read in place.
-/// Where one `#[nest]` variant alone holds `Nested<C>` and has no prefix
-/// parameter, `From<C>` builds it. A `#[nest]` variant takes no `#[query]`
+/// `From<C>` builds a `#[nest]` variant with no prefix parameter when no other
+/// `#[nest]` variant holds a child type of the same name, the last path
+/// segment with its arguments: `SettingsRoute` and `crate::SettingsRoute` are
+/// one name, and neither variant gets `From`. Two names of one type, through
+/// an alias, give two `From` impls of it, which rustc refuses at the second
+/// field; spell both the same way. A `#[nest]` variant takes no `#[query]`
 /// field and no `returns`; its prefix has no trailing `/` unless it is `/`.
 ///
 /// A pattern starts with `/` (`/` alone is the root) and has no empty
