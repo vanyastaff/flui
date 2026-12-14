@@ -506,15 +506,9 @@ impl GpuReplay {
                 s3d.mesh_buffers(&key.mesh)
                     .expect("BUG: a batched mesh was resident when it was batched")
             };
-            if has_shadow && !key.translucent {
-                // Coalesce adjacent opaque runs of the same mesh when their
-                // instance ranges are contiguous.
-                let merged = shadow_mesh == Some(key.mesh)
-                    && recording
-                        .shadow_batches
-                        .last()
-                        .is_some_and(|last| last.instances.end == positions.start);
-                if merged {
+            if has_shadow {
+                // A mesh's batches are adjacent, so its instances form one run.
+                if shadow_mesh == Some(key.mesh) {
                     if let Some(last) = recording.shadow_batches.last_mut() {
                         last.instances.end = positions.end;
                     }
