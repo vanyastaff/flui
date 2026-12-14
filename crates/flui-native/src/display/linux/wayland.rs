@@ -27,9 +27,7 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use flui_platform::DisplaySnapshot;
-
-use flui_platform::ColorGamut;
+use flui_platform::{ColorGamut, DisplayId, DisplaySnapshot};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::{ReadEventsGuard, WaylandError},
@@ -111,6 +109,14 @@ impl WaylandDisplays for WaylandDisplaySource {
                 display,
                 scale: info.scale_factor,
             })
+        })
+    }
+
+    fn output_of(&self, display: DisplayId, live: &[OutputName]) -> Option<OutputName> {
+        let _ = self.native.snapshot().ok()?;
+        crate::owner::linux::wayland::outputs::output_for_display(display, live, |output| {
+            self.native
+                .display_of_native(Protocol::Wayland, output.get())
         })
     }
 

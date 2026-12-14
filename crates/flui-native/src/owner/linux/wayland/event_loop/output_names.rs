@@ -35,7 +35,6 @@ impl LiveOutputs {
     }
 
     /// Every output announced now.
-    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn names(&self) -> Vec<OutputName> {
         self.0.borrow().clone()
     }

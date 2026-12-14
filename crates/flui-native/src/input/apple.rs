@@ -499,9 +499,29 @@ pub mod keys {
         }
     }
 
+    /// Whether a `doCommandBySelector:` callback for `key_code` only finished
+    /// a dead-key composition that was active when `keyDown:` arrived, and
+    /// must not be delivered to the application as a key event.
+    ///
+    /// On macOS, pressing Return or Cmd+Return while a dead key is marked
+    /// causes `interpretKeyEvents:` to commit the marked text (clearing
+    /// `markedRange`) and then invoke `doCommandBySelector:` on the same
+    /// `keyDown:` event. Delivering that event would both commit the accent
+    /// and trigger a newline or submit action.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            dead_code,
+            reason = "off macOS the dead-key Enter rule is compiled for its tests"
+        )
+    )]
+    pub(crate) const fn ends_marked_text(key_code: u16, had_marked_text: bool) -> bool {
+        had_marked_text && matches!(key_code, kvk::RETURN | kvk::ANSI_KEYPAD_ENTER)
+    }
+
     #[cfg(test)]
     mod tests {
-        use super::{flags, kvk, modifier_down, typed_text};
+        use super::{ends_marked_text, flags, kvk, modifier_down, typed_text};
 
         #[test]
         fn a_modifier_key_reads_its_own_side() {
@@ -548,6 +568,37 @@ pub mod keys {
                 ("Option layer kept", "å", "a", false, "å"),
             ] {
                 assert_eq!(typed_text(characters, ignoring, control), typed, "{name}");
+            }
+        }
+
+        #[test]
+        fn enter_that_ends_a_dead_key_composition_is_not_dispatched() {
+            for (name, key_code, had_marked_text, swallowed) in [
+                ("Return with marked text", kvk::RETURN, true, true),
+                (
+                    "Numpad Enter with marked text",
+                    kvk::ANSI_KEYPAD_ENTER,
+                    true,
+                    true,
+                ),
+                ("Return without marked text", kvk::RETURN, false, false),
+                (
+                    "Numpad Enter without marked text",
+                    kvk::ANSI_KEYPAD_ENTER,
+                    false,
+                    false,
+                ),
+                ("Tab with marked text", kvk::TAB, true, false),
+                ("Escape with marked text", kvk::ESCAPE, true, false),
+                ("Backspace with marked text", kvk::DELETE, true, false),
+                ("Arrow with marked text", kvk::LEFT_ARROW, true, false),
+                ("Letter with marked text", kvk::ANSI_A, true, false),
+            ] {
+                assert_eq!(
+                    ends_marked_text(key_code, had_marked_text),
+                    swallowed,
+                    "{name}"
+                );
             }
         }
     }

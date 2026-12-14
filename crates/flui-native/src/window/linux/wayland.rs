@@ -805,7 +805,12 @@ mod toplevel {
             let size = clamp(content.get(), constraints);
             match options.mode {
                 WindowMode::Maximized => toplevel.set_maximized(),
-                WindowMode::Fullscreen => toplevel.set_fullscreen(None),
+                WindowMode::Fullscreen => {
+                    let output = options
+                        .position
+                        .and_then(|position| owner.output_for_display(position.display()));
+                    toplevel.set_fullscreen(output.as_ref());
+                }
                 // A client cannot open its window minimized: it is minimized
                 // once mapped, which needs a frame.
                 _ => {}

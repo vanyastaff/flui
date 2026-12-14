@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::transfer::data::DragTransport;
-use flui_platform::{DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId};
+use flui_platform::{
+    DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_compositor::WlCompositor;
-#[cfg(any(test, feature = "testing"))]
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
@@ -559,6 +560,19 @@ impl WaylandLoop {
     /// The loop's binding of `output`, while the compositor announces it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn output_proxy(&self, output: OutputName) -> Option<WlOutput> {
+        self.dispatching(|_, state| {
+            state
+                .outputs
+                .iter()
+                .find(|(name, _)| *name == output)
+                .map(|(_, proxy)| proxy.clone())
+        })
+    }
+
+    /// The loop's binding of the live output matching `display`, if any.
+    pub(crate) fn output_for_display(&self, display: DisplayId) -> Option<WlOutput> {
+        let live = self.protocol.live.names();
+        let output = self.displays.output_of(display, &live)?;
         self.dispatching(|_, state| {
             state
                 .outputs

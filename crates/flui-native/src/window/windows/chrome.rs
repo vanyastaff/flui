@@ -76,13 +76,24 @@ pub(crate) const fn hit_code(hit: ChromeHit) -> u32 {
 /// caption `WM_NCCALCSIZE` removed, `None` where the window has none (it is
 /// maximized, not resizable, or has no frame): the top border went with the
 /// caption, so the band stands in for it, its ends the top corners, above any
-/// region. Below it, the regions decide ([`chrome_hit`]).
+/// region except a caption button. Caption buttons (`HTMINBUTTON`,
+/// `HTMAXBUTTON`, `HTCLOSE`) win over the top band so their top edge stays
+/// clickable; below the band, the regions decide ([`chrome_hit`]).
 pub(crate) fn client_hit_code(
     regions: &[DeviceInputRegion],
     point: DevicePoint,
     client_width: i32,
     top_band: Option<i32>,
 ) -> u32 {
+    let resolved = chrome_hit(regions, point);
+    if matches!(
+        resolved,
+        ChromeHit::CaptionButton(
+            CaptionButton::Minimize | CaptionButton::Maximize | CaptionButton::Close
+        )
+    ) {
+        return hit_code(resolved);
+    }
     if let Some(band) = top_band.filter(|band| *band > 0)
         && (0..band).contains(&point.y)
     {
@@ -94,7 +105,7 @@ pub(crate) fn client_hit_code(
             hit::TOP
         };
     }
-    hit_code(chrome_hit(regions, point))
+    hit_code(resolved)
 }
 
 /// A rectangle's edges in device pixels, as `RECT` holds them.
@@ -281,6 +292,37 @@ mod tests {
             ("below the band", 50, 6, Some(6), hit::CAPTION),
         ] {
             assert_eq!(at(x, y, band), code, "{name}");
+        }
+    }
+
+    #[test]
+    fn caption_buttons_stay_clickable_inside_the_top_band() {
+        let mut regions = bar();
+        regions.push(region(
+            InputRegionKind::CaptionButton(CaptionButton::Minimize),
+            310,
+            0,
+            340,
+            32,
+        ));
+        regions.push(region(
+            InputRegionKind::CaptionButton(CaptionButton::Close),
+            370,
+            0,
+            400,
+            32,
+        ));
+        let at = |x, y| client_hit_code(&regions, DevicePoint::new(x, y), 400, Some(6));
+        for (name, x, y, code) in [
+            ("minimize at top edge", 320, 0, hit::MIN_BUTTON),
+            ("maximize inside top band", 350, 2, hit::MAX_BUTTON),
+            ("close at top-right corner", 398, 0, hit::CLOSE),
+            ("close inside top-right band", 396, 2, hit::CLOSE),
+            ("drag bar in top band still resizes", 50, 2, hit::TOP),
+            ("content in top band still resizes", 150, 4, hit::TOP),
+            ("top-left corner still resizes", 3, 2, hit::TOP_LEFT),
+        ] {
+            assert_eq!(at(x, y), code, "{name}");
         }
     }
 
