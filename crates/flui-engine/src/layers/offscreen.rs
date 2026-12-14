@@ -173,7 +173,9 @@ impl GpuReplay {
     ///
     /// This is the primitive building block used by both:
     /// - `render_filter_input` in `layers/image_filter.rs` (an image filter's input),
-    /// - [`GpuReplay::submit`] for [`DrawItem::AdvancedShape`] (foreground texture).
+    /// - [`Self::flush_advanced_shape`] for a
+    ///   [`DrawItem::AdvancedShape`](crate::record::command_ir::DrawItem::AdvancedShape)
+    ///   (its foreground texture).
     ///
     /// ## Load operations
     ///

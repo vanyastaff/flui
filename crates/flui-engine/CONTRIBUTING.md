@@ -93,7 +93,8 @@ render tree. The catalog guard for those lives in `flui-objects`
 (`cargo test -p flui-objects --test render_object_harness`), which verifies
 every exported render object appears in `RENDER_OBJECT_TYPES` with a matching
 `harness_*` test. If your change adds a *layer* to `flui-layer`, the compiler
-is the guard instead: `layers/render.rs`'s exhaustive match over `Layer` will
+is the guard instead: the two exhaustive matches over `Layer` in
+`layers/dispatcher/layer_scope.rs` (`enter_layer`, `exit_layer`) will
 not compile until the new variant is handled. See
 [`crates/flui-rendering/docs/TESTING.md`](../flui-rendering/docs/TESTING.md)
 for the harness API.
@@ -153,7 +154,7 @@ The crate is ~40k non-test lines. The densest files, and what each owns:
 | Area | Files | Owns |
 |---|---|---|
 | Top-level entry | `gpu_context.rs`, `gpu_context/`, `headless.rs` | The windowed and headless renderers; device/surface lifecycle, recovery |
-| Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs` | Iterative layer traversal; per-layer rendering; `DrawCommand` → painter routing |
+| Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/` | Iterative layer traversal; per-layer enter and exit; `DrawCommand` → painter routing |
 | Recording | `record/batches/`, `record/command_ir.rs` | Batched command IR — the record half |
 | Replay | `replay/` | Command IR → wgpu encoding — the replay half |
 | State | `record/state_stack.rs`, `layers/compositor.rs` | Transform/clip/opacity stacks; layer save-state |

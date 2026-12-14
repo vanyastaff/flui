@@ -154,8 +154,7 @@ older members beside it. `flui-native` and `flui-system` each generate a set of 
 (`tools/android-sdk-bindings.sh` runs both), since neither depends on the other; what stays
 hand-written is the calls into FLUI's own Java classes, which are not in `android.jar`, the SDK
 classes named as strings (`flui-system`'s exception classes and listener interfaces, `drag`'s
-`String` array) and the accessibility bridge's window-state event, which runs on the jni 0.21 of
-`accesskit_android`
+`String` array)
 ([`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)). New code in a crate
 that has `android_sdk/` calls the SDK through it.
 

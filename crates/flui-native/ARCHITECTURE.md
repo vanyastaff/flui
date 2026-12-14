@@ -4030,7 +4030,7 @@ quit handler from it and the runner runs the teardown.
 
 **Trade-off.** Two `objc2` generations are in the tree: this backend uses
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
-`accesskit_ios` 0.2 still pull 0.5.2/0.2.2. The duplicate resolves when
+`accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
 covered — the simulator slice is, by a manual run — and no CI job boots a
 simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
@@ -4104,7 +4104,7 @@ selector encoding at run time, so a selector declared with the wrong return type
 instead of being accepted silently.
 
 **Trade-off.** A second `objc2` generation is still in the lock via
-`accesskit_macos` 0.27 and `accesskit_ios` 0.2 (both on 0.5); resolved when
+`accesskit_macos` 0.27 and `accesskit_ios` 0.3 (both on 0.5); resolved when
 those move, not by anything here.
 
 **Replacement coverage.** The four bundled macOS probes drive the `msg_send!`
@@ -5997,14 +5997,13 @@ named `…Api<N>` above the floor (`VibratorApi26`, `VibratorApi33`): `jni` look
 a binding when the binding is first used, so one binding holding a newer member would fail as a
 whole on an older device, where each type fails alone, with an error, as the hand-written
 call of its member did. `haptics::android`, `clipboard::android`, `preferences::android`,
-`display::android`, `window::android`, `input::android`, `text::android`, `http::android` and
-`owner/android/`'s `launch`, `java_host`, `java_view` and `result_bridge` call the SDK through
-them. What those files still write by hand (`jni_str!`, `jni_sig!`) goes to FLUI's own Java
-classes (`FluiView`, `FluiHost`, `FluiActivity`), which are not in `android.jar`; `drag::android`
-calls only `FluiView` and the class of a `String` array. `accessibility::android` still writes
-the SDK calls of its window-state event (`AccessibilityEvent`, `View.getParent`,
-`ViewParent.requestSendAccessibilityEvent`) by hand: it runs on jni 0.21, the version
-`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system` generates
+`display::android`, `window::android`, `input::android`, `text::android`, `http::android`,
+`accessibility::android` and `owner/android/`'s `launch`, `java_host`, `java_view` and
+`result_bridge` call the SDK through them. What those files still write by hand (`jni_str!`,
+`jni_sig!`) goes to FLUI's own Java classes (`FluiView`, `FluiHost`, `FluiActivity`), which are
+not in `android.jar`; `drag::android` calls only `FluiView` and the class of a `String` array.
+`accesskit_android` is built on the same jni 0.22, so TalkBack's node provider hands the adapter
+the native method's own environment. `flui-system` generates
 its own set (`crates/flui-system/src/android_sdk/`) with the same script
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 

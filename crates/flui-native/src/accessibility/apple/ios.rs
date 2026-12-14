@@ -3,10 +3,10 @@
 //!
 //! The window's `FluiView` is FLUI's own class, so it forwards UIKit's
 //! container methods (`isAccessibilityElement`, `accessibilityElements`,
-//! `accessibilityHitTest:`) to the adapter itself; nothing is subclassed at
-//! run time. The view reaches the adapter through the accessibility slot
-//! the window's reference carries, which this bridge fills as the window
-//! opens.
+//! `accessibilityHitTest:` and `accessibilityHitTest:withEvent:`) to the
+//! adapter itself; nothing is subclassed at run time. The view reaches the
+//! adapter through the accessibility slot the window's reference carries,
+//! which this bridge fills as the window opens.
 //!
 //! # Threads
 //!

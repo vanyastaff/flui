@@ -399,7 +399,7 @@ view inside the UI has no
 form in the scene: the ADR that brings one decides its compositing, hit-testing and semantics
 ([`docs/gaps.md`](../../docs/gaps.md)). `Picture` is what a hand-built tree and
 `SceneVersion::flatten` draw a chunk as. `ColorFilter` and
-`ImageFilter` are lowered by `flui-engine` (`layers/render.rs`), but no `FragmentScope` produces
+`ImageFilter` are lowered by `flui-engine` (`layers/dispatcher/layer_scope.rs`), but no `FragmentScope` produces
 them ([`docs/gaps.md`](../../docs/gaps.md), "No widget filters its subtree's colours or pixels"): a
 widget's color filter reaches the GPU as a draw command (`DrawOp::ImageFiltered` in
 `flui-painting`) inside a picture. `AnnotatedRegion` has both halves: the writer above and the
