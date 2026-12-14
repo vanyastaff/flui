@@ -1320,3 +1320,22 @@ mod tests {
     // effective_constraints — min/max envelope + fixed-size clamping
     // ------------------------------------------------------------------
 }
+#[cfg(test)]
+mod size_probe_tmp {
+    #[test]
+    fn sizes() {
+        use super::*;
+        eprintln!(
+            "source {} build {} text_style {} painted {} cell {} shape {} pv_color {} pv_f64 {} sub {}",
+            std::mem::size_of::<ButtonStyleSource>(),
+            std::mem::size_of::<BuildFields>(),
+            std::mem::size_of::<TextStyle>(),
+            std::mem::size_of::<PaintedFields>(),
+            std::mem::size_of::<NotifyingCell<PaintedFields>>(),
+            std::mem::size_of::<RenderPhysicalShape>(),
+            std::mem::size_of::<PaintValue<Color>>(),
+            std::mem::size_of::<PaintValue<f64>>(),
+            std::mem::size_of::<Subscription>(),
+        );
+    }
+}
