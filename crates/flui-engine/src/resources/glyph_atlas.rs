@@ -661,6 +661,10 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// The misses and evictions since the atlas was made ([`Self::churn`]).
     #[cfg(test)]
     churn: GlyphChurn,
+    /// One mutator, on the thread that rasterises (ADR-0091 §4): the atlas is
+    /// `Send` and not `Sync`, so no other thread reaches it while it is used
+    /// and its state takes no lock.
+    _one_mutator: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
 /// What an atlas has had to place and give up since it was made: every
@@ -731,6 +735,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             held_full: false,
             #[cfg(test)]
             churn: GlyphChurn::default(),
+            _one_mutator: std::marker::PhantomData,
         }
     }
 
@@ -1755,3 +1760,7 @@ mod rasterizer_tests {
         }
     }
 }
+
+// The atlas moves to the raster thread and is used there alone (ADR-0091 §4).
+static_assertions::assert_impl_all!(TextAtlas: Send);
+static_assertions::assert_not_impl_any!(TextAtlas: Sync);
