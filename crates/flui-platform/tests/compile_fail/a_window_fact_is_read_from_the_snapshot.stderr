@@ -1,0 +1,5 @@
+error[E0599]: no method named `is_focused` found for reference `&dyn PlatformWindow` in the current scope
+ --> tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs:5:16
+  |
+5 |         window.is_focused()
+  |                ^^^^^^^^^^ method not found in `&dyn PlatformWindow`

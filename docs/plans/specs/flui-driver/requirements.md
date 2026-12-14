@@ -327,8 +327,8 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   - **dropped** frames, a missed present deadline, and **janky** frames, the dropped frames whose work
     also exceeded a multiple of the refresh period (default 2×, JankStats' default, configurable),
     reported in their own count and included in the dropped one;
-  - input-to-present latency: from an input's journal timestamp to the presentation of the first
-    frame that consumed it, split into input delay, processing and presentation delay (INP's three
+  - input-to-present latency: from an input's routing to the platform's showing of the
+    frame that carried it, split into input delay, processing and presentation delay (INP's three
     phases);
   - spans tagged with states (`perf.tag("scroll")`), so the worst frame names the interaction it
     belonged to.

@@ -82,10 +82,10 @@ impl RasterBase {
                     reason = "an area compared against a fraction of the surface"
                 )]
                 let area = region.area() as f64;
-                if area > full_above * surface_area {
-                    DamageRegion::Full(FullReason::AboveThreshold)
-                } else {
+                if area <= full_above * surface_area {
                     DamageRegion::Region(region)
+                } else {
+                    DamageRegion::Full(FullReason::AboveThreshold)
                 }
             }
             other => other,
@@ -107,5 +107,29 @@ impl RasterBase {
     #[must_use]
     pub fn shown_version(&self) -> Option<SceneVersionId> {
         self.shown.map(|shown| shown.version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::damage::{DamageRect, Region};
+
+    #[test]
+    fn nan_full_above_falls_back_to_full_damage() {
+        let base = RasterBase::new(DamageMode::On {
+            full_above: f64::NAN,
+        });
+        let rect = DamageRect::try_covering(
+            flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
+            (100, 100),
+        )
+        .expect("finite rect")
+        .expect("non-empty rect");
+        let region = DamageRegion::Region(Region::new(rect));
+        assert_eq!(
+            base.thresholded(region, (100, 100)),
+            DamageRegion::Full(FullReason::AboveThreshold)
+        );
     }
 }

@@ -38,6 +38,7 @@ pub struct ClipRectLayer {
 impl ClipRectLayer {
     /// Clips the subtree to a rectangle; `Clip::None` is accepted and lowered as no clip.
     #[inline]
+    #[must_use]
     pub fn new(clip_rect: Rect<f64>, clip_behavior: Clip) -> Self {
         Self {
             clip_rect,
@@ -47,36 +48,42 @@ impl ClipRectLayer {
 
     /// Aliased clip: cheapest, jagged on curves and diagonals.
     #[inline]
+    #[must_use]
     pub fn hard_edge(clip_rect: Rect<f64>) -> Self {
         Self::new(clip_rect, Clip::HardEdge)
     }
 
     /// Anti-aliased clip edge.
     #[inline]
+    #[must_use]
     pub fn anti_alias(clip_rect: Rect<f64>) -> Self {
         Self::new(clip_rect, Clip::AntiAlias)
     }
 
     /// The clip shape.
     #[inline]
+    #[must_use]
     pub fn clip_rect(&self) -> Rect<f64> {
         self.clip_rect
     }
 
     /// How the edge is rasterised; `Clip::None` means no clip.
     #[inline]
+    #[must_use]
     pub fn clip_behavior(&self) -> Clip {
         self.clip_behavior
     }
 
     /// The clip shape's bounding box.
     #[inline]
+    #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
         self.clip_rect
     }
 
     /// Whether the layer clips at all (`clip_behavior != Clip::None`).
     #[inline]
+    #[must_use]
     pub fn is_clipping(&self) -> bool {
         self.clip_behavior.is_clipping()
     }

@@ -2,7 +2,7 @@
 
 `flui_painting::typography` holds the text-style vocabulary that widgets, render objects and
 the text painter share. It is plain data: shaping and layout live in
-[`text_layout`](../text_layout/mod.rs) and [`text_painter`](../text_painter/mod.rs), and embedded
+[`text_layout`](../text_layout.rs) and [`text_painter`](../text_painter.rs), and embedded
 font faces in [`fonts`](../fonts.rs).
 
 ## Modules

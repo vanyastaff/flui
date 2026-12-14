@@ -482,7 +482,7 @@ fn win32_pen() -> Profile {
 fn appkit() -> Profile {
     Profile {
         clock: ClockShape::UptimeSeconds,
-        kinds: &[PointerKind::Mouse],
+        kinds: &[PointerKind::Mouse, PEN],
         names_devices: false,
         capabilities: input_availability::macos(),
         haptics: Some(HapticsTable::AppKit),
@@ -571,22 +571,25 @@ fn web_textarea() -> Profile {
     }
 }
 
-/// A Wayland window on a compositor with `tablet-v2` and
+/// A Wayland window on a compositor with `wl_data_device_manager` (version 3),
+/// `tablet-v2` and
 /// `pointer-gestures` (version 3): its seats name every device, its stamps are the
 /// compositor's milliseconds, its keys come through XKB's keysyms, and a
-/// desktop window has no haptic actuator and starts no drag yet.
+/// desktop window has no haptic actuator and starts drag sessions when the
+/// pointer leaves it.
 fn wayland() -> Profile {
     Profile {
         clock: ClockShape::Tick,
         kinds: ALL_KINDS,
         names_devices: true,
         capabilities: input_availability::wayland(WaylandInputGlobals {
+            data_device: true,
             tablet: true,
             pointer_gestures: true,
             pointer_gesture_hold: true,
         }),
         haptics: None,
-        drag: None,
+        drag: Some(input_availability::DESKTOP_DRAG_START),
         keys: Some(KeyDecoder::Xkb),
         ime: Ime::TextInputV3,
         journal: Backend::Wayland,
@@ -1081,6 +1084,7 @@ impl SharedAssembly {
                 component,
                 phase,
                 delta,
+                with_next: false,
             }),
             self.time(step.at),
         )

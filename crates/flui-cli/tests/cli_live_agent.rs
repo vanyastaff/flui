@@ -1086,7 +1086,8 @@ fn acceptance_target_dir() -> PathBuf {
 /// writes there, so under `cargo test`'s threads one run's client would read
 /// the other's credentials. nextest's `live-acceptance-app` group keeps its
 /// processes apart; this keeps the threads of one process apart.
-static ACCEPTANCE_TARGET: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static ACCEPTANCE_TARGET: flui_foundation::sync::CrossThreadMutex<()> =
+    flui_foundation::sync::CrossThreadMutex::new(());
 
 /// The acceptance application started with `flui run --agent` on the
 /// desktop and drawn: its home page has a Settings button. The fields drop
@@ -1106,7 +1107,7 @@ struct AcceptanceRun {
     _received: mpsc::Receiver<Value>,
     _documents: RunDocuments,
     workdir: TempDir,
-    _target: parking_lot::MutexGuard<'static, ()>,
+    _target: flui_foundation::sync::CrossThreadMutexGuard<'static, ()>,
 }
 
 impl AcceptanceRun {

@@ -45,27 +45,32 @@ pub enum FlexFit {
 
 impl FlexParentData {
     /// Create with offset and flex settings.
+    #[must_use]
     pub const fn new(offset: Offset, flex: Option<i32>, fit: FlexFit) -> Self {
         Self { offset, flex, fit }
     }
 
     /// Create inflexible (no flex factor).
+    #[must_use]
     pub const fn inflexible() -> Self {
         Self::new(Offset::ZERO, None, FlexFit::Loose)
     }
 
     /// Create flexible with factor.
+    #[must_use]
     pub const fn flexible(flex: i32) -> Self {
         Self::new(Offset::ZERO, Some(flex), FlexFit::Tight)
     }
 
     /// Builder: set flex factor.
+    #[must_use]
     pub const fn with_flex(mut self, flex: Option<i32>) -> Self {
         self.flex = flex;
         self
     }
 
     /// Builder: set fit mode.
+    #[must_use]
     pub const fn with_fit(mut self, fit: FlexFit) -> Self {
         self.fit = fit;
         self
@@ -73,12 +78,14 @@ impl FlexParentData {
 
     /// Check if child is flexible.
     #[inline]
+    #[must_use]
     pub const fn is_flexible(&self) -> bool {
         self.flex.is_some()
     }
 
     /// Check if child is tight fit.
     #[inline]
+    #[must_use]
     pub const fn is_tight(&self) -> bool {
         matches!(self.fit, FlexFit::Tight)
     }
@@ -151,6 +158,7 @@ impl HorizontalInsets {
     };
 
     /// Whether either inset of the pair is set.
+    #[must_use]
     pub const fn is_set(&self) -> bool {
         match *self {
             Self::Physical { left, right } => left.is_some() || right.is_some(),
@@ -207,6 +215,7 @@ pub struct StackParentData {
 
 impl StackParentData {
     /// Create with no positioning constraints.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             offset: Offset::ZERO,
@@ -219,6 +228,7 @@ impl StackParentData {
     }
 
     /// Builder: set top position.
+    #[must_use]
     pub const fn with_top(mut self, top: f64) -> Self {
         self.top = Some(top);
         self
@@ -226,6 +236,7 @@ impl StackParentData {
 
     /// Builder: set the physical right position, keeping a physical left one.
     /// Directional insets set before are replaced by the physical pair.
+    #[must_use]
     pub const fn with_right(mut self, right: f64) -> Self {
         let left = match self.horizontal {
             HorizontalInsets::Physical { left, .. } => left,
@@ -239,6 +250,7 @@ impl StackParentData {
     }
 
     /// Builder: set bottom position.
+    #[must_use]
     pub const fn with_bottom(mut self, bottom: f64) -> Self {
         self.bottom = Some(bottom);
         self
@@ -246,6 +258,7 @@ impl StackParentData {
 
     /// Builder: set the physical left position, keeping a physical right one.
     /// Directional insets set before are replaced by the physical pair.
+    #[must_use]
     pub const fn with_left(mut self, left: f64) -> Self {
         let right = match self.horizontal {
             HorizontalInsets::Physical { right, .. } => right,
@@ -259,18 +272,21 @@ impl StackParentData {
     }
 
     /// Builder: set both horizontal insets, physical or directional.
+    #[must_use]
     pub const fn with_horizontal(mut self, horizontal: HorizontalInsets) -> Self {
         self.horizontal = horizontal;
         self
     }
 
     /// Builder: set width.
+    #[must_use]
     pub const fn with_width(mut self, width: f64) -> Self {
         self.width = Some(width);
         self
     }
 
     /// Builder: set height.
+    #[must_use]
     pub const fn with_height(mut self, height: f64) -> Self {
         self.height = Some(height);
         self
@@ -282,6 +298,7 @@ impl StackParentData {
     /// sizing and sized/aligned by `PositionedSpec::child_constraints` /
     /// `child_offset`, which already handle the no-anchor width/height-only
     /// case.
+    #[must_use]
     pub const fn is_positioned(&self) -> bool {
         self.top.is_some()
             || self.bottom.is_some()
@@ -370,11 +387,13 @@ pub struct MultiChildLayoutParentData {
 
 impl MultiChildLayoutParentData {
     /// Create with optional ID.
+    #[must_use]
     pub const fn new(offset: Offset, id: Option<String>) -> Self {
         Self { offset, id }
     }
 
     /// Create at origin with no ID.
+    #[must_use]
     pub const fn zero() -> Self {
         Self {
             offset: Offset::ZERO,
@@ -383,6 +402,7 @@ impl MultiChildLayoutParentData {
     }
 
     /// Builder: set ID.
+    #[must_use]
     pub fn with_id(mut self, id: String) -> Self {
         self.id = Some(id);
         self

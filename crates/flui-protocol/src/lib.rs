@@ -115,3 +115,10 @@ pub mod version;
 pub mod wait;
 pub mod window;
 pub mod wire;
+
+/// The FLUI framework release-train version (`[workspace.package].version`).
+///
+/// Crates versioned apart from the train (such as `flui-cli` at `0.1.1` beside
+/// the `0.1.0` framework release) read this constant when targeting the
+/// framework crates rather than their own `CARGO_PKG_VERSION`.
+pub const TRAIN_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -420,14 +420,18 @@ impl RenderBox for RenderCustomPaint {
         if let Some(foreground) = &self.foreground_painter
             && foreground.hit_test(position).unwrap_or(false)
         {
+            ctx.set_self_hit_cursor(foreground.mouse_cursor(position));
             return true;
         }
         if self.has_child && ctx.hit_test_child_at_offset(0, Offset::ZERO) {
             return true;
         }
         match &self.painter {
-            Some(background) => background.hit_test(position).unwrap_or(true),
-            None => false,
+            Some(background) if background.hit_test(position).unwrap_or(true) => {
+                ctx.set_self_hit_cursor(background.mouse_cursor(position));
+                true
+            }
+            _ => false,
         }
     }
 

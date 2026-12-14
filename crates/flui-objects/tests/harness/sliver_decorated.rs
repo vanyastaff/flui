@@ -37,8 +37,8 @@ use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::sliver_testing::{
-    AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_AT,
-    SERVED_EXTENT, SERVED_FROM, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
+    AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_EXTENT,
+    SERVED_FROM, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
     flipped_child_runs, frame, hits, layout_line, physical, served_from_another_offset, sized,
     viewport,
 };
@@ -747,10 +747,8 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
 /// hands back ends the pass with no rectangle kept, and the next layout that succeeds keeps it
 /// again. A failure the walk turns into a stand-in, a panic included, hands the sliver zero
 /// geometry in the pass that fails, which paints no decoration; a later pass that serves the
-/// poisoned child the geometry it last committed covers it over that pass's constraints, which
-/// at the scroll offset the child failed under is the content as served, and at another is not
-/// where the child paints (`docs/gaps.md`, "A sliver clip or decoration over a served sliver
-/// child is placed by the serving pass").
+/// poisoned child the geometry it last committed covers it over the constraints that served
+/// geometry was computed under, so the decoration covers what the child paints even after a scroll.
 pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
     const PIXELS: f64 = 30.0;
     for axis in AXES {
@@ -818,7 +816,8 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
         }
 
         // A child that last laid out at one offset and is served at another paints its content
-        // where that layout placed it; the decoration is placed by the serving pass.
+        // where that layout placed it; the decoration uses the served child's constraints so it
+        // covers the painted content.
         for failure in [Failure::Unrecoverable, Failure::Panic] {
             let case = format!("{axis:?} {failure:?} served from another offset");
             let run = served_from_another_offset::<RenderDecoratedSliver>(
@@ -838,12 +837,10 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
                 (-SERVED_FROM, SERVED_EXTENT - SERVED_FROM),
                 (0.0, CROSS),
             );
-            let placed = physical(axis, (-SERVED_AT, SERVED_EXTENT - SERVED_AT), (0.0, CROSS));
             assert_eq!(
                 list.rects(),
-                vec![(placed, BLUE), (painted, Color::RED)],
-                "{case}: the decoration is placed by the serving pass, the content where the \
-                 child last laid it out"
+                vec![(painted, BLUE), (painted, Color::RED)],
+                "{case}: the decoration covers the served content where the child last laid it out"
             );
         }
     }

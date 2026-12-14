@@ -13,6 +13,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::RenderId;
 use flui_foundation::geometry::Rect;
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
@@ -20,8 +21,10 @@ use flui_view::prelude::*;
 /// A widget that can expose part of its subtree.
 pub(crate) trait RevealTarget {
     /// Bring `rect`, in root coordinates, into view as far as this target
-    /// can, and hand on to the scope above it.
-    fn reveal(&self, rect: Rect<f64>);
+    /// can, and hand on to the scope above it. `target` names the focused
+    /// render node when known, so a scrollable can read any leading
+    /// obstruction in front of it.
+    fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>);
 }
 
 /// A shared [`RevealTarget`], compared by identity.

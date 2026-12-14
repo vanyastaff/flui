@@ -3282,3 +3282,155 @@ fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
         "the settlement carries its backend's counts"
     );
 }
+
+/// Hiding windows keeps the shared GPU caches warm for the uncover: no trim is
+/// sent, whether a sibling stays shown or the last window hides, and a
+/// transition that meets the host busy is deferred, not dropped.
+#[test]
+fn hiding_windows_keeps_the_shared_gpu_caches_warm() {
+    use flui_engine::executor::SlotVisibility;
+    use flui_foundation::memory::MemoryPressureLevel;
+
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    let first = address();
+    let second = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(2),
+    };
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(1)),
+                None,
+                first,
+                &crate::app::AppConfig::default(),
+                None,
+                None,
+            )
+            .expect("attach first window");
+            host.attach_target(
+                Arc::new(FakeWindow::new(2)),
+                None,
+                second,
+                &crate::app::AppConfig::default(),
+                None,
+                None,
+            )
+            .expect("attach second window");
+        })
+        .expect("host free");
+
+    let reclaims = |slots: &ScriptedSlots| {
+        slots
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, SlotCall::Reclaim(MemoryPressureLevel::Moderate)))
+            .count()
+    };
+
+    shared.set_visibility(first, SlotVisibility::Hidden);
+    shared.set_visibility(second, SlotVisibility::Hidden);
+    assert_eq!(
+        reclaims(&slots),
+        0,
+        "a hide keeps the recordings and caches an uncover redraws from"
+    );
+
+    // A visibility transition that arrives while the host is busy is deferred
+    // and executed when the outer turn ends, never dropped.
+    shared
+        .try_with(|_host| {
+            shared.set_visibility(second, SlotVisibility::Shown);
+            shared.set_visibility(second, SlotVisibility::Hidden);
+        })
+        .expect("outer turn");
+    assert_eq!(
+        reclaims(&slots),
+        0,
+        "deferred transitions trim nothing either"
+    );
+}
+
+/// The cadence a frame states reaches the executor on the snapshot the host builds (ADR-0439
+/// §3): a scene whose track still moves leaves the host owing the executor's next tick, after
+/// the frame's time and on the executor's clock, which the loop's window deadline and the
+/// web's dirty gate read. The same scene stated with no cadence is drawn at rest and owes none.
+///
+/// Fails if the host drops the publication's cadence, or forgets a turn's `next_tick`.
+#[test]
+fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
+    use flui_layer::{
+        BoundaryContent, CubicBezier, CubicBezierTrack, MotionTrack, SceneOp, TrackCadence,
+        TrackTime, TransformLayer, TransformTrack,
+    };
+
+    let (mut host, _slots) = host();
+    let mut scene = TestScene::new(AT);
+    let now = TrackTime::now(&flui_foundation::SystemClock);
+    let axis = |from: f64| {
+        MotionTrack::from(
+            CubicBezierTrack::try_new(
+                CubicBezier::LINEAR,
+                now,
+                std::time::Duration::from_secs(600),
+                from,
+                0.0,
+            )
+            .expect("a track"),
+        )
+    };
+    let track = TransformTrack::translation(axis(-100.0), axis(0.0));
+    {
+        let mut writer = scene.owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        let mut leaf = BoundaryContent::builder();
+        leaf.push_effect(
+            TransformLayer::tracked(flui_foundation::geometry::Matrix4::IDENTITY, track),
+            flui_foundation::RenderId::new(2),
+            0,
+        );
+        leaf.chunk(ten_by_ten_chunk(3, version));
+        writer.push(SceneOp::Publish {
+            node: scene.child,
+            content: Arc::new(leaf.finish()),
+        });
+    }
+    scene
+        .owner
+        .apply(PRODUCER_SURFACE)
+        .expect("the child is tracked");
+
+    let publication = scene.publication();
+    let id = publication.scene.id();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    scene.acknowledge(id);
+    assert_eq!(
+        host.track_tick_at(),
+        None,
+        "a scene with no cadence is drawn at rest"
+    );
+
+    scene.apply_empty_patch();
+    let interval = std::time::Duration::from_millis(16);
+    let mut publication = scene.publication();
+    publication.cadence = TrackCadence::try_new(now, interval);
+    let framed_at = std::time::Instant::now();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    let tick = host
+        .track_tick_at()
+        .expect("a moving track owes the next tick");
+    assert!(
+        tick > framed_at.checked_sub(interval).expect("a recent instant"),
+        "the tick follows the frame on the executor's clock: {tick:?}, framed at {framed_at:?}"
+    );
+}

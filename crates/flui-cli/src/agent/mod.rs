@@ -481,25 +481,116 @@ fn random_hex(bytes: usize) -> CliResult<String> {
         }))
 }
 
-/// Writes `credentials` to `path` for the current user alone, replacing any
-/// file there in one step.
-fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+/// Removes a staged temporary file on drop unless disarmed after `fs::rename`.
+struct StagedFile<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for StagedFile<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
     }
-    let temp = path.with_extension("json.tmp");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+}
+
+/// Writes `credentials` to `path` for the current user alone, staging in a
+/// freshly created private sibling file and replacing `path` in one step.
+fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let nonce = random_hex(8).map_err(io::Error::other)?;
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("agent-session.json");
+    let temp = parent.join(format!(".{stem}.{nonce}.tmp"));
+    let payload = serde_json::to_vec_pretty(credentials).map_err(io::Error::other)?;
+    let file = open_new_private_file(&temp)?;
+    // Declared before `file` is rebound into `mut file` below so `file` closes before `Drop`
+    // unlinks `temp` on any early return or unwind.
+    let mut staged = StagedFile {
+        path: &temp,
+        armed: true,
+    };
+    let mut file = file;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    let mut file = options.open(&temp)?;
-    file.write_all(&serde_json::to_vec_pretty(credentials).map_err(io::Error::other)?)?;
+    file.write_all(&payload)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temp, path)
+    fs::rename(&temp, path)?;
+    staged.armed = false;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_new_private_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn open_new_private_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::io::FromRawHandle as _;
+
+    use interprocess::os::windows::security_descriptor::AsSecurityDescriptor as _;
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+    };
+    use windows::core::PCWSTR;
+
+    let descriptor = listener::current_user_security_descriptor()?;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())
+            .expect("BUG: SECURITY_ATTRIBUTES fits u32"),
+        lpSecurityDescriptor: descriptor.as_sd().cast_mut(),
+        bInheritHandle: false.into(),
+    };
+    #[expect(
+        unsafe_code,
+        reason = "std::fs::OpenOptions cannot attach a SECURITY_ATTRIBUTES DACL on file creation"
+    )]
+    // SAFETY: `wide` is NUL-terminated and `descriptor` outlives `CreateFileW`; on success the
+    // returned `HANDLE` is a fresh owned file handle transferred to `std::fs::File`.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            Some(&raw const attributes),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+    drop(descriptor);
+    let handle = handle.map_err(io::Error::from)?;
+    #[expect(
+        unsafe_code,
+        reason = "transfers ownership of the freshly created Win32 file handle to std::fs::File"
+    )]
+    // SAFETY: `CreateFileW` succeeded, returning an open, unshared handle owned solely here.
+    Ok(unsafe { fs::File::from_raw_handle(handle.0) })
 }
 
 #[cfg(test)]
@@ -576,6 +667,8 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let older = Session::create(project.path(), None, None).unwrap();
         let file = older.file().expect("a listed session").to_owned();
+        // A planted directory at the old fixed staging name cannot block or hijack staging.
+        fs::create_dir_all(file.with_extension("json.tmp")).unwrap();
         // Another `flui run` in the same project replaced the file.
         let replacement = Credentials {
             endpoint: Endpoint::Local("elsewhere".into()),
@@ -586,6 +679,86 @@ mod tests {
         write_private(&file, &replacement).unwrap();
         drop(older);
         assert_eq!(Credentials::read(&file).unwrap(), replacement);
+
+        // When replacing the target fails (here because the target is a directory),
+        // the temporary staging file is cleaned up rather than left behind.
+        let blocked_dir = tempfile::tempdir().unwrap();
+        let directory_target = blocked_dir.path().join("agent-session.json");
+        fs::create_dir(&directory_target).unwrap();
+        assert!(write_private(&directory_target, &replacement).is_err());
+        let remaining: Vec<_> = fs::read_dir(blocked_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(remaining, [std::ffi::OsString::from("agent-session.json")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_session_file_dacl_grants_the_current_user_alone() {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        use windows::core::{PCWSTR, PWSTR};
+
+        struct LocalGuard(*mut std::ffi::c_void);
+        impl Drop for LocalGuard {
+            fn drop(&mut self) {
+                #[expect(unsafe_code, reason = "frees LocalAlloc'd security buffers on drop")]
+                // SAFETY: `self.0` was allocated by Win32 security APIs and is freed once here.
+                let _: HLOCAL = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let session = Session::create(project.path(), None, None).unwrap();
+        let file = session.file().expect("a listed session");
+        let wide: Vec<u16> = file
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let mut sddl = PWSTR::null();
+        #[expect(
+            unsafe_code,
+            reason = "Win32 DACL readback verifies the session file's security descriptor"
+        )]
+        // SAFETY: `wide` is NUL-terminated and outlives `GetNamedSecurityInfoW`; each `LocalAlloc`'d
+        // output buffer is wrapped immediately in `LocalGuard` so unwinding frees it once.
+        let text = unsafe {
+            let status = GetNamedSecurityInfoW(
+                PCWSTR(wide.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                None,
+                &raw mut descriptor,
+            );
+            assert_eq!(status, ERROR_SUCCESS, "GetNamedSecurityInfoW");
+            let _descriptor_guard = LocalGuard(descriptor.0);
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &raw mut sddl,
+                None,
+            )
+            .expect("SDDL string");
+            let _sddl_guard = LocalGuard(sddl.0.cast());
+            sddl.to_string().expect("UTF-16 SDDL")
+        };
+        let sid = listener::current_user_sid().expect("current user SID");
+        assert!(
+            text.starts_with("D:P(") && text == format!("D:P(A;;FA;;;{sid})"),
+            "session file must have a protected DACL for {sid} alone, got {text}"
+        );
     }
 
     #[test]

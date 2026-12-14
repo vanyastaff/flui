@@ -21,7 +21,7 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been called.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
     fn laid_out(&self, query: &str) -> &TextLayoutCache {
-        self.layout_cache.as_ref().unwrap_or_else(|| {
+        self.layout_cache.current().unwrap_or_else(|| {
             panic!(
                 "BUG: TextPainter::layout() must be called before {query}() — it reads the cached \
                  layout that layout() populates"
@@ -167,14 +167,14 @@ impl TextPainter {
 
         let cache = self
             .layout_cache
-            .as_ref()
+            .current()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
         let color = text
             .style()
             .and_then(crate::text_layout::paint_color)
             .unwrap_or(crate::styling::Color::BLACK);
-        let mut stretches = Vec::new();
+        let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds_and_shadows(canvas, &cache.layout, offset);
             stretches = decor.decorated(&cache.layout, color);
@@ -183,10 +183,12 @@ impl TextPainter {
             if range.is_empty() || decoration.is_none() {
                 continue;
             }
-            stretches.extend(cache.layout.decorated_stretches(&|site| {
-                site.text_byte.filter(|byte| range.contains(byte))?;
-                Drawn::of(*decoration, site.glyph, color)
-            }));
+            stretches
+                .to_mut()
+                .extend(cache.layout.decorated_stretches(&|site| {
+                    site.text_byte.filter(|byte| range.contains(byte))?;
+                    Drawn::of(*decoration, site.glyph, color)
+                }));
         }
         decoration::draw(canvas, &stretches, offset, Pass::UnderGlyphs);
         // The very paragraph this painter measured: what the engine

@@ -49,8 +49,9 @@ use flui_objects::{
     RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
     RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderSliverVariedExtentList, RenderStack, RenderTreeSliver, RenderViewport, RenderWrap,
-    SizeMotion, SizeMotionHandle, TrackSize, TreeIndentation,
+    RenderSliverVariedExtentList, RenderStack, RenderToolbarItems, RenderTreeSliver,
+    RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, TrackSize,
+    TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -826,6 +827,76 @@ pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_p
 }
 
 // ============================================================================
+// The toolbar items layout
+// ============================================================================
+
+/// The labels of the toolbar's children removed on the early exit.
+const TOOLBAR_CHILDREN: [&str; 3] = ["toolbar_item0", "toolbar_target", "toolbar_button"];
+
+/// `RenderToolbarItems` as the shared row drives it: expanded inside a
+/// 100x100 tight box, its overflow button (60x80) and overflow item
+/// `target` (60x40) wrap into two runs whose total height (120) exceeds the
+/// box, so `target` lies at `(0, 80)..(60, 120)` and is clipped to `BOX`.
+#[derive(Clone, Copy)]
+struct ToolbarItemsKeeper;
+
+impl Keeper for ToolbarItemsKeeper {
+    fn name(self) -> &'static str {
+        "toolbar_items"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        let run = mount(host, subject);
+        let size = run.box_geometry(run.id("box"));
+        assert_eq!(size, BOX.size(), "toolbar_items {host:?}: the box's size");
+        run
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderToolbarItems>(id)
+            .expect("the keeper is a toolbar items layout")
+            .describe_approximate_paint_clip(1, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        for label in TOOLBAR_CHILDREN {
+            let id = run.id(label);
+            assert!(run.owner_mut().remove_render_object(id) > 0);
+        }
+    }
+}
+
+fn toolbar_items() -> TreeNode {
+    let [item0, target_wrap, button] = TOOLBAR_CHILDREN;
+    tight_box(
+        box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label(item0))
+            .child(
+                seen_child("target", leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 40.0)))
+                    .label(target_wrap),
+            )
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 80.0)).label(button)),
+    )
+}
+
+pub(super) fn harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarItems>(
+        ToolbarItemsKeeper,
+        toolbar_items,
+    );
+}
+
+// ============================================================================
 // The lazy slivers
 // ============================================================================
 
@@ -1504,6 +1575,7 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
         let armed = Rc::new(Cell::new(None));
         let failing = box_node(FailsWhenArmed {
             failure: Rc::clone(&armed),
+            label: None,
         })
         .label("failing");
         let after = sliver_node(RenderSliverToBoxAdapter::new()).child(
@@ -1636,19 +1708,20 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
     }
 }
 
-/// A child whose own layout panics is poisoned and hands the sliver a stand-in.
-/// The pass that serves it the stand-in again lays the sliver out and paints
-/// it, and keeps showing the sliver's other children: `target` is painted, hit
-/// where it is painted and published. The pass in which the child fails is
-/// committed too, though the walk keeps the sliver needing layout
-/// (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and
-/// published before it is painted").
+/// A child whose own layout fails with a retriable error leaves the sliver
+/// unsettled (`NEEDS_LAYOUT` and `LAYOUT_UNSETTLED` set), so paint, hit testing
+/// and semantics all skip the sliver until the child poisons or recovers. Once
+/// the child poisons (immediately on a panic, or after the retry budget on a
+/// retriable failure), the pass that poisons it and any later pass serving its
+/// stand-in lay the sliver out and paint it, keeping its other children shown:
+/// `target` is painted, hit where it is painted and published.
 pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
     for sliver in LAZY_SLIVERS {
         let name = sliver.name;
         let armed = Rc::new(Cell::new(None));
         let failing = box_node(FailsWhenArmed {
             failure: Rc::clone(&armed),
+            label: None,
         })
         .label("failing");
         let mut run = mount(
@@ -1667,6 +1740,64 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
         let painted = (sliver.clip_of)(run.owner(), id, 0)
             .map_or(Some(target), |clip| target.intersect(&clip))
             .expect("target is partly painted");
+
+        // Open retriable failure (attempts 1 and 2 of 3) triggered by a viewport
+        // cross-axis resize so `sliver` lays `failing` out under new constraints
+        // without queueing `failing` as its own relayout root: the sliver stays
+        // unsettled, so paint, hit testing and semantics all skip it.
+        let viewport_box = run
+            .owner()
+            .render_tree()
+            .get(run.root())
+            .expect("root")
+            .children()[0];
+        armed.set(Some(Failure::Retriable));
+        run.owner_mut()
+            .set_root_constraints(Some(BoxConstraints::tight(Size::new(301.0, 300.0))));
+        run.update::<RenderConstrainedBox>(viewport_box, |root| {
+            let _impact =
+                root.set_additional_constraints(BoxConstraints::tight(Size::new(301.0, 300.0)));
+        });
+        for attempt in [1, 2] {
+            if attempt == 2 {
+                run.owner_mut().mark_needs_layout(id);
+            }
+            run.pump();
+            assert!(
+                !paints_target(&run),
+                "{name} attempt {attempt}: paint skips the unsettled sliver"
+            );
+            assert!(
+                !hits(&run, "target", painted.center()),
+                "{name} attempt {attempt}: hit testing skips the unsettled sliver"
+            );
+            assert!(
+                published_as(&run, "target").is_none(),
+                "{name} attempt {attempt}: semantics skips the unsettled sliver"
+            );
+        }
+
+        // Attempt 3 poisons the retriable child: the sliver settles and shows `target`.
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+        assert!(
+            paints_target(&run)
+                && hits(&run, "target", painted.center())
+                && published_as(&run, "target").is_some(),
+            "{name}: once the retriable child poisons, target is painted, hit and published"
+        );
+
+        // Recover `failing` back to 300x300, then verify immediate structural poison from a panic.
+        armed.set(None);
+        run.owner_mut()
+            .set_root_constraints(Some(BoxConstraints::tight(Size::new(300.0, 300.0))));
+        run.update::<RenderConstrainedBox>(viewport_box, |root| {
+            let _impact =
+                root.set_additional_constraints(BoxConstraints::tight(Size::new(300.0, 300.0)));
+        });
+        run.owner_mut().mark_needs_layout(failing);
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
 
         armed.set(Some(Failure::PanicsInLayout));
         run.owner_mut().mark_needs_layout(failing);
@@ -1694,6 +1825,87 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
             "{name}: target is published"
         );
     }
+}
+
+/// While a `RenderFirstThatFits` probe fails with an open retriable error, the
+/// pipeline keeps the box unsettled: paint skips it, and hit testing, `shows`
+/// and semantics reach neither the failed probe nor the committed fallback
+/// alternative until the probe poisons or recovers.
+pub(super) fn harness_first_that_fits_hides_an_unsettled_probe_until_it_settles() {
+    let armed = Rc::new(Cell::new(None));
+    let first = box_node(FailsWhenArmed {
+        failure: Rc::clone(&armed),
+        label: Some("first"),
+    })
+    .label("first");
+    let last = seen_child("last", box_node(RenderColoredBox::blue(40.0, 40.0)));
+    let mut run = mount(
+        Host::Alone,
+        tight_box(
+            box_node(RenderFirstThatFits::new())
+                .child(first)
+                .child(last),
+        ),
+    );
+    let box_id = run.id("box");
+    let first_id = run.id("first");
+    let last_id = run.id("last");
+    let sample = Point::new(20.0, 20.0);
+
+    assert!(
+        run.owner().shows(first_id)
+            && hits(&run, "first", sample)
+            && published_as(&run, "first").is_some()
+            && !run.owner().shows(last_id),
+        "mounted: first fits and is shown"
+    );
+
+    armed.set(Some(Failure::Retriable));
+    run.owner_mut().mark_needs_layout(first_id);
+    run.owner_mut().mark_needs_layout(box_id);
+    for attempt in [1, 2] {
+        if attempt == 2 {
+            run.owner_mut().mark_needs_layout(box_id);
+        }
+        run.pump();
+        assert!(
+            !run.draw_list().colors().contains(&Color::BLUE),
+            "attempt {attempt}: paint skips the unsettled RenderFirstThatFits"
+        );
+        assert!(
+            !run.owner().shows(first_id)
+                && !run.owner().shows(last_id)
+                && !hits(&run, "first", sample)
+                && !hits(&run, "last", sample)
+                && published_as(&run, "first").is_none()
+                && published_as(&run, "last").is_none(),
+            "attempt {attempt}: neither alternative is hit or published while unsettled"
+        );
+    }
+
+    // Attempt 3 poisons `first`: `box` settles and shows `last`.
+    run.owner_mut().mark_needs_layout(box_id);
+    run.pump();
+    assert!(
+        run.draw_list().colors().contains(&Color::BLUE)
+            && run.owner().shows(last_id)
+            && hits(&run, "last", sample)
+            && published_as(&run, "last").is_some(),
+        "once the failing probe poisons, the fallback alternative is painted, hit and published"
+    );
+
+    // Recovery restores `first`.
+    armed.set(None);
+    run.owner_mut().mark_needs_layout(first_id);
+    run.owner_mut().mark_needs_layout(box_id);
+    run.pump();
+    assert!(
+        run.owner().shows(first_id)
+            && hits(&run, "first", sample)
+            && published_as(&run, "first").is_some()
+            && !run.owner().shows(last_id),
+        "once the probe recovers, first is shown again"
+    );
 }
 
 /// A carousel item whose mask is empty is laid out and not shown: a centred
@@ -2218,6 +2430,10 @@ pub(super) fn harness_overflow_clip_publishes_what_a_clip_rect_publishes() {
 enum Failure {
     /// Its layout returns an error its parent hands up.
     Refuses,
+    /// Its layout returns an unpoisoned retriable error that the walk swaps
+    /// for a stand-in while keeping its parent unsettled until the retry
+    /// budget is spent.
+    Retriable,
     /// Its baseline, which the box reads during its own layout, panics.
     Panics,
     /// Its own layout panics: the walk contains the panic, poisons the leaf
@@ -2233,6 +2449,7 @@ enum Failure {
 #[derive(Debug)]
 struct FailsWhenArmed {
     failure: Rc<Cell<Option<Failure>>>,
+    label: Option<&'static str>,
 }
 
 impl Inspect for FailsWhenArmed {
@@ -2253,6 +2470,12 @@ impl RenderBox for FailsWhenArmed {
     ) -> RenderResult<Size> {
         match self.failure.get() {
             Some(Failure::Refuses) => return Err(RenderError::TextContextBusy),
+            Some(Failure::Retriable) => {
+                return Err(RenderError::InvalidConstraints {
+                    render_object: "FailsWhenArmed",
+                    reason: "deliberate retriable failure",
+                });
+            }
             Some(Failure::PanicsInLayout) => {
                 self.failure.set(None);
                 panic!("deliberate test failure in a child's layout");
@@ -2273,6 +2496,13 @@ impl RenderBox for FailsWhenArmed {
             panic!("deliberate test failure in a baseline query");
         }
         Ok(Some(40.0))
+    }
+
+    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
+        if let Some(label) = self.label {
+            config.set_semantics_boundary(true);
+            config.set_label(label);
+        }
     }
 }
 
@@ -2295,6 +2525,7 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
             let armed = Rc::new(Cell::new(None));
             let leaf = box_node(FailsWhenArmed {
                 failure: Rc::clone(&armed),
+                label: None,
             });
             let mut run = mount(
                 Host::Alone,
@@ -2317,6 +2548,10 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
                 Failure::Refuses => assert!(
                     matches!(failed, Ok(Err(_))),
                     "{name}: the refusal reaches the frame: {failed:?}"
+                ),
+                Failure::Retriable => assert!(
+                    matches!(failed, Ok(Ok(_))),
+                    "{name}: the walk turns the retriable failure into a stand-in: {failed:?}"
                 ),
                 Failure::Panics | Failure::PanicsInLayout => assert_eq!(
                     armed.get(),
@@ -2363,6 +2598,7 @@ pub(super) fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails
             let armed = Rc::new(Cell::new(None));
             let failing = box_node(FailsWhenArmed {
                 failure: Rc::clone(&armed),
+                label: None,
             })
             .label("failing");
             let fitting = leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0));
@@ -3723,4 +3959,164 @@ pub struct RenderK<
             .collect::<BTreeSet<String>>(),
         "a call names its type argument; a call in a comment names nothing"
     );
+}
+
+/// A leaf whose layout can be switched to fail with a contract violation.
+#[derive(Debug)]
+struct FallibleSizeLeaf {
+    size: Size,
+    fail: bool,
+}
+
+impl Inspect for FallibleSizeLeaf {
+    fn kind(&self) -> &'static str {
+        "FallibleSizeLeaf"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for FallibleSizeLeaf {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        if self.fail {
+            return Err(flui_rendering::RenderError::contract_violation(
+                "FallibleSizeLeaf",
+                "induced layout failure",
+            ));
+        }
+        Ok(ctx.constraints().constrain(self.size))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::PaintContext<'_, Leaf>) {}
+}
+
+/// A degraded child layout pass leaves `RenderAnimatedSize`'s motion state
+/// machine untouched: it neither starts animating toward the zero stand-in size
+/// from `Stable` nor locks `Start` onto zero on the first frame.
+#[test]
+fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
+    // 1. Settled at (80, 60), then child fails: must stay at (80, 60) with no motion.
+    let (size_motion, driver, mut clock) = super::animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(RenderAnimatedSize::new(
+            size_motion.handle(),
+            Alignment::CENTER,
+            Clip::HardEdge,
+        ))
+        .label("box")
+        .child(
+            box_node(FallibleSizeLeaf {
+                size: Size::new(80.0, 60.0),
+                fail: false,
+            })
+            .label("child"),
+        ),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+    .run_frame();
+
+    let box_id = run.id("box");
+    let child_id = run.id("child");
+    assert_eq!(run.box_geometry(box_id), Size::new(80.0, 60.0));
+
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
+        run.owner_mut(),
+        child_id,
+        |leaf| {
+            leaf.fail = true;
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        },
+    );
+    let _ = run.try_pump();
+    super::tick_size(&driver, &mut clock, 0);
+    super::tick_size(&driver, &mut clock, 50);
+    let _ = run.try_pump();
+
+    let animated = run
+        .owner()
+        .render_object::<RenderAnimatedSize>(box_id)
+        .expect("box is RenderAnimatedSize");
+    assert_eq!(
+        animated.state(),
+        AnimatedSizeState::Stable,
+        "a failed child layout must not retarget the state machine"
+    );
+    assert_eq!(
+        run.box_geometry(box_id),
+        Size::new(80.0, 60.0),
+        "a failed child layout must not shrink the shown size toward the stand-in"
+    );
+
+    // Recovery to (120, 60) animates from (80, 60) toward (120, 60).
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
+        run.owner_mut(),
+        child_id,
+        |leaf| {
+            leaf.fail = false;
+            leaf.size = Size::new(120.0, 60.0);
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        },
+    );
+    run.pump();
+    super::tick_size(&driver, &mut clock, 100);
+    super::tick_size(&driver, &mut clock, 150);
+    run.pump();
+    let recovered = run.box_geometry(box_id);
+    assert!(
+        recovered.width > 80.0 && recovered.width < 120.0,
+        "recovery from failure should animate from 80 toward 120, got {recovered:?}"
+    );
+    drop(size_motion);
+
+    // 2. First layout fails in Start: stays in Start and snaps when child recovers.
+    let (size_motion, _driver, _clock) = super::animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(RenderAnimatedSize::new(
+            size_motion.handle(),
+            Alignment::CENTER,
+            Clip::HardEdge,
+        ))
+        .label("box")
+        .child(
+            box_node(FallibleSizeLeaf {
+                size: Size::new(80.0, 60.0),
+                fail: true,
+            })
+            .label("child"),
+        ),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+    .run_frame();
+    let box_id = run.id("box");
+    let child_id = run.id("child");
+    let animated = run
+        .owner()
+        .render_object::<RenderAnimatedSize>(box_id)
+        .expect("box is RenderAnimatedSize");
+    assert_eq!(
+        animated.state(),
+        AnimatedSizeState::Start,
+        "a failing first layout must leave the state machine in Start"
+    );
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
+        run.owner_mut(),
+        child_id,
+        |leaf| {
+            leaf.fail = false;
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        },
+    );
+    run.pump();
+    assert_eq!(
+        run.box_geometry(box_id),
+        Size::new(80.0, 60.0),
+        "first valid layout after initial failure should snap to the child's size"
+    );
+    drop(size_motion);
 }

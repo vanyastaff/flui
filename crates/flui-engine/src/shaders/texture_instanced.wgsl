@@ -153,8 +153,12 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     var tex_color: vec4<f32>;
     if (in.source_mode == 2u) {
         tex_color = filter_straight_coverage(in.uv, in.original_image_uv);
+    } else if (in.source_mode == 3u) {
+        tex_color = filterSourceTexel(
+            textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy),
+        );
     } else {
-        // Preserve hardware sampling and LOD for all existing image paths.
+        // Preserve hardware sampling and LOD for premultiplied and external image paths.
         tex_color = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy);
         if (in.source_mode == 1u) {
             tex_color.a = 1.0;

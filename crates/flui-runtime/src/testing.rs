@@ -159,4 +159,8 @@ pub struct SceneTotals {
     pub depth_updates: u64,
     /// The damage of the patch the owner applied last.
     pub patch_damage: flui_layer::DamageRegion,
+    /// Nodes the version holds besides its root and the debug overlays' (the
+    /// performance overlay's readout, the build banner): what the pipeline
+    /// published, unattached ones included.
+    pub pipeline_nodes: usize,
 }

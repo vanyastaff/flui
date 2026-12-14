@@ -78,6 +78,15 @@ const SCALING_ROWS: [usize; 2] = [500, 5_000];
 /// The changed frames a `perf_scaling_` window holds.
 const SCALING_FRAMES: usize = 8;
 
+/// The changed frames a `perf_scaling_` window runs before it holds any: an
+/// even count, so the window's first frame changes what the last warm one
+/// set. A repainted row records its new chunk into the buffer of one the
+/// scene owner reclaimed from a version it released (`SceneOwner::restock`),
+/// and the first such buffer comes back on the third frame: the two before it
+/// grow an empty one, so two warm frames leave one 288-byte allocation in
+/// each window.
+const WARM_FRAMES: usize = 4;
+
 /// The height of one row's strip, in logical pixels.
 const ROW_HEIGHT: f64 = 20.0;
 
@@ -321,11 +330,10 @@ fn work(counters: PipelineCounters) -> [(&'static str, u64); 11] {
 }
 
 /// What [`SCALING_FRAMES`] frames of `change` cost on a settled tree of
-/// `rows` rows, after one warm frame for each alternative, and the
-/// pipeline's work across them.
+/// `rows` rows, after [`WARM_FRAMES`], and the pipeline's work across them.
 fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
     let mut tree = Rows::settled(rows, matches!(change, Change::Semantics));
-    for frame in 0..2 {
+    for frame in 0..WARM_FRAMES {
         tree.change(change, frame);
     }
     let before = tree.owner.counters();

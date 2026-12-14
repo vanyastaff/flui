@@ -55,18 +55,21 @@ impl<T: CoordinateSpace> Shadow<T> {
 
     /// Creates a copy of this shadow with the given color.
     #[inline]
+    #[must_use]
     pub const fn with_color(self, color: Color) -> Self {
         Self { color, ..self }
     }
 
     /// Creates a copy of this shadow with the given offset.
     #[inline]
+    #[must_use]
     pub const fn with_offset(self, offset: Offset<T>) -> Self {
         Self { offset, ..self }
     }
 
     /// Creates a copy of this shadow with the given blur radius.
     #[inline]
+    #[must_use]
     pub const fn with_blur_radius(self, blur_radius: T) -> Self {
         Self {
             blur_radius,
@@ -81,12 +84,14 @@ impl Shadow {
     ///
     /// Uses the Skia blur-radius to sigma conversion (`radius * 0.57735 + 0.5`).
     #[inline]
+    #[must_use]
     pub fn convert_radius_to_sigma(radius: f64) -> f64 {
         radius * 0.57735 + 0.5
     }
 
     /// The standard deviation of the Gaussian blur to apply to the shadow.
     #[inline]
+    #[must_use]
     pub fn blur_sigma(&self) -> f64 {
         Self::convert_radius_to_sigma(self.blur_radius)
     }
@@ -127,6 +132,7 @@ where
 
     /// Scales the shadow's offset and blur radius by the given factor.
     #[inline]
+    #[must_use]
     pub fn scale(&self, factor: f64) -> Self {
         Self {
             offset: self.offset * factor,
@@ -242,18 +248,21 @@ impl<T: CoordinateSpace> BoxShadow<T> {
 
     /// Creates a copy of this box shadow with the given color.
     #[inline]
+    #[must_use]
     pub const fn with_color(self, color: Color) -> Self {
         Self { color, ..self }
     }
 
     /// Creates a copy of this box shadow with the given offset.
     #[inline]
+    #[must_use]
     pub const fn with_offset(self, offset: Offset<T>) -> Self {
         Self { offset, ..self }
     }
 
     /// Creates a copy of this box shadow with the given blur radius.
     #[inline]
+    #[must_use]
     pub const fn with_blur_radius(self, blur_radius: T) -> Self {
         Self {
             blur_radius,
@@ -263,6 +272,7 @@ impl<T: CoordinateSpace> BoxShadow<T> {
 
     /// Creates a copy of this box shadow with the given spread radius.
     #[inline]
+    #[must_use]
     pub const fn with_spread_radius(self, spread_radius: T) -> Self {
         Self {
             spread_radius,
@@ -272,6 +282,7 @@ impl<T: CoordinateSpace> BoxShadow<T> {
 
     /// Creates a copy of this box shadow with the given inset value.
     #[inline]
+    #[must_use]
     pub const fn with_inset(self, inset: bool) -> Self {
         Self { inset, ..self }
     }
@@ -281,12 +292,14 @@ impl BoxShadow {
     /// Converts a blur radius in pixels to sigma units for use in Gaussian
     /// blur.
     #[inline]
+    #[must_use]
     pub fn convert_radius_to_sigma(radius: f64) -> f64 {
         Shadow::<f64>::convert_radius_to_sigma(radius)
     }
 
     /// The standard deviation of the Gaussian blur to apply to the shadow.
     #[inline]
+    #[must_use]
     pub fn blur_sigma(&self) -> f64 {
         Self::convert_radius_to_sigma(self.blur_radius)
     }
@@ -330,6 +343,7 @@ where
     /// Scales the shadow's offset, blur radius, and spread radius by the given
     /// factor.
     #[inline]
+    #[must_use]
     pub fn scale(&self, factor: f64) -> Self {
         Self {
             offset: self.offset * factor,

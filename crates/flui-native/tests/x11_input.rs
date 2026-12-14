@@ -536,6 +536,10 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
     fn surface_changed(&self, change: flui_platform::SurfaceChange) {
         self.0.surface_changed(change);
     }
+
+    fn back_requested(&self) {
+        self.0.back_requested();
+    }
 }
 
 /// The window hears its focus going even when the handler panics at what the

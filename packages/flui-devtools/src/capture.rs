@@ -319,6 +319,7 @@ fn deliver(capture: &Capture, sinks: Vec<FrameSink>, frame: &CapturedFrame) {
 struct Ring {
     spans: VecDeque<CapturedSpan>,
     frames: VecDeque<CapturedFrame>,
+    retained_frame_spans: usize,
     produced: VecDeque<ProducedFrame>,
 }
 
@@ -332,12 +333,65 @@ struct CaptureId(NonZeroU64);
 /// dropped one left in a long-lived span.
 static CAPTURE_IDS: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
+/// Maximum distinct UI runtimes whose rings a single [`Capture`] retains at once; older inactive
+/// runtimes are evicted LRU-first so repeated window or runtime creation cannot grow unboundedly.
+const MAX_RETAINED_RUNTIMES: usize = 64;
+
+#[derive(Default)]
+struct RetainedRings {
+    map: FxHashMap<Option<UiRuntimeId>, Ring>,
+    order: VecDeque<Option<UiRuntimeId>>,
+}
+
+impl RetainedRings {
+    fn touch(&mut self, key: Option<UiRuntimeId>) -> &mut Ring {
+        if let Some(pos) = self.order.iter().position(|existing| *existing == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        while self.order.len() > MAX_RETAINED_RUNTIMES {
+            if let Some(evicted) = self.order.pop_front() {
+                self.map.remove(&evicted);
+            }
+        }
+        self.map.entry(key).or_default()
+    }
+
+    fn get(&self, key: Option<UiRuntimeId>) -> Option<&Ring> {
+        self.map.get(&key)
+    }
+
+    fn touch_existing(&mut self, key: Option<UiRuntimeId>) -> Option<&mut Ring> {
+        if !self.map.contains_key(&key) {
+            return None;
+        }
+        if let Some(pos) = self.order.iter().position(|existing| *existing == key) {
+            self.order.remove(pos);
+            self.order.push_back(key);
+        }
+        self.map.get_mut(&key)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = Option<UiRuntimeId>> + '_ {
+        self.map.keys().copied()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Ring> + '_ {
+        self.map.values()
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+}
+
 struct Shared {
     id: CaptureId,
     epoch: Instant,
     max_frames: usize,
     max_spans: usize,
-    rings: CrossThreadMutex<FxHashMap<Option<UiRuntimeId>, Ring>>,
+    rings: CrossThreadMutex<RetainedRings>,
     sinks: CrossThreadMutex<Vec<(SinkId, FrameSink)>>,
     sink_ids: AtomicIdMint<NonZeroU64>,
 }
@@ -396,8 +450,8 @@ impl Capture {
         Self::bounded(CaptureLimits::default())
     }
 
-    /// A capture keeping the last `limits.frames` frames and `limits.spans` spans of each
-    /// runtime. A capture of one runtime never evicts another's.
+    /// A capture keeping the last `limits.frames` frames and `limits.spans` spans of up to 64
+    /// recently active runtimes (evicting the least recently active runtime past that cap).
     ///
     /// # Panics
     ///
@@ -414,7 +468,7 @@ impl Capture {
                 epoch: Instant::now(),
                 max_frames: limits.frames,
                 max_spans: limits.spans,
-                rings: CrossThreadMutex::new(FxHashMap::default()),
+                rings: CrossThreadMutex::new(RetainedRings::default()),
                 sinks: CrossThreadMutex::new(Vec::new()),
                 sink_ids: AtomicIdMint::new(),
             }),
@@ -518,7 +572,7 @@ impl Capture {
     #[must_use]
     pub fn runtimes(&self) -> Vec<Option<UiRuntimeId>> {
         let rings = self.shared.rings.lock();
-        let mut runtimes: Vec<_> = rings.keys().copied().collect();
+        let mut runtimes: Vec<_> = rings.keys().collect();
         runtimes.sort_by_key(|runtime| runtime.map(UiRuntimeId::as_u64));
         runtimes
     }
@@ -544,7 +598,7 @@ impl Capture {
             .shared
             .rings
             .lock()
-            .get(&partition.runtime)
+            .get(partition.runtime)
             .map_or_default(|ring| {
                 ring.spans
                     .iter()
@@ -576,7 +630,7 @@ impl Capture {
         self.shared
             .rings
             .lock()
-            .get(&runtime)
+            .get(runtime)
             .map_or_default(|ring| ring.frames.iter().cloned().collect())
     }
 
@@ -601,7 +655,7 @@ impl Capture {
         self.shared
             .rings
             .lock()
-            .get(&Some(runtime))
+            .get(Some(runtime))
             .map_or_default(|ring| ring.produced.iter().cloned().collect())
     }
 
@@ -636,7 +690,7 @@ impl Capture {
         let mut rings = self.shared.rings.lock();
         match telemetry {
             telemetry::Telemetry::Frame(frame) => {
-                let ring = rings.entry(Some(frame.runtime)).or_default();
+                let ring = rings.touch(Some(frame.runtime));
                 ring.produced.push_back(frame);
                 while ring.produced.len() > self.shared.max_frames {
                     ring.produced.pop_front();
@@ -648,7 +702,7 @@ impl Capture {
                 number,
                 gpu,
             } => {
-                let frame = rings.get_mut(&Some(runtime)).and_then(|ring| {
+                let frame = rings.touch_existing(Some(runtime)).and_then(|ring| {
                     ring.produced
                         .iter_mut()
                         .rev()
@@ -666,31 +720,34 @@ impl Capture {
     fn publish(&self, frame: CapturedFrame) {
         {
             let mut rings = self.shared.rings.lock();
-            let ring = rings.entry(frame.span.partition.runtime).or_default();
+            let ring = rings.touch(frame.span.partition.runtime);
             ring.spans.push_back(frame.span.clone());
             ring.spans.extend(frame.spans.iter().cloned());
             while ring.spans.len() > self.shared.max_spans {
                 ring.spans.pop_front();
             }
+            ring.retained_frame_spans += frame.spans.len();
             ring.frames.push_back(frame.clone());
             while ring.frames.len() > self.shared.max_frames {
-                ring.frames.pop_front();
+                if let Some(evicted) = ring.frames.pop_front() {
+                    ring.retained_frame_spans -= evicted.spans.len();
+                }
             }
             // The span budget bounds the retained frames' contents too, oldest first; the frame
             // records themselves stay up to `max_frames`, and sinks below get the whole frame.
             let mut excess = ring
-                .frames
-                .iter()
-                .map(|frame| frame.spans.len())
-                .sum::<usize>()
+                .retained_frame_spans
                 .saturating_sub(self.shared.max_spans);
             for retained in &mut ring.frames {
                 if excess == 0 {
                     break;
                 }
                 let dropped = excess.min(retained.spans.len());
-                retained.spans.drain(..dropped);
-                excess -= dropped;
+                if dropped > 0 {
+                    retained.spans.drain(..dropped);
+                    ring.retained_frame_spans -= dropped;
+                    excess -= dropped;
+                }
             }
         }
         // Cloned out so a sink that reads the capture, adds a sink or removes one does not
@@ -1319,6 +1376,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn max_frames_eviction_updates_retained_frame_span_count() {
+        let capture = Capture::bounded(CaptureLimits {
+            frames: 2,
+            spans: 2,
+        });
+        let subscriber = tracing_subscriber::registry().with(capture.layer());
+        flui_testing::log_capture::disarm_interest_cache();
+        tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
+            for _ in 0..4 {
+                let _frame = tracing::debug_span!(
+                    target: "flui.frame",
+                    "frame",
+                    runtime = runtime(1).as_u64()
+                )
+                .entered();
+                let _paint = tracing::debug_span!(target: "flui.frame", "paint").entered();
+            }
+        });
+
+        let frames = capture.frames_of(Some(runtime(1)));
+        assert_eq!(frames.len(), 2);
+        let retained_spans: usize = frames.iter().map(|frame| frame.spans().len()).sum();
+        assert_eq!(
+            retained_spans, 2,
+            "evicted frames must decrement retained_frame_spans so newer frames keep their spans"
+        );
+    }
+
     /// A frame that never said which runtime drove it is kept apart, not merged into one.
     #[test]
     fn a_frame_with_no_runtime_is_kept_apart() {
@@ -1770,5 +1856,44 @@ mod tests {
 
         assert!(outcome.is_err(), "the task's panic surfaces");
         assert_eq!(capture.runtimes(), [Some(runtime(7))]);
+    }
+
+    #[test]
+    fn capture_evicts_oldest_inactive_runtimes_past_retained_runtime_limit() {
+        let capture = Capture::bounded(CaptureLimits {
+            frames: 2,
+            spans: 10,
+        });
+        let subscriber = tracing_subscriber::registry().with(capture.layer());
+        flui_testing::log_capture::disarm_interest_cache();
+        tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
+            for id in 1..=64 {
+                telemetry_of(runtime(id).as_u64(), presentation(1).as_u64(), 1);
+            }
+            // Re-touching `runtime(1)` promotes it to most-recently-used so LRU evicts
+            // `runtime(2)..=runtime(37)` instead of `runtime(1)`.
+            telemetry_of(runtime(1).as_u64(), presentation(1).as_u64(), 2);
+            for id in 65..=100 {
+                telemetry_of(runtime(id).as_u64(), presentation(1).as_u64(), 1);
+            }
+        });
+
+        let kept = capture.runtimes();
+        assert_eq!(
+            kept.len(),
+            64,
+            "Capture must bound retained runtime rings to MAX_RETAINED_RUNTIMES"
+        );
+        assert!(
+            kept.contains(&Some(runtime(1))),
+            "re-touched runtime(1) must survive LRU eviction"
+        );
+        assert!(kept.contains(&Some(runtime(100))));
+        assert!(
+            !kept.contains(&Some(runtime(2))),
+            "least-recently-used runtime(2) must be evicted"
+        );
+        capture.clear();
+        assert_eq!(capture.runtimes(), []);
     }
 }

@@ -515,7 +515,12 @@ impl GestureArenaMember for DoubleTapGestureRecognizer {
             self.bounce.borrow_mut().take();
             return;
         }
-        if self.contact.current().is_some() {
+        let tracks_first = self
+            .first_entry
+            .borrow()
+            .as_ref()
+            .is_some_and(|entry| entry.contest() == contest);
+        if self.contact.tracks_contest(contest) || tracks_first {
             self.retire_attempt(self.details(), false);
         }
     }
@@ -586,5 +591,48 @@ impl Drop for DoubleTapGestureRecognizer {
             entry.withdraw_deferred();
         }
         // Fields then drop in declaration order: contact first, callbacks last.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::make_down_event_for_id;
+    use crate::gesture::recognizers::contact::ArenaMembership;
+    use crate::ids::PointerId;
+    use std::cell::Cell;
+
+    struct DummyMember;
+    impl GestureArenaMember for DummyMember {
+        fn accept_gesture(&self, _: GestureContest) {}
+        fn reject_gesture(&self, _: GestureContest) {}
+    }
+
+    #[test]
+    fn reject_from_unrelated_contest_keeps_active_double_tap_attempt() {
+        let arena = GestureArena::new();
+        let cancelled = Rc::new(Cell::new(0_usize));
+        let cancelled_cb = Rc::clone(&cancelled);
+        let recognizer = DoubleTapGestureRecognizer::builder(arena.clone())
+            .on_double_tap_cancel(move |_| cancelled_cb.set(cancelled_cb.get() + 1))
+            .build();
+
+        let dummy: Rc<dyn GestureArenaMember> = Rc::new(DummyMember);
+        let p_unrelated = PointerId::try_from(99_u64).unwrap();
+        let unrelated_entry = ArenaMembership::new(arena, Rc::downgrade(&dummy))
+            .join(p_unrelated)
+            .expect("dummy joins");
+        let unrelated_contest = unrelated_entry.contest();
+
+        let p1 = PointerId::try_from(1_u64).unwrap();
+        let down = make_down_event_for_id(p1, Offset::new(20.0, 20.0), PointerKind::Touch).unwrap();
+        recognizer.add_pointer(PointerDispatch::at_root(&down));
+        assert!(recognizer.contact.current().is_some());
+
+        recognizer.reject_gesture(unrelated_contest);
+        assert!(
+            recognizer.contact.current().is_some() && cancelled.get() == 0,
+            "reject_gesture for an unrelated contest must not retire the active double-tap contact"
+        );
     }
 }

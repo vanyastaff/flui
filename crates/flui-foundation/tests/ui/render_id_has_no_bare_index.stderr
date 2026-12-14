@@ -1,0 +1,11 @@
+error[E0599]: no method named `get` found for struct `GenId<T>` in the current scope
+ --> tests/ui/render_id_has_no_bare_index.rs:6:16
+  |
+6 |     let _ = id.get();
+  |                ^^^
+  |
+help: there is a method `ge` with a similar name, but with different arguments
+ --> $RUST/core/src/cmp.rs
+  |
+  |     fn ge(&self, other: &Rhs) -> bool {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

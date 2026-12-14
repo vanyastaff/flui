@@ -252,7 +252,7 @@ impl ClipboardWrite {
 - **Existing backends keep compiling.** `ClipboardBackend` and `NativeClipboard` gain the read
   with a default body that answers `Text` from `read_text` and `Ok(None)` for every other format.
 
-Until then no type of §7 exists; `docs/gaps.md` lists the section.
+`ClipboardFormat`, `ClipboardAsk`, `ClipboardHandle::read` and `ClipboardWrite::with` are implemented in `flui-platform`, `flui-interaction`, `flui-app` and `flui-native` (Memory/Headless, Windows, macOS, iOS, Wayland and Web).
 
 ### Consequences
 
@@ -269,8 +269,8 @@ Until then no type of §7 exists; `docs/gaps.md` lists the section.
 
 ### Confirmation
 
-- The compiler: `DragTransport` has no clipboard method. The `compile_fail,E0599` doctest on
-  `DragTransport` calls `clipboard_offer` on a `&dyn DragTransport` and must not compile;
+- The compiler: `DragTransport` has no clipboard method. `flui-platform`'s
+  `tests/compile_fail/drag_transport_has_no_clipboard.rs` calls `clipboard_offer` on a `&dyn DragTransport` and must not compile;
   every host table names its `Host::Drag` and `Host::Clipboard`, so a host cannot omit
   either. `a_clipboard_handle_stays_on_its_thread` (`flui-interaction`, E0277) keeps the handle
   owner-local.

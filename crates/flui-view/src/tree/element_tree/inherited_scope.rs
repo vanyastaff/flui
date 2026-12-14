@@ -185,7 +185,8 @@ impl ElementTree {
 
     /// Re-derive `id`'s inherited scope from what its element publishes now,
     /// then the ancestry of its whole subtree. Returns every descendant with
-    /// its depth, for the caller to wake the ones that read inherited values.
+    /// its depth in pre-order, children in child order, for the caller to wake
+    /// the ones that read inherited values.
     ///
     /// O(subtree size), paid only when an element starts or stops publishing
     /// a type.
@@ -207,7 +208,7 @@ impl ElementTree {
         }
         let mut descendants = Vec::new();
         let mut stack = Vec::new();
-        self.extend_owned_children(id, registry, &mut stack);
+        self.stack_owned_children(id, registry, &mut stack);
         for child in &stack {
             self.recompute_subtree_ancestry(*child, registry);
         }
@@ -216,7 +217,7 @@ impl ElementTree {
                 continue;
             };
             descendants.push((descendant, node.depth()));
-            self.extend_owned_children(descendant, registry, &mut stack);
+            self.stack_owned_children(descendant, registry, &mut stack);
         }
         descendants
     }

@@ -486,6 +486,18 @@ fn morph_matches_corners() {
     }
 }
 
+fn morph_construction_avoids_per_cubic_progress_map_allocations() {
+    let burst = material_shapes::soft_burst();
+    let sunny = material_shapes::sunny();
+    let (allocations, morph) =
+        crate::foreign_image::allocations_during(|| Morph::new(&burst, &sunny));
+    assert!(morph.path(0.5).is_some());
+    assert!(
+        allocations <= 24,
+        "Morph::new(&soft_burst, &sunny) must precompute inverse knots and slice without per-cubic Vec allocations, got {allocations} allocations"
+    );
+}
+
 #[test]
 fn shapes_contract() {
     crate::cases::run_cases(
@@ -516,6 +528,10 @@ fn shapes_contract() {
             ),
             ("morph_ends_middle_and_domain", morph_ends_middle_and_domain),
             ("morph_matches_corners", morph_matches_corners),
+            (
+                "morph_construction_avoids_per_cubic_progress_map_allocations",
+                morph_construction_avoids_per_cubic_progress_map_allocations,
+            ),
         ],
     );
 }

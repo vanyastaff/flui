@@ -1,0 +1,7 @@
+error[E0133]: call to unsafe function `scene_frame` is unsafe and requires unsafe block
+ --> tests/ui/scene_frame_is_unsafe.rs:7:9
+  |
+7 |         hook.scene_frame(100.0, 100.0, &mut |_scene, _reset_fonts| true);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+  |
+  = note: consult the function's documentation for information on how to avoid undefined behavior

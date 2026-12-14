@@ -8,8 +8,9 @@
 //! producer, and a repeat costs one atomic swap. The producer takes the mark
 //! before it runs the frame, so a request made during the frame or after it
 //! marks the window again and is served by the next one, and an older wake can
-//! never clear a newer request. A producer that finds nothing marked after a
-//! frame stops until the next request wakes it.
+//! never clear a newer request. A producer that finds nothing marked stops
+//! until the next request wakes it (iOS and Android on the vsync tick after
+//! the last frame, ADR-0426).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

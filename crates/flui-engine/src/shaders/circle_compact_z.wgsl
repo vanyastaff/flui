@@ -45,7 +45,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let d = length(in.unit_pos) - 1.0;
-    let aa = length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5;
+    let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
     let alpha = 1.0 - smoothstep(-aa, aa, d);
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }

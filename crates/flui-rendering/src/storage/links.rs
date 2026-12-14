@@ -53,12 +53,14 @@ impl Default for NodeLinks {
 impl NodeLinks {
     /// Creates new links at depth 0 (root node).
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_depth(0)
     }
 
     /// Creates new links at `depth`.
     #[inline]
+    #[must_use]
     pub fn with_depth(depth: u16) -> Self {
         Self {
             children: ChildIds::new(),
@@ -73,18 +75,21 @@ impl NodeLinks {
 
     /// Returns the children IDs.
     #[inline]
+    #[must_use]
     pub fn children(&self) -> &[RenderId] {
         &self.children
     }
 
     /// Returns the number of children.
     #[inline]
+    #[must_use]
     pub fn child_count(&self) -> usize {
         self.children.len()
     }
 
     /// Returns true if this node has no children.
     #[inline]
+    #[must_use]
     pub fn is_leaf(&self) -> bool {
         self.children.is_empty()
     }
@@ -133,6 +138,7 @@ impl NodeLinks {
 
     /// Returns the depth in the tree.
     #[inline]
+    #[must_use]
     pub fn depth(&self) -> u16 {
         self.depth
     }

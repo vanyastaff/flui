@@ -223,6 +223,9 @@ impl PlatformWindow for Faulty {
     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
         self.0.system_chrome()
     }
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        self.0.system_navigation()
+    }
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         self.0.drag_source()
     }

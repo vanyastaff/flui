@@ -1,5 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::dependency_skills;
 use crate::error::{CliError, CliResult};
 use crate::runner::{CargoCommand, OutputStyle};
 use crate::skills;
@@ -40,7 +41,8 @@ pub(crate) fn execute(scope: Scope) -> CliResult<()> {
         .iter()
         .map(|dir| root.join(dir))
         .collect();
-    let skills_clean = report_skills(&skills::lint_project(&roots))?;
+    let dependencies_clean = report_dependency_skills(&root)?;
+    let skills_clean = report_skills(&skills::lint_project(&roots))? && dependencies_clean;
 
     let mut cmd = CargoCommand::clippy()
         .workspace()
@@ -108,7 +110,7 @@ fn lint_skills_alone(roots: &[PathBuf]) -> CliResult<()> {
 }
 
 /// Prints how many skills `report` read and each of its findings; `true` when there is none.
-fn report_skills(report: &skills::Report) -> CliResult<bool> {
+pub(crate) fn report_skills(report: &skills::Report) -> CliResult<bool> {
     for finding in &report.findings {
         ui::emit(
             "analyze.skill",
@@ -130,10 +132,54 @@ fn report_skills(report: &skills::Report) -> CliResult<bool> {
     Ok(report.findings.is_empty())
 }
 
+/// Prints each copy of a dependency's skill under `root` that is out of date or whose package
+/// the application left, and how many shipped skills have no copy; `true` when no copy is out
+/// of date. A workspace `cargo metadata` cannot read is a warning: clippy then says why.
+fn report_dependency_skills(root: &Path) -> CliResult<bool> {
+    let metadata = match dependency_skills::metadata(root) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            ui::warning(format!(
+                "The dependencies' skills were not checked: cargo metadata failed: {error}"
+            ))?;
+            return Ok(true);
+        }
+    };
+    let (shipped, mut findings) = dependency_skills::shipped(&metadata);
+    let check = dependency_skills::check(root, &shipped);
+    findings.extend(check.findings);
+    for finding in &findings {
+        ui::emit(
+            "analyze.skill",
+            &json!({
+                "path": finding.path.display().to_string(),
+                "message": finding.message,
+            }),
+        );
+        ui::error(finding)?;
+    }
+    for skill in &check.missing {
+        ui::emit(
+            "analyze.skill_not_copied",
+            &json!({ "package": skill.package, "version": skill.version, "dir": skill.dir }),
+        );
+    }
+    if !check.missing.is_empty() {
+        let names: Vec<String> = check.missing.iter().map(ToString::to_string).collect();
+        ui::info(format!(
+            "Skills your FLUI dependencies ship are not in {}: {}. Run `flui skills sync` to \
+             copy them",
+            dependency_skills::SYNC_DIR,
+            names.join(", ")
+        ))?;
+    }
+    Ok(findings.is_empty())
+}
+
 /// The root of the workspace clippy checks from here, where the project's skill directories
 /// are: `cargo locate-project --workspace` from a member's subdirectory too. The working
 /// directory where cargo names none, and clippy then reports why.
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     std::process::Command::new("cargo")
         .args(["locate-project", "--workspace", "--message-format", "plain"])
         .stdin(std::process::Stdio::null())

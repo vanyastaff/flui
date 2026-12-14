@@ -8,7 +8,6 @@ use crate::{
     record::clip_chain::ClipChain,
     record::command_ir::{DrawSegment, GroupClip},
     resources::GpuResources,
-    resources::texture_pool::PooledTexture,
 };
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
@@ -36,7 +35,7 @@ impl GpuReplay {
     )]
     pub(crate) fn composite_group_texture(
         &mut self,
-        texture: PooledTexture,
+        texture: &wgpu::TextureView,
         bounds: Rect<f64>,
         uv: [f32; 4],
         foreground_sampling: wgpu::FilterMode,
@@ -83,7 +82,7 @@ impl GpuReplay {
 
     pub(crate) fn composite_group_texture_mapped(
         &mut self,
-        texture: PooledTexture,
+        texture: &wgpu::TextureView,
         spec: GroupCompositeSpec<'_>,
         ctx: &mut crate::replay::ReplayContext<'_>,
         target: RenderTarget<'_>,
@@ -114,10 +113,9 @@ impl GpuReplay {
         let pipelines: &mut PipelineSet = pipelines;
         let resources: &mut GpuResources = resources;
         let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
-        let (bounds, uv) = if let Some((x, y, w, h)) = scissor {
-            let cut = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
+        let (bounds, uv) = if let Some(scissor) = scissor {
+            let cut = scissor.bounds();
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
-                resources.layer_texture_pool_mut().release(texture);
                 return Ok(());
             };
             let fractions = [
@@ -141,7 +139,6 @@ impl GpuReplay {
             (bounds, uv)
         };
         if bounds.is_empty() {
-            resources.layer_texture_pool_mut().release(texture);
             return Ok(());
         }
         let unclipped = ClipChain::default();
@@ -164,13 +161,7 @@ impl GpuReplay {
             encoder,
         );
         self.uniform_size = previous_uniform_size;
-        self.viewport_bind_group = match binding {
-            Ok(bg) => bg,
-            Err(err) => {
-                resources.layer_texture_pool_mut().release(texture);
-                return Err(err);
-            }
-        };
+        self.viewport_bind_group = binding?;
         // With fractional coverage these modes cannot express
         // mix(destination, blend(source, destination), coverage) by folding
         // coverage into source alpha. Binary masks instead discard the outside
@@ -180,18 +171,16 @@ impl GpuReplay {
         let composite_result = if reads_destination {
             (|| -> Result<()> {
                 let Some(destination) = target.texture else {
-                    resources.layer_texture_pool_mut().release(texture);
                     return Err(Error::CompositeBackdropUnavailable);
                 };
-                if let Err(err) = self
-                    .admit_filter_composite(viewport_size, surface_format, resources)
-                    .and_then(|()| {
-                        admit_destination_copy(bounds, destination, surface_format, resources)
-                    })
-                {
-                    resources.layer_texture_pool_mut().release(texture);
-                    return Err(err);
-                }
+                self.admit_filter_composite(viewport_size, surface_format, resources)?;
+                admit_destination_copy(
+                    bounds,
+                    self.attachment_origin,
+                    destination,
+                    surface_format,
+                    resources,
+                )?;
                 let op = AdvancedBlendOp {
                     foreground: texture,
                     foreground_sampling,
@@ -230,7 +219,7 @@ impl GpuReplay {
                 crate::replay::TextureBatchDraw {
                     mode,
                     view: target.view,
-                    texture_view: texture.view(),
+                    texture_view: texture,
                     sampling: foreground_sampling,
                     scissor,
                 },
@@ -245,7 +234,6 @@ impl GpuReplay {
                     encoder,
                 },
             );
-            resources.layer_texture_pool_mut().release(texture);
             Ok(())
         };
         if !chain.is_unclipped()
@@ -262,20 +250,23 @@ impl GpuReplay {
 /// a small source, such as a magnifier, copies far more than its source.
 fn admit_destination_copy(
     bounds: Rect<f64>,
+    attachment_origin: crate::pixel_space::AttachmentOrigin,
     destination: &wgpu::Texture,
     format: wgpu::TextureFormat,
     resources: &mut GpuResources,
 ) -> Result<()> {
     let size = destination.size();
     let covered = flui_foundation::geometry::cover(bounds);
-    let span = |low: f64, high: f64, end: u32| {
+    let ox = attachment_origin.x as f64;
+    let oy = attachment_origin.y as f64;
+    let span = |low: f64, high: f64, origin: f64, end: u32| {
         let end = f64::from(end);
-        (high.clamp(0.0, end) - low.clamp(0.0, end)).max(1.0) as usize
+        ((high - origin).clamp(0.0, end) - (low - origin).clamp(0.0, end)).max(1.0) as usize
     };
     let overflow = || Error::PreparedResourceOverflow;
     let texel = format.block_copy_size(None).ok_or_else(overflow)? as usize;
-    let bytes = span(covered.left(), covered.right(), size.width)
-        .checked_mul(span(covered.top(), covered.bottom(), size.height))
+    let bytes = span(covered.left(), covered.right(), ox, size.width)
+        .checked_mul(span(covered.top(), covered.bottom(), oy, size.height))
         .and_then(|texels| texels.checked_mul(texel))
         .ok_or_else(overflow)?;
     resources.reserve_prepared(crate::device::domain::PreparedCost {

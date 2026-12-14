@@ -1,0 +1,11 @@
+error[E0599]: no method named `get` found for struct `PresentationId` in the current scope
+ --> tests/ui/presentation_id_has_no_bare_index.rs:7:26
+  |
+7 |     let _ = presentation.get();
+  |                          ^^^
+  |
+help: there is a method `ge` with a similar name, but with different arguments
+ --> $RUST/core/src/cmp.rs
+  |
+  |     fn ge(&self, other: &Rhs) -> bool {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

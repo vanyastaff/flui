@@ -1,0 +1,5 @@
+error[E0277]: the trait bound `flui_native::host_window::sealed::OwnerThreadToken: Default` is not satisfied
+ --> tests/ui/platform_data_transfer_takes_a_private_token.rs:5:40
+  |
+5 |         let _ = platform.data_transfer(Default::default());
+  |                                        ^^^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `flui_native::host_window::sealed::OwnerThreadToken`

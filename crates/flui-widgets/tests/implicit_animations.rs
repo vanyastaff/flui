@@ -2489,7 +2489,8 @@ fn assert_spring_retarget_keeps_velocity<V: flui_view::View>(
 }
 
 /// Each new single-value implicit widget keeps its velocity when a spring
-/// is interrupted mid-flight.
+/// is interrupted mid-flight; a slide, whose spring is a motion track, is
+/// `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity`.
 pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
     let spring = || {
         flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
@@ -2504,21 +2505,6 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
         scale,
         [1.0, 2.0, 1.5],
         "scale",
-    );
-    assert_spring_retarget_keeps_velocity(
-        |dx| {
-            AnimatedSlide::new(TranslationFraction::new(dx, 0.0))
-                .child(SizedBox::new(20.0, 20.0))
-                .spring(spring())
-        },
-        |t| {
-            t.frame()
-                .transforms()
-                .first()
-                .map_or(0.0, |matrix| matrix[(0, 3)])
-        },
-        [0.0, 1.0, 0.5],
-        "slide",
     );
     assert_spring_retarget_keeps_velocity(
         |left| {

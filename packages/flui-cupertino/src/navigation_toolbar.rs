@@ -120,7 +120,11 @@ impl MultiChildLayoutDelegate for ToolbarLayout {
         }
 
         if ctx.has_child(SLOT_MIDDLE) {
-            let spacing = self.middle_spacing;
+            let spacing = if self.middle_spacing.is_finite() && self.middle_spacing >= 0.0 {
+                self.middle_spacing
+            } else {
+                0.0
+            };
             let max_width = (size.width - leading_width - trailing_width - spacing * 2.0).max(0.0);
             let constraints = BoxConstraints::new(0.0, max_width, 0.0, size.height);
             let middle = ctx.layout_child(SLOT_MIDDLE, constraints)?;

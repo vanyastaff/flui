@@ -316,23 +316,19 @@ struct SwitchedTile {
 }
 
 struct SwitchedTileState {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: Signal<bool>,
 }
 
 impl StatefulView for SwitchedTile {
     type State = SwitchedTileState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SwitchedTileState {
-            enabled: self.enabled.clone(),
+            enabled: self.enabled.bind(ctx),
         }
     }
 }
 
 impl ViewState<SwitchedTile> for SwitchedTileState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.enabled.bind(ctx);
-    }
-
     fn build(&self, view: &SwitchedTile, ctx: &dyn BuildContext) -> impl IntoView {
         let taps = Arc::clone(&view.taps);
         ListTile::new()

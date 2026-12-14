@@ -1,0 +1,267 @@
+//! A draw beside a fitted rectangle fill leaves no seam and no overlap at a fractional device
+//! position (ADR-0425 §4): gradient and image fills, image regions, repeated images,
+//! nine-slices, rings, strokes of a rectangle and hairlines each fit their edges where the fill
+//! beside them fits its own.
+
+use flui_foundation::geometry::{Offset, Point, RRect, Rect};
+use flui_layer::SceneBuilder;
+use flui_painting::{
+    Canvas,
+    paint::{Image, ImageRepeat, Paint, Shader, TileMode},
+    styling::Color,
+};
+
+use crate::headless::HeadlessRenderer;
+
+/// One case of a table: what it draws beside the fitted fill.
+type Draw = Box<dyn Fn(&mut Canvas)>;
+
+/// The surface every case draws on, in device pixels.
+const SIZE: (u32, u32) = (16, 8);
+
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+/// Half-opaque green over black.
+const HALF_GREEN: [u8; 4] = [0, 128, 0, 255];
+
+fn render(renderer: &HeadlessRenderer, paint: impl FnOnce(&mut Canvas)) -> Vec<u8> {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(SIZE.0), f64::from(SIZE.1)),
+        &Paint::fill(Color::BLACK),
+    );
+    paint(&mut canvas);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), SIZE)
+        .expect("the scene renders")
+}
+
+fn pixel(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let index = ((y * SIZE.0 + x) * 4) as usize;
+    [
+        bytes[index],
+        bytes[index + 1],
+        bytes[index + 2],
+        bytes[index + 3],
+    ]
+}
+
+/// Asserts that the pixels along `line` read `expected` within 2 per channel, in order.
+fn assert_line(
+    case: &str,
+    bytes: &[u8],
+    line: impl Iterator<Item = (u32, u32)>,
+    expected: &[[u8; 4]],
+) {
+    let actual: Vec<[u8; 4]> = line.map(|(x, y)| pixel(bytes, x, y)).collect();
+    let matches = actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| a.iter().zip(e).all(|(a, e)| a.abs_diff(*e) <= 2));
+    assert!(
+        matches,
+        "{case}: a seam or an overlap\n  read   {actual:?}\n  wanted {expected:?}"
+    );
+}
+
+/// The columns of row 4, from 0 to `count - 1`.
+fn row(count: u32) -> impl Iterator<Item = (u32, u32)> {
+    (0..count).map(|x| (x, 4))
+}
+
+fn solid_green_image(side: u32) -> Image {
+    Image::from_rgba8(side, side, GREEN.repeat((side * side) as usize))
+}
+
+/// At a scale of 1.25 a fill that ends at the logical 1.5 ends at the device 1.875, inside
+/// column 1; the red fill beside it fits that edge to 2 and its right edge, the device 7.5, to
+/// 8. A gradient over a rectangle or a rounded rectangle fits its right edge to 2 too, so
+/// columns 0 and 1 are green and 2 to 7 red, and the gradient's stops stay where they were
+/// recorded. Drawn at its fractional edge, column 1 is green at seven eighths coverage.
+#[test]
+fn a_gradient_fill_meets_a_fitted_fill() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let green = || {
+        Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
+            Offset::new(0.0, 0.0),
+            Offset::new(1.5, 0.0),
+            vec![Color::GREEN, Color::GREEN],
+            None,
+            TileMode::Clamp,
+        ))
+    };
+    let gradient = Rect::from_ltrb(0.0, 0.0, 1.5, 6.4);
+    let cases: [(&str, Draw); 2] = [
+        (
+            "rectangle",
+            Box::new(move |canvas: &mut Canvas| canvas.draw_rect(gradient, &green())),
+        ),
+        (
+            "rounded rectangle",
+            Box::new(move |canvas: &mut Canvas| {
+                canvas.draw_rrect(RRect::from_rect_circular(gradient, 0.4), &green());
+            }),
+        ),
+    ];
+    for (case, draw) in cases {
+        let bytes = render(&renderer, |canvas| {
+            canvas.scale(1.25, 1.25);
+            draw(canvas);
+            canvas.draw_rect(
+                Rect::from_ltrb(1.5, 0.0, 6.0, 6.4),
+                &Paint::fill(Color::RED),
+            );
+        });
+        assert_line(
+            case,
+            &bytes,
+            row(9),
+            &[GREEN, GREEN, RED, RED, RED, RED, RED, RED, BLACK],
+        );
+    }
+}
+
+/// At a scale of 1.5 an image that ends at the logical 3 ends at the device 4.5, a tie, and
+/// the red fill that starts there fits it to 5. Each image pipeline fits its right edge to 5
+/// too, so columns 0 to 4 are green and 5 to 8 red. Drawn at its fractional edge, the image's
+/// quad leaves column 4, whose centre lies on its right edge, uncovered.
+#[test]
+fn an_image_meets_a_fitted_fill() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let dst = Rect::from_ltrb(0.0, 0.0, 3.0, 5.0);
+    let cases: [(&str, Draw); 4] = [
+        (
+            "image",
+            Box::new(move |canvas: &mut Canvas| canvas.draw_image(solid_green_image(4), dst, None)),
+        ),
+        (
+            "image region",
+            Box::new(move |canvas: &mut Canvas| {
+                canvas.draw_image_region(
+                    solid_green_image(4),
+                    Rect::from_ltrb(1.0, 1.0, 3.0, 3.0),
+                    dst,
+                    None,
+                );
+            }),
+        ),
+        (
+            "repeated image",
+            Box::new(move |canvas: &mut Canvas| {
+                canvas.draw_image_repeat(solid_green_image(2), dst, ImageRepeat::Repeat, None);
+            }),
+        ),
+        (
+            "nine-slice",
+            Box::new(move |canvas: &mut Canvas| {
+                canvas.draw_image_nine_slice(
+                    solid_green_image(4),
+                    Rect::from_ltrb(1.0, 1.0, 3.0, 3.0),
+                    dst,
+                    None,
+                );
+            }),
+        ),
+    ];
+    for (case, draw) in cases {
+        let bytes = render(&renderer, |canvas| {
+            canvas.scale(1.5, 1.5);
+            draw(canvas);
+            canvas.draw_rect(
+                Rect::from_ltrb(3.0, 0.0, 6.0, 5.0),
+                &Paint::fill(Color::RED),
+            );
+        });
+        assert_line(
+            case,
+            &bytes,
+            row(10),
+            &[GREEN, GREEN, GREEN, GREEN, GREEN, RED, RED, RED, RED, BLACK],
+        );
+    }
+}
+
+/// At a scale of 1.5 a ring of width 1 around the box from the logical 1 to 7 has its inner
+/// edges at the device 1.5 and 10.5, ties, where the red box fits to 2 and 11. The ring, drawn
+/// half opaque after the box, fits its inner edges there too: column 0 and 1 are the ring, 2
+/// to 10 the box, 11 the ring. Drawn at its fractional edges, the ring leaves column 1 black
+/// and covers column 10 over the box. A stroke of the same ink is drawn as the same ring.
+#[test]
+fn a_ring_and_a_stroke_meet_the_box_inset_by_their_width() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let ring = Color::rgba(0, 255, 0, 128);
+    let cases: [(&str, Draw); 2] = [
+        (
+            "ring",
+            Box::new(move |canvas: &mut Canvas| {
+                canvas.draw_drrect(
+                    RRect::from_rect(Rect::from_ltrb(0.0, 0.0, 8.0, 5.0)),
+                    RRect::from_rect(Rect::from_ltrb(1.0, 1.0, 7.0, 4.0)),
+                    &Paint::fill(ring),
+                );
+            }),
+        ),
+        (
+            "stroke of a rectangle",
+            Box::new(move |canvas: &mut Canvas| {
+                canvas.draw_rect(
+                    Rect::from_ltrb(0.5, 0.5, 7.5, 4.5),
+                    &Paint::stroke(ring, 1.0),
+                );
+            }),
+        ),
+    ];
+    for (case, draw) in cases {
+        let bytes = render(&renderer, |canvas| {
+            canvas.scale(1.5, 1.5);
+            canvas.draw_rect(
+                Rect::from_ltrb(1.0, 1.0, 7.0, 4.0),
+                &Paint::fill(Color::RED),
+            );
+            draw(canvas);
+        });
+        let mut wanted = vec![HALF_GREEN, HALF_GREEN];
+        wanted.extend([RED; 9]);
+        wanted.extend([HALF_GREEN, BLACK]);
+        assert_line(case, &bytes, row(13), &wanted);
+    }
+}
+
+/// At a scale of 1.25 the red fill ending at the logical 2 fits its bottom edge from the device
+/// 2.5 to 3. A hairline whose centre line lies at the logical 2.4, the device 3.0, is row 3
+/// alone: row 2 stays red and row 4 black. Drawn as a quad a device pixel wide about its
+/// centre, it covers half of row 2 over the fill and half of row 3.
+#[test]
+fn a_hairline_is_the_row_that_holds_its_centre_line() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let bytes = render(&renderer, |canvas| {
+        canvas.scale(1.25, 1.25);
+        canvas.draw_rect(
+            Rect::from_ltrb(0.0, 0.0, 8.0, 2.0),
+            &Paint::fill(Color::RED),
+        );
+        canvas.draw_line(
+            Point::new(0.8, 2.4),
+            Point::new(8.0, 2.4),
+            &Paint::stroke(Color::GREEN, 0.0),
+        );
+    });
+    assert_line(
+        "hairline",
+        &bytes,
+        (1..6).map(|y| (4, y)),
+        &[RED, RED, GREEN, BLACK, BLACK],
+    );
+}

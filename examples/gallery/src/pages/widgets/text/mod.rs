@@ -6,13 +6,14 @@ mod animated_default_text_style;
 mod default_selection_controls;
 mod default_selection_style;
 mod default_text_style;
-mod editable_text;
+pub(in crate::pages::widgets) mod editable_text;
 mod raw_text_field;
 mod rich_text;
 mod selection_area;
 mod selection_container;
 mod text;
 mod toolbar_items;
+mod toolbar_pages;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -32,4 +33,5 @@ const PAGES: &[&Page] = &[
     &selection_container::PAGE,
     &text::PAGE,
     &toolbar_items::PAGE,
+    &toolbar_pages::PAGE,
 ];

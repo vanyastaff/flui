@@ -53,13 +53,13 @@ impl RenderSliver for RenderSliverCrossAxisGroup {
             self.child_count = 0;
             return Ok(SliverGeometry::ZERO);
         }
-        if !constraints.cross_axis_extent.is_finite() {
+        if !constraints.cross_axis_extent.is_finite() || constraints.cross_axis_extent < 0.0 {
             return Err(RenderError::invalid_constraints(
                 "RenderSliverCrossAxisGroup",
-                "cross-axis sliver tracks require finite available extent",
+                "cross-axis sliver tracks require finite non-negative available extent",
             ));
         }
-        let allocations: Vec<_> = (0..count)
+        let allocations: smallvec::SmallVec<[SliverCrossAxisAllocation; 8]> = (0..count)
             .map(|index| {
                 ctx.child_parent_data(index)
                     .copied()
@@ -67,8 +67,9 @@ impl RenderSliver for RenderSliverCrossAxisGroup {
                     .allocation
             })
             .collect();
-        let mut extents = vec![0.0; count];
-        let mut geometries = vec![SliverGeometry::ZERO; count];
+        let mut extents: smallvec::SmallVec<[f64; 8]> = smallvec::smallvec![0.0; count];
+        let mut geometries: smallvec::SmallVec<[SliverGeometry; 8]> =
+            smallvec::smallvec![SliverGeometry::ZERO; count];
         let mut remaining = constraints.cross_axis_extent;
         let mut total_weight = 0.0;
         for (index, allocation) in allocations.iter().enumerate() {
@@ -141,7 +142,8 @@ impl RenderSliver for RenderSliverCrossAxisGroup {
             .apply_to_axis_direction(constraints.axis_direction)
             .is_reversed();
         let mut cross = 0.0;
-        let mut positions = Vec::with_capacity(count);
+        let mut positions: smallvec::SmallVec<[Offset; 8]> =
+            smallvec::SmallVec::with_capacity(count);
         for (index, child) in geometries.iter().enumerate() {
             let extent = extents[index];
             let cross_position = if constraints.cross_axis_direction.is_reversed() {

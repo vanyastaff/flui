@@ -33,7 +33,6 @@
 //! keeps it, and the list measures it, places it and shows it last. Its extent is the list's
 //! scroll obstruction.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -51,12 +50,14 @@ use flui_rendering::{
     virtualization::Virtualizer,
 };
 
+use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
-use super::sticky_rows::{StickyRows, replace_sticky_rows};
+use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
-    BandExtents, stored_extent, take_anchor_correction, walk_virtualizer_band,
+    BandExtents, constraints_to_scroll_window, stored_extent, walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -106,11 +107,12 @@ pub struct RenderSliverList {
 
     /// Logical → dense-slot map rebuilt from parent-data on every pass.
     /// Kept as a field to reuse the allocation across passes.
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
 
     // ── anchor correction ───────────────────────────────────────────────────
-    /// Accumulated anchor-correction delta not yet emitted to the viewport.
-    pending_correction: f64,
+    /// The row shown when a layout began, so a walk that fails partway keeps
+    /// its correction only while the next layout's offset still names that row.
+    settlement: AnswerSettlement,
 
     // ── shown answer ────────────────────────────────────────────────────────
     /// The children the last layout positioned in the band, shown, and the
@@ -157,8 +159,8 @@ impl RenderSliverList {
             collection_label: None,
             default_extent_estimate,
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
-            logical_to_slot: BTreeMap::new(),
-            pending_correction: 0.0,
+            logical_to_slot: LogicalSlotMap::new(),
+            settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
@@ -267,6 +269,38 @@ impl RenderSliverList {
     pub fn kept_outside_band(&self) -> Option<usize> {
         self.kept_outside_band
     }
+
+    /// The scroll offset, in logical pixels from the list's start, where item `index` begins,
+    /// using measured extents where known and the default estimate elsewhere; `None` when
+    /// `index` is out of bounds.
+    ///
+    /// Complexity: `O(log n)`.
+    #[must_use]
+    pub fn item_offset(&self, index: usize) -> Option<f64> {
+        (index < self.virtualizer.len()).then(|| self.virtualizer.offset_of(index))
+    }
+
+    /// The scroll obstruction, in logical pixels, that this list's sticky header paints in front
+    /// of item `index`: `0.0` when the list has no sticky rows, `index` precedes the first
+    /// header, or `index` is itself the header.
+    ///
+    /// Complexity: `O(log n)` in the number of headers.
+    #[must_use]
+    pub fn obstruction_before_item(&self, index: usize) -> f64 {
+        sticky_obstruction_before(self.sticky.as_deref(), &self.virtualizer, index)
+    }
+
+    /// The scroll offset, in logical pixels from the list's start, that reveals item `index` at
+    /// the leading edge: [`item_offset`](Self::item_offset), less
+    /// [`obstruction_before_item`](Self::obstruction_before_item), so the item lands below its
+    /// section's stuck header rather than behind it. Not below zero.
+    ///
+    /// Complexity: `O(log n)` in the item count and in the number of headers.
+    #[must_use]
+    pub fn reveal_offset(&self, index: usize) -> Option<f64> {
+        let offset = self.item_offset(index)?;
+        Some((offset - self.obstruction_before_item(index)).max(0.0))
+    }
 }
 
 impl fmt::Debug for RenderSliverList {
@@ -274,7 +308,10 @@ impl fmt::Debug for RenderSliverList {
         f.debug_struct("RenderSliverList")
             .field("item_count", &self.item_count)
             .field("shown", &self.shown.shown_count())
-            .field("pending_correction", &self.pending_correction)
+            .field(
+                "pending_correction",
+                &self.settlement.moved(&self.virtualizer),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -287,8 +324,8 @@ impl Clone for RenderSliverList {
             collection_label: self.collection_label.clone(),
             default_extent_estimate: self.default_extent_estimate,
             virtualizer: self.virtualizer.clone(),
-            logical_to_slot: BTreeMap::new(), // transient — reset each pass
-            pending_correction: self.pending_correction,
+            logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
+            settlement: AnswerSettlement::new(),
             shown: self.shown.clone(),
             warned_unbounded: None,
             placement: self.placement.clone(),
@@ -327,13 +364,20 @@ impl RenderSliverList {
         mut pass: PartsBuilder,
     ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
+        let window = constraints_to_scroll_window(&constraints);
+        self.settlement.begin(&self.virtualizer, window.offset);
+        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer, window.offset)
+        {
+            return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
+        }
 
         let mut requested = false;
+        let mut walk_moves = 0.0;
         let (mut geometry, cache_first, cache_last) = walk_virtualizer_band(
             &mut self.virtualizer,
             &mut self.logical_to_slot,
             &mut self.item_count,
-            &mut self.pending_correction,
+            &mut walk_moves,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
@@ -349,6 +393,10 @@ impl RenderSliverList {
             },
             &mut self.placed,
         )?;
+        if self.settlement.has_shown() {
+            let moved = self.settlement.moved(&self.virtualizer);
+            geometry.scroll_offset_correction = (moved != 0.0).then_some(moved);
+        }
         let sticky = self.sticky.as_deref().and_then(|rows| {
             rows.stuck(&self.virtualizer, &constraints)
                 .map(|header| (rows, header))
@@ -370,6 +418,7 @@ impl RenderSliverList {
         }
         let item_count = self.item_count;
         let pinned_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
+        let mut sticky_moves = 0.0;
         let stuck = BandParts {
             constraints: &constraints,
             geometry: &geometry,
@@ -399,11 +448,14 @@ impl RenderSliverList {
                 })
             },
             &BandExtents::Measured,
-            &mut self.pending_correction,
+            &mut sticky_moves,
         )?;
         // A stuck header the band left, measured for the first time, moves the anchor.
-        if let Some(correction) = take_anchor_correction(&mut self.pending_correction) {
-            add_correction(&mut geometry, correction);
+        if self.settlement.has_shown() {
+            let moved = self.settlement.moved(&self.virtualizer);
+            geometry.scroll_offset_correction = (moved != 0.0).then_some(moved);
+        } else {
+            add_correction(&mut geometry, sticky_moves);
         }
         self.kept_outside_band = stuck.kept_outside_band;
         // Signal the retained band to the element tree via the pending_retain_bands
@@ -411,6 +463,7 @@ impl RenderSliverList {
         // between layout passes of this frame's fixpoint, evicting everything
         // outside the band but the children it keeps.
         ctx.emit_retain_band(cache_first, cache_last);
+        self.settlement.close();
         Ok((
             geometry.with_max_scroll_obstruction(stuck.obstruction),
             pass,
@@ -426,8 +479,11 @@ impl RenderSliver for RenderSliverList {
     /// it holds for the next pass.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("shown", &self.shown.shown_count());
-        out.field("pending_correction", &self.pending_correction)
-            .unit(Unit::LogicalPx);
+        out.field(
+            "pending_correction",
+            &self.settlement.moved(&self.virtualizer),
+        )
+        .unit(Unit::LogicalPx);
     }
 
     fn describe_semantics_configuration(

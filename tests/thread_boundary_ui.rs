@@ -10,6 +10,16 @@ fn thread_boundary_ui() {
         "crates/flui-animation/tests/compile_fail/driven_controller_has_no_bare_dispose.rs",
     );
     cases.compile_fail("crates/flui-animation/tests/compile_fail/registering_a_bare_controller_does_not_compile.rs");
+    cases.compile_fail("crates/flui-animation/tests/compile_fail/a_vsync_handle_has_no_tick.rs");
+    cases.compile_fail(
+        "crates/flui-animation/tests/compile_fail/spring_description_is_not_a_literal.rs",
+    );
+    cases.compile_fail(
+        "crates/flui-objects/tests/compile_fail/clip_source_token_has_no_public_field.rs",
+    );
+    cases.compile_fail(
+        "crates/flui-objects/tests/compile_fail/clip_source_token_has_no_raw_value.rs",
+    );
     cases.compile_fail("tests/ui/thread_boundary/*.rs");
     // A catalog's controllers are reachable exactly with its feature.
     if cfg!(feature = "material") {

@@ -266,6 +266,7 @@ impl RenderError {
     }
 
     /// Creates an [`InvalidConstraints`](Self::InvalidConstraints) error.
+    #[must_use]
     pub fn invalid_constraints(render_object: &'static str, reason: &'static str) -> Self {
         Self::InvalidConstraints {
             render_object,
@@ -274,6 +275,7 @@ impl RenderError {
     }
 
     /// Creates an [`InvalidGeometry`](Self::InvalidGeometry) error.
+    #[must_use]
     pub fn invalid_geometry(render_object: &'static str, reason: &'static str) -> Self {
         Self::InvalidGeometry {
             render_object,
@@ -282,11 +284,13 @@ impl RenderError {
     }
 
     /// Creates an [`UnboundedConstraint`](Self::UnboundedConstraint) error.
+    #[must_use]
     pub fn unbounded_constraint(render_object: &'static str) -> Self {
         Self::UnboundedConstraint { render_object }
     }
 
     /// Creates a [`ContractViolation`](Self::ContractViolation) error.
+    #[must_use]
     pub fn contract_violation(render_object: &'static str, what: &'static str) -> Self {
         Self::ContractViolation {
             render_object,
@@ -295,6 +299,7 @@ impl RenderError {
     }
 
     /// Creates a [`Poisoned`](Self::Poisoned) error.
+    #[must_use]
     pub fn poisoned(render_object: &'static str, phase: PoisonPhase) -> Self {
         Self::Poisoned {
             render_object,
@@ -303,6 +308,7 @@ impl RenderError {
     }
 
     /// Creates a [`LayoutCycle`](Self::LayoutCycle) error.
+    #[must_use]
     pub fn layout_cycle(id: RenderId) -> Self {
         Self::LayoutCycle(id)
     }

@@ -27,3 +27,30 @@ pub(crate) fn headless_test_host_window() -> Rc<dyn HostWindow> {
         .open_routed(flui_platform::WindowOptions::default())
         .expect("headless platform should create a test window")
 }
+
+/// A tracing subscriber that panics on every event, counting the events it
+/// heard, so a test reads that the diagnostic it gives a panicking
+/// subscriber was emitted.
+pub(crate) struct PanicsOnEvent(pub(crate) std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl PanicsOnEvent {
+    /// The panic every event raises.
+    pub(crate) const PANIC: &'static str = "the subscriber fails";
+}
+
+impl tracing::Subscriber for PanicsOnEvent {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        panic!("{}", Self::PANIC);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}

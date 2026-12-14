@@ -50,10 +50,12 @@ pub const fn windows(direct_manipulation: bool) -> InputCapabilities {
 /// delivered. AppKit keeps the resize borders and draws the caption buttons
 /// itself, so their regions are not honoured. A first-click region decides
 /// whether the click that activates a window is delivered, marked
-/// (`acceptsFirstMouse:`). Tablet events are not translated yet.
+/// (`acceptsFirstMouse:`). Tablet proximity and point events carry pen
+/// pressure, tilt, twist and tangential pressure.
 #[must_use]
 pub const fn macos() -> InputCapabilities {
     InputCapabilities::builder()
+        .pen(Native)
         .precise_scroll(Native)
         .trackpad_gestures(Native)
         .touchpad_hold(Native)
@@ -127,6 +129,9 @@ pub const fn web(gesture_events: bool) -> InputCapabilities {
 /// The protocols beside `wl_seat` a Wayland compositor offers for input.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct WaylandInputGlobals {
+    /// `wl_data_device_manager` at version 3, whose sources hear the drop and
+    /// the finish: a window starts drag sessions.
+    pub data_device: bool,
     /// `zwp_tablet_manager_v2`: pens and other tablet tools.
     pub tablet: bool,
     /// `zwp_pointer_gestures_v1`: a touchpad's pinch and swipe.
@@ -143,7 +148,8 @@ pub struct WaylandInputGlobals {
 /// `pointer-gestures`, its hold through that protocol's version 3, where the
 /// compositor has them (a compositor keeps the swipes it binds to its own
 /// gestures). No system gesture can
-/// be excluded, and no drag leaves the window yet (`wl_data_device`). A window
+/// be excluded. A window starts OS drag sessions through `wl_data_device`
+/// (`start_drag`) where the compositor offers its manager at version 3. A window
 /// whose application draws the title bar keeps the margins of its own frame,
 /// and the compositor moves and resizes it from its regions
 /// (`xdg_toplevel.move` and `resize`, ADR-0286 §11); no compositor draws
@@ -154,6 +160,9 @@ pub const fn wayland(globals: WaylandInputGlobals) -> InputCapabilities {
         .precise_scroll(Native)
         .window_move(Native)
         .window_resize(Native);
+    if globals.data_device {
+        builder = builder.outgoing_drag(Native);
+    }
     if globals.tablet {
         builder = builder.pen(Native);
     }
@@ -191,11 +200,12 @@ pub const fn x11(gestures: bool) -> InputCapabilities {
     }
 }
 
-/// When an OS drag session can start on Win32, X11, AppKit and Android: the
+/// When an OS drag session can start on Win32, X11, Wayland and Android: the
 /// drag runs in its window and escalates when the pointer leaves
-/// it (ADR-0211 §2). Win32 starts them through OLE, X11 over XDND and Android
-/// through `startDragAndDrop` (ADR-0348); the other backends report outgoing
-/// drags `Unavailable` until their native session lands.
+/// it (ADR-0211 §2). Win32 starts them through OLE, X11 over XDND, Wayland
+/// through `wl_data_device` and Android
+/// through `startDragAndDrop` (ADR-0348); AppKit reports outgoing
+/// drags `Unavailable` until its native session lands.
 pub const DESKTOP_DRAG_START: flui_platform::transfer::drag::OsDragStart =
     flui_platform::transfer::drag::OsDragStart::OnLeavingWindow;
 

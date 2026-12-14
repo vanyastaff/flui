@@ -126,7 +126,8 @@ API, a CLI and MCP.
      the action's starting revision). The full outline and none are options.
 10. **Checks beyond correctness are methods too.**
     - `perf.start`/`stop`/`expect`: frame times, dropped and janky frames against the refresh
-      period, input-to-present latency from the journal, per-target budgets. A target without a
+      period, input-to-present latency from the routing of an input to the platform's showing of
+      its frame (ADR-0347), per-target budgets. A target without a
       budget is cannot-verify.
     - `audit.a11y` and `audit.alternatives`: names, focus order, target size, gesture
       alternatives. The rules live in `flui-semantics` and `flui-testing` shares them.

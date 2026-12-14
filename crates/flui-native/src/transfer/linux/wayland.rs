@@ -398,6 +398,17 @@ impl DataDevices {
             .cloned()
     }
 
+    /// Whether a source made here hears the drop and the finish, so a drag
+    /// session it carries can end: the manager is bound at version 3.
+    pub(crate) fn starts_drags(&self) -> bool {
+        self.shared
+            .state
+            .borrow()
+            .manager
+            .as_ref()
+            .is_some_and(|(_, manager)| manager.version() >= MANAGER_VERSION)
+    }
+
     /// A data source reporting to the loop's queue with `data`; `None`
     /// before the manager is bound.
     pub(crate) fn create_source<U>(&self, data: U) -> Option<WlDataSource>

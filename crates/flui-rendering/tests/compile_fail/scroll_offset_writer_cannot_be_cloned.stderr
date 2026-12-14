@@ -1,0 +1,7 @@
+error[E0277]: the trait bound `ScrollOffsetWriter: Clone` is not satisfied
+ --> tests/compile_fail/scroll_offset_writer_cannot_be_cloned.rs:5:78
+  |
+5 |         let _second: flui_rendering::view::ScrollOffsetWriter = Clone::clone(&writer);
+  |                                                                 ------------ ^^^^^^^ the trait `Clone` is not implemented for `ScrollOffsetWriter`
+  |                                                                 |
+  |                                                                 required by a bound introduced by this call

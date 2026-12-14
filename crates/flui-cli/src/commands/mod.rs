@@ -20,6 +20,7 @@ pub(crate) mod perf;
 pub(crate) mod platform;
 pub(crate) mod record;
 pub(crate) mod run;
+pub(crate) mod skills;
 pub(crate) mod test;
 pub(crate) mod upgrade;
 

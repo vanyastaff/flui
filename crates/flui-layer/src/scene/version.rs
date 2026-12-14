@@ -15,6 +15,7 @@ use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
 use crate::damage::DamageRegion;
 use crate::link::LayerLink;
+use crate::track::TrackTime;
 
 /// Where an entry sits: its boundary's node and its index in that content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,6 +192,8 @@ pub(crate) struct VersionInner {
     /// The nodes whose content holds an effect that reads pixels outside the
     /// content under it, by slot.
     pub(crate) filtered: Table<NodeKey>,
+    /// The nodes whose content states a track (ADR-0439 §4), by slot.
+    pub(crate) tracked: Table<NodeKey>,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
 }
@@ -210,6 +213,7 @@ pub(crate) struct VersionSpares {
     links: Spares<LinkUsers>,
     textures: Spares<TextureUsers>,
     filtered: Spares<NodeKey>,
+    tracked: Spares<NodeKey>,
     /// Version records whose tables were taken out.
     versions: SmallVec<[Arc<VersionInner>; SPARE_VERSIONS]>,
 }
@@ -221,6 +225,7 @@ impl VersionSpares {
         self.links.absorb(&mut other.links);
         self.textures.absorb(&mut other.textures);
         self.filtered.absorb(&mut other.filtered);
+        self.tracked.absorb(&mut other.tracked);
         while self.versions.len() < SPARE_VERSIONS {
             let Some(record) = other.versions.pop() else {
                 return;
@@ -251,6 +256,7 @@ impl VersionSpares {
             + self.links.len()
             + self.textures.len()
             + self.filtered.len()
+            + self.tracked.len()
             + self.versions.len()
     }
 }
@@ -274,6 +280,7 @@ impl SceneVersion {
         std::mem::take(&mut inner.links).harvest(&mut spares.links);
         std::mem::take(&mut inner.textures).harvest(&mut spares.textures);
         std::mem::take(&mut inner.filtered).harvest(&mut spares.filtered);
+        std::mem::take(&mut inner.tracked).harvest(&mut spares.tracked);
         if spares.versions.len() < SPARE_VERSIONS {
             spares.versions.push(record);
         }
@@ -471,6 +478,19 @@ impl SceneVersion {
             .filtered
             .iter()
             .map(move |(_, key)| SceneNodeId::new(lineage, *key))
+    }
+
+    /// The last time a track of the scene settles at, `None` for a scene that states no
+    /// track (ADR-0439 §4): until then what the scene shows changes with time alone, and
+    /// the raster side samples it at each tick. Reads the nodes that state a track and no
+    /// other, and allocates nothing.
+    #[must_use]
+    pub fn tracks_settle_at(&self) -> Option<TrackTime> {
+        self.0
+            .tracked
+            .iter()
+            .filter_map(|(_, key)| self.0.record(*key)?.content().tracks_settle_at())
+            .max()
     }
 
     /// A reader of which subtrees and chunks can reach `rect`, in surface
@@ -796,6 +816,7 @@ impl VersionInner {
         self.links.lend_spares(&mut spares.links);
         self.textures.lend_spares(&mut spares.textures);
         self.filtered.lend_spares(&mut spares.filtered);
+        self.tracked.lend_spares(&mut spares.tracked);
     }
 
     /// Hands back the spares the tables' writes left.
@@ -804,6 +825,7 @@ impl VersionInner {
         self.links.return_spares(&mut spares.links);
         self.textures.return_spares(&mut spares.textures);
         self.filtered.return_spares(&mut spares.filtered);
+        self.tracked.return_spares(&mut spares.tracked);
     }
 
     /// The record `key` names, `None` for an empty slot or another
@@ -866,6 +888,9 @@ impl VersionInner {
         }
         if content.is_filtered() {
             self.filtered.insert(node.table_key(), node, cost);
+        }
+        if content.tracks_settle_at().is_some() {
+            self.tracked.insert(node.table_key(), node, cost);
         }
     }
 }
@@ -998,6 +1023,8 @@ mod flatten {
     }
 }
 
+pub use annotations::AnnotationScratch;
+
 mod annotations {
     use std::any::Any;
     use std::sync::Arc;
@@ -1010,6 +1037,19 @@ mod annotations {
     use crate::scene::content::{Entry, EntryIndex};
     use crate::scene::id::SceneNodeId;
 
+    /// The working vector of [`SceneVersion::find_annotation_with`], kept by
+    /// a caller that probes every frame so a probe allocates only when the
+    /// scene outgrows what an earlier one held: one point per effect of the
+    /// boundaries on the walk's path, the first 32 inline.
+    #[derive(Debug, Default)]
+    pub struct AnnotationScratch {
+        /// Each effect's point in its own space, by its position among its
+        /// content's effects, each walked content's after its parent's.
+        points: Points,
+    }
+
+    type Points = SmallVec<[Option<Point<f64>>; 32]>;
+
     impl SceneVersion {
         /// The topmost `T` an annotated region holds at `point` on the
         /// surface, as the `testing` feature's `LayerTree::find_annotation`
@@ -1017,20 +1057,54 @@ mod annotations {
         /// building it.
         #[must_use]
         pub fn find_annotation<T: Any + Send + Sync>(&self, point: Point<f64>) -> Option<Arc<T>> {
+            self.find_annotation_with(point, &mut AnnotationScratch::default())
+        }
+
+        /// [`Self::find_annotation`], walking in `scratch`'s vector: a probe
+        /// made every frame keeps one and asks the heap for nothing once it
+        /// holds room for the scene's effects.
+        #[must_use]
+        pub fn find_annotation_with<T: Any + Send + Sync>(
+            &self,
+            point: Point<f64>,
+            scratch: &mut AnnotationScratch,
+        ) -> Option<Arc<T>> {
+            if !(point.x.is_finite() && point.y.is_finite()) {
+                return None;
+            }
             let root = self.node(self.root())?;
             let offset = root.placement().offset();
-            self.annotation_in(
-                self.root(),
-                Point::new(point.x - offset.dx, point.y - offset.dy),
-            )
+            let local = Point::new(point.x - offset.dx, point.y - offset.dy);
+            if !(local.x.is_finite() && local.y.is_finite()) {
+                return None;
+            }
+            self.annotation_in(self.root(), local, &mut scratch.points)
         }
 
         /// The topmost `T` in `node`'s content at `point`, in the node's own
-        /// space.
+        /// space. Its effects' points go into `points` past what it holds,
+        /// which is left as it was found, so the walk holds the points of
+        /// one path of boundaries at a time.
         fn annotation_in<T: Any + Send + Sync>(
             &self,
             node: SceneNodeId,
             point: Point<f64>,
+            points: &mut Points,
+        ) -> Option<Arc<T>> {
+            let base = points.len();
+            let found = self.annotation_in_content(node, point, points, base);
+            points.truncate(base);
+            found
+        }
+
+        /// [`Self::annotation_in`]'s walk, its content's effects at
+        /// `points[base..]`.
+        fn annotation_in_content<T: Any + Send + Sync>(
+            &self,
+            node: SceneNodeId,
+            point: Point<f64>,
+            points: &mut Points,
+            base: usize,
         ) -> Option<Arc<T>> {
             let content = Arc::clone(self.node(node)?.content());
             let entries = content.entries();
@@ -1041,34 +1115,36 @@ mod annotations {
             let structural = content.structural();
             let layers = content.layers();
             // Each effect's point in its own space, by its position among the
-            // effects, `None` where the effect, or one it sits under, does not
-            // take `point`. An entry's parent is always an effect.
-            let mut local: SmallVec<[Option<Point<f64>>; 32]> = SmallVec::new();
+            // effects (`points[base..]`), `None` where the effect, or one it
+            // sits under, does not take `point`. An entry's parent is always
+            // an effect.
             let point_under =
-                |local: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
+                |points: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
                     None => Some(point),
-                    Some(parent) => content.effect_position(parent).and_then(|at| local[at]),
+                    Some(parent) => content
+                        .effect_position(parent)
+                        .and_then(|at| points[base + at]),
                 };
             for &index in structural {
                 let entry = &entries[index.get()];
                 if let Entry::Effect { .. } = entry {
-                    let layer = layers[local.len()].as_layer();
-                    let at = point_under(&local, entry.parent()).and_then(|under| {
+                    let layer = layers[points.len() - base].as_layer();
+                    let at = point_under(points, entry.parent()).and_then(|under| {
                         self.point_in_effect(node, index.get(), layer, under)
                             .filter(|at| layer.clip_admits(*at))
                     });
-                    local.push(at);
+                    points.push(at);
                 }
             }
             // Reversed paint order is the tree's topmost-first order: an
             // effect's descendants and later siblings come before it.
-            let mut effect = local.len();
+            let mut effect = points.len() - base;
             for &index in structural.iter().rev() {
                 match &entries[index.get()] {
                     Entry::Effect { .. } => {
                         effect -= 1;
                         if let Layer::AnnotatedRegion(region) = layers[effect].as_layer()
-                            && let Some(at) = local[effect]
+                            && let Some(at) = points[base + effect]
                             && (region.is_sized_by_parent() || region.bounds().contains(at))
                             && let Some(value) = region.value().downcast::<T>()
                         {
@@ -1079,16 +1155,19 @@ mod annotations {
                         node: child,
                         parent,
                     } => {
-                        let Some(under) = point_under(&local, *parent) else {
+                        let Some(under) = point_under(points, *parent) else {
                             continue;
                         };
                         let Some(placed) = self.node(*child) else {
                             continue;
                         };
                         let offset = placed.placement().offset();
+                        // The child's effects go past this content's and are
+                        // let go when it returns.
                         if let Some(found) = self.annotation_in(
                             *child,
                             Point::new(under.x - offset.dx, under.y - offset.dy),
+                            points,
                         ) {
                             return Some(found);
                         }
@@ -1110,19 +1189,20 @@ mod annotations {
             point: Point<f64>,
         ) -> Option<Point<f64>> {
             let transform = match layer {
-                Layer::Transform(transform) => *transform.transform(),
+                Layer::Transform(transform) => transform.transform(),
                 Layer::Follower(_) => self.follower_transform(EntryAddress {
                     node,
                     entry: crate::scene::content::EntryIndex::at(index),
                 })?,
                 _ => {
                     let offset = layer.local_translation();
-                    return Some(Point::new(point.x - offset.dx, point.y - offset.dy));
+                    let local = Point::new(point.x - offset.dx, point.y - offset.dy);
+                    return (local.x.is_finite() && local.y.is_finite()).then_some(local);
                 }
             };
             let inverse = transform.try_inverse()?;
             let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
-            Some(Point::new(x, y))
+            (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
         }
     }
 }

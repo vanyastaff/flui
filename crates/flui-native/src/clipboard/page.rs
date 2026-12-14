@@ -14,9 +14,13 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use flui_platform::{ClipboardError, ClipboardRead, ClipboardWritten};
+use flui_platform::{
+    ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
+    ClipboardWritten,
+    transfer::data::{Mime, TransferPayload},
+};
 
-use crate::host::owned_text;
+use crate::host::{admit_payload_bytes, owned_text};
 
 /// The page's own clipboard. Shared by the clipboard and the tasks that wait
 /// for the browser's promises, on the page's one thread.
@@ -27,45 +31,71 @@ pub(crate) struct PageClipboard {
 
 #[derive(Default)]
 struct State {
-    /// The text the page holds, with the number of the write that left it.
-    text: Option<(u64, Arc<str>)>,
+    /// The entry the page holds, with the number of the write that left it.
+    entry: Option<(u64, PageEntry)>,
     /// How many writes the page began.
     begun: u64,
+}
+
+#[derive(Clone, Debug)]
+struct PageEntry {
+    text: Arc<str>,
+    html: Option<Arc<str>>,
+    media: Vec<(Mime, Arc<[u8]>)>,
 }
 
 /// One write the page began, waiting for the browser's answer.
 #[derive(Debug)]
 pub(crate) struct PageWrite {
     number: u64,
-    text: Arc<str>,
+    entry: PageEntry,
 }
 
 impl PageClipboard {
-    /// Begin a write of `text`; its number orders it among the others.
+    /// Begin a plain-text write; its number orders it among the others.
+    #[cfg(test)]
     pub(crate) fn begin(&self, text: Arc<str>) -> PageWrite {
+        self.begin_rich(text, Vec::new())
+    }
+
+    /// Begin a multi-format write; its number orders it among the others.
+    pub(crate) fn begin_rich(&self, mut text: Arc<str>, extra: Vec<TransferPayload>) -> PageWrite {
+        let mut html = None;
+        let mut media: Vec<(Mime, Arc<[u8]>)> = Vec::new();
+        for payload in extra {
+            match payload {
+                TransferPayload::Text(t) => text = Arc::from(t),
+                TransferPayload::Html(h) => html = Some(Arc::from(h)),
+                TransferPayload::Custom { mime, bytes } => {
+                    if let Some((_, existing)) = media.iter_mut().find(|(m, _)| *m == mime) {
+                        *existing = bytes;
+                    } else {
+                        media.push((mime, bytes));
+                    }
+                }
+            }
+        }
         let mut state = self.state.borrow_mut();
         state.begun = state.begun.saturating_add(1);
         PageWrite {
             number: state.begun,
-            text,
+            entry: PageEntry { text, html, media },
         }
     }
 
-    /// The browser answered `write` with `written`: the page keeps its text
+    /// The browser answered `write` with `written`: the page keeps its entry
     /// when the system clipboard took it, or the page alone keeps it
-    /// (`ApplicationOnly`), and no later write's text is kept.
+    /// (`ApplicationOnly`), and no later write's entry is kept.
     /// Returns `written`, the write's answer.
     pub(crate) fn settle(&self, write: PageWrite, written: ClipboardWritten) -> ClipboardWritten {
         if matches!(written, Ok(()) | Err(ClipboardError::ApplicationOnly)) {
             let mut state = self.state.borrow_mut();
             let newer_kept = state
-                .text
+                .entry
                 .as_ref()
                 .is_some_and(|(number, _)| *number > write.number);
             if !newer_kept {
-                // The text replaced is the page's own: dropping it runs no
-                // user code.
-                state.text = Some((write.number, write.text));
+                state.entry = Some((write.number, write.entry));
             }
         }
         written
@@ -79,10 +109,56 @@ impl PageClipboard {
         let held = self
             .state
             .borrow()
-            .text
+            .entry
             .as_ref()
-            .map(|(_, text)| Arc::clone(text));
+            .map(|(_, entry)| Arc::clone(&entry.text));
         held.as_ref().map_or(Err(error), owned_text)
+    }
+
+    /// What a rich read the browser did not answer gives: the first matching
+    /// format the page holds (enforcing `ask.limits()`), `Ok(None)` if the
+    /// page holds an entry without any requested format, or `error` when the
+    /// page holds nothing.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn refused_read_payload(
+        &self,
+        ask: &ClipboardAsk,
+        error: ClipboardError,
+    ) -> ClipboardPayloadRead {
+        let entry = self
+            .state
+            .borrow()
+            .entry
+            .as_ref()
+            .map(|(_, entry)| entry.clone());
+        let Some(entry) = entry else {
+            return Err(error);
+        };
+        for fmt in ask.formats() {
+            match fmt {
+                ClipboardFormat::Text => {
+                    admit_payload_bytes(entry.text.len() as u64, ask.limits())?;
+                    return Ok(Some(TransferPayload::Text(entry.text.to_string())));
+                }
+                ClipboardFormat::Html => {
+                    if let Some(html) = &entry.html {
+                        admit_payload_bytes(html.len() as u64, ask.limits())?;
+                        return Ok(Some(TransferPayload::Html(html.to_string())));
+                    }
+                }
+                ClipboardFormat::Media(mime) => {
+                    if let Some((_, bytes)) = entry.media.iter().find(|(m, _)| m == mime) {
+                        admit_payload_bytes(bytes.len() as u64, ask.limits())?;
+                        return Ok(Some(TransferPayload::Custom {
+                            mime: mime.clone(),
+                            bytes: Arc::clone(bytes),
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -152,5 +228,57 @@ mod tests {
             text(page.refused_read(ClipboardError::Denied)),
             Ok(Some("second".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_rich_page_write_is_read_back_with_limits() {
+        use flui_platform::transfer::data::TransferLimits;
+
+        let page = PageClipboard::default();
+        let mime = Mime::new("application/x-flui-page");
+        let pending = page.begin_rich(
+            Arc::from("plain"),
+            vec![
+                TransferPayload::Html("<b>web</b>".into()),
+                TransferPayload::Custom {
+                    mime: mime.clone(),
+                    bytes: Arc::from([7_u8, 8, 9]),
+                },
+            ],
+        );
+        assert_eq!(
+            page.settle(pending, Err(ClipboardError::ApplicationOnly)),
+            Err(ClipboardError::ApplicationOnly)
+        );
+        let html = page.refused_read_payload(
+            &ClipboardAsk::new(
+                vec![ClipboardFormat::Html, ClipboardFormat::Text],
+                TransferLimits::default(),
+            ),
+            ClipboardError::Unavailable,
+        );
+        assert_eq!(html, Ok(Some(TransferPayload::Html("<b>web</b>".into()))));
+        let custom = page.refused_read_payload(
+            &ClipboardAsk::new(
+                vec![ClipboardFormat::Media(mime.clone())],
+                TransferLimits::default(),
+            ),
+            ClipboardError::Unavailable,
+        );
+        assert_eq!(
+            custom,
+            Ok(Some(TransferPayload::Custom {
+                mime: mime.clone(),
+                bytes: Arc::from([7_u8, 8, 9]),
+            }))
+        );
+        let capped = page.refused_read_payload(
+            &ClipboardAsk::new(
+                vec![ClipboardFormat::Media(mime)],
+                TransferLimits::default().with_max_bytes(2),
+            ),
+            ClipboardError::Unavailable,
+        );
+        assert_eq!(capped, Err(ClipboardError::TooLarge));
     }
 }

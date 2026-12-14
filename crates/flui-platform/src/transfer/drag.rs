@@ -402,6 +402,102 @@ impl OsDragTerms {
     }
 }
 
+/// A premultiplied RGBA8 bitmap and hotspot attached to an [`OsDragRequest`]
+/// for the operating system's drag preview (`IDragSourceHelper`,
+/// `NSDraggingItem`, `UIDragPreview`, `DragShadowBuilder`, Wayland icon
+/// surface).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragImage {
+    rgba: std::sync::Arc<[u8]>,
+    width: u32,
+    height: u32,
+    hotspot_x: f32,
+    hotspot_y: f32,
+}
+
+/// Why a [`DragImage`] could not be built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum DragImageError {
+    /// Width or height is zero.
+    #[error("drag image dimensions must be non-zero")]
+    ZeroDimension,
+    /// `rgba.len()` does not match `width * height * 4`.
+    #[error("drag image byte length does not match width * height * 4")]
+    LengthMismatch,
+    /// Hotspot coordinates are non-finite (`NaN` or infinite).
+    #[error("drag image hotspot coordinates must be finite")]
+    NonFiniteHotspot,
+}
+
+impl DragImage {
+    /// Validate and construct a premultiplied RGBA8 drag preview image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DragImageError`] if dimensions are zero, byte length does not
+    /// equal `width * height * 4`, or hotspot coordinates are non-finite.
+    pub fn try_new(
+        rgba: impl Into<std::sync::Arc<[u8]>>,
+        width: u32,
+        height: u32,
+        hotspot_x: f32,
+        hotspot_y: f32,
+    ) -> Result<Self, DragImageError> {
+        if width == 0 || height == 0 {
+            return Err(DragImageError::ZeroDimension);
+        }
+        if !hotspot_x.is_finite() || !hotspot_y.is_finite() {
+            return Err(DragImageError::NonFiniteHotspot);
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or(DragImageError::LengthMismatch)?;
+        let rgba = rgba.into();
+        if rgba.len() != expected {
+            return Err(DragImageError::LengthMismatch);
+        }
+        Ok(Self {
+            rgba,
+            width,
+            height,
+            hotspot_x,
+            hotspot_y,
+        })
+    }
+
+    /// Premultiplied RGBA8 pixel buffer.
+    #[must_use]
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    /// Image width in pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Image height in pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Horizontal hotspot offset from the top-left corner, in pixels.
+    #[must_use]
+    pub const fn hotspot_x(&self) -> f32 {
+        self.hotspot_x
+    }
+
+    /// Vertical hotspot offset from the top-left corner, in pixels.
+    #[must_use]
+    pub const fn hotspot_y(&self) -> f32 {
+        self.hotspot_y
+    }
+}
+
 /// What the runtime asks a window's OS drag session to do. Neither `Send` nor
 /// `Sync`: the provider holds owner-thread state, and the backend keeps the
 /// request on the owner thread.
@@ -414,6 +510,7 @@ pub struct OsDragRequest {
     press: Option<PressId>,
     provider: OsDragProvider,
     on_end: OsDragEndHook,
+    image: Option<DragImage>,
 }
 
 /// An [`OsDragRequest`] taken apart by the backend that starts it.
@@ -428,6 +525,8 @@ pub struct OsDragParts {
     pub provider: OsDragProvider,
     /// Told once how the session ended.
     pub on_end: OsDragEndHook,
+    /// Optional RGBA8 drag preview image and hotspot for the OS drag session.
+    pub image: Option<DragImage>,
 }
 
 impl OsDragRequest {
@@ -445,7 +544,21 @@ impl OsDragRequest {
             press,
             provider,
             on_end,
+            image: None,
         }
+    }
+
+    /// Attach an optional RGBA8 preview image and hotspot to the OS drag
+    /// session.
+    pub fn with_image(mut self, image: DragImage) -> Self {
+        self.image = Some(image);
+        self
+    }
+
+    /// The optional drag preview image attached to this request.
+    #[must_use]
+    pub const fn image(&self) -> Option<&DragImage> {
+        self.image.as_ref()
     }
 
     /// What the session offers and allows.
@@ -471,12 +584,14 @@ impl OsDragRequest {
             press,
             provider,
             on_end,
+            image,
         } = self;
         OsDragParts {
             terms,
             press,
             provider,
             on_end,
+            image,
         }
     }
 }
@@ -694,4 +809,64 @@ pub enum DragMoment {
     Start,
     /// The pointer leaves the window the drag began in.
     LeavesWindow,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transfer::data::{RepresentationDescriptor, TransferActions, TransferFormat};
+
+    #[test]
+    fn drag_image_validates_dimensions_bytes_and_hotspot() {
+        assert_eq!(
+            DragImage::try_new(vec![0; 4], 0, 1, 0.0, 0.0),
+            Err(DragImageError::ZeroDimension)
+        );
+        assert_eq!(
+            DragImage::try_new(vec![0; 4], 1, 0, 0.0, 0.0),
+            Err(DragImageError::ZeroDimension)
+        );
+        assert_eq!(
+            DragImage::try_new(vec![0; 3], 1, 1, 0.0, 0.0),
+            Err(DragImageError::LengthMismatch)
+        );
+        assert_eq!(
+            DragImage::try_new(vec![0; 4], 1, 1, f32::NAN, 0.0),
+            Err(DragImageError::NonFiniteHotspot)
+        );
+        let img = DragImage::try_new(vec![0xFF; 16], 2, 2, 1.0, 1.5).expect("valid 2x2 image");
+        assert_eq!(img.width(), 2);
+        assert_eq!(img.height(), 2);
+        assert_eq!(img.rgba().len(), 16);
+        assert_eq!((img.hotspot_x(), img.hotspot_y()), (1.0, 1.5));
+    }
+
+    #[test]
+    fn os_drag_request_attaches_optional_image() {
+        let key = DragSessionKey::new(
+            ProcessNonce::mint(),
+            UiRuntimeId::new(1),
+            DragSessionId::from_wire(std::num::NonZeroU64::MIN),
+        );
+        let terms = OsDragTerms::try_new(
+            key,
+            vec![RepresentationDescriptor {
+                format: TransferFormat::Text,
+                declared_len: None,
+            }],
+            TransferActions::COPY,
+        )
+        .expect("valid terms");
+        let img = DragImage::try_new(vec![0; 4], 1, 1, 0.5, 0.5).expect("valid image");
+        let req = OsDragRequest::new(
+            terms,
+            None,
+            Box::new(|_| Ok(crate::transfer::data::TransferPayload::Text("x".into()))),
+            Box::new(|_| {}),
+        )
+        .with_image(img.clone());
+        assert_eq!(req.image(), Some(&img));
+        let parts = req.into_parts();
+        assert_eq!(parts.image, Some(img));
+    }
 }

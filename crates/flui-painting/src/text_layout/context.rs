@@ -433,6 +433,10 @@ impl HostFontFeed {
     /// feed installs (ADR-0271). Returns the collection's one
     /// [`FallbackOrder`], which installs a later answer, such as one for a
     /// new locale.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "run for its effect on the collection; the order is for a caller that installs a later answer"
+    )]
     pub fn run(self) -> FallbackOrder {
         if self.faces_fed {
             let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned());
@@ -1036,6 +1040,15 @@ impl fmt::Debug for FontCollection {
 /// How many moderate trims a loaded font file may go unused before one drops it.
 const TRIM_MAX_AGE: u64 = 4;
 
+/// A measurement's resolved spans: each one's text and its style merged
+/// over its ancestors', in order. Most paragraphs are one span.
+pub(crate) type AuthoredSpans =
+    smallvec::SmallVec<[(String, Option<crate::typography::TextStyle>); 1]>;
+
+/// The room of span text [`TextContext::keep_spans`] keeps between
+/// measurements: a paragraph of a few lines fits.
+pub(crate) const SPARE_SPAN_TEXT: usize = 4096;
+
 /// One UI runtime's text service: Parley's font and layout contexts over a clone
 /// of the app's [`FontCollection`].
 ///
@@ -1058,6 +1071,13 @@ pub struct TextContext {
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,
+    /// The spans the last measurement resolved, given back with their styles
+    /// dropped ([`Self::keep_spans`]): the next one copies its spans' texts into
+    /// their room.
+    spare_spans: AuthoredSpans,
+    /// The room a paragraph of several spans has its text joined in before it
+    /// is shared ([`Self::joined_text`]); empty between shapings.
+    text_scratch: String,
     /// Paragraphs laid out before, by everything they were laid out from, at
     /// the collection's current generation (`parley_text::shape_cache`).
     pub(crate) shape_cache: crate::parley_text::ShapeCache,
@@ -1084,10 +1104,62 @@ impl TextContext {
             spare_layout: None,
             style_scratch: Vec::new(),
             span_scratch: Vec::new(),
+            spare_spans: AuthoredSpans::new(),
+            text_scratch: String::new(),
             shape_cache: crate::parley_text::ShapeCache::default(),
             #[cfg(any(test, feature = "testing"))]
             shaped: 0,
         }
+    }
+
+    /// The spans the last measurement gave back, for the next one to resolve
+    /// its spans into ([`Self::keep_spans`]); empty when none were kept.
+    pub(crate) fn spare_spans(&mut self) -> AuthoredSpans {
+        std::mem::take(&mut self.spare_spans)
+    }
+
+    /// Keep `spans`, a measurement's resolved spans, for the next measurement
+    /// to copy its spans' texts into. Their styles are dropped now; their texts
+    /// are kept while they hold no more than [`SPARE_SPAN_TEXT`] bytes of room
+    /// between them, so one long paragraph's text does not stay held.
+    pub(crate) fn keep_spans(&mut self, mut spans: AuthoredSpans) {
+        if spans.iter().map(|(text, _)| text.capacity()).sum::<usize>() > SPARE_SPAN_TEXT {
+            return;
+        }
+        for (text, style) in &mut spans {
+            text.clear();
+            *style = None;
+        }
+        self.spare_spans = spans;
+    }
+
+    /// `spans`' texts, one after another, in the one allocation the shaping
+    /// and every paragraph painted from it share. A paragraph of several spans
+    /// joins them in the context's room first, kept while it is no larger
+    /// than [`SPARE_SPAN_TEXT`]; an empty text allocates nothing.
+    pub(crate) fn joined_text(
+        &mut self,
+        spans: &[(String, Option<crate::typography::TextStyle>)],
+    ) -> Arc<str> {
+        let shared = |text: &str| {
+            if text.is_empty() {
+                Arc::default()
+            } else {
+                Arc::from(text)
+            }
+        };
+        if let [(only, _)] = spans {
+            return shared(only);
+        }
+        // The room is kept empty, so it holds only these spans.
+        let mut joined = std::mem::take(&mut self.text_scratch);
+        joined.extend(spans.iter().map(|(text, _)| text.as_str()));
+        let text = shared(&joined);
+        if joined.capacity() <= SPARE_SPAN_TEXT {
+            joined.clear();
+            self.text_scratch = joined;
+        }
+        text
     }
 
     /// The collection this context was built from.
@@ -1111,6 +1183,8 @@ impl TextContext {
         self.spare_layout = None;
         self.style_scratch = Vec::new();
         self.span_scratch = Vec::new();
+        self.spare_spans = AuthoredSpans::new();
+        self.text_scratch = String::new();
         self.shape_cache.clear();
         match level {
             MemoryPressureLevel::Moderate => self.font_ctx.source_cache.prune(TRIM_MAX_AGE, false),
@@ -1162,6 +1236,57 @@ mod tests {
     use crate::parley_text::ParagraphSpec;
     use crate::typography::TextStyle;
     use flui_foundation::TextDirection;
+
+    fn owned(texts: &[&str]) -> Vec<(String, Option<TextStyle>)> {
+        texts
+            .iter()
+            .map(|text| ((*text).to_owned(), None))
+            .collect()
+    }
+
+    /// A joined text is the spans' texts one after another; several spans
+    /// are joined in the context's room, which is kept empty for the next
+    /// shaping while it is small, and dropped past that and by a reclaim.
+    #[test]
+    fn a_context_joins_span_texts_in_room_it_keeps_while_small() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        assert_eq!(&*ctx.joined_text(&owned(&["Some words"])), "Some words");
+        assert_eq!(
+            ctx.text_scratch.capacity(),
+            0,
+            "one span is shared without the room"
+        );
+        assert_eq!(&*ctx.joined_text(&owned(&["Some ", "words"])), "Some words");
+        assert_eq!(ctx.text_scratch, "");
+        assert!(ctx.text_scratch.capacity() > 0, "the room is kept");
+        let empty = ctx.joined_text(&[]);
+        assert_eq!(&*empty, "");
+        for spans in [owned(&[""]), owned(&["", ""])] {
+            assert!(
+                Arc::ptr_eq(&ctx.joined_text(&spans), &empty),
+                "an empty text is the shared empty one, allocated by none"
+            );
+        }
+
+        let limit = super::SPARE_SPAN_TEXT;
+        let half = "a".repeat(limit / 2);
+        ctx.joined_text(&owned(&[&half, &half]));
+        assert!(
+            ctx.text_scratch.capacity() >= limit / 2,
+            "room up to the limit is kept"
+        );
+        let long = "a".repeat(limit);
+        assert_eq!(ctx.joined_text(&owned(&[&long, "b"])).len(), limit + 1);
+        assert_eq!(
+            ctx.text_scratch.capacity(),
+            0,
+            "a long text's room is not kept"
+        );
+
+        ctx.joined_text(&owned(&["Some ", "words"]));
+        ctx.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(ctx.text_scratch.capacity(), 0, "a reclaim drops the room");
+    }
 
     const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto-Regular.ttf");
     const PROBE_MONO: &[u8] = include_bytes!("../../assets/fonts/probe-mono-100.ttf");

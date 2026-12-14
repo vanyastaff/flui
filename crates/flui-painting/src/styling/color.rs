@@ -161,6 +161,7 @@ impl Color {
     /// let semi_transparent = Color::rgba(100, 200, 150, 128);
     /// ```
     #[inline]
+    #[must_use]
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self {
             r: r as f32 / 255.0,
@@ -183,6 +184,7 @@ impl Color {
     /// assert!(blue.is_opaque());
     /// ```
     #[inline]
+    #[must_use]
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self::rgba(r, g, b, 255)
     }
@@ -200,6 +202,7 @@ impl Color {
     /// assert_eq!(red, Color::rgb(255, 0, 0));
     /// ```
     #[inline]
+    #[must_use]
     pub const fn from_argb(argb: u32) -> Self {
         let a = ((argb >> 24) & 0xFF) as u8;
         let r = ((argb >> 16) & 0xFF) as u8;
@@ -272,6 +275,7 @@ impl Color {
     /// assert_eq!(transparent_red.to_rgba8()[3], 128);
     /// ```
     #[inline]
+    #[must_use]
     pub const fn with_alpha(&self, alpha: u8) -> Self {
         Self {
             a: alpha as f32 / 255.0,
@@ -295,6 +299,7 @@ impl Color {
     /// assert_eq!(half.opacity(), 0.5);
     /// ```
     #[inline]
+    #[must_use]
     pub fn with_opacity(&self, opacity: f64) -> Self {
         #[expect(clippy::cast_possible_truncation, reason = "normalized alpha uses f32")]
         let alpha = normalized(opacity.clamp(0.0, 1.0) as f32);
@@ -303,6 +308,7 @@ impl Color {
 
     /// Returns a new color with the specified red component.
     #[inline]
+    #[must_use]
     pub const fn with_red(&self, red: u8) -> Self {
         Self {
             r: red as f32 / 255.0,
@@ -312,6 +318,7 @@ impl Color {
 
     /// Returns a new color with the specified green component.
     #[inline]
+    #[must_use]
     pub const fn with_green(&self, green: u8) -> Self {
         Self {
             g: green as f32 / 255.0,
@@ -321,6 +328,7 @@ impl Color {
 
     /// Returns a new color with the specified blue component.
     #[inline]
+    #[must_use]
     pub const fn with_blue(&self, blue: u8) -> Self {
         Self {
             b: blue as f32 / 255.0,
@@ -332,12 +340,14 @@ impl Color {
 
     /// Returns true if this color is fully transparent (alpha = 0).
     #[inline]
+    #[must_use]
     pub const fn is_transparent(&self) -> bool {
         self.a == 0.0
     }
 
     /// Returns true if this color is fully opaque (normalized alpha = 1).
     #[inline]
+    #[must_use]
     pub const fn is_opaque(&self) -> bool {
         self.a == 1.0
     }

@@ -105,22 +105,39 @@ impl<T: Clone + 'static> Drop for FieldAttachment<T> {
             return;
         }
         self.inner.active_attachment.set(None);
-        if let Some(form) = self.inner.form() {
-            let entry: Rc<dyn FormFieldEntry> = self.inner.clone();
-            form.unregister(&entry);
-        }
-        self.inner.writer.borrow_mut().take();
-        self.inner.rebuild.borrow_mut().take();
+        let form = self.inner.form();
         *self.inner.form.borrow_mut() = Weak::new();
-        // A text controller is read lazily. Materialize its last mounted
-        // value before releasing the source so the detached handle retains
-        // the state that was observable immediately before unmount.
-        self.inner.sync_from_source();
-        self.inner.validator.borrow_mut().take();
-        self.inner.on_saved.borrow_mut().take();
-        self.inner.on_reset.borrow_mut().take();
-        self.inner.value_sink.borrow_mut().take();
-        self.inner.value_source.borrow_mut().take();
+        let writer = self.inner.writer.borrow_mut().take();
+        let rebuild = self.inner.rebuild.borrow_mut().take();
+        // Take every user closure out of its `RefCell` before calling `source()`
+        // or dropping any capture, so a re-entrant read or panicking destructor
+        // neither trips a live borrow nor leaves remaining closures retained.
+        let source = self.inner.value_source.borrow_mut().take();
+        let validator = self.inner.validator.borrow_mut().take();
+        let on_saved = self.inner.on_saved.borrow_mut().take();
+        let on_reset = self.inner.on_reset.borrow_mut().take();
+        let value_sink = self.inner.value_sink.borrow_mut().take();
+
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        if let Some(form) = form {
+            let entry: Rc<dyn FormFieldEntry> = self.inner.clone();
+            first.contain(|| form.unregister(&entry));
+            first.retire(form);
+        }
+        if let Some(source_fn) = source.as_ref()
+            && let Some(value) = first.contain(|| source_fn())
+        {
+            let prev = self.inner.value.borrow_mut().replace(value);
+            first.retire(prev);
+        }
+        first.retire(writer);
+        first.retire(rebuild);
+        first.retire(validator);
+        first.retire(on_saved);
+        first.retire(on_reset);
+        first.retire(value_sink);
+        first.retire(source);
+        first.resume();
     }
 }
 
@@ -195,9 +212,12 @@ impl<T: Clone + 'static> FieldInner<T> {
         }
     }
 
-    /// Whether losing focus validates: the field's mode is `OnUnfocus`, or
-    /// the form's is and the field's is not `Always`.
+    /// Whether losing focus validates: the field is enabled and either its
+    /// mode is `OnUnfocus`, or the form's is and the field's is not `Always`.
     fn validates_on_unfocus(&self) -> bool {
+        if !self.enabled.get() {
+            return false;
+        }
         let own = self.mode.get();
         own == AutovalidateMode::OnUnfocus
             || (own != AutovalidateMode::Always
@@ -287,6 +307,10 @@ impl<T: Clone + 'static> FormFieldEntry for FieldInner<T> {
 
     fn has_error(&self) -> bool {
         self.error.borrow().is_some()
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.enabled.get()
     }
 }
 
@@ -769,9 +793,9 @@ impl<T: Clone + 'static> FormFieldState<T> {
             form.as_ref().map_or_else(Weak::new, FormHandle::downgrade);
         if let Some(form) = &form {
             form.register(entry);
-            // A field joining a form whose mode is `Always` validates, as the
+            // An enabled field joining a form whose mode is `Always` validates, as the
             // form's next build would.
-            if form.mode() == AutovalidateMode::Always {
+            if form.mode() == AutovalidateMode::Always && self.handle.inner.enabled.get() {
                 self.handle.inner.run_validate();
             }
         }
@@ -840,5 +864,69 @@ impl<T: Clone + 'static> ViewState<FormField<T>> for FormFieldState<T> {
                     inner.run_validate();
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ReentrantValidatorDrop {
+        handle: FormFieldHandle<String>,
+        panics: bool,
+    }
+
+    impl Drop for ReentrantValidatorDrop {
+        fn drop(&mut self) {
+            // Re-entrantly query `validate()` / `value()` while `FieldAttachment::drop` retires `validator`!
+            let _ = self.handle.is_valid();
+            let _ = self.handle.value();
+            assert!(
+                !self.panics,
+                "intentional validator capture drop panic during FieldAttachment::drop"
+            );
+        }
+    }
+
+    #[test]
+    fn field_attachment_drop_releases_borrows_and_clears_remaining_callbacks_on_panic() {
+        let handle = FormFieldHandle::<String>::new();
+        let guard = ReentrantValidatorDrop {
+            handle: handle.clone(),
+            panics: true,
+        };
+        *handle.inner.value.borrow_mut() = Some("draft".to_owned());
+        *handle.inner.validator.borrow_mut() = Some(Rc::new(move |_val| {
+            let _ = &guard;
+            None
+        }));
+        *handle.inner.on_saved.borrow_mut() = Some(Rc::new(|_ctx, _val| {}));
+        *handle.inner.value_source.borrow_mut() = Some(Rc::new(|| "final".to_owned()));
+        handle.inner.active_attachment.set(Some(1));
+        let attachment = FieldAttachment {
+            inner: Rc::clone(&handle.inner),
+            generation: 1,
+        };
+
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(attachment)));
+        assert!(
+            caught.is_err(),
+            "validator capture drop panic must propagate"
+        );
+        let msg = caught
+            .unwrap_err()
+            .downcast_ref::<&str>()
+            .copied()
+            .unwrap_or("");
+        assert!(
+            msg.contains("intentional validator capture drop panic"),
+            "must not fail earlier with RefCell BorrowError, got: {msg}"
+        );
+        assert_eq!(handle.value(), "final");
+        assert!(
+            handle.inner.on_saved.borrow().is_none()
+                && handle.inner.value_source.borrow().is_none(),
+            "FieldAttachment::drop must clear all remaining callback cells even when one destructor panics"
+        );
     }
 }

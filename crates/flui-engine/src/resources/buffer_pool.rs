@@ -358,39 +358,72 @@ impl BufferPool {
             self.staging_belt.recall();
             self.staging_belt =
                 wgpu::util::StagingBelt::new((*self.device).clone(), STAGING_BELT_CHUNK_BYTES);
+            self.needs_recall_before_write = false;
         }
-        while self.total_capacity_bytes() > budget_bytes {
-            // Find the oldest free entry (`index >= bucket.next_free`) across both pools.
-            let mut oldest: Option<(BufferKind, usize, usize, u64)> = None;
-            for (kind, pool) in [
-                (BufferKind::Vertex, &self.vertex_buffers),
-                (BufferKind::Index, &self.index_buffers),
-            ] {
-                for (b_idx, bucket) in pool.buckets.iter().enumerate() {
-                    for (index, entry) in bucket.entries.iter().enumerate().skip(bucket.next_free) {
-                        if oldest.is_none_or(|(_, _, _, frame)| entry.last_used_frame < frame) {
-                            oldest = Some((kind, b_idx, index, entry.last_used_frame));
-                        }
+        if self.total_capacity_bytes() > budget_bytes {
+            // Sort each bucket's free tail (`entries[next_free..]`) by descending
+            // `last_used_frame` so the oldest free entry sits at `last()` for O(1) pops.
+            for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
+                for bucket in &mut pool.buckets {
+                    if bucket.entries.len() > bucket.next_free + 1 {
+                        bucket.entries[bucket.next_free..]
+                            .sort_unstable_by_key(|e| std::cmp::Reverse(e.last_used_frame));
                     }
                 }
             }
+            while self.total_capacity_bytes() > budget_bytes {
+                let mut oldest: Option<(BufferKind, usize, u64)> = None;
+                for (kind, pool) in [
+                    (BufferKind::Vertex, &self.vertex_buffers),
+                    (BufferKind::Index, &self.index_buffers),
+                ] {
+                    for (b_idx, bucket) in pool.buckets.iter().enumerate() {
+                        if bucket.entries.len() > bucket.next_free
+                            && let Some(entry) = bucket.entries.last()
+                            && oldest.is_none_or(|(_, _, frame)| entry.last_used_frame < frame)
+                        {
+                            oldest = Some((kind, b_idx, entry.last_used_frame));
+                        }
+                    }
+                }
 
-            match oldest {
-                Some((BufferKind::Vertex, b_idx, index, _)) => {
-                    let removed = self.vertex_buffers.buckets[b_idx]
-                        .entries
-                        .swap_remove(index);
-                    self.vertex_buffers.total_capacity -= removed.capacity;
+                match oldest {
+                    Some((BufferKind::Vertex, b_idx, _)) => {
+                        if let Some(removed) = self.vertex_buffers.buckets[b_idx].entries.pop() {
+                            self.vertex_buffers.total_capacity -= removed.capacity;
+                        }
+                    }
+                    Some((BufferKind::Index, b_idx, _)) => {
+                        if let Some(removed) = self.index_buffers.buckets[b_idx].entries.pop() {
+                            self.index_buffers.total_capacity -= removed.capacity;
+                        }
+                    }
+                    None => break,
                 }
-                Some((BufferKind::Index, b_idx, index, _)) => {
-                    let removed = self.index_buffers.buckets[b_idx].entries.swap_remove(index);
-                    self.index_buffers.total_capacity -= removed.capacity;
+            }
+        }
+
+        if budget_bytes == 0 {
+            for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
+                for bucket in &mut pool.buckets {
+                    if bucket.entries.is_empty() {
+                        bucket.entries.shrink_to_fit();
+                    }
                 }
-                None => break,
             }
         }
 
         self.current_frame += 1;
+    }
+
+    /// Evict pooled vertex/index buffers according to memory pressure `level`.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        let budget = if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            DEFAULT_BUDGET_BYTES / 2
+        } else {
+            0
+        };
+        self.evict_over_budget(budget);
     }
 
     /// Total byte capacity held across vertex and index pools (live + free).
@@ -431,4 +464,34 @@ enum BufferKind {
 pub(crate) struct BufferPoolStats {
     /// Reuse rate (0.0 to 1.0)
     pub reuse_rate: f32,
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evict_over_budget_zero_resets_recall_flag_and_shrinks_empty_buckets() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut pool = BufferPool::new(Arc::clone(&device));
+        let _ = pool.acquire_vertex_buffer(&device, &queue, "v0", &[0u8; 256]);
+        let _ = pool.acquire_vertex_buffer(&device, &queue, "v1", &[0u8; 256]);
+        pool.reset();
+        assert!(pool.needs_recall_before_write);
+        assert!(pool.total_capacity_bytes() >= 512);
+
+        pool.evict_over_budget(0);
+        assert_eq!(pool.total_capacity_bytes(), 0);
+        assert!(
+            !pool.needs_recall_before_write,
+            "fresh StagingBelt after budget=0 eviction does not need recall before write"
+        );
+        assert!(
+            pool.vertex_buffers
+                .buckets
+                .iter()
+                .all(|b| b.entries.capacity() == 0),
+            "empty buckets must shrink to zero capacity on zero-budget eviction"
+        );
+    }
 }

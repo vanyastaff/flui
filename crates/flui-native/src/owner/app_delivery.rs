@@ -533,10 +533,11 @@ impl AppDelivery {
             target_os = "macos",
             target_os = "ios",
             target_os = "android",
+            target_arch = "wasm32",
             linux_host,
             test
         )),
-        expect(dead_code, reason = "the web and headless hosts have no idle wait")
+        expect(dead_code, reason = "the headless host has no idle wait")
     )]
     pub(crate) fn wake_deadline(&self) -> Asked<Option<web_time::Instant>> {
         self.question(<dyn AppHandler>::wake_deadline)

@@ -1,0 +1,11 @@
+error[E0599]: no associated function or constant named `new` found for struct `FrameCallbackId` in the current scope
+ --> tests/ui/frame_callback_id_is_minted.rs:5:52
+  |
+5 |     let forged = flui_foundation::FrameCallbackId::new(1);
+  |                                                    ^^^ associated function or constant not found in `FrameCallbackId`
+  |
+help: there is a method `ne` with a similar name
+  |
+5 -     let forged = flui_foundation::FrameCallbackId::new(1);
+5 +     let forged = flui_foundation::FrameCallbackId::ne(1);
+  |

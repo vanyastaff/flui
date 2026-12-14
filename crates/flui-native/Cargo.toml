@@ -29,11 +29,11 @@ accesskit = { workspace = true }
 # and `HostWindow` hands out. The trait lives there so the
 # frame runtime can hold a window's bridge without linking a backend
 # (ADR-0082 §2).
-flui-semantics = { path = "../flui-semantics", version = "=0.2.0-dev" }
+flui-semantics = { path = "../flui-semantics", version = "=0.1.0-dev" }
 # The host's fallback answer `fonts::system_fallback` gives (`SystemFallback`,
 # ADR-0271 §3), and the text stack (`Parley`, `FontRasterizer`) the Wayland
 # window's own frame shapes and rasterizes its title with. `flui-app` links it already.
-flui-painting = { path = "../flui-painting", version = "=0.2.0-dev" }
+flui-painting = { path = "../flui-painting", version = "=0.1.0-dev" }
 
 # The contracts the backends implement (capability traits, window/input and
 # data-transfer vocabulary), re-exported here at their old paths (ADR-0082).
@@ -42,7 +42,7 @@ flui-platform = { workspace = true }
 # carrying two seams: OwnerAffinity — the ADR-0039 owner-thread backstop,
 # hosted in foundation so its tests run in CI (flui-native's suite does
 # not) — and the generational DataTransferId for the ADR-0312 transport.
-flui-foundation = { path = "../flui-foundation", version = "=0.2.0-dev" }
+flui-foundation = { path = "../flui-foundation", version = "=0.1.0-dev" }
 # Wasm-safe Instant for input timestamps (std re-export on native).
 web-time = { workspace = true }
 
@@ -349,6 +349,7 @@ tokio = { workspace = true, features = ["sync"] }
 web-sys = { version = "0.3", features = [
     # Core DOM
     "Window",
+    "History",
     "Document",
     "Element",
     "HtmlCanvasElement",
@@ -361,6 +362,7 @@ web-sys = { version = "0.3", features = [
     "Event",
     "EventTarget",
     "AddEventListenerOptions",
+    "PopStateEvent",
     "PointerEvent",
     "KeyboardEvent",
     "WheelEvent",
@@ -535,7 +537,13 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIPinchGestureRecognizer",
     "UIRotationGestureRecognizer",
     "UIGeometry",
+    # Hardware keyboard presses (`UIPress`, `UIPressesEvent`, `UIKey`, `UIKeyboardHIDUsage`,
+    # `UIKeyModifierFlags` from `UICommand`).
+    "UICommand",
     "UIKey",
+    "UIKeyConstants",
+    "UIPress",
+    "UIPressesEvent",
     "UIResponder",
     "UIScreen",
     "UIScreenMode",
@@ -551,6 +559,13 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIDevice",
     # Whether the system holds a scene's pointer locked (iPadOS 14).
     "UIPointerLockState",
+    # iPadOS 13.4+ pointer style interaction.
+    "UIHoverStyle",
+    "UIPointerInteraction",
+    "UIPointerStyle",
+    "UIPointerRegion",
+    "UIGeometry",
+    "UIInteraction",
     # The feedback generators, the window's haptic actuator (ADR-0210).
     "UIFeedbackGenerator",
     "UIImpactFeedbackGenerator",

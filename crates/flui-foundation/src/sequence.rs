@@ -188,20 +188,14 @@ minted_ids! {
     /// ledger mints from an `IdMint<ListenerId>` of its own; no value is
     /// built from a number.
     ///
-    /// ```compile_fail
-    /// // A listener id is minted, never built from a number.
-    /// let forged = flui_foundation::ListenerId::new(1);
-    /// ```
+    /// `tests/ui/listener_id_is_minted.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     ListenerId;
 
     /// The identity of one scheduler callback (a post-frame callback or a
     /// lifecycle listener), minted by its scheduler's own [`IdMint`] on the owner
     /// thread.
     ///
-    /// ```compile_fail
-    /// // A frame-callback id is minted, never built from a number.
-    /// let forged = flui_foundation::FrameCallbackId::zip(1);
-    /// ```
+    /// `tests/ui/frame_callback_id_is_minted.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     FrameCallbackId;
 
     /// The identity of one press sequence of one contact, from the press that
@@ -215,10 +209,7 @@ minted_ids! {
     /// press by this id, and the window refuses an id whose sequence has ended
     /// instead of starting from whatever press holds the contact now.
     ///
-    /// ```compile_fail
-    /// // A press id is minted, never built from a number.
-    /// let forged = flui_foundation::PressId::new(1);
-    /// ```
+    /// `tests/ui/press_id_is_minted.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     PressId;
 }
 

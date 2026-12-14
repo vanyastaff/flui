@@ -3679,6 +3679,11 @@ pub(crate) fn a_fling_handed_across_the_boundary_keeps_its_speed() {
         let first = (crossing + 1..track.len())
             .find(|&index| track[index].1 != track[index - 1].1)
             .expect("the outer list runs the residual");
+        assert_eq!(
+            first,
+            crossing + 1,
+            "{device:?}: the outer list moves on the frame right after the inner run ends: {track:?}"
+        );
         let outer_speed = (track[first].1 - track[first - 1].1) / frame;
         assert!(
             close_by(outer_speed, residual, 0.1),

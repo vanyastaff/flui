@@ -51,6 +51,12 @@ pub struct RenderTree {
 
     /// Root node ID (None if tree is empty).
     root: Option<RenderId>,
+
+    /// How many times the tree's nodes were opened for writing: each exclusive
+    /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
+    /// starts from is the owner's, which counts its own changes. See
+    /// [`Self::revision`].
+    revision: u64,
 }
 
 /// The depth of a child under a parent at `parent_depth`.
@@ -82,33 +88,57 @@ impl Default for RenderTree {
 
 impl RenderTree {
     /// Creates a new empty RenderTree.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             nodes: NodeSlab::new(),
             input_region_sources: SlotSet::new(),
             root: None,
+            revision: 0,
         }
     }
 
     /// Creates a RenderTree with pre-allocated capacity.
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             nodes: NodeSlab::with_capacity(capacity),
             input_region_sources: SlotSet::new(),
             root: None,
+            revision: 0,
         }
+    }
+
+    /// A count that names this state of the tree: it grows each time the tree is
+    /// opened for writing, so two equal readings promise that no node, link or
+    /// geometry changed between them. A reading that grew promises
+    /// nothing either way: a write that changed nothing still counts.
+    ///
+    /// What a hit test at a fixed position reads of the tree is unchanged
+    /// while this is ([`PipelineOwner::hit_revision`](crate::pipeline::PipelineOwner::hit_revision)).
+    #[inline]
+    #[must_use]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The slab, borrowed for writing. Every write to the tree's nodes goes
+    /// through here and counts toward [`Self::revision`]; reads use the field.
+    fn slab_mut(&mut self) -> &mut NodeSlab {
+        self.revision += 1;
+        &mut self.nodes
     }
 
     /// Writes `child_id`'s parent link into its slot header, the only place the link lives, so
     /// the layout lease and every other reader see one value.
     fn set_parent_link(&mut self, child_id: RenderId, parent: Option<RenderId>) {
-        self.nodes.set_parent(child_id, parent);
+        self.slab_mut().set_parent(child_id, parent);
     }
 
     /// Takes the exclusive borrow of the tree for a layout walk, which then acquires nodes one at
     /// a time as it reaches them. See [`TreeLease`].
     pub(crate) fn lease(&mut self) -> TreeLease<'_> {
-        self.nodes.lease()
+        self.slab_mut().lease()
     }
 
     // ========================================================================
@@ -117,6 +147,7 @@ impl RenderTree {
 
     /// Returns the root node ID.
     #[inline]
+    #[must_use]
     pub fn root(&self) -> Option<RenderId> {
         self.root
     }
@@ -134,18 +165,21 @@ impl RenderTree {
 
     /// Checks if a node exists in the tree.
     #[inline]
+    #[must_use]
     pub fn contains(&self, id: RenderId) -> bool {
         self.nodes.contains(id)
     }
 
     /// Returns the number of nodes in the tree.
     #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
     /// Returns true if the tree is empty.
     #[inline]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -155,6 +189,7 @@ impl RenderTree {
     /// Returns `None` for a stale id: its node was removed, and its slot
     /// may hold another node under a later generation.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: RenderId) -> Option<&RenderNode> {
         self.nodes.get(id)
     }
@@ -162,7 +197,7 @@ impl RenderTree {
     /// Returns a mutable reference to a node (generation-checked).
     #[inline]
     pub(crate) fn get_mut(&mut self, id: RenderId) -> Option<&mut RenderNode> {
-        self.nodes.get_mut(id)
+        self.slab_mut().get_mut(id)
     }
 
     /// Inserts `node` without a parent and returns its id; the caller links it and
@@ -175,7 +210,7 @@ impl RenderTree {
     /// its render object adds regions.
     fn insert_node(&mut self, node: RenderNode) -> RenderId {
         let reports_input_regions = node.reports_input_regions();
-        let id = self.nodes.insert(node);
+        let id = self.slab_mut().insert(node);
         if reports_input_regions {
             self.input_region_sources.insert(id);
         }
@@ -226,7 +261,7 @@ impl RenderTree {
         // handles the cross-protocol dispatch.
         let child_node = RenderNode::new_box_at_depth(render_object, child_depth);
         let child_id = self.insert_node(child_node);
-        self.nodes.set_parent(child_id, Some(parent_id));
+        self.slab_mut().set_parent(child_id, Some(parent_id));
 
         if let Some(parent) = self.get_mut(parent_id) {
             parent.add_child(child_id);
@@ -248,7 +283,7 @@ impl RenderTree {
 
         let child_node = RenderNode::new_sliver_at_depth(render_object, child_depth);
         let child_id = self.insert_node(child_node);
-        self.nodes.set_parent(child_id, Some(parent_id));
+        self.slab_mut().set_parent(child_id, Some(parent_id));
 
         if let Some(parent) = self.get_mut(parent_id) {
             parent.add_child(child_id);
@@ -535,7 +570,7 @@ impl RenderTree {
         // Every id of the removed node goes stale: the slot advances its
         // generation, or retires when none is left.
         self.input_region_sources.remove(id);
-        self.nodes.remove(id)
+        self.slab_mut().remove(id)
     }
 
     /// Drops from `parent_id`'s child list every id that no longer names a
@@ -624,7 +659,7 @@ impl RenderTree {
     /// removals. `false` when no slot is free.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn age_next_free_slot_for_test(&mut self) -> bool {
-        self.nodes.age_free_head()
+        self.slab_mut().age_free_head()
     }
 
     /// Clears all nodes from the tree.
@@ -637,7 +672,7 @@ impl RenderTree {
     pub(crate) fn clear(&mut self) {
         self.root = None;
         self.input_region_sources.clear();
-        let nodes = self.nodes.take_all();
+        let nodes = self.slab_mut().take_all();
         drop(nodes);
     }
 
@@ -647,12 +682,14 @@ impl RenderTree {
 
     /// Returns the parent ID of a node.
     #[inline]
+    #[must_use]
     pub fn parent(&self, id: RenderId) -> Option<RenderId> {
         self.nodes.parent(id)
     }
 
     /// `true` when `id` is a current node with no parent.
     #[inline]
+    #[must_use]
     pub fn is_root(&self, id: RenderId) -> bool {
         self.contains(id) && self.parent(id).is_none()
     }
@@ -727,6 +764,7 @@ impl RenderTree {
     /// O(N) where N is the subtree node count. Single pass; each
     /// node's `children()` slice is borrowed once. `visited` is an
     /// `FxHashSet<RenderId>` — O(1) amortised lookup + insert per id.
+    #[must_use]
     pub fn collect_subtree_ids(&self, root_id: RenderId) -> Vec<RenderId> {
         self.collect_subtree(root_id, SubtreeBuffers::default())
             .order
@@ -870,7 +908,7 @@ impl RenderTree {
 //
 // `RenderObject<P>`/`RenderSliver`/`ParentData` no longer require
 // `Send + Sync` (traits/render_object.rs, traits/render_sliver.rs,
-// parent_data/mod.rs) -- a render tree belongs to exactly one
+// parent_data.rs) -- a render tree belongs to exactly one
 // `PipelineOwner`, checked out through exactly one `PipelineCell` on
 // exactly one thread, so there is no cross-thread mutable access left to
 // guard. `Box<dyn RenderObject<P>>` auto-propagates `!Send`/`!Sync` up

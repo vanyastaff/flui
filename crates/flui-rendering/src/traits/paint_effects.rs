@@ -11,6 +11,7 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
+use flui_layer::Motion;
 use flui_painting::paint::{Clip, Path};
 
 use flui_interaction::pointer::PathClipTarget;
@@ -100,8 +101,16 @@ pub struct PaintEffects {
 
     /// The transform this node applies to its content, mapping the
     /// node's children into the node's own space. `None` means the node
-    /// applies no transform layer.
-    pub transform: Option<Matrix4>,
+    /// applies no transform layer. Its motion is the one the node's driver
+    /// states (ADR-0425 §2).
+    pub transform: Option<PaintTransform>,
+
+    /// The track the node's transform follows: a translation in the node's parent's space,
+    /// applied over [`Self::transform`] or, without one, alone (ADR-0439 §2). The scene
+    /// carries it on the node's transform layer, which the raster side samples at each tick;
+    /// the node answers the same track from `hit_test_transform`. Shared, so stating it
+    /// again on a repaint allocates nothing.
+    pub track: Option<std::sync::Arc<flui_layer::TransformTrack>>,
 }
 
 impl PaintEffects {
@@ -111,6 +120,7 @@ impl PaintEffects {
         opacity: None,
         clip: None,
         transform: None,
+        track: None,
     };
 
     /// Returns `self` with [`Self::opacity`] set.
@@ -139,9 +149,53 @@ impl PaintEffects {
     /// Not `const fn`: kept symmetric with [`Self::with_clip`] rather
     /// than special-cased.
     #[must_use]
-    pub fn with_transform(mut self, transform: Matrix4) -> Self {
+    pub fn with_transform(mut self, transform: PaintTransform) -> Self {
         self.transform = Some(transform);
         self
+    }
+}
+
+/// The transform a node applies to its content, with the [`Motion`] its driver states
+/// (ADR-0425 §2).
+///
+/// It reaches the scene as a [`TransformLayer`](flui_layer::TransformLayer) of the same matrix
+/// and motion. No constructor takes a bare matrix: [`Self::at_rest`] and [`Self::moving`] each
+/// state the motion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaintTransform {
+    matrix: Matrix4,
+    motion: Motion,
+}
+
+impl PaintTransform {
+    /// A transform that holds its value: content snaps to the device grid through it.
+    #[must_use]
+    pub const fn at_rest(matrix: Matrix4) -> Self {
+        Self {
+            matrix,
+            motion: Motion::AtRest,
+        }
+    }
+
+    /// A transform that a run or a gesture is changing.
+    #[must_use]
+    pub const fn moving(matrix: Matrix4) -> Self {
+        Self {
+            matrix,
+            motion: Motion::Moving,
+        }
+    }
+
+    /// The matrix mapping the node's children into the node's own space.
+    #[must_use]
+    pub const fn matrix(&self) -> &Matrix4 {
+        &self.matrix
+    }
+
+    /// Whether a run or a gesture is changing the matrix.
+    #[must_use]
+    pub const fn motion(&self) -> Motion {
+        self.motion
     }
 }
 

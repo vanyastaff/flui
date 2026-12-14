@@ -47,6 +47,9 @@ const TICK: Duration = Duration::from_millis(10);
 /// `busy`.
 const MAX_CLIENTS: usize = 8;
 
+/// Maximum `accept` attempts per turn so a reconnect storm cannot starve active turns.
+const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
+
 /// How long a client may take to send its hello before it is closed.
 const GREETING_WAIT: Duration = Duration::from_secs(10);
 
@@ -216,7 +219,7 @@ impl Turns {
     }
 
     fn accept(&mut self, listener: &Listener) {
-        loop {
+        for _ in 0..MAX_ACCEPTS_PER_TURN {
             let stream = match listener.accept() {
                 Ok(stream) => stream,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
@@ -261,16 +264,8 @@ impl Turns {
     }
 
     fn turn_all(&mut self) {
-        let ids = self.clients.keys().copied().collect::<Vec<u64>>();
-        for id in ids {
-            let keep = self
-                .clients
-                .get_mut(&id)
-                .is_some_and(|client| client.turn(&self.admission));
-            if !keep {
-                self.clients.remove(&id);
-            }
-        }
+        let admission = &self.admission;
+        self.clients.retain(|_, client| client.turn(admission));
     }
 }
 

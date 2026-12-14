@@ -247,12 +247,25 @@ impl GestureBinding {
         route: Option<HitTestResult>,
         first: &mut FirstPanic,
     ) {
+        // A scroll opens no contact for the tap regions (ADR-0424 §1): the virtual
+        // contact's path keeps its targets and loses the regions' marks.
+        let route = route.map(|mut route| {
+            for entry in route.path_mut() {
+                if entry
+                    .metadata_as::<crate::pointer::TapRegionMember>()
+                    .is_some()
+                {
+                    entry.metadata = None;
+                }
+            }
+            route
+        });
         let delivered = caught(|| {
             let mut incoming = FirstPanic::new();
             self.handle_pointer_event_after_signal_withdrawal(
                 surface,
                 &event,
-                |_| route.unwrap_or_default(),
+                |_| crate::pointer::DownHit::answered(route.unwrap_or_default()),
                 &mut incoming,
             );
             incoming.resume();

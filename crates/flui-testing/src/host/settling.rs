@@ -137,7 +137,7 @@ impl HeadlessHost {
     pub(super) fn answer_settled(&mut self) {
         if !self
             .ui_runtime
-            .as_ref()
+            .as_deref()
             .is_some_and(UiRuntime::awaits_settled_answer)
         {
             return;
@@ -288,7 +288,7 @@ impl HeadlessHost {
         !self.close_asks.borrow().is_empty()
             || self
                 .ui_runtime
-                .as_ref()
+                .as_deref()
                 .is_some_and(UiRuntime::owes_close_settle)
             || self.quit_owed
             || self.quit.is_asked()

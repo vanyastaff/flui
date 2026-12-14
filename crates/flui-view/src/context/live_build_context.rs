@@ -64,6 +64,8 @@ pub(crate) struct DependentRecord {
 pub(crate) struct BuildCapabilities<'b> {
     /// The exact focus manager owned by the surrounding build owner.
     pub(crate) focus_manager: &'b Rc<FocusManager>,
+    /// The tap regions of the presentation's gesture binding.
+    pub(crate) tap_regions: &'b Rc<flui_interaction::pointer::TapRegionRegistry>,
     pub(crate) lifecycle_handle: &'b Option<crate::LifecycleHandle>,
     pub(crate) window_handle: &'b Option<crate::WindowHandle>,
     /// The binding's async task driver.
@@ -480,6 +482,9 @@ impl LifecycleContext for LiveBuildContext<'_> {
     }
     fn focus_manager(&self) -> Rc<FocusManager> {
         Rc::clone(self.capabilities.focus_manager)
+    }
+    fn tap_regions(&self) -> Rc<flui_interaction::pointer::TapRegionRegistry> {
+        Rc::clone(self.capabilities.tap_regions)
     }
     /// Cloned at construction from the element's own `ElementCore`: during
     /// `build_scope` the element is *extracted* from its tree node, so a

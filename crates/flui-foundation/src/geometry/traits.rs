@@ -26,11 +26,7 @@ mod coordinate_sealed {
 /// and [`Self::from_raw`] for coordinates already mapped through a composed
 /// device transform.
 ///
-/// ```compile_fail
-/// use flui_foundation::geometry::DeviceCoord;
-///
-/// let _ = 10.0_f64 + DeviceCoord::from_raw(5.0);
-/// ```
+/// `tests/ui/device_coord_takes_no_logical_f64.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
 pub struct DeviceCoord(f64);

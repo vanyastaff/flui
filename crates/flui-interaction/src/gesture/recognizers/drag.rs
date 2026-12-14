@@ -481,6 +481,9 @@ impl DragGestureRecognizer {
         settings: &GestureSettings,
         delta: Offset<f64>,
     ) -> bool {
+        if !delta.is_finite() {
+            return true;
+        }
         match self.axis {
             DragAxis::Free => settings.exceeds_pan_slop_for(kind, delta),
             DragAxis::Vertical => delta.dy.abs() > settings.pan_slop_vertical_for(kind),
@@ -667,8 +670,13 @@ impl DragGestureRecognizer {
             };
             let delta = self.project_delta(state.last_position - snapshot.local);
             let global_delta = state.last_global_position - snapshot.global;
+            let local_position = snapshot.local + delta;
+            let primary_delta = self.primary_delta(delta);
             if behavior == DragStartBehavior::Down
-                && (!global_delta.dx.is_finite() || !global_delta.dy.is_finite())
+                && (!global_delta.is_finite()
+                    || !delta.is_finite()
+                    || !local_position.is_finite()
+                    || !primary_delta.is_finite())
             {
                 drop(guard);
                 self.cancel();
@@ -677,10 +685,10 @@ impl DragGestureRecognizer {
             let update = (behavior == DragStartBehavior::Down && delta != Offset::ZERO).then_some(
                 DragUpdateDetails {
                     global_position: state.last_global_position,
-                    local_position: snapshot.local + delta,
+                    local_position,
                     delta,
                     global_delta,
-                    primary_delta: self.primary_delta(delta),
+                    primary_delta,
                     kind: snapshot.kind,
                 },
             );

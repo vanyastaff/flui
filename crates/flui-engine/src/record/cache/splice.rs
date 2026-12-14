@@ -1,7 +1,8 @@
 //! Splicing a cached [`ChunkRecording`] into a [`DrawSegment`] under an entry
 //! scissor, SDF clip, clip chain, and whole-pixel origin shift (ADR-0306 §2).
 
-use super::capture::{ArenaBases, ChunkRecording, on_grid, range, with_range};
+use super::capture::{ArenaBases, ChunkRecording, range, with_range};
+use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ScissorRect, TessellatedBatch,
@@ -194,7 +195,17 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        extend_moved(&mut self.budget, &mut self.arc_batch.instances, arcs, shift);
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.arc_batch
+                .instances
+                .extend_from_slice(&mut self.budget, arcs);
+        } else {
+            self.arc_batch.instances.extend(
+                &mut self.budget,
+                arcs.iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
         extend_moved(
             &mut self.budget,
             &mut self.shadow_batch.instances,
@@ -229,10 +240,11 @@ impl DrawSegment {
         // A recording holds every glyph its chunk placed; the ones wholly
         // outside the entry scissor are left out here, as recording the
         // chunk here would have left them out. A scissor that holds every
-        // glyph on the grid leaves out none, and costs no pass over them.
-        let kept = match (ambient.scissor, glyph_extent) {
-            (Some(scissor), Some(extent))
-                if !holds(scissor, moved(*extent, shift))
+        // glyph's extent leaves out none, and costs no pass over them.
+        let kept = match ambient.scissor {
+            Some(scissor)
+                if !glyphs.is_empty()
+                    && glyph_extent.is_none_or(|extent| !holds(scissor, moved(extent, shift)))
                     && kept_glyphs(glyphs, shift, scissor, scratch) =>
             {
                 Some(scratch.as_slice())
@@ -484,7 +496,7 @@ fn rebased_run(
 fn kept_glyphs(
     glyphs: &[GlyphInstance],
     shift: Option<PixelShift>,
-    scissor: (i64, i64, u32, u32),
+    scissor: RootRect,
     kept: &mut Vec<usize>,
 ) -> bool {
     let outside = |glyph: &GlyphInstance| outside_scissor(&moved(*glyph, shift), Some(scissor));
@@ -512,26 +524,25 @@ fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
 }
 
 /// Whether recording `glyph` under `scissor` would have left it out: the
-/// cull of `batches/text.rs`, by the same rule. A glyph under an affine
-/// placement is never culled, as in recording.
+/// cull of `batches/text.rs`, by the same rule for both grid and field
+/// (affine/MSDF) placements.
 fn outside_scissor(glyph: &GlyphInstance, scissor: ScissorRect) -> bool {
-    if !on_grid(glyph) {
-        return false;
+    match crate::record::batches::field_quad_bounds(
+        glyph.transform,
+        [glyph.origin[0], glyph.origin[1]],
+        glyph.dst_rect,
+    ) {
+        Some((x, y, w, h)) => crate::record::batches::outside_scissor(scissor, x, y, w, h),
+        None => true,
     }
-    // A grid quad holds whole pixels, which `f32` holds exactly below 2^24,
-    // where every quad a target can show lies, so the conversion gives back
-    // the integers the recording culls with.
-    let [x, y, w, h] = glyph.dst_rect.map(|value| value as i64);
-    crate::record::batches::outside_scissor(scissor, x, y, w, h)
 }
 
 /// Whether `scissor` holds every pixel of `extent`, so it culls no glyph
 /// inside it.
-fn holds((left, top, width, height): (i64, i64, u32, u32), extent: GridExtent) -> bool {
+fn holds(scissor: RootRect, extent: GridExtent) -> bool {
     // Whole pixels, exact in `f64`, as `outside_scissor` reads them.
     let [x, y, w, h] = extent.0.map(f64::from);
-    let (left, top) = (left as f64, top as f64);
-    x >= left && y >= top && x + w <= left + f64::from(width) && y + h <= top + f64::from(height)
+    scissor.holds(x, y, w, h)
 }
 
 /// `item` moved by `shift`, or as it is when there is none.
@@ -552,5 +563,27 @@ fn extend_moved<T: Shift>(
     match shift {
         Some(by) => arena.extend(budget, items.iter().map(|&item| item.shifted(by))),
         None => arena.extend_from_slice(budget, items),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pixel_space::RootRect;
+
+    #[test]
+    fn outside_scissor_culls_affine_glyphs_like_recording() {
+        let scissor = Some(RootRect::new(0, 0, 100, 100));
+        let inside = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
+            .with_affine([2.0, 0.0, 0.0, 2.0], [20.0, 20.0]);
+        assert!(!outside_scissor(&inside, scissor));
+
+        let outside = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
+            .with_affine([2.0, 0.0, 0.0, 2.0], [200.0, 20.0]);
+        assert!(outside_scissor(&outside, scissor));
+
+        let non_finite = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
+            .with_affine([2.0, 0.0, 0.0, 2.0], [f32::NAN, 20.0]);
+        assert!(outside_scissor(&non_finite, scissor));
     }
 }

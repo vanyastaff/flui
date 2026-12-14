@@ -44,6 +44,7 @@
 //! | `RenderClipRect` | `harness_clip_rect_*` | yes | — | — | yes | — |
 //! | `RenderClipRRect` | `harness_clip_rrect_*` | yes | — | — | yes | — |
 //! | `RenderTexture` | `harness_texture_*` | yes | yes | yes | yes | another texture repaints |
+//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point |
 //! | `RenderAnnotatedRegion` | `harness_annotated_region_*` | yes | yes | yes | yes | scene lookup |
 //! | `RenderClipRSuperellipse` | `harness_clip_rsuperellipse_*` | yes | yes | yes | yes | drawn-curve hit test |
 //! | `RenderClipOval` | `harness_clip_oval_*` | yes | — | — | yes | — |
@@ -66,12 +67,13 @@
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMetadata` | `harness_metadata_*` | yes | - | - | yes | - |
-//! | `RenderFlex` | `harness_flex_*` | yes | — | — | yes | queries, baseline |
+//! | `RenderFlex` | `harness_flex_*` | yes | yes | - | yes | queries, baseline |
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
 //! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
+//! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
 //! | `RenderTable` | `harness_table_*` | yes | yes | yes | yes | column widths |
 //! | `RenderAbsorbPointer` | `harness_absorb_pointer_*` | yes | yes | — | yes | — |
@@ -80,6 +82,8 @@
 //! | `RenderIgnorePointer` | `harness_ignore_pointer_*` | yes | yes | — | yes | — |
 //! | `RenderInputRegion` | `harness_input_regions*` | yes | yes | — | yes | input regions |
 //! | `RenderPressPassThrough` | `harness_press_pass_through_*`, `harness_input_regions_cut_*` | yes | yes | — | yes | input regions |
+//! | `RenderTapRegion` | `harness_tap_region_*` | no | yes | no | no | attach/detach identity |
+//! | `RenderTapRegionScope` | `harness_tap_region_scope_*` | no | yes | no | no | hit metadata |
 //! | `RenderIgnoreBaseline` | `harness_ignore_baseline_*` | yes | yes | — | yes | baseline hidden |
 //! | `RenderListener` | `harness_listener_*` | yes | yes | — | yes | — |
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
@@ -150,6 +154,10 @@
     reason = "row functions are plain `fn`s, which clippy does not treat as `#[test]` bodies where `unwrap` is allowed"
 )]
 
+#[global_allocator]
+static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
+    flui_foundation::testing::heap::CountingAllocator;
+
 // Single-binary consolidation (`autotests = false` in `Cargo.toml`): the
 // snapshot dogfood suite compiles as a module of this target instead of
 // linking the full dependency stack a second time. Its insta snapshots are
@@ -164,6 +172,8 @@ mod child_sized_header;
 mod configuration;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
+#[path = "harness/flex_hit.rs"]
+mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
 #[path = "harness/frame_contracts.rs"]
@@ -194,6 +204,12 @@ mod sliver_pass_through;
 mod sliver_testing;
 #[path = "harness/sticky_rows.rs"]
 mod sticky_rows;
+#[path = "harness/tap_region.rs"]
+mod tap_region;
+#[path = "harness/toolbar_pages.rs"]
+mod toolbar_pages;
+#[path = "harness/transform_motion.rs"]
+mod transform_motion;
 #[path = "harness/tree_sliver.rs"]
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
@@ -271,6 +287,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderCustomPaint",
     "RenderImage",
     "RenderTexture",
+    "RenderScene3dView",
     "RenderParagraph",
     "RenderIcon",
     "RenderEditable",
@@ -333,11 +350,14 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderGrid",
     "RenderTheater",
     "RenderToolbarItems",
+    "RenderToolbarPages",
     "RenderAbsorbPointer",
     "RenderContentShape",
     "RenderHitSlop",
     "RenderInputRegion",
     "RenderPressPassThrough",
+    "RenderTapRegion",
+    "RenderTapRegionScope",
     "RenderIgnorePointer",
     "RenderIgnoreBaseline",
     "RenderListener",
@@ -1967,6 +1987,172 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
+/// A unit cube at the origin seen from four units in front, filling the middle of any square
+/// viewport and leaving its corners empty.
+fn cube_scene() -> flui_painting::scene3d::Scene3d {
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    use flui_painting::styling::Color;
+
+    Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.0),
+        PbrMaterial::from_color(Color::BLUE, 0.5),
+        Matrix4::identity(),
+    ))
+}
+
+/// A scene view fills the largest box its constraints allow (the smallest on an unbounded axis),
+/// draws its scene over that box, is hit over the cube and not over the empty corner, and
+/// repaints only when it is given another scene.
+fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
+    let run = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(run.box_geometry(run.root()), Size::new(200.0, 200.0));
+    assert_eq!(
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Spatial { dst, .. } if *dst == Rect::from_ltrb(0.0, 0.0, 200.0, 200.0))),
+        1,
+        "{:#?}",
+        run.draw_list()
+    );
+    assert!(
+        run.hit(100.0, 100.0).contains(&run.root()),
+        "the middle of the view is the cube"
+    );
+    assert!(
+        !run.hit(4.0, 4.0).contains(&run.root()),
+        "the corner of the view shows no mesh, so it is not hit"
+    );
+
+    let unbounded = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
+        .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
+        .run_layout();
+    assert_eq!(
+        unbounded.box_geometry(unbounded.root()),
+        Size::new(10.0, 30.0)
+    );
+
+    let scene = cube_scene();
+    let mut view = RenderScene3dView::new(scene.clone());
+    assert_eq!(
+        view.set_scene(scene),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_eq!(
+        view.set_scene(cube_scene().with_clear_color(flui_painting::styling::Color::RED)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
+}
+
+/// A scene view with a surface binding lays its child out tight at the binding's size, paints
+/// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
+/// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
+/// transform the hit entry records. A hit on the scene's background enters nothing.
+fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
+    use flui_layer::Layer;
+    use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
+
+    let surface = Size::new(120.0, 60.0);
+    let run = RenderTester::mount(
+        box_node(RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)))
+            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let child = run
+        .hit(100.0, 100.0)
+        .into_iter()
+        .find(|id| *id != run.root())
+        .expect("a hit on the cube's face enters the child");
+    assert_eq!(
+        run.box_geometry(child),
+        surface,
+        "laid out at the binding's size"
+    );
+    let tree = run.layer_tree().expect("a painted frame");
+    assert_eq!(
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::MeshSurface(_)))
+            .count(),
+        1,
+        "the child is painted under one mesh surface"
+    );
+    assert_eq!(
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Rect { .. })),
+        0,
+        "the child's fill is drawn on the mesh, not in the window: {:#?}",
+        run.draw_list()
+    );
+
+    // An off-centre point of the front face, so the mapping is not the identity at the centre.
+    let (x, y) = (88.0, 112.0);
+    let hit = cube_scene()
+        .with_layer_surface(0, LayerSurface::new(MeshSurfaceId::mint(), surface))
+        .raycast(Point::new(x, y), Rect::from_ltrb(0.0, 0.0, 200.0, 200.0))
+        .expect("the point is on the cube");
+    let expected = hit.surface_2d_point.expect("a layer surface maps the hit");
+    assert!(
+        (expected.x - f64::from(hit.uv[0]) * surface.width).abs() < 1e-9
+            && (expected.y - f64::from(hit.uv[1]) * surface.height).abs() < 1e-9,
+        "the surface point is uv times the size"
+    );
+    let path = run.hit_with_transforms(x, y);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("a recorded transform"),
+        x,
+        y,
+    )
+    .expect("an invertible transform");
+    assert!(
+        (local.dx - expected.x).abs() < 1e-6 && (local.dy - expected.y).abs() < 1e-6,
+        "the child receives the pointer at its surface point: {local:?} vs {expected:?}"
+    );
+    assert!(
+        run.hit(4.0, 4.0).is_empty(),
+        "the empty corner enters neither the view nor its child"
+    );
+
+    // The painted instance names the surface while a child is laid out on it, and keeps its own
+    // texture under a binding with no child, which no walk would record.
+    let surface_texture = |run: &flui_rendering::testing::FrameRun| {
+        run.draw_list()
+            .iter()
+            .find_map(|command| match &command.op {
+                DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                    flui_painting::SpatialPlacement::Scene3d(scene) => {
+                        Some(scene.instances()[0].material.base_color_texture.clone())
+                    }
+                    flui_painting::SpatialPlacement::CardScene3d(_) => None,
+                },
+                _ => None,
+            })
+            .expect("the view draws its scene")
+    };
+    assert!(
+        matches!(surface_texture(&run), Some(SurfaceContent::Layer(bound)) if bound.size == surface),
+        "the painted cube samples the child's surface"
+    );
+    let childless = RenderTester::mount(box_node(
+        RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)),
+    ))
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert!(
+        surface_texture(&childless).is_none(),
+        "a binding with no child leaves the cube's own texture"
+    );
+}
+
 fn harness_image_paints_placeholder_frame() {
     let run = RenderTester::mount(box_node(RenderImage::new(
         Size::new(50.0, 50.0),
@@ -3900,6 +4086,139 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
 }
 
+/// A container whose decoration has a border, with a padding of 2, over a 20 by 10 child.
+fn bordered_container() -> TreeNode {
+    let border =
+        flui_painting::styling::Border::all(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid));
+    box_node(
+        RenderContainer::new()
+            .with_decoration(BoxDecoration::new().set_border(Some(border)))
+            .with_padding(EdgeInsets::all(2.0)),
+    )
+    .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("child"))
+}
+
+fn device_pixel_ratio(ratio: f64) -> flui_foundation::geometry::DevicePixelRatio {
+    flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a ratio in range")
+}
+
+/// A decoration border's widths are the container's padding, each resolved at the
+/// presentation's ratio (ADR-0425 §5): a border of one logical pixel insets the child by one
+/// logical pixel at a ratio of 1 and by one device pixel at 1.5, 1.75 and 2.0's two, in
+/// layout, in a dry layout and in the intrinsics alike, so the child meets the inner edge of
+/// the band the container paints.
+fn harness_container_insets_its_child_by_its_resolved_border() {
+    let mut run = RenderTester::mount(bordered_container())
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(run.offset(run.id("child")), Offset::new(3.0, 3.0));
+    assert_eq!(run.box_geometry(run.root()), Size::new(26.0, 16.0));
+    for (ratio, device_width) in [(1.25, 1.0), (1.5, 1.0), (1.75, 1.0), (2.0, 2.0)] {
+        run.owner_mut()
+            .set_device_pixel_ratio(device_pixel_ratio(ratio));
+        run.pump();
+        let inset = 2.0 + device_width / ratio;
+        let child = run.offset(run.id("child"));
+        assert!(
+            (child.dx - inset).abs() < 1e-9 && (child.dy - inset).abs() < 1e-9,
+            "ratio {ratio}: the child sits at {child:?}, inside a band of {device_width} device pixels"
+        );
+        let size = run.box_geometry(run.root());
+        assert!(
+            (size.width - (20.0 + 2.0 * inset)).abs() < 1e-9
+                && (size.height - (10.0 + 2.0 * inset)).abs() < 1e-9,
+            "ratio {ratio}: the container is {size:?}"
+        );
+        let root = run.root();
+        let child_id = run.id("child");
+        let owner = run.owner_mut();
+        assert_eq!(
+            owner
+                .box_dry_layout(root, loose(200.0))
+                .expect("a dry layout"),
+            size,
+            "ratio {ratio}: the dry layout"
+        );
+        let child_width = owner
+            .box_intrinsic_dimension(
+                child_id,
+                flui_rendering::storage::IntrinsicDimension::MaxWidth,
+                f64::INFINITY,
+            )
+            .expect("the child's intrinsic width");
+        let width = owner
+            .box_intrinsic_dimension(
+                root,
+                flui_rendering::storage::IntrinsicDimension::MaxWidth,
+                f64::INFINITY,
+            )
+            .expect("the container's intrinsic width");
+        assert!(
+            (width - (child_width + 2.0 * inset)).abs() < 1e-9,
+            "ratio {ratio}: the intrinsic width {width} over a child of {child_width}"
+        );
+    }
+}
+
+/// A change of ratio lays out again the nodes that read it in layout, and the dry layouts and
+/// intrinsics cached from the read go with it; a node that did not read it stays clean
+/// (ADR-0425 §5).
+fn harness_a_ratio_change_lays_out_the_nodes_that_read_it() {
+    let mut run = RenderTester::mount(bordered_container())
+        .with_constraints(loose(200.0))
+        .run_frame();
+    let root = run.root();
+    let owner = run.owner_mut();
+    let dry_at_one = owner
+        .box_dry_layout(root, loose(200.0))
+        .expect("a dry layout");
+    let intrinsic_at_one = owner
+        .box_intrinsic_dimension(
+            root,
+            flui_rendering::storage::IntrinsicDimension::MinHeight,
+            200.0,
+        )
+        .expect("an intrinsic height");
+    owner.set_device_pixel_ratio(device_pixel_ratio(1.5));
+    assert!(
+        owner.has_dirty_nodes(),
+        "a container that resolved its border in layout is marked for layout"
+    );
+    assert_ne!(
+        owner
+            .box_dry_layout(root, loose(200.0))
+            .expect("a dry layout"),
+        dry_at_one,
+        "the dry layout cached at a ratio of 1 is dropped"
+    );
+    let intrinsic_at_one_and_a_half = owner
+        .box_intrinsic_dimension(
+            root,
+            flui_rendering::storage::IntrinsicDimension::MinHeight,
+            200.0,
+        )
+        .expect("an intrinsic height");
+    assert!(
+        (intrinsic_at_one_and_a_half - intrinsic_at_one).abs() > 0.1,
+        "the intrinsic cached at a ratio of 1 is dropped: {intrinsic_at_one} then \
+         {intrinsic_at_one_and_a_half}"
+    );
+
+    let mut plain = RenderTester::mount(
+        box_node(RenderContainer::new().with_padding(EdgeInsets::all(2.0)))
+            .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    plain
+        .owner_mut()
+        .set_device_pixel_ratio(device_pixel_ratio(1.5));
+    assert!(
+        !plain.owner().has_dirty_nodes(),
+        "a container with no border reads no ratio and stays clean"
+    );
+}
+
 /// A matrix change that keeps the container's `TransformLayer` patches it;
 /// one that makes or removes the layer (none, a translation painted as an
 /// offset, a matrix that collapses or is not finite) repaints. A childless
@@ -4826,6 +5145,9 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
     );
     controller.forward().expect("actual transform run");
     controller.tick_at(Duration::ZERO);
+    // The start of the run states a moving layer (ADR-0425 §2): serve that
+    // update before the completion's first wake is made to fail.
+    run.pump();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     run.owner_mut().set_on_need_visual_update(move || {
         assert!(
@@ -9670,6 +9992,57 @@ fn harness_sliver_carousel_geometry_and_frames() {
     assert_has_committed_geometry(tree.find_by_kind("RenderSliverCarousel").unique().unwrap());
 }
 
+/// The record's listeners hear a layout that changed it, after the record is
+/// written, and not a layout that wrote the same frames again.
+fn harness_sliver_carousel_frames_listeners_hear_each_changed_layout() {
+    let frames = CarouselItemFrames::new();
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&heard);
+    let reader = frames.clone();
+    let _listening = frames.listen(std::rc::Rc::new(move || {
+        log.borrow_mut()
+            .push(reader.mask(0).map(|mask| mask.width()));
+    }));
+    let config =
+        |extent: f64| CarouselConfig::new(CarouselLayout::uncontained(extent).unwrap(), 0.0);
+    let mut sliver =
+        sliver_node(RenderSliverCarousel::new(config(100.0), 3, frames)).label("carousel");
+    for index in 0..3 {
+        sliver = sliver.child(
+            box_node(RenderColoredBox::red(10.0, 10.0))
+                .label(["item0", "item1", "item2"][index])
+                .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+                    SliverMultiBoxAdaptorParentData::new(index),
+                )),
+        );
+    }
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::LeftToRight))
+            .label("viewport")
+            .child(sliver),
+    )
+    .with_size(Size::new(300.0, 100.0))
+    .run_layout();
+    assert_eq!(*heard.borrow(), [Some(100.0)], "the first layout");
+
+    let carousel = run.id("carousel");
+    run.update::<RenderSliverCarousel>(carousel, |sliver| {
+        let _ = sliver.set_config(config(100.0));
+    });
+    run.relayout();
+    assert_eq!(*heard.borrow(), [Some(100.0)], "the same frames again");
+
+    run.update::<RenderSliverCarousel>(carousel, |sliver| {
+        let _ = sliver.set_config(config(150.0));
+    });
+    run.relayout();
+    assert_eq!(
+        *heard.borrow(),
+        [Some(100.0), Some(150.0)],
+        "wider items, read once the record is written"
+    );
+}
+
 // ── RenderSliverGrid ─────────────────────────────────────────────────────────
 
 // The two former stale-out-of-band `hit_test`/`paint` pins
@@ -10494,7 +10867,7 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
 // the `RenderBox` blanket impl already does (render_box.rs:630).
 //
 // The pipeline compositing-bits walk (`PipelineOwner::update_subtree_compositing_bits`,
-// owner/mod.rs:2355) calls `node.always_needs_compositing()`, which dispatches
+// `pipeline/owner/compositing.rs`) calls `node.always_needs_compositing()`, which dispatches
 // through `RenderNode` → `dyn RenderObject<SliverProtocol>::always_needs_compositing()`.
 // Without the forward the vtable returns the default `false`, so a
 // `RenderSliverOpacity` with partial alpha never gets its own compositing layer
@@ -10556,6 +10929,54 @@ fn harness_viewport_stacks_two_slivers() {
 
     assert_eq!(run.sliver_geometry(run.id("header")).scroll_extent, 20.0);
     assert_eq!(run.sliver_geometry(run.id("body")).scroll_extent, 80.0);
+}
+
+/// A viewport is a repaint boundary (ADR-0441): a repaint beside it paints the
+/// same nodes whatever the viewport holds, since its slivers record into its
+/// own content and the repaint above only places its slot. Both viewport types,
+/// over a list of 4 rows and of 400.
+fn harness_viewport_is_a_repaint_boundary() {
+    let shrink = |sliver: TreeNode| shrink_wrapping_viewport(sliver);
+    let viewports: [(&str, &dyn Fn(TreeNode) -> TreeNode); 2] = [
+        ("viewport", &viewport),
+        ("shrink_wrapping_viewport", &shrink),
+    ];
+    for (kind, viewport) in viewports {
+        let repainted_beside = |rows: usize| {
+            let list = fixed_extent_list(
+                20.0,
+                (0..rows)
+                    .map(|_| box_node(RenderColoredBox::red(300.0, 20.0)))
+                    .collect(),
+            );
+            let mut run = RenderTester::mount(
+                box_node(RenderFlex::column())
+                    .child(box_node(RenderColoredBox::green(300.0, 10.0)).label("beside"))
+                    .child(
+                        box_node(RenderSizedBox::fixed(300.0, 100.0))
+                            .child(viewport(list).label("scrolled")),
+                    ),
+            )
+            .with_constraints(loose(400.0))
+            .run_frame();
+            assert!(
+                run.owner()
+                    .render_tree()
+                    .get(run.id("scrolled"))
+                    .is_some_and(flui_rendering::storage::RenderNode::is_repaint_boundary),
+                "a {kind} is a repaint boundary"
+            );
+            let before = run.owner().counters().nodes_painted;
+            run.mark_needs_paint(run.id("beside"));
+            run.pump();
+            run.owner().counters().nodes_painted - before
+        };
+        assert_eq!(
+            repainted_beside(4),
+            repainted_beside(400),
+            "a repaint beside a {kind} paints none of its rows"
+        );
+    }
 }
 
 /// A viewport's dry layout is the size its layout takes, all its constraints allow, under a
@@ -12513,7 +12934,7 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
                 DrawOp::Rect { .. },
                 DrawOp::Rect { .. },
                 DrawOp::Rect { .. },
-                DrawOp::Path { .. },
+                DrawOp::Line { .. },
                 DrawOp::DRRect { .. },
             ]
         ),
@@ -13504,11 +13925,12 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
                     run.relayout();
                 }
                 run.update::<$header>(header_id, |header| {
-                    header.apply_snap_command(SnapCommand {
+                    let _ = header.apply_snap_command(SnapCommand {
                         epoch: 1,
                         action: SnapAction::Settle(direction),
                     });
                 });
+                run.relayout();
                 assert_eq!(
                     controller.controller().is_animating(),
                     snaps,
@@ -13794,6 +14216,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
     first_that_fits,
+    flex_hit,
     flutter_corpus,
     frame_contracts,
     grid,
@@ -13809,6 +14232,9 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_pass_through,
     sliver_testing,
     sticky_rows,
+    tap_region,
+    toolbar_pages,
+    transform_motion,
     tree_sliver,
     varied_extent,
     wrap_overflow
@@ -15686,6 +16112,14 @@ fn family_content_paint() {
                 harness_container_childless_fills_bounded_and_collapses_unbounded,
             ),
             (
+                "container_insets_its_child_by_its_resolved_border",
+                harness_container_insets_its_child_by_its_resolved_border,
+            ),
+            (
+                "a_ratio_change_lays_out_the_nodes_that_read_it",
+                harness_a_ratio_change_lays_out_the_nodes_that_read_it,
+            ),
+            (
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
             ),
@@ -15713,6 +16147,14 @@ fn family_text_and_image() {
             (
                 "texture_fills_its_box_and_repaints_on_another_texture",
                 harness_texture_fills_its_box_and_repaints_on_another_texture,
+            ),
+            (
+                "scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh",
+                harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh,
+            ),
+            (
+                "scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface",
+                harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface,
             ),
             (
                 "image_placement_slices_and_repeats_in_logical_units",
@@ -15842,6 +16284,18 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_tick_dirty_marking",
                 harness_animated_transform_tick_dirty_marking,
+            ),
+            (
+                "animated_transform_states_its_motion",
+                transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "a_moving_translation_owns_a_layer",
+                transform_motion::harness_a_moving_translation_owns_a_layer,
+            ),
+            (
+                "a_tracked_transform_is_hit_where_its_track_puts_it",
+                transform_motion::harness_a_tracked_transform_is_hit_where_its_track_puts_it,
             ),
             (
                 "animated_transform_translates_by_logical_pixels",
@@ -16378,6 +16832,14 @@ fn family_sliver_geometry() {
                 "sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset",
                 sliver_geometry::harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset,
             ),
+            (
+                "sliver_padding_cache_offset_stops_at_cache_window_end",
+                sliver_geometry::harness_sliver_padding_cache_offset_stops_at_cache_window_end,
+            ),
+            (
+                "sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs",
+                sliver_geometry::harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs,
+            ),
         ],
     );
 }
@@ -16393,6 +16855,9 @@ fn family_layout_geometry() {
             ("flex_cross_axis_alignment_places_children_across", layout_geometry::harness_flex_cross_axis_alignment_places_children_across),
             ("flex_main_axis_size_decides_the_main_extent", layout_geometry::harness_flex_main_axis_size_decides_the_main_extent),
             ("flex_factors_split_the_remaining_space", layout_geometry::harness_flex_factors_split_the_remaining_space),
+            ("flex_cross_intrinsics_allocate_remaining_main_extent_by_flex", layout_geometry::harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_flex),
+            ("flex_non_positive_flex_factor_lays_out_as_inflexible", layout_geometry::harness_flex_non_positive_flex_factor_lays_out_as_inflexible),
+            ("flex_perform_layout_allocates_nothing_up_to_eight_children", layout_geometry::harness_flex_perform_layout_allocates_nothing_up_to_eight_children),
             ("stack_aligns_its_non_positioned_children", layout_geometry::harness_stack_aligns_its_non_positioned_children),
             ("stack_fit_decides_its_non_positioned_constraints", layout_geometry::harness_stack_fit_decides_its_non_positioned_constraints),
             ("stack_positioned_insets_place_and_size_children", layout_geometry::harness_stack_positioned_insets_place_and_size_children),
@@ -16440,6 +16905,34 @@ fn family_image_paint() {
             (
                 "image_paint_properties_mark_paint_only_on_a_change",
                 image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
+            ),
+            (
+                "image_lays_out_by_its_source_and_draws_its_pixels_over_it",
+                image_paint::harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it,
+            ),
+            (
+                "image_slices_a_reduced_decode_at_its_scaled_centre",
+                image_paint::harness_image_slices_a_reduced_decode_at_its_scaled_centre,
+            ),
+            (
+                "image_box_size_is_the_box_its_layout_takes",
+                image_paint::harness_image_box_size_is_the_box_its_layout_takes,
+            ),
+            (
+                "image_writes_its_folded_constraints_to_its_display_demand",
+                image_paint::harness_image_writes_its_folded_constraints_to_its_display_demand,
+            ),
+            (
+                "image_marks_its_display_demand_painted_at_its_first_paint",
+                image_paint::harness_image_marks_its_display_demand_painted_at_its_first_paint,
+            ),
+            (
+                "image_source_size_and_display_demand_mark_layout_only_on_a_change",
+                image_paint::harness_image_source_size_and_display_demand_mark_layout_only_on_a_change,
+            ),
+            (
+                "image_scales_a_slice_centre_only_for_a_reduced_finite_source",
+                image_paint::harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source,
             ),
         ],
     );
@@ -16491,6 +16984,10 @@ fn family_shown() {
                 shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "toolbar_items_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "sliver_list_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16537,6 +17034,10 @@ fn family_shown() {
             (
                 "a_lazy_sliver_keeps_showing_past_a_poisoned_child",
                 shown::harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child,
+            ),
+            (
+                "first_that_fits_hides_an_unsettled_probe_until_it_settles",
+                shown::harness_first_that_fits_hides_an_unsettled_probe_until_it_settles,
             ),
             (
                 "a_carousel_item_with_an_empty_mask_is_not_shown",
@@ -16885,6 +17386,43 @@ fn family_overflow_bar() {
 }
 
 #[test]
+fn family_flex_hit() {
+    run_family(
+        "flex_hit",
+        &[
+            (
+                "flex_hit_search_matches_the_linear_scan",
+                flex_hit::harness_flex_hit_search_matches_the_linear_scan,
+            ),
+            (
+                "flex_hit_with_negative_spacing_tests_every_child",
+                flex_hit::harness_flex_hit_with_negative_spacing_tests_every_child,
+            ),
+            (
+                "flex_hit_reaches_a_child_moved_out_of_its_slot",
+                flex_hit::harness_flex_hit_reaches_a_child_moved_out_of_its_slot,
+            ),
+            (
+                "flex_hit_after_a_reorder_tests_every_child",
+                flex_hit::harness_flex_hit_after_a_reorder_tests_every_child,
+            ),
+            (
+                "flex_hit_stops_searching_once_a_child_stops_declaring",
+                flex_hit::harness_flex_hit_stops_searching_once_a_child_stops_declaring,
+            ),
+            (
+                "flex_hit_search_out_of_sequence_is_a_debug_assertion",
+                flex_hit::harness_flex_hit_search_out_of_sequence_is_a_debug_assertion,
+            ),
+            (
+                "flex_hit_raw_tests_each_child_from_the_last",
+                flex_hit::harness_flex_hit_raw_tests_each_child_from_the_last,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_first_that_fits() {
     run_family(
         "first_that_fits",
@@ -16981,6 +17519,10 @@ fn family_grid() {
             (
                 "grid_describes_its_tracks_alignment_and_direction",
                 grid::harness_grid_describes_its_tracks_alignment_and_direction,
+            ),
+            (
+                "grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget",
+                grid::harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget,
             ),
         ],
     );
@@ -17423,6 +17965,10 @@ fn family_animation() {
 fn family_sliver_lists() {
     run_family("sliver_lists", &[
         ("sliver_carousel_geometry_and_frames", harness_sliver_carousel_geometry_and_frames),
+        (
+            "sliver_carousel_frames_listeners_hear_each_changed_layout",
+            harness_sliver_carousel_frames_listeners_hear_each_changed_layout,
+        ),
         ("sliver_fixed_extent_list_geometry", harness_sliver_fixed_extent_list_geometry),
         ("sliver_list_seeded_residents_laid_out_at_expected_offsets", harness_sliver_list_seeded_residents_laid_out_at_expected_offsets),
         ("lazy_slivers_keep_a_pinned_child_out_of_band", harness_lazy_slivers_keep_a_pinned_child_out_of_band),
@@ -17481,6 +18027,10 @@ fn family_viewport() {
                 harness_viewport_predicts_the_size_it_takes,
             ),
             (
+                "viewport_is_a_repaint_boundary",
+                harness_viewport_is_a_repaint_boundary,
+            ),
+            (
                 "shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis",
                 harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis,
             ),
@@ -17498,6 +18048,7 @@ fn family_persistent_header() {
         ("sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent", harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent),
         ("sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal", harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal),
         ("sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned", harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned),
+        ("floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout", child_sized_header::harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout),
     ]);
 }
 
@@ -17734,5 +18285,488 @@ fn harness_editable_direction_relays_out_and_describes_again() {
     assert_eq!(
         editable.set_text_direction(TextDirection::Rtl),
         flui_rendering::RenderUpdateImpact::NONE,
+    );
+}
+
+#[derive(Clone, Debug)]
+struct CountingFlowDelegate {
+    calls: Rc<Cell<usize>>,
+    x: Rc<Cell<f64>>,
+    notifier: Rc<flui_foundation::ChangeNotifier>,
+}
+
+impl FlowDelegate for CountingFlowDelegate {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        constraints.biggest()
+    }
+
+    fn constraints_for_child(&self, _index: usize, constraints: BoxConstraints) -> BoxConstraints {
+        BoxConstraints::loose(constraints.biggest())
+    }
+
+    fn paint_children(&self, context: &mut FlowPaintingContext<'_, '_>) {
+        self.calls.set(self.calls.get() + 1);
+        let transform = Matrix4::translation(self.x.get(), 0.0, 0.0);
+        for index in 0..context.child_count() {
+            context.paint_child(index, transform);
+        }
+    }
+
+    fn should_relayout(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        false
+    }
+
+    fn should_repaint(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        true
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+        Some(self.notifier.clone())
+    }
+}
+
+#[test]
+fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let calls = Rc::new(Cell::new(0));
+    let delegate = CountingFlowDelegate {
+        calls: Rc::clone(&calls),
+        x: Rc::new(Cell::new(4.0)),
+        notifier: Rc::new(flui_foundation::ChangeNotifier::new()),
+    };
+    let mut flow = box_node(RenderFlow::new(Rc::new(delegate.clone())));
+    for index in 0..16 {
+        let mut config = labelled(&format!("Flow child {index}"));
+        config.set_role(SemanticsRole::Button);
+        let leaf = box_node(RenderColoredBox::red(20.0, 20.0));
+        let leaf = if index == 0 {
+            leaf.label("first_box")
+        } else {
+            leaf
+        };
+        flow = flow.child(
+            box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+                .child(leaf),
+        );
+    }
+    let run = RenderTester::mount(flow)
+        .with_size(Size::new(100.0, 100.0))
+        .with_semantics_enabled()
+        .run_frame();
+
+    // Querying `local_to_global` across 16 children exercises `apply_paint_transform` 16 times.
+    // With cached replay presentation, `paint_children` runs at most once (0 if already warm from
+    // semantics) and allocates 0 heap blocks once `local_to_global` scratch is warm.
+    calls.set(0);
+    let first_box = run.id("first_box");
+    let first_origin = run
+        .owner()
+        .local_to_global(first_box, Point::ZERO, None)
+        .expect("mapped");
+    assert_eq!(first_origin, Point::new(4.0, 0.0));
+    assert!(
+        calls.get() <= 1,
+        "coordinate query on an attached RenderFlow must replay paint_children at most once, got {}",
+        calls.get()
+    );
+    let before = HeapCounts::now();
+    for _ in 0..16 {
+        let origin = run
+            .owner()
+            .local_to_global(first_box, Point::ZERO, None)
+            .expect("mapped");
+        assert_eq!(origin, Point::new(4.0, 0.0));
+    }
+    let delta = HeapCounts::now().since(before);
+    assert!(
+        calls.get() <= 1,
+        "16 coordinate queries on an attached RenderFlow must replay paint_children at most once, got {}",
+        calls.get()
+    );
+    assert_eq!(
+        delta.allocations, 0,
+        "cached RenderFlow coordinate queries must allocate 0 heap blocks, got {delta:?}"
+    );
+
+    // Notifying the delegate's repaint listenable invalidates the cached replay immediately,
+    // even before the next paint pass runs.
+    delegate.x.set(18.0);
+    delegate.notifier.notify_listeners();
+    let updated = run
+        .owner()
+        .local_to_global(first_box, Point::ZERO, None)
+        .expect("mapped after notify");
+    assert_eq!(updated, Point::new(18.0, 0.0));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "RenderTable::with_column_widths takes std HashMap"
+)]
+fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
+
+    let mut table = box_node(
+        RenderTable::new(4)
+            .with_column_widths(HashMap::from([
+                (0, TrackSize::Fixed(40.0)),
+                (1, TrackSize::Flex(1.0)),
+                (2, TrackSize::Flex(2.0)),
+                (3, TrackSize::Fraction(0.2)),
+            ]))
+            .with_text_baseline(Some(TextBaseline::Alphabetic)),
+    )
+    .label("table");
+    for row in 0..12 {
+        for col in 0..4 {
+            let child = box_node(RenderColoredBox::red(
+                20.0,
+                16.0 + f64::from((row + col) % 3),
+            ));
+            let child = if col == 1 {
+                child.with_table_parent_data(
+                    TableCellParentData::zero()
+                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                )
+            } else {
+                child
+            };
+            table = table.child(child);
+        }
+    }
+
+    let mut run = RenderTester::mount(
+        box_node(flui_rendering::testing::BoxLayoutHeapMeter {
+            layout: Rc::clone(&last_layout),
+            dry_layout: Rc::clone(&last_dry_layout),
+            dry_baseline: Rc::clone(&last_dry_baseline),
+        })
+        .child(table),
+    )
+    .with_constraints(table_tight_width_loose_height(300.0, 800.0))
+    .run_frame();
+
+    run.owner_mut()
+        .set_root_constraints(Some(table_tight_width_loose_height(340.0, 800.0)));
+    run.pump_frames(1);
+    run.owner_mut()
+        .set_root_constraints(Some(table_tight_width_loose_height(360.0, 800.0)));
+    run.pump_frames(1);
+    let counts = last_layout.get();
+    assert_eq!(
+        counts.allocations, 0,
+        "steady-state RenderTable::perform_layout over 12x4 cells must allocate 0 heap blocks, got {counts:?}"
+    );
+
+    // An `Intrinsic { flex: Some(1.0) }` column whose cell reports an infinite max intrinsic width
+    // and finite min intrinsic width under a finite table width must shrink cleanly without `inf - inf = NaN`.
+    let inf_table = RenderTester::mount(
+        box_node(RenderTable::new(2).with_column_widths(HashMap::from([
+            (0, TrackSize::Intrinsic { flex: Some(1.0) }),
+            (1, TrackSize::Fixed(50.0)),
+        ])))
+        .child(box_node(RenderTestBox::new(40.0, f64::INFINITY, 20.0, 20.0)).label("inf_cell"))
+        .child(box_node(RenderColoredBox::blue(50.0, 20.0)).label("fixed_cell")),
+    )
+    .with_constraints(table_tight_width_loose_height(200.0, 400.0))
+    .run_frame();
+    assert_eq!(
+        inf_table.box_geometry(inf_table.root()),
+        Size::new(200.0, 20.0)
+    );
+    assert_eq!(
+        inf_table.box_geometry(inf_table.id("inf_cell")),
+        Size::new(150.0, 20.0)
+    );
+}
+
+#[test]
+fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    // Measure repainting a 16 KiB single-line paragraph with active selection and both handle
+    // leaders vs without selection: two uncached `InlineSpan::to_plain_text()` copies would add
+    // >= 32 KiB per repaint, whereas cached `plain_text` + inline `SmallVec<[Rect; 8]>` adds
+    // < 512 bytes (only `TextPainter` line-metric/box queries).
+    let text = format!("alpha beta {}", "x".repeat(16_384));
+    let mut paragraph =
+        RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).without_soft_wrap();
+    let _ = paragraph.set_selection_color(Color::BLUE);
+    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let mut run = RenderTester::mount(box_node(paragraph).label("para"))
+        .with_constraints(BoxConstraints::new(0.0, 200_000.0, 0.0, 200.0))
+        .run_frame();
+    let para = run.id("para");
+
+    for range in [Some(1..6), None, Some(2..7), None] {
+        flui_rendering::testing::update_render_object::<RenderParagraph>(
+            run.owner_mut(),
+            para,
+            |p| p.set_selection(range),
+        );
+        run.pump();
+    }
+
+    let before_plain = HeapCounts::now();
+    flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
+        let _ = p.set_selection(None);
+        flui_rendering::RenderUpdateImpact::PAINT
+    });
+    run.pump();
+    let without_selection = HeapCounts::now().since(before_plain);
+
+    flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
+        p.set_selection(Some(1..6))
+    });
+    run.pump();
+
+    let before_selected = HeapCounts::now();
+    flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
+        p.set_selection(Some(2..7))
+    });
+    run.pump();
+    let with_selection = HeapCounts::now().since(before_selected);
+
+    let extra_bytes = with_selection
+        .allocated_bytes
+        .saturating_sub(without_selection.allocated_bytes);
+    assert!(
+        extra_bytes < 1024,
+        "repainting selection + handle leaders on a 16 KiB RenderParagraph must not copy to_plain_text() Strings: with={with_selection:?} vs without={without_selection:?} (extra={extra_bytes})"
+    );
+}
+
+#[test]
+fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
+    //    with `compute_dry_baseline`.
+    for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
+        (
+            AxisDirection::LeftToRight,
+            BoxConstraints::new(0.0, f64::INFINITY, 0.0, 200.0),
+            BoxConstraints::new(0.0, f64::INFINITY, 40.0, 40.0),
+            30.0,
+            12.0,
+            12.0,
+        ),
+        (
+            AxisDirection::BottomToTop,
+            BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
+            BoxConstraints::new(60.0, 60.0, 0.0, f64::INFINITY),
+            10.0,
+            18.0,
+            18.0,
+        ),
+    ] {
+        let mut run = RenderTester::mount(
+            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+                box_node(RenderConstrainedBox::new(dry_constraints))
+                    .label("constrained")
+                    .child(
+                        box_node(RenderListBody::with_axis_direction(direction))
+                            .label("body")
+                            .child(box_node(SizedBaselineProbe {
+                                box_size: Size::new(25.0, 40.0),
+                                alphabetic_offset: Some(first_base),
+                            }))
+                            .child(box_node(SizedBaselineProbe {
+                                box_size: Size::new(25.0, 40.0),
+                                alphabetic_offset: Some(second_base),
+                            })),
+                    ),
+            ),
+        )
+        .with_constraints(root_constraints)
+        .run_frame();
+        let constrained = run.id("constrained");
+        let body = run.id("body");
+        let live = 100.0 - run.offset(constrained).dy;
+        let dry = run.dry_baseline(body, dry_constraints, TextBaseline::Alphabetic);
+        assert_eq!(
+            (live, dry),
+            (expected, Some(expected)),
+            "direction={direction:?}: live baseline ({live}) must match dry baseline ({dry:?})"
+        );
+    }
+
+    // 2. Steady-state constraint-changing relayout of `RenderListBody`, `RenderStack`, and
+    //    `RenderWrap` allocates 0 heap blocks.
+    let assert_zero_steady_relayout = |name: &str,
+                                       subject: TreeNode,
+                                       c1: BoxConstraints,
+                                       c2: BoxConstraints,
+                                       c3: BoxConstraints| {
+        let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+        let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
+        let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
+        let mut run = RenderTester::mount(
+            box_node(flui_rendering::testing::BoxLayoutHeapMeter {
+                layout: Rc::clone(&last_layout),
+                dry_layout: Rc::clone(&last_dry_layout),
+                dry_baseline: Rc::clone(&last_dry_baseline),
+            })
+            .child(subject),
+        )
+        .with_constraints(c1)
+        .run_frame();
+        for next in [c2, c3] {
+            run.owner_mut().set_root_constraints(Some(next));
+            run.pump_frames(1);
+        }
+        let counts = last_layout.get();
+        assert_eq!(
+            counts.allocations, 0,
+            "{name}: steady-state perform_layout must allocate 0 heap blocks, got {counts:?}"
+        );
+    };
+
+    let mut list_body = box_node(RenderListBody::with_axis_direction(
+        AxisDirection::BottomToTop,
+    ));
+    let mut stack = box_node(RenderStack::new());
+    let mut wrap = box_node(RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0));
+    for idx in 0..16 {
+        list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));
+        let stack_child = box_node(RenderSizedBox::fixed(30.0, 20.0));
+        let stack_child = if idx % 2 == 1 {
+            stack_child.with_stack_parent_data(StackParentData::new().with_left(4.0).with_top(4.0))
+        } else {
+            stack_child
+        };
+        stack = stack.child(stack_child);
+        wrap = wrap.child(box_node(RenderSizedBox::fixed(32.0, 16.0)));
+    }
+    assert_zero_steady_relayout(
+        "RenderListBody(BottomToTop, 16)",
+        list_body,
+        BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
+        BoxConstraints::new(0.0, 220.0, 0.0, f64::INFINITY),
+        BoxConstraints::new(0.0, 240.0, 0.0, f64::INFINITY),
+    );
+    assert_zero_steady_relayout(
+        "RenderStack(16)",
+        stack,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
+    );
+    assert_zero_steady_relayout(
+        "RenderWrap(16)",
+        wrap,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
+    );
+}
+
+#[test]
+fn sliver_band_steady_scroll_allocates_zero_heap() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let mut list = sliver_node(RenderSliverList::new(100, 40.0)).label("list");
+    for index in 0..24 {
+        list = list.child(
+            box_node(RenderColoredBox::red(300.0, 40.0)).with_parent_data_seed(
+                ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(index)),
+            ),
+        );
+    }
+    let meter = sliver_node(flui_rendering::testing::SliverLayoutHeapMeter {
+        last_layout: Rc::clone(&last_layout),
+    })
+    .child(list);
+
+    // A 1-row lead sliver warms `SubtreeArena::pending_retain_bands`'s initial 4-entry vector
+    // before `SliverLayoutHeapMeter` runs so the meter isolates `RenderSliverList::perform_layout`.
+    let lead = sliver_node(RenderSliverFixedExtentList::new(10.0, 1)).child(
+        box_node(RenderColoredBox::blue(300.0, 10.0)).with_parent_data_seed(
+            ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(0)),
+        ),
+    );
+    let mut run = RenderTester::mount(viewport_multi([lead, meter]))
+        .with_size(Size::new(300.0, 200.0))
+        .run_frame();
+    let vp = run.root();
+    for offset in [16.0, 32.0, 48.0, 52.0] {
+        flui_rendering::testing::update_render_object::<RenderViewport<ScrollPosition>>(
+            run.owner_mut(),
+            vp,
+            |viewport| viewport.set_offset(ScrollPosition::fixed(offset)),
+        );
+        let _ = run.owner_mut().take_pending_retain_bands();
+        let _ = run.owner_mut().take_pending_child_requests();
+        run.pump_frames(1);
+    }
+    let counts = last_layout.get();
+    assert_eq!(
+        counts.allocations, 0,
+        "steady-state RenderSliverList scroll pass within warm residents must allocate 0 heap blocks, got {counts:?}"
+    );
+}
+
+#[test]
+fn family_tap_region() {
+    run_family(
+        "tap_region",
+        &[
+            (
+                "tap_region_marks_its_hit_entry_and_joins_the_hits_below",
+                tap_region::harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below,
+            ),
+            (
+                "tap_region_scope_marks_its_hit_entry",
+                tap_region::harness_tap_region_scope_marks_its_hit_entry,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_toolbar_pages() {
+    run_family(
+        "toolbar_pages",
+        &[
+            (
+                "toolbar_pages_fill_each_page_and_step_between_them",
+                toolbar_pages::harness_toolbar_pages_fill_each_page_and_step_between_them,
+            ),
+            (
+                "toolbar_pages_show_no_button_when_one_page_holds_every_item",
+                toolbar_pages::harness_toolbar_pages_show_no_button_when_one_page_holds_every_item,
+            ),
+            (
+                "toolbar_pages_fit_an_item_wider_than_its_page",
+                toolbar_pages::harness_toolbar_pages_fit_an_item_wider_than_its_page,
+            ),
+            (
+                "toolbar_pages_mirror_a_right_to_left_page",
+                toolbar_pages::harness_toolbar_pages_mirror_a_right_to_left_page,
+            ),
+            (
+                "toolbar_pages_report_their_intrinsics",
+                toolbar_pages::harness_toolbar_pages_report_their_intrinsics,
+            ),
+            (
+                "toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need",
+                toolbar_pages::harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need,
+            ),
+            (
+                "toolbar_pages_clip_a_page_wider_than_its_room",
+                toolbar_pages::harness_toolbar_pages_clip_a_page_wider_than_its_room,
+            ),
+            (
+                "toolbar_pages_fill_their_height_and_hold_their_divider",
+                toolbar_pages::harness_toolbar_pages_fill_their_height_and_hold_their_divider,
+            ),
+        ],
     );
 }

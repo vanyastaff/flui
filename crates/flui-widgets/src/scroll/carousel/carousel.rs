@@ -48,7 +48,9 @@ use flui_view::environment::VsyncScope;
 /// The values are those of the last layout, so a painter reads them in paint: a parallax
 /// image shifts by [`progress`](Self::progress), a caption fades with the
 /// [`mask`](Self::mask). [`listenable`](Self::listenable) notifies whenever the carousel
-/// scrolls, the repaint signal for such a painter.
+/// scrolls, the repaint signal for such a painter, and again after a frame whose layout
+/// changed the values, so content that reads them in build builds with the values the
+/// carousel settled on.
 #[derive(Clone)]
 pub struct CarouselItemScope {
     index: usize,
@@ -87,7 +89,8 @@ impl CarouselItemScope {
         self.frames.progress(self.index).unwrap_or(0.0)
     }
 
-    /// Notifies whenever the carousel scrolls.
+    /// Notifies whenever the carousel scrolls, and after a frame whose layout changed an
+    /// item's mask or progress.
     #[must_use]
     pub fn listenable(&self) -> Rc<dyn Listenable> {
         Rc::clone(&self.scrolled) as Rc<dyn Listenable>
@@ -262,12 +265,41 @@ struct Shared {
     writer: WriterSource,
     /// Set while the state lives: a delivery queued past its teardown finds it gone.
     alive: Cell<bool>,
+    /// Whether the carousel currently has `autoplay` configured (even if
+    /// temporarily suspended by `TickerMode`, reduced motion, or missing vsync).
+    has_autoplay: Cell<bool>,
     /// Whether the autoplay timer is bound to frames: a timer with none settles at once, and
     /// a step it ends must not restart it.
     autoplays: Cell<bool>,
 }
 
 impl Shared {
+    /// A layout changed the items' frames: their listeners hear it after the frame, since a
+    /// listener that builds reads the frames and the scroll's notification reached it before
+    /// the layout wrote them. Each layout that changes them queues its own notification:
+    /// a second one in a frame marks the same builds dirty again, and no flag can be left
+    /// set by a delivery the scheduler drops.
+    fn reframed(self: &Rc<Self>) {
+        let post_frame = self.post_frame.borrow().clone();
+        let Some(post_frame) = post_frame else {
+            tracing::warn!("a carousel's items were laid out with new frames and no frame to tell");
+            return;
+        };
+        let shared: Weak<Self> = Rc::downgrade(self);
+        if let Err(error) = post_frame.schedule(move |_timing| {
+            if let Some(shared) = shared.upgrade()
+                && shared.alive.get()
+            {
+                shared.scrolled.notify_listeners();
+            }
+        }) {
+            tracing::warn!(
+                ?error,
+                "a carousel's items were laid out with new frames that no frame delivers"
+            );
+        }
+    }
+
     fn geometry(&self) -> Option<CarouselGeometry> {
         let attachment = self.attachment.borrow();
         let attachment = attachment.as_ref()?;
@@ -379,6 +411,8 @@ pub struct CarouselState {
     shared: Rc<Shared>,
     snap: Option<SharedSnapPolicy>,
     scroll_listener: Option<flui_foundation::Subscription>,
+    /// The items' frames: a layout that changed them is heard after the frame.
+    frames_listener: Option<flui_foundation::Subscription>,
     pause_listener: Option<flui_foundation::Subscription>,
     focus: Rc<FocusNode>,
     focus_manager: Option<(Rc<FocusManager>, flui_foundation::Subscription)>,
@@ -423,6 +457,7 @@ impl StatefulView for Carousel {
                 post_frame: RefCell::new(None),
                 writer: ctx.writer_source(),
                 alive: Cell::new(true),
+                has_autoplay: Cell::new(self.autoplay.is_some()),
                 autoplays: Cell::new(false),
             }),
             own,
@@ -432,6 +467,7 @@ impl StatefulView for Carousel {
                 .snap_policy()
                 .map(|policy| Rc::new(policy) as SharedSnapPolicy),
             scroll_listener: None,
+            frames_listener: None,
             pause_listener: None,
             focus: FocusNode::new(),
             focus_manager: None,
@@ -551,6 +587,12 @@ impl CarouselState {
 impl ViewState<Carousel> for CarouselState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         *self.shared.post_frame.borrow_mut() = ctx.post_frame_handle();
+        let shared = Rc::downgrade(&self.shared);
+        self.frames_listener = Some(self.frames.listen(Rc::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.reframed();
+            }
+        })));
         self.reduced_motion = MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce);
         let view = self.view.clone();
         self.attach(&view);
@@ -577,13 +619,13 @@ impl ViewState<Carousel> for CarouselState {
         let manager = ctx.focus_manager();
         let focus = Rc::clone(&self.focus);
         let shared = Rc::downgrade(&self.shared);
-        let has_autoplay = self.autoplay.is_some();
         let listening = manager.listen(move |_previous, _next| {
-            if has_autoplay
-                && focus.has_focus()
+            if focus.has_focus()
                 && let Some(shared) = shared.upgrade()
+                && shared.has_autoplay.get()
             {
-                shared.controller.borrow().set_paused(true);
+                let controller = shared.controller.borrow().clone();
+                controller.set_paused(true);
             }
         });
         self.focus_manager = Some((manager, listening));
@@ -592,10 +634,11 @@ impl ViewState<Carousel> for CarouselState {
             let shared = Rc::downgrade(&self.shared);
             match lifecycle.subscribe(move |state| {
                 if state != flui_view::AppLifecycleState::Resumed
-                    && has_autoplay
                     && let Some(shared) = shared.upgrade()
+                    && shared.has_autoplay.get()
                 {
-                    shared.controller.borrow().set_paused(true);
+                    let controller = shared.controller.borrow().clone();
+                    controller.set_paused(true);
                 }
             }) {
                 Ok((_, subscription)) => self.lifecycle = Some(subscription),
@@ -667,6 +710,7 @@ impl ViewState<Carousel> for CarouselState {
         }
         if old_view.autoplay != new_view.autoplay {
             self.autoplay = new_view.autoplay;
+            self.shared.has_autoplay.set(self.autoplay.is_some());
             if let Some(autoplay) = new_view.autoplay {
                 self.timer.controller().set_duration(autoplay.period());
             }
@@ -726,7 +770,8 @@ impl ViewState<Carousel> for CarouselState {
         let shared = Rc::downgrade(&self.shared);
         let pause = move || {
             if let Some(shared) = shared.upgrade() {
-                shared.controller.borrow().set_paused(true);
+                let controller = shared.controller.borrow().clone();
+                controller.set_paused(true);
             }
         };
         let on_hover = pause.clone();
@@ -785,6 +830,7 @@ impl ViewState<Carousel> for CarouselState {
     fn dispose(&mut self) {
         self.shared.alive.set(false);
         self.scroll_listener.take();
+        self.frames_listener.take();
         // The subscription's own drop detaches it; the manager itself is not
         // held by this slot.
         if let Some((_manager, _listening)) = self.focus_manager.take() {}

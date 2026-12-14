@@ -298,7 +298,7 @@ impl TimelineInner {
 
     fn start_event(&mut self, name: String) -> EventHandle {
         let now = Instant::now();
-        let start_micros = (now - self.start_time).as_micros();
+        let start_micros = now.saturating_duration_since(self.start_time).as_micros();
 
         let event = TimelineEvent {
             name,
@@ -608,27 +608,23 @@ impl Timeline {
         // A track is a thread of a process; a presentation's produced frames get a track of
         // their own (`None`), since a frame's extent is placed by when its telemetry arrived and
         // would partly overlap the spans of the thread that traced it.
+        let mut process_ids: rustc_hash::FxHashMap<Option<UiRuntimeId>, i64> =
+            rustc_hash::FxHashMap::default();
         let mut threads: Vec<(i64, Option<std::thread::ThreadId>)> = Vec::new();
+        let mut thread_ids: rustc_hash::FxHashMap<(i64, Option<std::thread::ThreadId>), i64> =
+            rustc_hash::FxHashMap::default();
         let mut trace_events: Vec<serde_json::Value> = Vec::new();
         let mut counters: Vec<serde_json::Value> = Vec::new();
         for event in &events {
-            let process = processes
-                .iter()
-                .position(|runtime| *runtime == event.runtime)
-                .unwrap_or_else(|| {
-                    processes.push(event.runtime);
-                    processes.len() - 1
-                });
-            let pid = process as i64 + 1;
+            let pid = *process_ids.entry(event.runtime).or_insert_with(|| {
+                processes.push(event.runtime);
+                processes.len() as i64
+            });
             let track = (event.kind != TimelineEventKind::ProducedFrame).then_some(event.thread_id);
-            let thread = threads
-                .iter()
-                .position(|(owner, thread)| *owner == pid && *thread == track)
-                .unwrap_or_else(|| {
-                    threads.push((pid, track));
-                    threads.len() - 1
-                });
-            let tid = thread as i64 + 1;
+            let tid = *thread_ids.entry((pid, track)).or_insert_with(|| {
+                threads.push((pid, track));
+                threads.len() as i64
+            });
             trace_events.push(json!({
                 "name": event.name,
                 "cat": event.kind.label(),
@@ -648,7 +644,9 @@ impl Timeline {
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(0);
                 let frame_us = saturating_micros_u128(event.duration_micros);
-                let end = saturating_micros_u128(event.start_micros + event.duration_micros);
+                let end = saturating_micros_u128(
+                    event.start_micros.saturating_add(event.duration_micros),
+                );
                 let line_us = if period_us == 0 { 16_667 } else { period_us };
                 counters.push(json!({
                     "name": "frame_ms", "ph": "C", "ts": end, "pid": pid,
@@ -928,5 +926,29 @@ mod tests {
         });
         let read = serde_json::from_value::<TimelineEvent>(event);
         assert!(read.is_err(), "{read:?}");
+    }
+
+    #[test]
+    fn export_chrome_trace_saturates_overflowing_frame_end_timestamp() {
+        let timeline = Timeline::new();
+        timeline.inner.lock().push_event(TimelineEvent {
+            name: "frame".to_owned(),
+            start_micros: u128::MAX - 5,
+            duration_micros: 100,
+            kind: TimelineEventKind::Frame,
+            args: serde_json::Value::Null,
+            thread_id: std::thread::current().id(),
+            runtime: None,
+            presentation: None,
+        });
+        let trace = timeline.export_chrome_trace();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&trace).expect("valid chrome trace json");
+        let events = parsed["traceEvents"].as_array().expect("traceEvents array");
+        let frame_ms = events
+            .iter()
+            .find(|event| event["name"] == "frame_ms")
+            .expect("frame_ms counter");
+        assert_eq!(frame_ms["ts"].as_u64(), Some(u64::MAX));
     }
 }

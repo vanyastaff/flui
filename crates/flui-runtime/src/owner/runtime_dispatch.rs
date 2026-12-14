@@ -97,6 +97,8 @@ pub(super) enum RuntimeWork {
     /// A URL the platform opened, for the presentation's URL owner
     /// (`UiRuntime::open_url`).
     OpenUrl(PresentationAddress, String),
+    /// A system Back action from the platform shell (`UiRuntime::handle_system_back`).
+    SystemBack(PresentationAddress),
     TextSizingSettled(
         PresentationAddress,
         crate::ui_runtime::TextSizingWork,
@@ -110,7 +112,7 @@ pub(super) enum RuntimeWork {
         address: PresentationAddress,
         surface: flui_interaction::ids::InputSurface,
         input: flui_platform::PlatformInput,
-        reply: Rc<Cell<Option<bool>>>,
+        reply: Option<Rc<Cell<Option<bool>>>>,
     },
 }
 
@@ -127,6 +129,7 @@ impl RuntimeWork {
             | Self::TextSizingService(address, _)
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
+            | Self::SystemBack(address)
             | Self::TextSizingSettled(address, _, _)
             | Self::Input { address, .. } => *address,
             Self::Runtime(_, _) | Self::Preferences(_, _) => PresentationAddress {
@@ -178,6 +181,7 @@ impl RuntimeWork {
             | Self::TextSizingService(address, _)
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
+            | Self::SystemBack(address)
             | Self::TextSizingSettled(address, _, _)
             | Self::Input { address, .. } => state.authorizer(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
@@ -199,6 +203,7 @@ impl RuntimeWork {
             | Self::TextSizingService(address, _)
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
+            | Self::SystemBack(address)
             | Self::TextSizingSettled(address, _, _)
             | Self::Input { address, .. } => state.presentation_index(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
@@ -290,6 +295,9 @@ impl RuntimeWork {
                     );
                 }
             }
+            Self::SystemBack(address) => {
+                let _ = runtime.handle_system_back(address.presentation_id);
+            }
             Self::TextSizingSettled(_, work, outcome) => {
                 runtime.enter(|runtime| {
                     runtime.settle_text_sizing(work, outcome);
@@ -304,7 +312,9 @@ impl RuntimeWork {
                 let handled = runtime.enter(|runtime| {
                     runtime.handle_input_on(address.presentation_id, surface, input)
                 });
-                reply.set(Some(handled));
+                if let Some(reply) = reply {
+                    reply.set(Some(handled));
+                }
             }
             Self::Runtime(_, RuntimeOperation::FontsChanged) => {
                 runtime.enter(UiRuntime::fonts_changed);

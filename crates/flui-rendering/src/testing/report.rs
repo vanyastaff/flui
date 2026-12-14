@@ -11,6 +11,7 @@ use flui_foundation::geometry::Rect;
 
 /// A snapshot of the observable output of one frame.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FrameReport {
     /// Whether the frame produced a layer tree (a clean idle frame produces
     /// none).

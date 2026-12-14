@@ -47,9 +47,7 @@ extern crate self as flui_sdk;
 /// not package-author surface: a package receives a `Vsync` handle from its
 /// tree and never ticks or closes a registry.
 ///
-/// ```compile_fail,E0603
-/// use flui_sdk::animation::__runtime::VsyncDriver;
-/// ```
+/// `tests/ui/sdk_animation_runtime_is_private.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 pub mod animation {
     pub use flui_animation::*;
     #[expect(
@@ -70,9 +68,7 @@ pub use flui_widgets as widgets;
 /// `flui_view::__runtime`, the composition roots' seam (ADR-0081 §4), which
 /// is not package-author surface:
 ///
-/// ```compile_fail,E0603
-/// use flui_sdk::view::__runtime::BindingRuntime;
-/// ```
+/// `tests/ui/sdk_runtime_is_private.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// The exact module-privacy diagnostic is pinned by `trybuild_ui::ui_tests`
 /// in `tests/compiler_guards.rs`, alongside a compiling composition-root path.
@@ -294,6 +290,12 @@ pub mod interaction {
     pub use flui_interaction::haptics::HapticsHandle;
     pub use flui_interaction::ids::PointerId;
     pub use flui_interaction::pointer::PointerDispatch;
+    pub use flui_interaction::pointer::TapContactId;
+    pub use flui_interaction::pointer::TapOrigin;
+    pub use flui_interaction::pointer::TapPhase;
+    pub use flui_interaction::pointer::TapRegionEvent;
+    pub use flui_interaction::pointer::TapRegionGroup;
+    pub use flui_interaction::pointer::TapSide;
     pub use flui_interaction::text_input::ClipboardBackend;
     pub use flui_interaction::text_input::ClipboardCapability;
     pub use flui_interaction::text_input::ClipboardHandle;
@@ -356,7 +358,7 @@ pub mod painting {
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
     pub use flui_painting::TextSizing;
-    pub use flui_painting::{paint, styling, typography};
+    pub use flui_painting::{paint, scene3d, styling, typography};
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
     pub use flui_semantics::SemanticsRegion;
@@ -374,6 +376,7 @@ pub mod rendering {
     pub use flui_rendering::delegates::SingleChildLayoutDelegate;
     pub use flui_rendering::parent_data::TableCellVerticalAlignment;
     pub use flui_rendering::protocol::BoxProtocol;
+    pub use flui_rendering::traits::{Motion, PaintTransform};
     pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
     /// The built-in render objects packages compose and the configuration types the widgets

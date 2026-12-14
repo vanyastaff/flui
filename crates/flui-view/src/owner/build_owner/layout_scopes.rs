@@ -1,6 +1,6 @@
 //! Partitioning of the dirty queue by layout-builder scope, so a layout builder drains only its own subtree.
 
-use super::super::dirty_queue::DirtyElement;
+use super::super::dirty_queue::{DirtyElement, ScopeMemo};
 use super::BuildOwner;
 use crate::tree::ElementTree;
 use flui_foundation::{ElementId, SlotSet};
@@ -34,8 +34,10 @@ pub(crate) struct BuildScopeQueues {
     pub(super) isolated: FxHashMap<ElementId, BinaryHeap<Reverse<DirtyElement>>>,
     /// Reused while rerouting after scope removal or tree reparenting.
     scratch: Vec<DirtyElement>,
-    /// Nearest scope per element, reused by each repartition.
-    scope_memo: super::super::dirty_queue::ScopeMemo,
+    /// Nearest scope per element, reused by each repartition and scoped drain.
+    pub(super) scope_memo: ScopeMemo,
+    /// Reusable set of live layout-builder scope IDs across build passes.
+    live_scopes: SlotSet<ElementId>,
 }
 
 impl BuildOwner {
@@ -57,6 +59,7 @@ impl BuildOwner {
     /// Return the nearest mounted layout-builder scope containing `element`.
     /// The search includes `element` itself: a scope root belongs to its own
     /// scope.
+    #[cfg(test)]
     pub(super) fn live_layout_scope_ids(&self, tree: &ElementTree) -> SlotSet<ElementId> {
         self.layout_builder_registry.with_entries(|entries| {
             let mut live = SlotSet::new();
@@ -70,25 +73,49 @@ impl BuildOwner {
         })
     }
 
-    pub(super) fn nearest_layout_builder_scope(
+    pub(super) fn take_live_layout_scope_ids(&mut self, tree: &ElementTree) -> SlotSet<ElementId> {
+        let mut live = self
+            .build_scope_queues
+            .as_mut()
+            .map_or_else(SlotSet::new, |queues| {
+                std::mem::take(&mut queues.live_scopes)
+            });
+        live.clear();
+        self.layout_builder_registry.with_entries(|entries| {
+            for entry in entries
+                .values()
+                .filter(|entry| tree.contains(entry.element))
+            {
+                live.insert(entry.element);
+            }
+        });
+        live
+    }
+
+    pub(super) fn recycle_live_layout_scope_ids(&mut self, mut live: SlotSet<ElementId>) {
+        live.clear();
+        if let Some(queues) = self.build_scope_queues.as_mut() {
+            queues.live_scopes = live;
+        }
+    }
+
+    pub(super) fn nearest_layout_builder_scope_cached(
         tree: &ElementTree,
         element: ElementId,
         live_scopes: &SlotSet<ElementId>,
+        memo: &mut ScopeMemo,
     ) -> Option<ElementId> {
         #[cfg(test)]
         LAYOUT_SCOPE_CLASSIFICATIONS.with(|count| count.set(count.get() + 1));
-        let mut cursor = Some(element);
-        while let Some(candidate) = cursor {
-            #[cfg(test)]
-            LAYOUT_SCOPE_HOPS.with(|count| count.set(count.get() + 1));
-            if live_scopes.contains(candidate) && tree.contains(candidate) {
-                return Some(candidate);
-            }
-            cursor = tree
-                .get(candidate)
-                .and_then(crate::tree::ElementNode::parent);
-        }
-        None
+        memo.nearest(
+            element,
+            |id| live_scopes.contains(id) && tree.contains(id),
+            |id| {
+                #[cfg(test)]
+                LAYOUT_SCOPE_HOPS.with(|count| count.set(count.get() + 1));
+                tree.get(id).and_then(crate::tree::ElementNode::parent)
+            },
+        )
     }
 
     pub(super) fn defer_dirty_element(&mut self, scope: Option<ElementId>, dirty: DirtyElement) {
@@ -107,24 +134,19 @@ impl BuildOwner {
     }
 
     fn collect_partitioned_dirty(&mut self) {
-        let mut scratch = self
+        let queues = self
             .build_scope_queues
-            .as_mut()
-            .map_or_else(Vec::new, |queues| std::mem::take(&mut queues.scratch));
-        if let Some(queues) = self.build_scope_queues.as_mut() {
-            scratch.extend(
-                std::mem::take(&mut queues.root)
-                    .into_iter()
-                    .map(|Reverse(dirty)| dirty),
-            );
-            for bucket in std::mem::take(&mut queues.isolated).into_values() {
-                scratch.extend(bucket.into_iter().map(|Reverse(dirty)| dirty));
-            }
+            .get_or_insert_with(|| Box::new(BuildScopeQueues::default()));
+        queues
+            .scratch
+            .extend(queues.root.drain().map(|Reverse(dirty)| dirty));
+        for bucket in queues.isolated.values_mut() {
+            queues
+                .scratch
+                .extend(bucket.drain().map(|Reverse(dirty)| dirty));
         }
-        scratch.extend(self.dirty_elements.take_entries());
-        self.build_scope_queues
-            .get_or_insert_with(|| Box::new(BuildScopeQueues::default()))
-            .scratch = scratch;
+        queues.isolated.clear();
+        queues.scratch.extend(self.dirty_elements.drain_entries());
     }
 
     pub(crate) fn repartition_dirty(
@@ -174,14 +196,17 @@ impl BuildOwner {
         let Some(queues) = self.build_scope_queues.as_mut() else {
             return;
         };
-        let mut active = match target {
-            BuildScopeTarget::All => return,
-            BuildScopeTarget::Global => std::mem::take(&mut queues.root),
-            BuildScopeTarget::LayoutBuilder(scope) => {
-                queues.isolated.remove(&scope).unwrap_or_default()
+        match target {
+            BuildScopeTarget::All => {}
+            BuildScopeTarget::Global => {
+                self.dirty_elements.append(&mut queues.root);
             }
-        };
-        self.dirty_elements.append(&mut active);
+            BuildScopeTarget::LayoutBuilder(scope) => {
+                if let Some(mut active) = queues.isolated.remove(&scope) {
+                    self.dirty_elements.append(&mut active);
+                }
+            }
+        }
     }
 
     pub(crate) fn ready_layout_scopes(&self) -> Vec<ElementId> {
@@ -209,6 +234,14 @@ impl BuildOwner {
     }
 
     pub(crate) fn collapse_empty_build_scope_queues(&mut self) {
+        if let Some(queues) = self.build_scope_queues.as_mut() {
+            queues.isolated.retain(|_, bucket| !bucket.is_empty());
+        }
+        if !self.layout_builder_registry.is_empty() {
+            // Keep warm queue, memo, and live-scope buffers while a layout
+            // builder remains registered so subsequent frames allocate nothing.
+            return;
+        }
         let is_empty = self.build_scope_queues.as_ref().is_some_and(|queues| {
             queues.root.is_empty() && queues.isolated.is_empty() && queues.scratch.is_empty()
         });

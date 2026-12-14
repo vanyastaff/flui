@@ -105,7 +105,9 @@ pub(super) fn source_offset_at_global(
     // "the tree is busy" is a real answer here — the gesture does nothing for
     // that event — which is why the helper uses `try_with`.
     with_editable_global(owner, inner_anchor, |editable, to_root| {
-        let (x, y) = to_root.try_inverse()?.transform_point(global.dx, global.dy);
+        let (x, y) = to_root
+            .try_inverse()?
+            .unproject_to_plane(global.dx, global.dy)?;
         let masked = editable.byte_offset_for_local_offset(Offset::new(x, y))?;
         Some(match obscuring {
             Some(mask) => source_offset_for_masked_offset(source_text, masked, mask),
@@ -143,7 +145,9 @@ pub(super) fn source_word_range_at_global(
     source_text: &str,
 ) -> Option<Range<usize>> {
     with_editable_global(owner, inner_anchor, |editable, to_root| {
-        let (x, y) = to_root.try_inverse()?.transform_point(global.dx, global.dy);
+        let (x, y) = to_root
+            .try_inverse()?
+            .unproject_to_plane(global.dx, global.dy)?;
         let masked = editable.word_range_at_local_offset(Offset::new(x, y))?;
         Some(match obscuring {
             Some(mask) => {

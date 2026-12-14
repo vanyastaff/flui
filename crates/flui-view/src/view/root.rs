@@ -284,21 +284,15 @@ impl ElementBase for RootRenderElement {
 
     /// The root's own `RenderId`, once `mount` has created its `RenderView`.
     ///
-    /// The `ElementBase` trait default is `None` — every non-render behavior
-    /// keeps it, but `RootRenderElement` DOES own a render node and must
-    /// override it here (not just the inherent `Self::render_id` at line
-    /// ~147). Without this override, `ElementTree::reorder_render_children_after_build`'s
-    /// depth-first walk reads `node.element().render_id()` through `&dyn
-    /// ElementBase` — which dispatches to the trait method, not the inherent
-    /// one — sees `None` for the root, and propagates `render_ancestor =
-    /// None` past it instead of `Some(root_render_id)`. That corrupts the
-    /// FIRST render descendant's `desired_parent` entry to `None`, and the
-    /// walk's own parent-sync step then calls `set_parent(None)` on it,
-    /// clobbering the correct link `RenderBehavior::on_mount` had just set.
-    /// This was the root-hop parent-link defect: the child→parent render
-    /// edge was `None` from the very first mount even though the parent→child
-    /// edge existed, because the reorder pass silently treated the root as if
-    /// it had no render object at all.
+    /// The `ElementBase` trait default is `None`: every non-render behavior
+    /// keeps it, while `RootRenderElement` owns a render node and overrides
+    /// `ElementBase::render_id` here alongside the inherent `Self::render_id`
+    /// above. Without this override, `ElementTree::mark_render_reorder_needed_for`
+    /// reads `node.element_opt().and_then(ElementBase::render_id)` as `None`,
+    /// files the root under `dirty_render_order.roots` instead of
+    /// `dirty_render_order.parents`, and `reorder_render_children_after_build`
+    /// detaches the root's first render descendant via `detach_child` rather
+    /// than settling the root's render children via `set_children`.
     fn render_id(&self) -> Option<RenderId> {
         self.render_id
     }

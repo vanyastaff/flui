@@ -1,0 +1,10 @@
+error[E0624]: method `cell` is private
+ --> tests/compile_fail/text_source_lends_no_cell.rs:5:28
+  |
+5 |         let _loan = source.cell().borrow_mut();
+  |                            ^^^^ private method
+  |
+ ::: src/pipeline/text_context.rs
+  |
+  |     pub(crate) fn cell(self) -> &'a RefCell<TextContext> {
+  |     ---------------------------------------------------- private method defined here

@@ -1,0 +1,21 @@
+error[E0080]: evaluation panicked: a storage name must start with a lower-case ASCII letter or a digit
+ --> tests/compile_fail/storage_name_refuses_upper_case.rs:6:32
+  |
+6 |     const NOTES: StorageName = StorageName::from_static("Notes");
+  |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::NOTES` failed inside this call
+  |
+note: inside `StorageName::from_static`
+ --> src/storage.rs
+  |
+  |         Self::checked(name, Scope::Roaming)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: inside `StorageName::checked`
+ --> $RUST/core/src/panic.rs
+  |
+  |         $crate::panicking::panic_display(&$arg);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/storage.rs
+  |
+  |             panic!("{}", reason);
+  |             -------------------- in this macro invocation

@@ -241,6 +241,11 @@ pub(crate) trait WaylandInput: Any + TextRecorder {
     /// as the loop starts, where the compositor has shared memory.
     fn cursor_globals(&self, globals: CursorGlobals);
 
+    /// Whether the seats' data devices start drag sessions, handed over
+    /// once as the loop starts, when every global is bound: the windows claim
+    /// outgoing drags only then.
+    fn drag_sessions(&self, started: bool);
+
     /// Deliver to the windows what the seats reported since the last
     /// turn, and a held key's repeat that came due.
     fn deliver(&self);
@@ -383,8 +388,9 @@ pub(crate) trait WaylandDrag: DragTransport {
     /// them did since the last turn, and answer each drag's source.
     fn deliver(&self);
 
-    /// The window `window`'s way to start a drag session.
-    fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource>;
+    /// The window `window`'s way to start a drag session; `None` when the
+    /// seats' data devices start none (no manager at version 3).
+    fn source(self: Rc<Self>, window: WindowId) -> Option<Rc<dyn PlatformDragSource>>;
 
     /// The loop ends: the drags' offers, a running session and the
     /// windows go.

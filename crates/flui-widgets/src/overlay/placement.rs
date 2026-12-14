@@ -31,7 +31,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{EdgeInsets, Offset, Rect, Size};
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_view::environment::{MediaQuery, MediaQueryData};
@@ -479,27 +479,76 @@ impl PlacementArea {
     /// The area of a floating child built under `ctx`: the `MediaQuery` view
     /// insets and the padding they leave, so the child's build depends on
     /// both and runs again when the keyboard moves. Nothing is taken without
-    /// a `MediaQuery`. The insets are measured from the window's edges and
-    /// taken off the overlay's, so an overlay that does not reach a window
-    /// edge under a `MediaQuery` that still carries that edge's inset loses
-    /// room it need not (`docs/gaps.md`).
+    /// a `MediaQuery`. When `ctx` builds inside a laid-out [`Overlay`](crate::Overlay),
+    /// the window's insets are intersected with the overlay's rectangle in
+    /// window coordinates so an inset overlay only keeps clear of the portion
+    /// of a safe area or keyboard that actually overlaps it.
     #[must_use]
     pub fn of(ctx: &dyn BuildContext) -> Self {
-        let insets = MediaQuery::depend_on_fields(
+        let Some((raw_insets, media_size)) = MediaQuery::depend_on_fields(
             ctx,
-            MediaQueryData::FIELD_VIEW_PADDING | MediaQueryData::FIELD_VIEW_INSETS,
-            |data| data.view_insets + data.padding(),
-        )
-        .unwrap_or(EdgeInsets::ZERO);
+            MediaQueryData::FIELD_SIZE
+                | MediaQueryData::FIELD_VIEW_PADDING
+                | MediaQueryData::FIELD_VIEW_INSETS,
+            |data| (data.view_insets + data.padding(), data.size),
+        ) else {
+            return Self::default();
+        };
         let edge = non_negative;
-        Self {
-            insets: EdgeInsets::new(
-                edge(insets.top),
-                edge(insets.right),
-                edge(insets.bottom),
-                edge(insets.left),
-            ),
+        let window_insets = EdgeInsets::new(
+            edge(raw_insets.top),
+            edge(raw_insets.right),
+            edge(raw_insets.bottom),
+            edge(raw_insets.left),
+        );
+        let insets = Self::in_overlay(ctx, window_insets, media_size).unwrap_or(window_insets);
+        Self { insets }
+    }
+
+    /// Intersects `window_insets` (measured from the window's edges) with the
+    /// enclosing [`Overlay`](crate::Overlay)'s laid-out rectangle, returning
+    /// the insets in overlay-local coordinates. Returns `None` when `ctx` has
+    /// no laid-out overlay or pipeline owner.
+    fn in_overlay(
+        ctx: &dyn BuildContext,
+        window_insets: EdgeInsets,
+        media_size: Size,
+    ) -> Option<EdgeInsets> {
+        if window_insets == EdgeInsets::ZERO {
+            return Some(EdgeInsets::ZERO);
         }
+        let handle = crate::Overlay::maybe_of(ctx)?;
+        let overlay = handle.render_id()?;
+        let owner = handle.pipeline_owner()?;
+        owner
+            .try_with_layout(|owner| {
+                let window = if media_size.width > 0.0 && media_size.height > 0.0 {
+                    media_size
+                } else {
+                    owner.box_size(owner.root_id()?)?
+                };
+                let overlay_size = owner.box_size(overlay)?;
+                let safe_top_left = owner.global_to_local(
+                    overlay,
+                    Point::new(window_insets.left, window_insets.top),
+                    None,
+                )?;
+                let safe_bottom_right = owner.global_to_local(
+                    overlay,
+                    Point::new(
+                        window.width - window_insets.right,
+                        window.height - window_insets.bottom,
+                    ),
+                    None,
+                )?;
+                Some(EdgeInsets::new(
+                    non_negative(safe_top_left.y),
+                    non_negative(overlay_size.width - safe_bottom_right.x),
+                    non_negative(overlay_size.height - safe_bottom_right.y),
+                    non_negative(safe_top_left.x),
+                ))
+            })
+            .flatten()
     }
 
     /// `bounds` (the overlay's rectangle) less what this area keeps clear of.
@@ -553,6 +602,32 @@ impl AnchoredLayout {
         }
     }
 
+    /// The rectangle the child is placed against, in the delegate's own
+    /// coordinates.
+    pub(crate) fn anchor(&self) -> Rect {
+        self.anchor
+    }
+
+    /// Places a child of `child_size` in a delegate of `size`, from the side
+    /// its memory holds, and remembers the side it went on.
+    pub(crate) fn place_child(&self, size: Size, child_size: Size) -> Placed {
+        let placed = self.place_child_dry(size, child_size);
+        self.memory.0.set(Some(placed.side));
+        placed
+    }
+
+    /// Places a child of `child_size` in a delegate of `size` from the side
+    /// its memory holds without updating that memory.
+    pub(crate) fn place_child_dry(&self, size: Size, child_size: Size) -> Placed {
+        self.placement.place(
+            self.anchor,
+            child_size,
+            self.area_of(size),
+            self.direction,
+            self.memory.0.get(),
+        )
+    }
+
     fn area_of(&self, size: Size) -> Rect {
         self.area
             .within(Rect::from_ltwh(0.0, 0.0, size.width, size.height))
@@ -576,15 +651,11 @@ impl SingleChildLayoutDelegate for AnchoredLayout {
     }
 
     fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        let placed = self.placement.place(
-            self.anchor,
-            child_size,
-            self.area_of(size),
-            self.direction,
-            self.memory.0.get(),
-        );
-        self.memory.0.set(Some(placed.side));
-        placed.offset
+        self.place_child(size, child_size).offset
+    }
+
+    fn dry_position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
+        self.place_child_dry(size, child_size).offset
     }
 
     fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {

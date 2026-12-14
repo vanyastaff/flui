@@ -51,7 +51,8 @@
 //! - **A pinch is one pan-zoom.** `pointer-gestures` reports a pinch's scale
 //!   relative to its start and its rotation relative to the last update; the
 //!   assembly takes each update's own factor and clockwise radians, about the
-//!   cursor moved by the update's translation.
+//!   cursor moved by the update's translation, and its scale and rotation
+//!   reach the window as one update.
 //! - **A swipe is a gesture, a hold stops what coasts.** A
 //!   `zwp_pointer_gesture_swipe_v1` is one touchpad swipe of its finger count,
 //!   its steps summed into the travel since it began while the cursor stays

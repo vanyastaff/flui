@@ -148,7 +148,15 @@ mod tests {
             #[cfg(linux_host)]
             ("AT-SPI", &["wayland", "x11"], Some(deactivation)),
             #[cfg(windows)]
-            ("UI Automation", &["windows"], None),
+            (
+                "UI Automation",
+                &["windows"],
+                Some(|shared| {
+                    super::windows::WindowsAccessibility::deactivate_if_unheard(
+                        shared, false, false,
+                    );
+                }),
+            ),
             #[cfg(target_os = "macos")]
             ("NSAccessibility", &["macos"], None),
             #[cfg(target_os = "ios")]

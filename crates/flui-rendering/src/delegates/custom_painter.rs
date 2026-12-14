@@ -127,6 +127,13 @@ pub trait CustomPainter: Any + Debug {
         None
     }
 
+    /// The mouse cursor requested when [`Self::hit_test`] hits `position`.
+    ///
+    /// Defaults to [`flui_interaction::pointer::CursorRequest::Defer`].
+    fn mouse_cursor(&self, _position: Offset) -> flui_interaction::pointer::CursorRequest {
+        flui_interaction::pointer::CursorRequest::Defer
+    }
+
     /// Describes accessible parts of the content using the committed paint size.
     ///
     /// Keys must be unique within this painter's contribution and stable across

@@ -37,9 +37,9 @@ pub enum FlatpakInfo {
     /// No such file, or a system with no Flatpak: the process is no
     /// Flatpak, whatever its environment says.
     Absent,
-    /// The file is there, and holds this text: empty when it is no file or
-    /// larger than a description is, which leaves the sandbox its own
-    /// folders alone.
+    /// The file is there, and holds this text: empty when it is no file,
+    /// larger than a description is, or not UTF-8, which leaves the sandbox
+    /// its own folders alone.
     Present(String),
 }
 
@@ -107,7 +107,7 @@ fn read_description(path: &Path, linux: bool) -> std::io::Result<FlatpakInfo> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     let file = match options.open(path) {
         Ok(file) => file,
@@ -124,7 +124,7 @@ fn read_description(path: &Path, linux: bool) -> std::io::Result<FlatpakInfo> {
         .read_to_end(&mut bytes)?;
     let fits = u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_FLATPAK_INFO_LEN);
     Ok(FlatpakInfo::Present(if fits {
-        String::from_utf8_lossy(&bytes).into_owned()
+        String::from_utf8(bytes).unwrap_or_default()
     } else {
         String::new()
     }))
@@ -247,13 +247,43 @@ pub enum Confinement {
     AppSandbox(AppSandbox),
 }
 
-/// Whether `path` is absolute and names its folders without climbing.
+#[cfg(windows)]
+const PATH_SEPARATORS: &[char] = &['/', '\\'];
+#[cfg(not(windows))]
+const PATH_SEPARATORS: &[char] = &['/'];
+
+#[cfg(windows)]
+const PATH_SEPARATOR_BYTES: &[u8] = b"/\\";
+#[cfg(not(windows))]
+const PATH_SEPARATOR_BYTES: &[u8] = b"/";
+
+/// Whether `path` is absolute and names its folders without `.` or `..`.
 #[must_use]
 pub fn is_plain(path: &Path) -> bool {
     path.is_absolute()
+        && !path
+            .as_os_str()
+            .as_encoded_bytes()
+            .split(|byte| PATH_SEPARATOR_BYTES.contains(byte))
+            .any(|segment| segment == b".")
         && path
             .components()
             .all(|component| component != Component::ParentDir)
+}
+
+/// Join a plain relative subpath `rest` onto `base`; `None` when `rest` resets
+/// the root, names `.` or `..`, or carries any non-normal path component.
+#[must_use]
+pub fn join_subpath(base: &Path, rest: &str) -> Option<PathBuf> {
+    // `Path::components` drops non-leading `.` (`"Projects/."` yields only `Normal("Projects")`).
+    if rest.split(PATH_SEPARATORS).any(|segment| segment == ".")
+        || !Path::new(rest)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(base.join(rest))
 }
 
 /// Whether `name` is one plain name, as an application or container id is.
@@ -465,26 +495,36 @@ impl Context<'_> {
         let (head, rest) = entry
             .split_once('/')
             .map_or((entry, None), |(head, rest)| (head, Some(rest)));
-        let under = |base: PathBuf| match rest {
-            Some(rest) if !rest.is_empty() => base.join(rest),
-            _ => base,
-        };
         match head {
             "host" if rest.is_none() => Some(PathBuf::from("/")),
             "host-os" if rest.is_none() => Some(PathBuf::from("/run/host")),
             "host-etc" if rest.is_none() => Some(PathBuf::from("/run/host/etc")),
             "home" if rest.is_none() => self.home.map(Path::to_path_buf),
-            "~" => self.home.map(|home| under(home.to_path_buf())),
+            "~" => self
+                .home
+                .and_then(|home| resolve_subpath(home.to_path_buf(), rest)),
             "" => Some(PathBuf::from(entry)),
-            "xdg-run" => self.runtime.map(|run| under(run.to_path_buf())),
+            "xdg-run" => self
+                .runtime
+                .and_then(|run| resolve_subpath(run.to_path_buf(), rest)),
             _ => {
                 let name = head.strip_prefix("xdg-")?;
                 if let Some((_, folder)) = HOME_FOLDERS.iter().find(|(key, _)| *key == name) {
-                    return self.home.map(|home| under(home.join(folder)));
+                    return self
+                        .home
+                        .and_then(|home| resolve_subpath(home.join(folder), rest));
                 }
-                (self.user_dir)(UserFolder::of_entry(name)?).map(under)
+                (self.user_dir)(UserFolder::of_entry(name)?)
+                    .and_then(|dir| resolve_subpath(dir, rest))
             }
         }
+    }
+}
+
+fn resolve_subpath(base: PathBuf, rest: Option<&str>) -> Option<PathBuf> {
+    match rest {
+        Some(rest) => join_subpath(&base, rest),
+        None => Some(base),
     }
 }
 
@@ -588,6 +628,12 @@ mod tests {
             read_description(&info, true).ok(),
             Some(FlatpakInfo::Present(String::new())),
             "one past the bound is refused by its size, a Flatpak with its own folders alone"
+        );
+        std::fs::write(&info, b"[Context]\nfilesystems=/media/\xff;\n").expect("written");
+        assert_eq!(
+            read_description(&info, true).ok(),
+            Some(FlatpakInfo::Present(String::new())),
+            "non-UTF-8 bytes keep the Flatpak identity without forging replacement paths"
         );
         let _ = std::fs::remove_file(&info);
     }
@@ -700,6 +746,78 @@ mod tests {
             ["home", "/media/a;b", r"/srv/c\d", "~/with space"]
         );
         assert_eq!(key_file_list(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_manifests_relative_entries_never_leave_their_base() {
+        let home = absolute("ann");
+        let runtime = absolute("run");
+        let documents = home.join("Dokumente");
+        let env = environment(vec![
+            ("HOME", home.clone().into_os_string()),
+            ("XDG_RUNTIME_DIR", runtime.clone().into_os_string()),
+        ]);
+        let user_dir =
+            |folder: UserFolder| (folder == UserFolder::Documents).then(|| documents.clone());
+        let text = "[Context]\nfilesystems=\
+                    ~;\
+                    ~/;\
+                    ~/Projects:rw;\
+                    xdg-documents/Notes:ro;\
+                    xdg-config/app:create;\
+                    xdg-run/pipewire-0;\
+                    ~//;\
+                    ~//etc;\
+                    ~/../escape;\
+                    ~/a/../b;\
+                    ~/.;\
+                    ~/./here;\
+                    ~/Projects/.;\
+                    xdg-documents//etc:ro;\
+                    xdg-documents/../escape;\
+                    xdg-config//etc;\
+                    xdg-run//etc;\n";
+        let Confinement::Flatpak(sandbox) = Confinement::detect(
+            &env,
+            &FlatpakInfo::Present(text.to_owned()),
+            &no_home,
+            &user_dir,
+        ) else {
+            panic!("a Flatpak");
+        };
+        assert_eq!(
+            sandbox.filesystems,
+            [
+                home.clone(),
+                home.clone(),
+                home.join("Projects"),
+                documents.join("Notes"),
+                home.join(".config").join("app"),
+                runtime.join("pipewire-0"),
+            ]
+        );
+        assert_eq!(
+            super::join_subpath(&home, "Projects/2026"),
+            Some(home.join("Projects/2026"))
+        );
+        assert_eq!(super::join_subpath(&home, ""), Some(home.clone()));
+        for rejected in ["/etc", "..", "a/../b", ".", "./here", "Projects/.", "a/./b"] {
+            assert_eq!(super::join_subpath(&home, rejected), None, "{rejected}");
+        }
+        assert!(super::is_plain(&home.join("Projects")));
+        assert!(!super::is_plain(&PathBuf::from("relative")));
+        assert!(!super::is_plain(&PathBuf::from(format!(
+            "{}/.",
+            home.display()
+        ))));
+        #[cfg(windows)]
+        {
+            assert_eq!(super::join_subpath(&home, r"Projects\."), None);
+            assert!(!super::is_plain(&PathBuf::from(format!(
+                r"{}\.",
+                home.display()
+            ))));
+        }
     }
 
     /// A manifest's entries are Linux paths: the table runs where they are

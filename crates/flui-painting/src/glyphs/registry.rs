@@ -18,6 +18,8 @@ pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 pub struct RunKey {
     pub(crate) face: FaceKey,
     pub(crate) variation: Option<VariationId>,
+    pub(crate) has_colr: bool,
+    pub(crate) has_bitmaps: bool,
 }
 
 impl RunKey {
@@ -212,9 +214,15 @@ impl FontRegistry {
         if !self.faces.contains_key(&key) {
             self.register_face(key, face.blob().bytes().clone())?;
         }
+        let (has_colr, has_bitmaps) = self
+            .faces
+            .get(&key)
+            .map_or((false, false), |f| (f.has_colr(), f.has_bitmaps()));
         Ok(RunKey {
             face: key,
             variation: self.intern_variation(run.coords()),
+            has_colr,
+            has_bitmaps,
         })
     }
 

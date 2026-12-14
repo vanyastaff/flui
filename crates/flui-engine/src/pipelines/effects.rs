@@ -6,7 +6,7 @@
 //!   and pipeline layout)
 //! - the analytical shadow pipeline
 //!
-//! All of them are specs over [`crate::pipelines::set::create_unit_quad_pipeline`],
+//! All of them are specs over [`crate::pipelines::unit_quad::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
 
 use rustc_hash::FxHashMap;
@@ -14,11 +14,27 @@ use rustc_hash::FxHashMap;
 use flui_painting::paint::BlendMode;
 
 use crate::pipelines::PipelineDevice;
-use crate::pipelines::set::{
+use crate::pipelines::unit_quad::{
     ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
     create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets_from_module,
 };
 use crate::pipelines::variants::{CoverageShaderSources, select_coverage_blend};
+
+/// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
+/// `shaders/gradients/stops.wgsl`. Its 16 KiB rows are a multiple of the 256
+/// bytes a texture copy's row needs.
+pub(crate) const GRADIENT_STOP_TEXTURE_WIDTH: u32 = 1024;
+
+/// Bytes in a row of the gradient stop texture (`rgba32float` texels).
+pub(crate) const GRADIENT_STOP_ROW_BYTES: usize = GRADIENT_STOP_TEXTURE_WIDTH as usize * 16;
+
+/// The rows `stops_bytes` takes in the gradient stop texture, or `None` when
+/// they exceed `max_rows`, the device's `max_texture_dimension_2d`.
+pub(crate) fn gradient_stop_rows(stops_bytes: usize, max_rows: u32) -> Option<u32> {
+    u32::try_from(stops_bytes.div_ceil(GRADIENT_STOP_ROW_BYTES).max(1))
+        .ok()
+        .filter(|rows| *rows <= max_rows)
+}
 
 /// Create bind group layout for gradient stops: the `rgba32float` texture
 /// `gradients/stops.wgsl` reads with `textureLoad`, which GLES 3.0 and WebGL2

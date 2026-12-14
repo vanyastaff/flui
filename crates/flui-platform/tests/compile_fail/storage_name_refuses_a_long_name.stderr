@@ -1,0 +1,24 @@
+error[E0080]: evaluation panicked: a storage name must be at most 64 bytes
+ --> tests/compile_fail/storage_name_refuses_a_long_name.rs:6:31
+  |
+6 |       const LONG: StorageName = StorageName::from_static(
+  |  _______________________________^
+7 | |         "a1234567890123456789012345678901234567890123456789012345678901234",
+8 | |     );
+  | |_____^ evaluation of `main::LONG` failed inside this call
+  |
+note: inside `StorageName::from_static`
+ --> src/storage.rs
+  |
+  |         Self::checked(name, Scope::Roaming)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: inside `StorageName::checked`
+ --> $RUST/core/src/panic.rs
+  |
+  |         $crate::panicking::panic_display(&$arg);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/storage.rs
+  |
+  |             panic!("{}", reason);
+  |             -------------------- in this macro invocation

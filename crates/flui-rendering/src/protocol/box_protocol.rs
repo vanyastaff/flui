@@ -60,6 +60,7 @@ pub struct ChildState<P: ParentData + Default> {
 
 impl<P: ParentData + Default> ChildState<P> {
     /// Creates a new child state with default values.
+    #[must_use]
     pub fn new(id: RenderId) -> Self {
         Self {
             id,
@@ -236,6 +237,14 @@ impl Protocol for BoxProtocol {
         let erased: &mut dyn ErasedBoxLayoutContext = &mut typed;
         f(erased)
     }
+
+    fn layout_invalidated_dry_cache(ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        ctx.dry_cache_invalidated()
+    }
+
+    fn layout_was_provisional(ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        ctx.provisional_layout()
+    }
 }
 
 /// Cache key for BoxConstraints.
@@ -262,6 +271,7 @@ impl BoxConstraintsCacheKey {
     /// Creates a cache key from constraints.
     ///
     /// Returns `None` if any value is NaN.
+    #[must_use]
     pub fn from_constraints(c: &BoxConstraints) -> Option<Self> {
         // NaN check using is_nan()
         if c.min_width.is_nan()
@@ -366,6 +376,12 @@ enum BoxLayoutContextStorage<'ctx, P: ParentData + Default> {
         /// The pipeline's text context, lent to the render object this
         /// context lays out. A Proxy lends the one its erased context carries.
         text: TextSource<'ctx>,
+        /// Set when the node's layout writes state that `compute_dry_layout`
+        /// or `compute_dry_baseline` reads.
+        dry_cache_invalidated: bool,
+        /// Set when the node's layout is provisional (a builder whose child
+        /// build is pending in this frame's fixpoint).
+        provisional_layout: bool,
     },
     /// Bridge path used by the `RenderObject<BoxProtocol>` blanket impl
     /// to reconstruct a typed view of an erased context.
@@ -389,6 +405,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
     ///
     /// Drivers supply a [`TextSource`] when constructing a context. Render
     /// hooks receive the complete context rather than an extractable source.
+    #[must_use]
     pub fn new(constraints: BoxConstraints, text: TextSource<'ctx>) -> Self {
         Self {
             storage: BoxLayoutContextStorage::Direct {
@@ -397,6 +414,8 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 child_ids: None,
                 layout_child_callback: None,
                 text,
+                dry_cache_invalidated: false,
+                provisional_layout: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -418,6 +437,8 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 child_ids: None,
                 layout_child_callback: None,
                 text,
+                dry_cache_invalidated: false,
+                provisional_layout: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -445,6 +466,8 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 child_ids: Some(child_ids),
                 layout_child_callback: Some(layout_child_callback),
                 text,
+                dry_cache_invalidated: false,
+                provisional_layout: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -716,6 +739,13 @@ pub trait ErasedBoxLayoutContext {
     /// return [`crate::error::RenderError::TextContextBusy`].
     fn text(&mut self) -> crate::error::RenderResult<TextContextMut<'_>>;
 
+    /// The presentation's device pixel ratio, for a width or an inset this
+    /// node resolves in layout (ADR-0425 §5). The read records the node, so
+    /// [`PipelineOwner::set_device_pixel_ratio`](crate::pipeline::PipelineOwner::set_device_pixel_ratio)
+    /// lays it out again when the ratio changes. A context the walk did not
+    /// build answers [`DevicePixelRatio::ONE`](flui_foundation::geometry::DevicePixelRatio::ONE).
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio;
+
     /// Number of children visible to this context.
     fn child_count(&self) -> usize;
 
@@ -876,6 +906,35 @@ pub trait ErasedBoxLayoutContext {
     ) -> crate::error::RenderResult<f64> {
         Ok(0.0)
     }
+
+    /// Signals that this node's layout updated state read by
+    /// `compute_dry_layout` or `compute_dry_baseline`, so cached dry answers
+    /// on this node and its ancestors must be dropped.
+    fn invalidate_dry_cache(&mut self) {}
+
+    /// Whether [`Self::invalidate_dry_cache`] was called during this layout
+    /// pass.
+    fn dry_cache_invalidated(&self) -> bool {
+        false
+    }
+
+    /// Marks this node's layout pass as provisional (a layout builder whose
+    /// child build is still pending in this frame's fixpoint), so an enclosing
+    /// viewport withholds publishing scroll dimensions until the real child is
+    /// laid out.
+    fn note_provisional_layout(&mut self) {}
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    fn descendant_layout_provisional(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Self::note_provisional_layout`] was called on this direct
+    /// leaf context.
+    fn provisional_layout(&self) -> bool {
+        false
+    }
 }
 
 impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutContext<'_, A, P> {
@@ -888,11 +947,71 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
     }
 
     #[inline]
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct { text, .. } => crate::pipeline::read_ratio(*text),
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.device_pixel_ratio(),
+        }
+    }
+
+    #[inline]
     fn descendant_layout_degraded(&self) -> bool {
         match &self.storage {
             // A direct context runs no walk, so nothing can have degraded.
             BoxLayoutContextStorage::Direct { .. } => false,
             BoxLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_degraded(),
+        }
+    }
+
+    #[inline]
+    fn invalidate_dry_cache(&mut self) {
+        match &mut self.storage {
+            BoxLayoutContextStorage::Direct {
+                dry_cache_invalidated,
+                ..
+            } => *dry_cache_invalidated = true,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.invalidate_dry_cache(),
+        }
+    }
+
+    #[inline]
+    fn dry_cache_invalidated(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct {
+                dry_cache_invalidated,
+                ..
+            } => *dry_cache_invalidated,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.dry_cache_invalidated(),
+        }
+    }
+
+    #[inline]
+    fn note_provisional_layout(&mut self) {
+        match &mut self.storage {
+            BoxLayoutContextStorage::Direct {
+                provisional_layout, ..
+            } => *provisional_layout = true,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.note_provisional_layout(),
+        }
+    }
+
+    #[inline]
+    fn descendant_layout_provisional(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct {
+                provisional_layout, ..
+            } => *provisional_layout,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_provisional(),
+        }
+    }
+
+    #[inline]
+    fn provisional_layout(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct {
+                provisional_layout, ..
+            } => *provisional_layout,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.provisional_layout(),
         }
     }
 
@@ -1111,6 +1230,7 @@ pub struct ErasedChildState {
 
 impl ErasedChildState {
     /// Creates an empty child slot.
+    #[must_use]
     pub fn new(id: flui_foundation::RenderId) -> Self {
         Self {
             geometry_degraded: false,
@@ -1159,6 +1279,38 @@ impl<'ctx> DegradationProbe<'ctx> {
     }
 }
 
+/// How a layout context records and observes a provisional descendant layout
+/// (for example, a layout builder whose child build is still pending in this
+/// frame's fixpoint).
+#[derive(Debug, Clone, Copy)]
+pub struct ProvisionalProbe<'ctx> {
+    events: &'ctx std::cell::Cell<u64>,
+    baseline: u64,
+}
+
+impl<'ctx> ProvisionalProbe<'ctx> {
+    /// A probe over the walk's provisional-layout counter, remembering its
+    /// current value.
+    #[must_use]
+    pub fn new(events: &'ctx std::cell::Cell<u64>) -> Self {
+        Self {
+            events,
+            baseline: events.get(),
+        }
+    }
+
+    /// Records a provisional layout event in this walk.
+    pub fn note(&self) {
+        self.events.set(self.events.get().saturating_add(1));
+    }
+
+    /// Whether a provisional layout event was recorded since the probe was taken.
+    #[must_use]
+    pub fn provisional(&self) -> bool {
+        self.events.get() > self.baseline
+    }
+}
+
 /// Driver-native, parent-data-erased implementation of
 /// [`ErasedBoxLayoutContext`] — the production layout walk's context.
 ///
@@ -1171,6 +1323,10 @@ pub struct DriverBoxLayoutContext<'ctx> {
     /// See [`DegradationProbe`]: how this context learns of a degraded
     /// descendant. `None` in contexts the production walk did not build.
     degradation: Option<DegradationProbe<'ctx>>,
+    /// See [`ProvisionalProbe`]: how this context records and observes a
+    /// provisional descendant layout. `None` in contexts the production walk
+    /// did not build.
+    provisional: Option<ProvisionalProbe<'ctx>>,
     children: &'ctx mut Vec<ErasedChildState>,
     child_ids: &'ctx [flui_foundation::RenderId],
     layout_child_callback: BoxChildLayoutCallback<'ctx>,
@@ -1195,6 +1351,9 @@ pub struct DriverBoxLayoutContext<'ctx> {
     intrinsics_child_callback: Option<BoxChildIntrinsicCallback<'ctx>>,
     /// The UI runtime's text context, lent to the node this context lays out.
     text: TextSource<'ctx>,
+    /// Set when the node's layout writes state read by `compute_dry_layout`
+    /// or `compute_dry_baseline`.
+    dry_cache_invalidated: bool,
 }
 
 impl std::fmt::Debug for DriverBoxLayoutContext<'_> {
@@ -1241,6 +1400,7 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
         Self {
             constraints,
             degradation,
+            provisional: None,
             children,
             child_ids,
             layout_child_callback,
@@ -1248,7 +1408,22 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
             sliver_layout_child_callback,
             intrinsics_child_callback,
             text,
+            dry_cache_invalidated: false,
         }
+    }
+
+    /// Attaches the walk's provisional-layout probe.
+    #[must_use]
+    pub(crate) fn with_provisional(mut self, probe: ProvisionalProbe<'ctx>) -> Self {
+        self.provisional = Some(probe);
+        self
+    }
+
+    /// Whether the node laid out against this context called
+    /// [`ErasedBoxLayoutContext::invalidate_dry_cache`].
+    #[must_use]
+    pub(crate) fn dry_cache_invalidated(&self) -> bool {
+        self.dry_cache_invalidated
     }
 }
 
@@ -1261,8 +1436,30 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         lend_text(self.text)
     }
 
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
+    }
+
     fn descendant_layout_degraded(&self) -> bool {
         self.degradation.is_some_and(|probe| probe.degraded())
+    }
+
+    fn invalidate_dry_cache(&mut self) {
+        self.dry_cache_invalidated = true;
+    }
+
+    fn dry_cache_invalidated(&self) -> bool {
+        self.dry_cache_invalidated
+    }
+
+    fn note_provisional_layout(&mut self) {
+        if let Some(probe) = self.provisional {
+            probe.note();
+        }
+    }
+
+    fn descendant_layout_provisional(&self) -> bool {
+        self.provisional.is_some_and(|probe| probe.provisional())
     }
 
     fn child_count(&self) -> usize {
@@ -1403,6 +1600,7 @@ pub struct BoxHitTestResult {
 
 impl BoxHitTestResult {
     /// Creates a new empty hit test result.
+    #[must_use]
     pub fn new() -> Self {
         Self { path: Vec::new() }
     }
@@ -1413,11 +1611,13 @@ impl BoxHitTestResult {
     }
 
     /// Returns whether any targets were hit.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.path.is_empty()
     }
 
     /// Returns the number of hit entries.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.path.len()
     }
@@ -1439,6 +1639,7 @@ pub struct BoxHitTestEntry {
 
 impl BoxHitTestEntry {
     /// Creates a new hit test entry.
+    #[must_use]
     pub fn new(target_id: u64, transform: Matrix4) -> Self {
         Self {
             target_id,
@@ -1447,6 +1648,7 @@ impl BoxHitTestEntry {
     }
 
     /// Creates a hit test entry with identity transform.
+    #[must_use]
     pub fn with_id(target_id: u64) -> Self {
         Self::new(target_id, Matrix4::IDENTITY)
     }
@@ -1513,6 +1715,8 @@ pub struct RawBoxHitTestContext<'ctx, A: Arity, P: ParentData> {
     /// Live recursion into the pipeline's hit-test walk. `None` in
     /// leaf test fixtures — child tests then report a miss.
     child_callback: Option<HitTestChildCallback<'ctx>>,
+    /// The laid-out rects of the children, when the walk lends them (ADR-0440).
+    child_rects: super::ChildRects<'ctx>,
     /// Inline for the one or two levels a hit visit pushes, so a
     /// transformed child costs no allocation.
     transform_stack: smallvec::SmallVec<[Matrix4; 2]>,
@@ -1538,11 +1742,13 @@ impl<A: Arity, P: ParentData> std::fmt::Debug for RawBoxHitTestContext<'_, A, P>
 
 impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
     /// Creates a new box hit test context.
+    #[must_use]
     pub fn new(position: Offset) -> Self {
         Self {
             position,
             result: BoxHitTestResult::new(),
             child_callback: None,
+            child_rects: super::ChildRects::NONE,
             transform_stack: smallvec::SmallVec::new(),
             composed_transform: Matrix4::IDENTITY,
             _phantom: std::marker::PhantomData,
@@ -1557,16 +1763,31 @@ impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
             position,
             result: BoxHitTestResult::new(),
             child_callback: Some(callback),
+            child_rects: super::ChildRects::NONE,
             transform_stack: smallvec::SmallVec::new(),
             composed_transform: Matrix4::IDENTITY,
             _phantom: std::marker::PhantomData,
         }
     }
 
+    /// Gives the context the laid-out rects of the children the walk lends
+    /// (ADR-0440).
+    #[must_use]
+    pub(crate) fn with_child_rects(mut self, child_rects: super::ChildRects<'ctx>) -> Self {
+        self.child_rects = child_rects;
+        self
+    }
+
+    /// The laid-out rects of the children the walk lent.
+    pub(crate) fn child_rects(&self) -> super::ChildRects<'ctx> {
+        self.child_rects
+    }
+
     /// Returns the current accumulated transform.
     ///
     /// O(1) -- reads the cached composition. See the type-level doc for
     /// the incremental-composition design.
+    #[must_use]
     pub fn current_transform(&self) -> Matrix4 {
         self.composed_transform
     }

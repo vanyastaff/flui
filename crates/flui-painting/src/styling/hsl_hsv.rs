@@ -27,6 +27,7 @@ impl HslColor {
     /// - hue: wrapped to 0-360 (handles negative values correctly)
     /// - saturation, lightness, alpha: clamped to 0-1
     #[inline]
+    #[must_use]
     pub fn new(hue: f32, saturation: f32, lightness: f32, alpha: f32) -> Self {
         Self {
             hue: hue.rem_euclid(360.0), // Correctly wraps negative hues
@@ -38,24 +39,28 @@ impl HslColor {
 
     /// Returns a copy with adjusted lightness.
     #[inline]
+    #[must_use]
     pub fn with_lightness(&self, lightness: f32) -> Self {
         Self::new(self.hue, self.saturation, lightness, self.alpha)
     }
 
     /// Returns a copy with adjusted saturation.
     #[inline]
+    #[must_use]
     pub fn with_saturation(&self, saturation: f32) -> Self {
         Self::new(self.hue, saturation, self.lightness, self.alpha)
     }
 
     /// Returns a copy with adjusted hue.
     #[inline]
+    #[must_use]
     pub fn with_hue(&self, hue: f32) -> Self {
         Self::new(hue, self.saturation, self.lightness, self.alpha)
     }
 
     /// Returns a copy with adjusted alpha.
     #[inline]
+    #[must_use]
     pub fn with_alpha(&self, alpha: f32) -> Self {
         Self::new(self.hue, self.saturation, self.lightness, alpha)
     }
@@ -145,6 +150,7 @@ impl HsvColor {
     /// - hue: wrapped to 0-360 (handles negative values correctly)
     /// - saturation, value, alpha: clamped to 0-1
     #[inline]
+    #[must_use]
     pub fn new(hue: f32, saturation: f32, value: f32, alpha: f32) -> Self {
         Self {
             hue: hue.rem_euclid(360.0), // Correctly wraps negative hues
@@ -156,24 +162,28 @@ impl HsvColor {
 
     /// Returns a copy with adjusted value/brightness.
     #[inline]
+    #[must_use]
     pub fn with_value(&self, value: f32) -> Self {
         Self::new(self.hue, self.saturation, value, self.alpha)
     }
 
     /// Returns a copy with adjusted saturation.
     #[inline]
+    #[must_use]
     pub fn with_saturation(&self, saturation: f32) -> Self {
         Self::new(self.hue, saturation, self.value, self.alpha)
     }
 
     /// Returns a copy with adjusted hue.
     #[inline]
+    #[must_use]
     pub fn with_hue(&self, hue: f32) -> Self {
         Self::new(hue, self.saturation, self.value, self.alpha)
     }
 
     /// Returns a copy with adjusted alpha.
     #[inline]
+    #[must_use]
     pub fn with_alpha(&self, alpha: f32) -> Self {
         Self::new(self.hue, self.saturation, self.value, alpha)
     }

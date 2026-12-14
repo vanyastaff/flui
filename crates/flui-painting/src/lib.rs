@@ -74,6 +74,8 @@
 // Every `expect` on a shipped path names its invariant.
 #![warn(clippy::expect_used)]
 #![warn(clippy::panic)]
+// A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.
+#![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 
 mod alignment;
 mod box_fit;
@@ -102,6 +104,10 @@ pub mod typography;
 // `TextPainter` measures on it and paints the same layout's runs.
 pub mod parley_text;
 
+// The pixel metric and the golden store (feature `pixels`, ADR-0400 §6).
+#[cfg(feature = "pixels")]
+pub mod pixels;
+
 // Test harness: `record` (`cfg(test)`, or the `testing` feature).
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -110,10 +116,10 @@ pub use alignment::{Alignment, AlignmentDirectional, AlignmentGeometry};
 pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::Canvas;
 pub use display_list::{
-    BlurSigma, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp,
-    FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, NonFiniteOps,
-    Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement, SpriteAtlas,
-    TexturePlacement, VertexMesh,
+    BlurSigma, CommandValues, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands,
+    DrawOp, FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects,
+    NonFiniteOps, Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
+    SpriteAtlas, TexturePlacement, VertexMesh,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

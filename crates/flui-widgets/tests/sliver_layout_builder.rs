@@ -620,3 +620,67 @@ fn a_panicking_sliver_layout_builder_shows_the_error_view_until_it_recovers() {
         }
     }
 }
+
+/// Opening a scroll view at a non-zero `initial_scroll_offset` whose content
+/// starts with a `SliverLayoutBuilder` (either form) or a `LayoutBuilder` in a
+/// `SliverToBoxAdapter` must keep that initial scroll offset on frame 1 rather
+/// than clamping it to zero during the provisional pass before the builder runs.
+#[test]
+fn a_scroll_view_over_a_layout_builder_keeps_its_initial_scroll_offset() {
+    const INITIAL_OFFSET: f64 = 120.0;
+    const AFTER_TOP: f64 = 200.0;
+    const TAIL_EXTENT: f64 = 800.0;
+
+    let built_box = || {
+        flui_widgets::Column::new((
+            SizedBox::new(WINDOW.width, AFTER_TOP),
+            SizedBox::new(WINDOW.width, 50.0).child(Text::new("Marker")),
+            SizedBox::new(WINDOW.width, TAIL_EXTENT),
+        ))
+    };
+
+    let cases: [(&str, BoxedView); 3] = [
+        (
+            "SliverLayoutBuilder::new",
+            SliverLayoutBuilder::new(move |_ctx, _dimensions| {
+                SliverToBoxAdapter::new().child(built_box())
+            })
+            .boxed(),
+        ),
+        (
+            "SliverLayoutBuilder::of_constraints",
+            SliverLayoutBuilder::of_constraints(move |_ctx, _constraints| {
+                SliverToBoxAdapter::new().child(built_box())
+            })
+            .boxed(),
+        ),
+        (
+            "LayoutBuilder in SliverToBoxAdapter",
+            SliverToBoxAdapter::new()
+                .child(LayoutBuilder::new(
+                    move |_ctx, _constraints: BoxConstraints| built_box(),
+                ))
+                .boxed(),
+        ),
+    ];
+
+    for (name, only_sliver) in cases {
+        let controller = ScrollController::with_initial_scroll_offset(INITIAL_OFFSET);
+        let mut t = Tester::mount(
+            Constrain::tight(WINDOW)
+                .child(CustomScrollView::new((only_sliver,)).controller(controller.clone())),
+        );
+        let pixels = controller.position().extents_snapshot().pixels;
+        assert!(
+            (pixels - INITIAL_OFFSET).abs() < 0.5,
+            "{name}: initial scroll offset must survive first frame (got {pixels}, want {INITIAL_OFFSET})"
+        );
+        let marker_y = t.rect(&find::text("Marker")).y;
+        assert!(
+            (marker_y - (AFTER_TOP - INITIAL_OFFSET)).abs() < 0.5,
+            "{name}: Marker should be painted at {} (got {marker_y})",
+            AFTER_TOP - INITIAL_OFFSET
+        );
+        t.finish();
+    }
+}

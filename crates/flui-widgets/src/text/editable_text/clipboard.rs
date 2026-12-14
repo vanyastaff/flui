@@ -75,10 +75,7 @@ impl ClipboardTextAction {
 
 impl Action<CopySelectionTextIntent> for ClipboardTextAction {
     fn is_enabled(&self, intent: &CopySelectionTextIntent) -> bool {
-        self.clipboard.is_some()
-            && !self.obscure.get()
-            && (*intent == CopySelectionTextIntent::Copy || self.admits_edit())
-            && self.controller.borrow().has_selection()
+        self.admits_copy_or_cut(*intent) && self.controller.borrow().has_selection()
     }
 
     fn invoke(
@@ -91,18 +88,22 @@ impl Action<CopySelectionTextIntent> for ClipboardTextAction {
 }
 
 impl ClipboardTextAction {
+    fn admits_copy_or_cut(&self, intent: CopySelectionTextIntent) -> bool {
+        self.clipboard.is_some()
+            && !self.obscure.get()
+            && (intent == CopySelectionTextIntent::Copy || self.admits_edit())
+    }
+
     /// Copy the selection, and for a cut delete what the clipboard took: what
     /// the copy and cut chords, the field's menu and the platform's edit menu
     /// do alike.
     pub(super) fn copy(&self, intent: CopySelectionTextIntent) -> ActionOutcome {
+        if !self.admits_copy_or_cut(intent) {
+            return ActionOutcome::NotPerformed;
+        }
         let Some(clipboard) = &self.clipboard else {
             return ActionOutcome::NotPerformed;
         };
-        // A cut starts under the rule its answer re-checks, as a paste does:
-        // a field that does not take an edit now is not written from.
-        if intent == CopySelectionTextIntent::Cut && !self.admits_edit() {
-            return ActionOutcome::NotPerformed;
-        }
         let controller = self.controller();
         let selected = controller.selected_text();
         if selected.is_empty() {
@@ -271,4 +272,61 @@ pub(super) fn claim_primary(
             Some(controller.selected_text()).filter(|text| !text.is_empty())
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_interaction::testing::ScriptedClipboard;
+    use flui_platform::capability::{
+        CapabilityProvider, CompletionSource, HostBridge, OwnerPoster, PendingCompletions,
+        ProviderContext, RuntimeLocals,
+    };
+
+    #[test]
+    fn direct_copy_on_obscured_field_refuses_to_write_clipboard() {
+        let owner = OwnerPoster::new(|_| Ok(()));
+        let pending = PendingCompletions::new();
+        let completions = CompletionSource::new(owner.clone(), pending.clone());
+        let locals = RuntimeLocals::default();
+        let host = HostBridge::default();
+        let provider_ctx = ProviderContext::new(&owner, &completions, &locals, &host, None);
+        let test_clipboard = ScriptedClipboard::new();
+        let clipboard = test_clipboard
+            .provide(&provider_ctx)
+            .expect("clipboard handle");
+
+        let controller = TextEditingController::with_text("s3cr3t-password");
+        controller.set_selection(0, 15);
+        let focus_node = FocusNode::new();
+        let build_owner = flui_view::__runtime::BuildOwner::new();
+        let writer = build_owner.writer_source();
+        let action = ClipboardTextAction {
+            attachment: Rc::new(RefCell::new(None)),
+            enabled: Rc::new(Cell::new(true)),
+            controller: Rc::new(RefCell::new(controller.clone())),
+            focus_node: Rc::new(RefCell::new(focus_node)),
+            obscure: Rc::new(Cell::new(true)),
+            clipboard: Some(clipboard),
+            primary: Rc::new(PrimarySelectionOwner::default()),
+            edits: EditObserver {
+                writer,
+                controller: Rc::new(RefCell::new(controller)),
+                on_changed: Rc::new(RefCell::new(None)),
+                reports: Rc::new(Cell::new(true)),
+            },
+            commit: CompositionCommit {
+                handle: None,
+                token: Rc::new(RefCell::new(None)),
+            },
+        };
+
+        assert_eq!(
+            action.copy(CopySelectionTextIntent::Copy),
+            ActionOutcome::NotPerformed,
+            "ClipboardTextAction::copy must refuse copying from an obscured password field"
+        );
+        assert_eq!(test_clipboard.text(), None);
+        let _ = pending.retire();
+    }
 }

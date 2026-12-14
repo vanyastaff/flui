@@ -37,6 +37,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
+use smallvec::SmallVec;
 
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -190,7 +191,7 @@ struct StackSizes {
     /// Per-child sizes: the actual laid-out size for non-positioned children,
     /// [`Size::ZERO`] as a placeholder for positioned children (which are not
     /// measured in the sizing pass).
-    child_sizes: Vec<Size>,
+    child_sizes: SmallVec<[Size; 16]>,
 }
 
 // =============================================================================
@@ -383,6 +384,7 @@ impl RenderStack {
         &self,
         incoming: BoxConstraints,
         specs: &[Option<PositionedSpec>],
+        record_sizes: bool,
         mut measure: impl FnMut(usize, BoxConstraints) -> flui_rendering::RenderResult<Size>,
     ) -> flui_rendering::RenderResult<StackSizes> {
         let child_count = specs.len();
@@ -394,7 +396,7 @@ impl RenderStack {
                 } else {
                     incoming.smallest()
                 },
-                child_sizes: vec![],
+                child_sizes: SmallVec::new(),
             });
         }
 
@@ -402,13 +404,21 @@ impl RenderStack {
         let mut has_non_positioned = false;
         let mut content_w = incoming.min_width;
         let mut content_h = incoming.min_height;
-        let mut child_sizes = vec![Size::ZERO; child_count];
+        let mut child_sizes: SmallVec<[Size; 16]> = if record_sizes {
+            let mut buf = SmallVec::with_capacity(child_count);
+            buf.resize(child_count, Size::ZERO);
+            buf
+        } else {
+            SmallVec::new()
+        };
 
-        for i in 0..child_count {
-            if specs[i].is_none() {
+        for (i, spec) in specs.iter().enumerate() {
+            if spec.is_none() {
                 has_non_positioned = true;
                 let s = measure(i, nonpos_constraints)?;
-                child_sizes[i] = s;
+                if record_sizes {
+                    child_sizes[i] = s;
+                }
                 if s.width > content_w {
                     content_w = s.width;
                 }
@@ -471,7 +481,8 @@ impl RenderStack {
         // pass and Pass 2 can branch on positioned vs non-positioned without
         // re-reading parent_data. PositionedSpec is Copy so no reference to
         // ctx is retained after this loop.
-        let mut specs: Vec<Option<PositionedSpec>> = Vec::with_capacity(child_count);
+        let mut specs: SmallVec<[Option<PositionedSpec>; 16]> =
+            SmallVec::with_capacity(child_count);
         for i in 0..child_count {
             specs.push(
                 ctx.child_parent_data(i)
@@ -484,7 +495,7 @@ impl RenderStack {
         // children, resolve the stack's own size. Delegates to compute_size
         // so dry layout can reuse identical logic.
         // -----------------------------------------------------------------
-        let sized = self.compute_size(incoming, &specs, |i, c| ctx.layout_child(i, c))?;
+        let sized = self.compute_size(incoming, &specs, true, |i, c| ctx.layout_child(i, c))?;
         let size = sized.size;
         let mut child_sizes = sized.child_sizes;
 
@@ -542,6 +553,10 @@ impl RenderBox for RenderStack {
     type Arity = Variable;
     type ParentData = StackParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, StackParentData>,
@@ -560,7 +575,8 @@ impl RenderBox for RenderStack {
         // perform_layout so positioned vs non-positioned classification
         // is identical in both paths.
         let child_count = ctx.child_count();
-        let mut specs: Vec<Option<PositionedSpec>> = Vec::with_capacity(child_count);
+        let mut specs: SmallVec<[Option<PositionedSpec>; 16]> =
+            SmallVec::with_capacity(child_count);
         for i in 0..child_count {
             specs.push(
                 ctx.child_parent_data_as::<StackParentData>(i)
@@ -568,8 +584,10 @@ impl RenderBox for RenderStack {
             );
         }
         // PositionedSpec is Copy — no reference to ctx survives into the closure.
-        self.compute_size(constraints, &specs, |i, c| ctx.child_dry_layout(i, c))
-            .map(|sized| sized.size)
+        self.compute_size(constraints, &specs, false, |i, c| {
+            ctx.child_dry_layout(i, c)
+        })
+        .map(|sized| sized.size)
     }
 
     fn compute_min_intrinsic_width(
@@ -595,13 +613,14 @@ impl RenderBox for RenderStack {
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> flui_rendering::RenderResult<Option<f64>> {
-        let specs: Vec<_> = (0..ctx.child_count())
+        let specs: SmallVec<[Option<PositionedSpec>; 16]> = (0..ctx.child_count())
             .map(|i| {
                 ctx.child_parent_data_as::<StackParentData>(i)
                     .and_then(|pd| PositionedSpec::from_parent_data(pd, self.text_direction))
             })
             .collect();
-        let sized = self.compute_size(constraints, &specs, |i, c| ctx.child_dry_layout(i, c))?;
+        let sized =
+            self.compute_size(constraints, &specs, true, |i, c| ctx.child_dry_layout(i, c))?;
         let mut highest: Option<f64> = None;
         for (i, spec) in specs.into_iter().enumerate() {
             let child_constraints = spec.map_or_else(
@@ -830,8 +849,8 @@ impl RenderIndexedStack {
     fn build_specs_from_layout_ctx(
         &self,
         ctx: &BoxLayoutContext<'_, Variable, StackParentData>,
-    ) -> Vec<Option<PositionedSpec>> {
-        let mut specs = Vec::with_capacity(ctx.child_count());
+    ) -> SmallVec<[Option<PositionedSpec>; 16]> {
+        let mut specs = SmallVec::with_capacity(ctx.child_count());
         for i in 0..ctx.child_count() {
             specs
                 .push(ctx.child_parent_data(i).and_then(|pd| {
@@ -844,8 +863,8 @@ impl RenderIndexedStack {
     fn build_specs_from_dry_layout_ctx(
         &self,
         ctx: &BoxDryLayoutContext<'_>,
-    ) -> Vec<Option<PositionedSpec>> {
-        let mut specs = Vec::with_capacity(ctx.child_count());
+    ) -> SmallVec<[Option<PositionedSpec>; 16]> {
+        let mut specs = SmallVec::with_capacity(ctx.child_count());
         for i in 0..ctx.child_count() {
             specs.push(
                 ctx.child_parent_data_as::<StackParentData>(i)
@@ -858,8 +877,8 @@ impl RenderIndexedStack {
     fn build_specs_from_dry_baseline_ctx(
         &self,
         ctx: &BoxDryBaselineContext<'_>,
-    ) -> Vec<Option<PositionedSpec>> {
-        let mut specs = Vec::with_capacity(ctx.child_count());
+    ) -> SmallVec<[Option<PositionedSpec>; 16]> {
+        let mut specs = SmallVec::with_capacity(ctx.child_count());
         for i in 0..ctx.child_count() {
             specs.push(
                 ctx.child_parent_data_as::<StackParentData>(i)
@@ -900,7 +919,7 @@ impl RenderIndexedStack {
         }
         let sized = self
             .stack
-            .compute_size(incoming, &specs, |i, c| ctx.layout_child(i, c))?;
+            .compute_size(incoming, &specs, true, |i, c| ctx.layout_child(i, c))?;
         let size = sized.size;
         let mut child_sizes = sized.child_sizes;
         if let Some((index, spec)) =
@@ -973,7 +992,9 @@ impl RenderBox for RenderIndexedStack {
     ) -> flui_rendering::RenderResult<Size> {
         let specs = self.build_specs_from_dry_layout_ctx(ctx);
         self.stack
-            .compute_size(constraints, &specs, |i, c| ctx.child_dry_layout(i, c))
+            .compute_size(constraints, &specs, false, |i, c| {
+                ctx.child_dry_layout(i, c)
+            })
             .map(|sized| sized.size)
     }
 
@@ -1030,7 +1051,9 @@ impl RenderBox for RenderIndexedStack {
         let specs = self.build_specs_from_dry_baseline_ctx(ctx);
         let size = self
             .stack
-            .compute_size(constraints, &specs, |i, c| ctx.child_dry_layout(i, c))?
+            .compute_size(constraints, &specs, false, |i, c| {
+                ctx.child_dry_layout(i, c)
+            })?
             .size;
         let child_constraints = match specs[displayed_index] {
             Some(spec) => spec.child_constraints(size),

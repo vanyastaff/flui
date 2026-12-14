@@ -36,6 +36,7 @@ pub struct LayerNode {
 
 impl LayerNode {
     /// Wraps a layer with no parent, no children, and no render link.
+    #[must_use]
     pub fn new(layer: Layer) -> Self {
         Self {
             parent: None,
@@ -66,18 +67,21 @@ impl LayerNode {
 
     /// The parent's id; `None` only for the root.
     #[inline]
+    #[must_use]
     pub fn parent(&self) -> Option<LayerId> {
         self.parent
     }
 
     /// The children in paint order.
     #[inline]
+    #[must_use]
     pub fn children(&self) -> &[LayerId] {
         &self.children
     }
 
     /// The layer this node carries.
     #[inline]
+    #[must_use]
     pub fn layer(&self) -> &Layer {
         &self.layer
     }
@@ -85,6 +89,7 @@ impl LayerNode {
     /// The render object that pushed or painted this layer, `None` on a
     /// layer none did (a node's placement).
     #[inline]
+    #[must_use]
     pub fn render_id(&self) -> Option<RenderId> {
         self.render
     }
@@ -171,6 +176,7 @@ impl LayerTree {
 
     /// The root's id.
     #[inline]
+    #[must_use]
     pub fn root(&self) -> LayerId {
         ROOT
     }
@@ -217,6 +223,7 @@ impl LayerTree {
 
     /// The node behind `id`.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: LayerId) -> Option<&LayerNode> {
         self.nodes.get(slot(id))
     }
@@ -241,6 +248,7 @@ impl LayerTree {
 
     /// The `LeaderLayer` registered for `link` in this frame, if any.
     #[inline]
+    #[must_use]
     pub fn leader(&self, link: LayerLink) -> Option<LayerId> {
         self.leaders.get(&link).copied()
     }
@@ -253,6 +261,7 @@ impl LayerTree {
 
     /// Whether `id` names a node of this tree.
     #[inline]
+    #[must_use]
     pub fn contains(&self, id: LayerId) -> bool {
         slot(id) < self.nodes.len()
     }
@@ -263,6 +272,7 @@ impl LayerTree {
         clippy::len_without_is_empty,
         reason = "a tree is born with its root and only grows; an `is_empty` would be `false` by construction"
     )]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }

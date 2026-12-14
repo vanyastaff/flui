@@ -146,7 +146,7 @@ mod toplevel {
 
     use super::activation::{TokenRequest, Tokens, token_requests};
     use super::client_frame::surfaces::{ClientFrame, FrameGlobals, FrameRecord, TitleFonts};
-    use super::client_frame::{self, Action, Frame, Look, Offers};
+    use super::client_frame::{self, Action, Frame, FramelessChrome, Look, Offers};
     use super::configure::{
         Activation, GeometryConfigure, Sizing, ToplevelStates, WmCapabilities, capabilities, clamp,
         pointer_reported, protocol_extent,
@@ -557,6 +557,8 @@ mod toplevel {
         /// Drag and drop, which the window joined as it opened.
         drag: Rc<dyn WaylandDrag>,
         applied: RefCell<Applied>,
+        /// Shared open toplevel map so `retire` removes this window's id.
+        toplevels: Rc<RefCell<rustc_hash::FxHashMap<WindowId, XdgToplevel>>>,
         closed: Cell<bool>,
         /// Whether the accessibility bridge was last told the window is the
         /// active one.
@@ -793,10 +795,22 @@ mod toplevel {
             // desktop entry from its first configure.
             toplevel.set_app_id(windows.class.name().to_owned());
             toplevel.set_title(options.title.clone());
+            if let Some(parent) = options
+                .owner
+                .and_then(|owner_id| windows.toplevel_of(owner_id))
+            {
+                toplevel.set_parent(Some(&parent));
+            }
+            let registered_toplevel = toplevel.clone();
             let size = clamp(content.get(), constraints);
             match options.mode {
                 WindowMode::Maximized => toplevel.set_maximized(),
-                WindowMode::Fullscreen => toplevel.set_fullscreen(None),
+                WindowMode::Fullscreen => {
+                    let output = options
+                        .position
+                        .and_then(|position| owner.output_for_display(position.display()));
+                    toplevel.set_fullscreen(output.as_ref());
+                }
                 // A client cannot open its window minimized: it is minimized
                 // once mapped, which needs a frame.
                 _ => {}
@@ -891,6 +905,7 @@ mod toplevel {
                 input,
                 drag,
                 applied: RefCell::new(applied),
+                toplevels: Rc::clone(&windows.toplevels),
                 closed: Cell::new(false),
                 bridge_focus: Cell::new(false),
                 cursor_scale: Cell::new(1.0),
@@ -918,6 +933,10 @@ mod toplevel {
                 text: Rc::clone(&window.facets.text).seat_text(),
             });
             // From here a failure retires the window like any other close.
+            windows
+                .toplevels
+                .borrow_mut()
+                .insert(id, registered_toplevel);
             if let Err(error) = owner.roundtrip() {
                 window.release();
                 return Err(error);
@@ -1013,12 +1032,25 @@ mod toplevel {
         /// the window draws none, a frame it drew is hidden. Returns whether
         /// the content surface needs a commit to show it. No handler runs.
         fn sync_frame(&self) -> bool {
-            let Some(globals) = &self.frame_globals else {
-                return false;
-            };
             if self.closed.get() {
                 return false;
             }
+            {
+                let applied = self.applied.borrow();
+                let decoration = self.decoration(&applied);
+                let frameless =
+                    (applied.reported_frame(decoration) == WindowFrame::None).then(|| {
+                        FramelessChrome {
+                            resizable: applied.resizable,
+                            maximized: applied.sizing.states().maximized,
+                            offers: Offers::from(applied.told.wm),
+                        }
+                    });
+                self.frame_record.set_frameless(frameless);
+            }
+            let Some(globals) = &self.frame_globals else {
+                return false;
+            };
             let (frame, scale, title, resizable) = {
                 let applied = self.applied.borrow();
                 let frame = applied.own_frame(
@@ -1460,6 +1492,7 @@ mod toplevel {
             // `closed` is already set, so nothing later releases what this
             // close skips. The first panic resumes at the end.
             let mut failure = flui_foundation::panic::FirstPanic::new();
+            self.toplevels.borrow_mut().remove(&self.id);
             failure.contain(|| self.facets.accessibility.detach());
             failure.contain(|| self.facets.text.detach());
             failure.contain(|| self.delivery.dispatch_close());
@@ -1475,6 +1508,7 @@ mod toplevel {
             // and the role objects always go and the handler is always let go
             // of. The first panic resumes at the end.
             let mut failure = flui_foundation::panic::FirstPanic::new();
+            self.toplevels.borrow_mut().remove(&self.id);
             // No later request names a serial the closed window took.
             failure.contain(|| self.last_input.surface_gone(&self.surface.0));
             // Before the role objects go: no export outlives its toplevel.
@@ -2015,10 +2049,14 @@ mod toplevel {
             Some(Rc::clone(&self.facets.chrome))
         }
 
+        fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+            None
+        }
+
         /// Sessions start from the window under the pointer grab it holds
-        /// (`wl_data_source`).
+        /// (`wl_data_source`), where the seats' data devices start any.
         fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-            Some(Rc::clone(&self.drag).source(self.id))
+            Rc::clone(&self.drag).source(self.id)
         }
 
         /// A new export of the window for this one request (`xdg-foreign`):
@@ -2233,6 +2271,9 @@ mod toplevel {
         title_fonts: TitleFonts,
         /// The class every window carries as its app id.
         class: AppClass,
+        /// Open toplevels by `WindowId`, used by `WindowOptions::owner` to set
+        /// `xdg_toplevel.set_parent` before the first commit.
+        toplevels: Rc<RefCell<rustc_hash::FxHashMap<WindowId, XdgToplevel>>>,
     }
 
     impl std::fmt::Debug for WaylandWindows {
@@ -2249,7 +2290,12 @@ mod toplevel {
                 positions,
                 title_fonts: TitleFonts::default(),
                 class,
+                toplevels: Rc::new(RefCell::new(rustc_hash::FxHashMap::default())),
             }
+        }
+
+        fn toplevel_of(&self, id: WindowId) -> Option<XdgToplevel> {
+            self.toplevels.borrow().get(&id).cloned()
         }
     }
 

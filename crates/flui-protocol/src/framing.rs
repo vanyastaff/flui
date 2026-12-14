@@ -149,19 +149,22 @@ impl LineReader {
             .position(|byte| *byte == b'\n')
         else {
             self.scanned = pending.len();
-            return if pending.len() > self.max_len {
+            // A pending buffer of `max_len + 1` bytes ending in `\r` may still complete a valid
+            // `max_len`-byte CRLF line if the next byte is `\n`.
+            let cr_slack = usize::from(pending.ends_with(b"\r"));
+            return if pending.len() > self.max_len.saturating_add(cr_slack) {
                 Err(too_long)
             } else {
                 Ok(None)
             };
         };
         let end = self.scanned + found;
-        if end > self.max_len {
-            return Err(too_long);
-        }
         let mut line = &pending[..end];
         if let [rest @ .., b'\r'] = line {
             line = rest;
+        }
+        if line.len() > self.max_len {
+            return Err(too_long);
         }
         let line = line.to_vec();
         self.start += end + 1;
@@ -215,3 +218,37 @@ impl fmt::Display for FramingError {
 }
 
 impl std::error::Error for FramingError {}
+
+#[cfg(test)]
+mod crlf_limit_tests {
+    use super::*;
+
+    #[test]
+    fn line_reader_accepts_max_len_crlf_line_even_across_split_chunks() {
+        let mut whole = LineReader::new(5);
+        whole.push(b"hello\r\n");
+        assert_eq!(whole.next_line(), Ok(Some(b"hello".to_vec())));
+
+        let mut split = LineReader::new(5);
+        split.push(b"hello\r");
+        assert_eq!(split.next_line(), Ok(None));
+        split.push(b"\n");
+        assert_eq!(split.next_line(), Ok(Some(b"hello".to_vec())));
+
+        let mut six_byte = LineReader::new(5);
+        six_byte.push(b"123456\r\n");
+        assert_eq!(
+            six_byte.next_line(),
+            Err(FramingError::LineTooLong { max_len: 5 })
+        );
+
+        let mut fake_cr = LineReader::new(5);
+        fake_cr.push(b"hello\r");
+        assert_eq!(fake_cr.next_line(), Ok(None));
+        fake_cr.push(b"x\n");
+        assert_eq!(
+            fake_cr.next_line(),
+            Err(FramingError::LineTooLong { max_len: 5 })
+        );
+    }
+}

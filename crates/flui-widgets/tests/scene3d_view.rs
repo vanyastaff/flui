@@ -1,0 +1,219 @@
+//! `Scene3dView`: a tap on a mesh reports that mesh, a tap on the empty background reaches what
+//! lies behind the view (ADR-0436 §2), and a tap on a button drawn on a mesh as its live surface
+//! reaches the button (ADR-0438).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_painting::scene3d::{
+    Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial, PointLight3d,
+    Scene3d, SceneHit,
+};
+use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_widgets::{ColoredBox, GestureDetector, Positioned, Scene3dView, SizedBox, Stack};
+
+/// A sphere to the left (instance 0) and a unit cube in the middle (instance 1), seen from four
+/// units in front, lit by a point light: the corners of a square viewport show neither.
+fn scene() -> Scene3d {
+    Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .with_instance(MeshInstance3d::new(
+        Mesh3d::uv_sphere(0.3, 16, 8),
+        PbrMaterial::from_color(Color::RED, 0.4),
+        Matrix4::translation(-1.2, 0.0, 0.0),
+    ))
+    .with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.0),
+        PbrMaterial::from_color(Color::BLUE, 0.5),
+        Matrix4::rotation_y(0.4),
+    ))
+    .punctual_light(PointLight3d::new([2.0, 2.0, 3.0], [1.0, 1.0, 1.0], 20.0))
+}
+
+fn click(t: &mut Tester, x: f64, y: f64) {
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::mouse(LogicalPoint::new(x, y)).down().up())
+            .build(),
+    );
+}
+
+/// In a 400 × 400 window, a click on the middle reports the cube, instance 1, and does not reach
+/// the detector behind the view; a click on the empty corner reports nothing and reaches it.
+#[test]
+fn a_tap_on_a_mesh_picks_it_and_a_tap_beside_it_reaches_behind() {
+    let picks: Rc<RefCell<Vec<SceneHit>>> = Rc::new(RefCell::new(Vec::new()));
+    let behind = Rc::new(Cell::new(0_u32));
+    let picked = Rc::clone(&picks);
+    let tapped = Rc::clone(&behind);
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(400.0, 400.0)).child(Stack::new((
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |_ctx| tapped.set(tapped.get() + 1))
+                .child(SizedBox::expand()),
+            Scene3dView::new(scene()).on_pick(move |_ctx, hit| picked.borrow_mut().push(hit)),
+        ))),
+    );
+
+    click(&mut t, 200.0, 200.0);
+    {
+        let picks = picks.borrow();
+        assert_eq!(picks.len(), 1, "a click on the cube picks once: {picks:?}");
+        assert_eq!(
+            picks[0].instance_index, 1,
+            "the middle of the view is the cube"
+        );
+    }
+    assert_eq!(
+        behind.get(),
+        0,
+        "the cube takes the tap from what lies behind"
+    );
+
+    click(&mut t, 8.0, 8.0);
+    assert_eq!(picks.borrow().len(), 1, "the empty corner picks nothing");
+    assert_eq!(
+        behind.get(),
+        1,
+        "the empty corner reaches the detector behind the view"
+    );
+    t.finish();
+}
+
+/// The surface child's size, and its button: an 80 × 40 detector at (20, 20), off the face's
+/// centre so that a mapping that ignores the hit's UV misses it.
+const SURFACE: Size = Size::new(200.0, 200.0);
+const BUTTON_CENTRE: (f64, f64) = (60.0, 40.0);
+const BUTTON_ORIGIN: (f64, f64) = (20.0, 20.0);
+
+/// A white cube, turned so that its front face is not square to the window, seen from four units
+/// in front: instance 0, whose base colour is the live surface.
+fn surface_scene() -> Scene3d {
+    Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.6),
+        PbrMaterial::from_color(Color::WHITE, 0.5),
+        Matrix4::rotation_y(0.3),
+    ))
+}
+
+/// The window point whose ray lands on the cube's surface nearest `target`, searched on a
+/// half-pixel grid with the scene's own raycast, and the surface point that ray lands on: the
+/// test aims where the mesh shows the button without repeating the projection the view computes.
+fn window_point_of(scene: &Scene3d, window: Size, target: (f64, f64)) -> ((f64, f64), Point) {
+    let bound = scene
+        .clone()
+        .with_layer_surface(0, LayerSurface::new(MeshSurfaceId::mint(), SURFACE));
+    let viewport = Rect::from_origin_size(Point::ZERO, window);
+    let mut best: Option<((f64, f64), Point, f64)> = None;
+    for row in 0..800_u32 {
+        for column in 0..800_u32 {
+            let (x, y) = (f64::from(column) * 0.5, f64::from(row) * 0.5);
+            let Some(at) = bound
+                .raycast(Point::new(x, y), viewport)
+                .and_then(|hit| hit.surface_2d_point)
+            else {
+                continue;
+            };
+            let distance = (at.x - target.0).hypot(at.y - target.1);
+            if best.is_none_or(|(_, _, nearest)| distance < nearest) {
+                best = Some(((x, y), at, distance));
+            }
+        }
+    }
+    let (point, at, distance) = best.expect("the cube is in view");
+    assert!(
+        distance < 1.0,
+        "the button's centre shows on the cube: {distance}"
+    );
+    (point, at)
+}
+
+/// A child laid on the cube's face as its surface takes a tap where the mesh shows its button:
+/// the button fires once, sees the pointer at the point of the child the mesh shows there, and
+/// the pick does not fire; a tap elsewhere on the cube picks it and leaves the button alone; a
+/// tap on the empty background reaches neither (ADR-0438).
+#[test]
+fn a_tap_on_a_button_drawn_on_a_mesh_reaches_the_button() {
+    let window = Size::new(400.0, 400.0);
+    let presses = Rc::new(Cell::new(0_u32));
+    let pressed_at: Rc<Cell<Option<Offset<f64>>>> = Rc::new(Cell::new(None));
+    let picks: Rc<RefCell<Vec<SceneHit>>> = Rc::new(RefCell::new(Vec::new()));
+    let pressed = Rc::clone(&presses);
+    let down = Rc::clone(&pressed_at);
+    let picked = Rc::clone(&picks);
+    let mut t = Tester::mount(
+        Constrain::tight(window).child(
+            Scene3dView::new(surface_scene())
+                .surface(
+                    0,
+                    SURFACE,
+                    Stack::new((
+                        ColoredBox::new(Color::rgb(30, 60, 120)).child(SizedBox::expand()),
+                        Positioned::new(
+                            GestureDetector::new()
+                                .behavior(HitTestBehavior::Opaque)
+                                .on_tap_down(move |_ctx, details| {
+                                    down.set(Some(details.local_position));
+                                })
+                                .on_tap(move |_ctx| pressed.set(pressed.get() + 1))
+                                .child(SizedBox::new(80.0, 40.0)),
+                        )
+                        .left(BUTTON_ORIGIN.0)
+                        .top(BUTTON_ORIGIN.1),
+                    )),
+                )
+                .on_pick(move |_ctx, hit| picked.borrow_mut().push(hit)),
+        ),
+    );
+
+    let ((x, y), at) = window_point_of(&surface_scene(), window, BUTTON_CENTRE);
+    click(&mut t, x, y);
+    assert_eq!(presses.get(), 1, "the button drawn on the face fires once");
+    let local = pressed_at.get().expect("the button saw the press");
+    assert!(
+        (local.dx - (at.x - BUTTON_ORIGIN.0)).abs() < 1e-3
+            && (local.dy - (at.y - BUTTON_ORIGIN.1)).abs() < 1e-3,
+        "the button sees the pointer where the mesh shows it: {local:?} for {at:?}"
+    );
+    assert!(
+        picks.borrow().is_empty(),
+        "the button takes the tap from the pick: {:?}",
+        picks.borrow()
+    );
+
+    let ((x, y), at) = window_point_of(&surface_scene(), window, (150.0, 150.0));
+    click(&mut t, x, y);
+    assert_eq!(
+        picks.borrow().len(),
+        1,
+        "a tap on the cube away from the button picks it"
+    );
+    let reported = picks.borrow()[0]
+        .surface_2d_point
+        .expect("a pick on the bound instance reports its surface point");
+    assert!(
+        (reported.x - at.x).abs() < 1e-3 && (reported.y - at.y).abs() < 1e-3,
+        "the pick reports where the tap lands on the child: {reported:?} for {at:?}"
+    );
+    assert_eq!(presses.get(), 1, "the button does not fire for it");
+
+    click(&mut t, 8.0, 8.0);
+    assert_eq!(picks.borrow().len(), 1, "the background picks nothing");
+    assert_eq!(presses.get(), 1, "the background reaches no button");
+    t.finish();
+}

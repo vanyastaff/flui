@@ -58,12 +58,10 @@ impl FirstReveal {
         let (next, reveals) = match self.state.get() {
             State::Revealed => (State::Revealed, false),
             State::Waiting | State::FallbackArmed { .. } if presented => (State::Revealed, true),
-            State::Waiting => (
-                State::FallbackArmed {
-                    reveal_by: now + Self::FALLBACK,
-                },
-                false,
-            ),
+            State::Waiting => match now.checked_add(Self::FALLBACK) {
+                Some(reveal_by) => (State::FallbackArmed { reveal_by }, false),
+                None => (State::Revealed, true),
+            },
             armed @ State::FallbackArmed { reveal_by } => {
                 if now >= reveal_by {
                     (State::Revealed, true)

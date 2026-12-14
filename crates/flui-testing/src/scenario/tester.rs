@@ -10,14 +10,16 @@ use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
-    Direction, DragParams, GestureOptions, LongPressParams, PointerButton, PressKeysParams,
-    ScrollIntoViewParams, ScrollUntilVisibleParams, SwipeParams, TapParams, TypeTextParams,
+    ActionSequence, Direction, DragParams, GestureOptions, ImeAction, InputParams, InputSource,
+    LongPressParams, PointerButton, PressKeysParams, ScrollIntoViewParams,
+    ScrollUntilVisibleParams, SwipeParams, TapParams, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
     AuditAccessibility, ElementActionability, ElementDragTo, ElementFling, ElementLocate,
     ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
-    ElementScrollUntilVisible, ElementTap, ElementTypeText, WindowMethod, WindowSnapshot,
+    ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, WindowMethod,
+    WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
 use flui_protocol::verdict::Verdict;
@@ -81,9 +83,9 @@ const JOURNAL_KEPT: usize = 32;
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
 /// ticker or background work left behind) or a node the unmount left in the window's element,
-/// render or semantics tree fails the end. `finish` raises what did not pass;
-/// `Drop` writes it to the test's output and raises nothing. Otherwise the end releases and
-/// checks nothing, since the first failure is already on its way to the caller.
+/// render or semantics tree or in its retained scene fails the end. `finish` raises what did not
+/// pass; `Drop` writes it to the test's output and raises nothing. Otherwise the end releases
+/// and checks nothing, since the first failure is already on its way to the caller.
 ///
 /// [`finish`]: Tester::finish
 pub struct Tester<C: Target = Headless> {
@@ -315,7 +317,7 @@ impl<C: Target> Tester<C> {
     }
 
     /// The connection, for what only its target has: a call the verbs do not make, an
-    /// [`ActionSequence`](flui_protocol::input::ActionSequence) performed as it is.
+    /// [`ActionSequence`] performed as it is.
     ///
     /// What the call does to the window is no step's, so a [`Tester::measure`] window
     /// lets go of the step it held: the frame at its close may be this call's.
@@ -909,6 +911,107 @@ impl<C: Connection> Tester<C> {
         let _running = self.report.guard(step.verb, step.caller);
         self.connection
             .call::<ElementPressKeys>(params)
+            .map_err(|error| self.call_error(&step, None, error))
+            .map(|_outcome| self.returned(&step, ()))
+    }
+
+    /// Show `text` as the focused field's input-method composition, with the
+    /// caret `caret` characters into it, or hidden when `caret` is `None`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_compose`] fails.
+    #[track_caller]
+    pub fn compose(&mut self, text: &str, caret: Option<u32>) {
+        if let Err(error) = self.try_compose(text, caret) {
+            self.raise(error);
+        }
+    }
+
+    /// Fallible [`Self::compose`].
+    ///
+    /// # Errors
+    ///
+    /// [`TestError`] when the window refuses the input-method step.
+    #[track_caller]
+    pub fn try_compose(&mut self, text: &str, caret: Option<u32>) -> Result<(), TestError> {
+        self.inject_ime(
+            "compose",
+            Location::caller(),
+            ImeAction::SetComposition {
+                text: text.to_owned(),
+                cursor: caret,
+                caret_hidden: caret.is_none(),
+            },
+        )
+    }
+
+    /// End the focused field's composition by committing `text` in its place,
+    /// or insert `text` at the selection when nothing is composed.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_commit_composition`] fails.
+    #[track_caller]
+    pub fn commit_composition(&mut self, text: &str) {
+        if let Err(error) = self.try_commit_composition(text) {
+            self.raise(error);
+        }
+    }
+
+    /// Fallible [`Self::commit_composition`].
+    ///
+    /// # Errors
+    ///
+    /// [`TestError`] when the window refuses the input-method step.
+    #[track_caller]
+    pub fn try_commit_composition(&mut self, text: &str) -> Result<(), TestError> {
+        self.inject_ime(
+            "commit_composition",
+            Location::caller(),
+            ImeAction::Commit {
+                text: text.to_owned(),
+            },
+        )
+    }
+
+    /// End the focused field's composition without committing: its text goes
+    /// and the caret returns to where it began.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_cancel_composition`] fails.
+    #[track_caller]
+    pub fn cancel_composition(&mut self) {
+        if let Err(error) = self.try_cancel_composition() {
+            self.raise(error);
+        }
+    }
+
+    /// Fallible [`Self::cancel_composition`].
+    ///
+    /// # Errors
+    ///
+    /// [`TestError`] when the window refuses the input-method step.
+    #[track_caller]
+    pub fn try_cancel_composition(&mut self) -> Result<(), TestError> {
+        self.inject_ime("cancel_composition", Location::caller(), ImeAction::Cancel)
+    }
+
+    fn inject_ime(
+        &mut self,
+        verb: &'static str,
+        caller: &'static Location<'static>,
+        action: ImeAction,
+    ) -> Result<(), TestError> {
+        let step = self.step(verb, caller);
+        let sequence = ActionSequence::new(vec![InputSource::Ime {
+            actions: vec![action],
+        }]);
+        let params = InputParams::new(self.window, sequence);
+        let _running = self.report.guard(step.verb, step.caller);
+        self.connection
+            .call::<InputInject>(params)
             .map_err(|error| self.call_error(&step, None, error))
             .map(|_outcome| self.returned(&step, ()))
     }

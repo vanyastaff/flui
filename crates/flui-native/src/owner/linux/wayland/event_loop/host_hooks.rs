@@ -4,7 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_platform::DisplaySnapshot;
+use flui_platform::{DisplayId, DisplaySnapshot};
 
 use super::{LastInput, OutputName, WaylandClipboard, WaylandDrag, WaylandInput};
 use crate::error::PlatformError;
@@ -79,6 +79,9 @@ pub(crate) trait WaylandDisplays: StaleOnWake {
     /// (`OnOutputs::read`); an output the snapshot does not hold yet
     /// marks it stale.
     fn on_outputs(&self, entered: &[OutputName], live: &dyn Fn(OutputName) -> bool) -> OnOutputs;
+
+    /// The live output matching `display`, if any.
+    fn output_of(&self, display: DisplayId, live: &[OutputName]) -> Option<OutputName>;
 
     /// Keep the outputs current, waking the owner behind `signal` when
     /// they change, until the watch is dropped.

@@ -141,111 +141,38 @@ pub(crate) struct AdvancedBlendPipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across blend passes.
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
-    /// Cached nearest ClampToEdge sampler for pixel-aligned foregrounds.
+    /// Shared nearest `ClampToEdge` sampler for pixel-aligned foregrounds.
     pub(crate) nearest_sampler: wgpu::Sampler,
-    /// Cached linear ClampToEdge sampler for filtered foregrounds.
+    /// Shared linear `ClampToEdge` sampler for filtered foregrounds.
     pub(crate) linear_sampler: wgpu::Sampler,
 }
 
 impl AdvancedBlendPipeline {
     /// Build the pipeline for `surface_format`.
-    ///
-    /// Compilation of the WGSL shader module happens here; a wgpu validation
-    /// error surfaces at this call site, which the synthetic-op GPU test
-    /// exercises before any production caller exists.
     pub(crate) fn new(
         gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         mask_layout: &wgpu::BindGroupLayout,
+        samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let device = gpu.device();
-        // The bind-group layout is sourced from the generated bindings, which
-        // derive it directly from the WGSL source — no hand-maintained descriptor.
-        let bind_group_layout = advanced_blend::WgpuBindGroup0::get_bind_group_layout(device);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Advanced Blend Pipeline Layout"),
-            bind_group_layouts: &[Some(&bind_group_layout), Some(mask_layout)],
-            immediate_size: 0,
-        });
-
-        // `build.rs` resolved the shader's `blend_math` import with WESL, so
-        // this is plain WGSL; a broken import fails the build, not this call.
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Advanced Blend Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::ADVANCED_BLEND,
-            )),
-        });
-
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Advanced Blend Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                // No vertex buffers: the VS synthesises 6 vertices from
-                // `@builtin(vertex_index)`, forming a quad over `op_bounds`.
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+        let bind_group_layout = advanced_blend::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let clamp_plus = crate::shaders::clamp_plus_constant(surface_format);
+        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
+            gpu,
+            crate::filters::pass::FullscreenPipelineSpec {
+                label: "Advanced Blend Pipeline",
+                bind_group_layouts: &[Some(&bind_group_layout), Some(mask_layout)],
+                wgsl: crate::shaders::ADVANCED_BLEND,
+                surface_format,
+                constants: &clamp_plus,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    // REPLACE: the shader emits the full premultiplied composite.
-                    // Fixed-function blending must not re-blend the result.
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &crate::shaders::clamp_plus_constant(surface_format),
-                    ..Default::default()
-                },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Advanced Blend Nearest Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Advanced Blend Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        );
 
         Self {
             pipeline,
             bind_group_layout,
-            nearest_sampler,
-            linear_sampler,
+            nearest_sampler: samplers.nearest.clone(),
+            linear_sampler: samplers.linear.clone(),
         }
     }
 }

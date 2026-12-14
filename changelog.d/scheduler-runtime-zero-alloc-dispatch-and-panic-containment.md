@@ -1,0 +1,5 @@
+### Fixed
+
+- Replaced `O(N^2)` `take_active_post_frame` linear scanning and 5 per-frame `Vec` allocations in `flui-scheduler` post-frame dispatch with in-place `extract_if` partitioning, descending-id `O(1)` pop, and preserved buffer capacity; eliminated per-frame `Vec` allocation in `PendingInputEpochs::take_dropped_in` on input-epoch ring overflow and added a reusable scratch buffer to `Deadlines::fire_due`.
+- Eliminated per-event `Rc<Cell<Option<bool>>>` allocation for non-keyboard `PlatformInput` in `PresentationDispatcher::platform_input`, replaced per-turn `Vec` allocations in `OwnerCore::refresh_resident_deadlines` and `UiRuntime::frame_rate_demands` with `SmallVec`, and omitted unrepresentable future drag deadlines in `UiRuntime::visit_armed_deadlines` instead of clamping them to `epoch`.
+- Contained `WindowQueue::rearm`, `RasterSlot::report_frame_panic`/`settle_device`, and `DesktopFrameDriver` post-pump hide calls inside `FirstPanic` so secondary panics never discard the first panic (ADR-0281) or skip sibling windows, and avoided allocating in `WindowCommandQueues::apply_pending` when no window has queued commands.

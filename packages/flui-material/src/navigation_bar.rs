@@ -402,14 +402,18 @@ fn resolve_bar_geometry(
     theme: Option<&NavigationBarThemeData>,
     colors: &ColorScheme,
 ) -> (f64, f64, Color, Color) {
-    let height = view
-        .height
-        .or(theme.and_then(|t| t.height))
-        .unwrap_or(NAVIGATION_BAR_HEIGHT);
-    let elevation = view
-        .elevation
-        .or(theme.and_then(|t| t.elevation))
-        .unwrap_or(NAVIGATION_BAR_ELEVATION);
+    let sanitize = |raw: Option<f64>, fallback: f64| match raw {
+        Some(v) if v.is_finite() && v >= 0.0 => v,
+        _ => fallback,
+    };
+    let height = sanitize(
+        view.height.or(theme.and_then(|t| t.height)),
+        NAVIGATION_BAR_HEIGHT,
+    );
+    let elevation = sanitize(
+        view.elevation.or(theme.and_then(|t| t.elevation)),
+        NAVIGATION_BAR_ELEVATION,
+    );
     let background_color = view
         .background_color
         .or(theme.and_then(|t| t.background_color))

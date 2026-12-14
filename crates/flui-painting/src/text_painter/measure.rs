@@ -1,11 +1,13 @@
 //! `TextPainter` layout and measurement: `layout`, the cached metrics it
 //! produces, and the size / baseline / overflow queries over them.
 
+use smallvec::SmallVec;
+
 use crate::typography::{InlineSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::{LayoutMetrics, TextBaseline, TextLayoutCache, TextPainter};
+use super::{Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextLayoutCache, TextPainter};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -44,18 +46,25 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        if let Some(spare) = self.spare_layout.take() {
-            text_ctx.recycle(spare);
-        }
+        let before = match self.layout_cache.take_dropped() {
+            Some(Dropped::Shaping(layout)) => Some(layout),
+            Some(Dropped::Buffers(layout)) => {
+                text_ctx.recycle(layout);
+                None
+            }
+            None => None,
+        };
 
         // One layout measures and paints: the paragraph the display list
         // carries is built from the layout the metrics are read from.
-        let (layout, result) = self.parley_paragraph(
-            text_ctx,
-            &resolved,
-            shape_widths.0,
-            shape_widths.1,
-            LineOverflow::Enforce,
+        let (layout, result) = text_ctx.relayout_measured(
+            &self.paragraph_spec(
+                &resolved,
+                shape_widths.0,
+                shape_widths.1,
+                LineOverflow::Enforce,
+            ),
+            before,
         )?;
         let metrics = Self::metrics_from(&result, min_width);
         let root = self
@@ -66,7 +75,8 @@ impl TextPainter {
         // A fresh layout: its run colours are those of the text it shaped,
         // and `set_text` keeps them current while the layout is cached.
         let paragraph = layout.painted(root);
-        let decor = super::decor::SpanDecor::of(&resolved.spans);
+        let decor =
+            super::decor::SpanDecor::of(resolved.spans.iter().map(|(_, style)| style.as_ref()));
 
         // The intrinsic widths come from the same shaping unless an ellipsis
         // replaced the text it shaped.
@@ -75,10 +85,10 @@ impl TextPainter {
             None => self.intrinsic_widths(text_ctx, &resolved)?,
         };
 
-        self.layout_cache = Some(TextLayoutCache {
+        self.layout_cache = LayoutSlot::Current(TextLayoutCache {
             fonts,
             sizing,
-            answers: resolved.answers,
+            answers: super::sizing::leased(resolved.answers),
             min_width,
             max_width,
             size: metrics.size,
@@ -91,6 +101,7 @@ impl TextPainter {
             min_intrinsic_width,
             max_intrinsic_width,
         });
+        text_ctx.keep_spans(resolved.spans);
         Ok(())
     }
 
@@ -98,34 +109,41 @@ impl TextPainter {
     /// order: what a layout of `text` holds as its run colours
     /// (`crate::parley_text::span_paint_color` over the spans
     /// [`collect_authored_spans`] gives, the root's style the default).
-    pub(super) fn span_paint_colors(text: &InlineSpan) -> Vec<Option<crate::styling::Color>> {
-        Self::paint_colors_of(text, &collect_authored_spans(text))
+    pub(super) fn span_paint_colors(text: &InlineSpan) -> SpanColors {
+        Self::paint_colors_of(text, &authored_styles(text))
     }
 
-    /// [`Self::span_paint_colors`] over `spans`, the spans
-    /// [`collect_authored_spans`] gives for `text`.
+    /// [`Self::span_paint_colors`] over `styles`, the styles
+    /// [`authored_styles`] gives for `text`.
     pub(super) fn paint_colors_of(
         text: &InlineSpan,
-        spans: &[(String, Option<crate::typography::TextStyle>)],
-    ) -> Vec<Option<crate::styling::Color>> {
+        styles: &[Option<crate::typography::TextStyle>],
+    ) -> SpanColors {
         let root = text.style();
-        spans
+        styles
             .iter()
-            .map(|(_, style)| crate::parley_text::span_paint_color(style.as_ref(), root))
-            .collect::<Vec<Option<crate::styling::Color>>>()
+            .map(|style| crate::parley_text::span_paint_color(style.as_ref(), root))
+            .collect::<SpanColors>()
     }
 
-    /// `colors` relative to `root`: a span painted in the root's colour is
-    /// `None`, as the paragraph command paints it. Two texts whose relative
-    /// colours agree paint one cached paragraph alike.
-    pub(super) fn relative_to_root(
+    /// Whether span colours `colors` over a root colour `root` paint alike
+    /// with `other` over `other_root`, compared relative to each root: a
+    /// span painted in its root's colour counts as `None`, as the paragraph
+    /// command paints it. Two texts that paint alike paint one cached
+    /// paragraph alike.
+    pub(super) fn paint_alike(
         colors: &[Option<crate::styling::Color>],
         root: Option<crate::styling::Color>,
-    ) -> Vec<Option<crate::styling::Color>> {
+        other: &[Option<crate::styling::Color>],
+        other_root: Option<crate::styling::Color>,
+    ) -> bool {
+        let relative = |root: Option<crate::styling::Color>| {
+            move |color: &Option<crate::styling::Color>| color.filter(|color| Some(*color) != root)
+        };
         colors
             .iter()
-            .map(|color| color.filter(|color| Some(*color) != root))
-            .collect::<Vec<Option<crate::styling::Color>>>()
+            .map(relative(root))
+            .eq(other.iter().map(relative(other_root)))
     }
 
     /// Shapes resolved typography on Parley through `text_ctx`, with the
@@ -148,11 +166,22 @@ impl TextPainter {
         max_width: Option<f32>,
         line_overflow: LineOverflow,
     ) -> Result<(crate::parley_text::ParagraphLayout, TextLayoutResult), TextLayoutError> {
+        text_ctx.shape_measured(&self.paragraph_spec(text, min_width, max_width, line_overflow))
+    }
+
+    /// What [`Self::parley_paragraph`] shapes.
+    fn paragraph_spec<'a>(
+        &'a self,
+        text: &'a ResolvedText,
+        min_width: f32,
+        max_width: Option<f32>,
+        line_overflow: LineOverflow,
+    ) -> crate::parley_text::ParagraphSpec<'a> {
         let (max_lines, ellipsis) = match line_overflow {
             LineOverflow::Enforce => (self.max_lines.map(|n| n as usize), self.ellipsis.as_deref()),
             LineOverflow::IgnoreForWidthIntrinsic => (None, None),
         };
-        text_ctx.shape_measured(&crate::parley_text::ParagraphSpec {
+        crate::parley_text::ParagraphSpec {
             font_weight_adjustment: self.font_weight_adjustment,
             spans: &text.spans,
             default_style: text.default_style.as_ref(),
@@ -164,7 +193,7 @@ impl TextPainter {
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
             max_lines,
             ellipsis,
-        })
+        }
     }
 
     /// The box metrics a shaped result gives under the width constraints.
@@ -270,7 +299,7 @@ impl TextPainter {
     )]
     pub fn size(&self) -> Size<f64> {
         self.layout_cache
-            .as_ref()
+            .current()
             .expect("layout() must be called before accessing size")
             .size
     }
@@ -300,7 +329,7 @@ impl TextPainter {
     pub fn compute_distance_to_actual_baseline(&self, baseline: TextBaseline) -> f64 {
         let cache = self
             .layout_cache
-            .as_ref()
+            .current()
             .expect("layout() must be called before accessing baseline");
 
         match baseline {
@@ -321,7 +350,7 @@ impl TextPainter {
     )]
     pub fn did_exceed_max_lines(&self) -> bool {
         self.layout_cache
-            .as_ref()
+            .current()
             .expect("layout() must be called before accessing did_exceed_max_lines")
             .did_exceed_max_lines
     }
@@ -412,13 +441,21 @@ impl TextPainter {
     }
 }
 
+/// Each shaped span's text and merged style, in shaping order; one span,
+/// the common paragraph, sits inline.
+pub(super) use crate::text_layout::AuthoredSpans;
+
+/// The spans [`AuthoredSpans`] takes room for when it leaves its inline
+/// span, the room a `Vec`'s first push takes.
+const FIRST_SPILL: usize = 4;
+
 /// Owned typography shared by a measurement's committed and transient shapes.
 /// It never replaces the painter's authored span tree or crosses measurements.
 pub(super) struct ResolvedText {
-    pub(super) spans: Vec<(String, Option<TextStyle>)>,
+    pub(super) spans: AuthoredSpans,
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
-    pub(super) answers: Vec<super::TextResolvedSize>,
+    pub(super) answers: super::sizing::ResolvedSizes,
 }
 
 pub(super) fn shaping_widths(
@@ -449,20 +486,68 @@ pub(super) enum LineOverflow {
 /// style merges over its ancestors' (`TextStyle::merge`), so a bold
 /// child of a sized parent shapes bold at the parent's size.
 ///
-/// **Placeholder spans** are emitted as `\u{FFFC}` (Unicode Object
-/// Replacement Character) with the inherited style. The shaper gives
-/// it a glyph; the caller tracks placeholder positions separately for
-/// widget rendering.
+/// **A placeholder root** is emitted as `\u{FFFC}` (Unicode Object
+/// Replacement Character) with no style. The shaper gives it a glyph;
+/// the caller tracks placeholder positions separately for widget
+/// rendering.
+///
+/// Inheritance is merged before sizes are resolved, so the authored sizes
+/// remain available for an exact answer lookup; shaping never reconstructs
+/// them from scaled runs.
+///
+/// The pairs are written into `spare`, spans an earlier measurement gave
+/// back ([`TextContext::spare_spans`]): each span's text is copied into the
+/// room of the text that held its place, so a paragraph measured again asks
+/// the heap for no span text that fits there.
 ///
 /// Average and worst case O(total spans + text bytes): one pre-order
 /// walk.
-/// Merge inheritance before resolving size. The authored sizes remain available
-/// for an exact answer lookup; shaping never reconstructs them from scaled runs.
-pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<TextStyle>)> {
+pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) -> AuthoredSpans {
+    let mut out = spare;
+    let mut collected = 0;
+    for_each_authored(span, |text, style| {
+        if let Some((kept_text, kept_style)) = out.get_mut(collected) {
+            kept_text.clear();
+            kept_text.push_str(text);
+            kept_style.clone_from(style);
+        } else {
+            // Leaving the inline span, take room for `FIRST_SPILL` spans, so
+            // past it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
+            if out.len() == out.inline_size() {
+                out.reserve_exact(FIRST_SPILL - out.len());
+            }
+            out.push((text.to_owned(), style.clone()));
+        }
+        collected += 1;
+    });
+    out.truncate(collected);
+    out
+}
+
+/// The merged style of each span [`collect_authored_spans`] gives for
+/// `span`, in the same order, without copying their text. One span's
+/// style sits inline.
+pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
+    let mut out = SpanStyles::new();
+    for_each_authored(span, |_, style| out.push(style.clone()));
+    out
+}
+
+/// The merged styles of a paragraph's shaped spans, in shaping order.
+pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
+
+/// The colour each of a paragraph's shaped spans paints with, in shaping
+/// order; up to two sit inline.
+pub(super) type SpanColors = SmallVec<[Option<crate::styling::Color>; 2]>;
+
+/// Visits each shaped span of `span` in document order with its text and
+/// its style merged over its ancestors'; a placeholder is visited as
+/// `\u{FFFC}` with no style.
+fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, &Option<TextStyle>)) {
     fn walk(
         span: &crate::typography::TextSpan,
         inherited: Option<&TextStyle>,
-        out: &mut Vec<(String, Option<TextStyle>)>,
+        visit: &mut dyn FnMut(&str, &Option<TextStyle>),
     ) {
         let merged: Option<TextStyle> = match (inherited, span.style.as_ref()) {
             (Some(parent), Some(own)) => Some(parent.merge(own)),
@@ -473,22 +558,177 @@ pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<T
         if let Some(text) = &span.text
             && !text.is_empty()
         {
-            out.push((text.clone(), merged.clone()));
+            visit(text, &merged);
         }
         for child in &span.children {
-            walk(child, merged.as_ref(), out);
+            walk(child, merged.as_ref(), visit);
         }
     }
 
-    let mut out = Vec::new();
     match span {
-        InlineSpan::Text(root) => walk(root, None, &mut out),
-        InlineSpan::Placeholder(_placeholder) => {
-            // Emit a Unicode Object Replacement Character (\u{FFFC})
-            // as a placeholder. The shaper gives it a glyph; we track
-            // its position separately for widget rendering.
-            out.push(("\u{FFFC}".to_string(), None));
+        InlineSpan::Text(root) => walk(root, None, &mut visit),
+        // The shaper gives the replacement character a glyph; its position
+        // is tracked separately for widget rendering.
+        InlineSpan::Placeholder(_placeholder) => visit("\u{FFFC}", &None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AuthoredSpans, collect_authored_spans};
+    use crate::TextPainter;
+    use crate::text_layout::{FontCollection, TextContext};
+    use crate::typography::{InlineSpan, TextSpan, TextStyle};
+    use flui_foundation::TextDirection;
+
+    fn three_spans() -> InlineSpan {
+        TextSpan::new("aaaa ")
+            .with_child(TextSpan::styled(
+                "bbbb ",
+                TextStyle::default().with_font_size(20.0),
+            ))
+            .with_child(TextSpan::new("cccc dddd"))
+            .into()
+    }
+
+    fn texts(spans: &AuthoredSpans) -> Vec<&str> {
+        spans.iter().map(|(text, _)| text.as_str()).collect()
+    }
+
+    /// One span sits inline; leaving it takes room for four, as a `Vec`'s
+    /// first push does, and past four the room doubles.
+    #[test]
+    fn authored_spans_keep_one_inline_and_then_grow_as_a_vec_does() {
+        for (spans, room) in [(1, 1), (2, 4), (4, 4), (5, 8)] {
+            let mut root = TextSpan::new("a");
+            for _ in 1..spans {
+                root = root.with_child(TextSpan::new(" b"));
+            }
+            let collected = collect_authored_spans(&InlineSpan::from(root), AuthoredSpans::new());
+            assert_eq!(
+                (collected.len(), collected.spilled(), collected.capacity()),
+                (spans, spans > 1, room),
+                "{spans} spans"
+            );
         }
     }
-    out
+
+    /// Spans collected into spare ones are the spans a fresh collection gives,
+    /// however many spare spans there were, and a text that fits the room of
+    /// the spare text in its place is written there.
+    #[test]
+    fn spans_collected_into_spare_ones_are_a_fresh_collection() {
+        let text = three_spans();
+        let fresh = collect_authored_spans(&text, AuthoredSpans::new());
+        for spare_texts in [&[][..], &["x"], &["roomy enough", "y", "z", "w", "v"]] {
+            let spare: AuthoredSpans = spare_texts
+                .iter()
+                .map(|t| {
+                    let mut text = String::with_capacity(32);
+                    text.push_str(t);
+                    (text, Some(TextStyle::default().with_font_size(99.0)))
+                })
+                .collect();
+            let first_room = spare.first().map(|(text, _)| text.as_ptr());
+            let collected = collect_authored_spans(&text, spare);
+            assert_eq!(collected, fresh, "over {} spare spans", spare_texts.len());
+            if let Some(room) = first_room {
+                assert_eq!(
+                    collected[0].0.as_ptr(),
+                    room,
+                    "the first text is written into the first spare text's room"
+                );
+            }
+        }
+    }
+
+    /// A context keeps the spans a measurement gives back emptied of their
+    /// texts and styles, while their texts' room is small; past that it keeps
+    /// none.
+    #[test]
+    fn a_context_keeps_small_spare_spans_empty() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        assert!(ctx.spare_spans().is_empty(), "a new context keeps none");
+
+        ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
+        let kept = ctx.spare_spans();
+        assert_eq!(texts(&kept), ["", "", ""]);
+        assert!(
+            kept.iter()
+                .all(|(text, style)| text.capacity() > 0 && style.is_none())
+        );
+        assert!(ctx.spare_spans().is_empty(), "taken spans are gone");
+
+        let limit = crate::text_layout::SPARE_SPAN_TEXT;
+        let at_limit: InlineSpan = TextSpan::new("a".repeat(limit)).into();
+        ctx.keep_spans(collect_authored_spans(&at_limit, AuthoredSpans::new()));
+        assert_eq!(
+            ctx.spare_spans()[0].0.capacity(),
+            limit,
+            "room up to the limit is kept"
+        );
+        let long: InlineSpan = TextSpan::new("a".repeat(limit + 1)).into();
+        ctx.keep_spans(collect_authored_spans(&long, AuthoredSpans::new()));
+        assert!(
+            ctx.spare_spans().is_empty(),
+            "a long text's room is not kept"
+        );
+    }
+
+    /// A reclaim drops the spare spans with the rest of the scratch buffers.
+    #[test]
+    fn a_reclaim_drops_the_spare_spans() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
+        ctx.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
+        assert!(ctx.spare_spans().is_empty());
+    }
+
+    /// A dry size is at least the minimum width it is asked at, as a layout's.
+    #[test]
+    fn a_dry_size_is_at_least_its_min_width() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        let painter = TextPainter::new()
+            .with_text(three_spans())
+            .with_text_direction(TextDirection::Ltr);
+        let size = painter
+            .dry_size(&mut ctx, 500.0, 600.0)
+            .expect("valid fixture measures");
+        assert!((size.width - 500.0).abs() < f64::EPSILON, "{size:?}");
+    }
+
+    /// Each measurement gives its spans back to its context: a layout, the
+    /// intrinsic widths and a dry size each leave the painter's spans there.
+    #[test]
+    fn every_measurement_gives_its_spans_back() {
+        let fonts = FontCollection::new();
+        let painter = || {
+            TextPainter::new()
+                .with_text(three_spans())
+                .with_text_direction(TextDirection::Ltr)
+        };
+        type Measure<'a> = &'a dyn Fn(&mut TextContext);
+        let measures: [(&str, Measure<'_>); 3] = [
+            ("layout", &|ctx| {
+                painter()
+                    .layout(ctx, 0.0, 300.0)
+                    .expect("valid fixture lays out");
+            }),
+            ("intrinsic widths", &|ctx| {
+                painter()
+                    .min_intrinsic_width(ctx)
+                    .expect("valid fixture measures");
+            }),
+            ("dry size", &|ctx| {
+                painter()
+                    .dry_size(ctx, 0.0, 300.0)
+                    .expect("valid fixture measures");
+            }),
+        ];
+        for (name, measure) in measures {
+            let mut ctx = TextContext::new(&fonts);
+            measure(&mut ctx);
+            assert_eq!(texts(&ctx.spare_spans()), ["", "", ""], "{name}");
+        }
+    }
 }

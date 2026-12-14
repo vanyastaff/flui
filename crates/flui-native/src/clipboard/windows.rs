@@ -53,8 +53,9 @@ use std::time::{Duration, Instant};
 use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_platform::capability::Resolver;
 use flui_platform::{
-    ClipboardEntryId, ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment,
-    ExpiryClearing,
+    ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
+    ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
+    transfer::data::{Mime, TransferPayload},
 };
 
 use windows::{
@@ -128,6 +129,10 @@ impl NativeClipboard for WindowsClipboard {
         submit(Task::Read, Answer::Read(answer));
     }
 
+    fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
+        submit(Task::ReadPayload(ask), Answer::ReadPayload(answer));
+    }
+
     /// Queued to the clipboard thread behind every request made before it,
     /// so a read made after it answers what it wrote. A write is performed
     /// even when nobody waits for its answer.
@@ -172,6 +177,7 @@ const MAX_WAITING: usize = 64;
 /// What one request asks of the clipboard.
 enum Task {
     Read,
+    ReadPayload(ClipboardAsk),
     Write(ClipboardWrite),
     /// Empty the clipboard if it still holds this expiring entry.
     ClearExpired(ExpiredEntry),
@@ -184,6 +190,7 @@ enum Task {
 /// panics leaves the answer to be given.
 enum Answer {
     Read(Resolver<ClipboardRead>),
+    ReadPayload(Resolver<ClipboardPayloadRead>),
     Written(Resolver<ClipboardWritten>),
     Cleared(Resolver<ExpiredClear>),
     /// The loop's end, waiting on the owner thread for the clear.
@@ -218,6 +225,7 @@ impl Drop for Owed {
 /// What a task found, for its [`Answer`].
 enum Settlement {
     Read(ClipboardRead),
+    ReadPayload(ClipboardPayloadRead),
     Written(ClipboardWritten),
     Cleared(ExpiredClear),
     #[cfg(test)]
@@ -310,6 +318,7 @@ impl Task {
     ) -> (Settlement, Option<Landed>) {
         match self {
             Task::Read => (Settlement::Read(session.read_text()), None),
+            Task::ReadPayload(ask) => (Settlement::ReadPayload(session.read_payload(&ask)), None),
             Task::Write(write) => {
                 let entry = write.entry();
                 let written = session.write(write);
@@ -340,6 +349,10 @@ impl Answer {
         let _ = match (self, settled) {
             (Answer::Read(answer), Some(Settlement::Read(read))) => answer.resolve(read),
             (Answer::Read(answer), _) => answer.resolve(Err(error)),
+            (Answer::ReadPayload(answer), Some(Settlement::ReadPayload(read))) => {
+                answer.resolve(read)
+            }
+            (Answer::ReadPayload(answer), _) => answer.resolve(Err(error)),
             (Answer::Written(answer), Some(Settlement::Written(written))) => {
                 answer.resolve(written)
             }
@@ -381,13 +394,18 @@ fn submit_accepted_at(task: Task, answer: Answer, accepted: Instant) {
     };
     let reserved = match &task {
         Task::Write(write) => {
-            let Some(reserved) = Reservation::try_new(&thread.queued_bytes, write.as_text().len())
-            else {
+            let extra: usize = write
+                .payloads()
+                .iter()
+                .map(|p| usize::try_from(p.byte_len()).unwrap_or(usize::MAX))
+                .fold(0usize, usize::saturating_add);
+            let total = write.as_text().len().saturating_add(extra);
+            let Some(reserved) = Reservation::try_new(&thread.queued_bytes, total) else {
                 return refuse(answer, ClipboardError::Unavailable);
             };
             Some(reserved)
         }
-        Task::Read | Task::ClearExpired(_) => None,
+        Task::Read | Task::ReadPayload(_) | Task::ClearExpired(_) => None,
         #[cfg(test)]
         Task::Inspect(_) => None,
     };
@@ -827,6 +845,130 @@ impl ClipboardSession {
         }
     }
 
+    /// Read the first format in `ask` that the clipboard holds, enforcing
+    /// `ask.limits()` before copying (ADR-0312 §7).
+    fn read_payload(&self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+        for fmt in ask.formats() {
+            match fmt {
+                ClipboardFormat::Text => {
+                    if let Some(text) = self.read_text_with_limit(ask.limits())? {
+                        return Ok(Some(TransferPayload::Text(text)));
+                    }
+                }
+                ClipboardFormat::Html => {
+                    let format = register_format_str("HTML Format");
+                    if format == 0 {
+                        continue;
+                    }
+                    if let Some(bytes) = self.read_raw_format(format, ask.limits())? {
+                        let html = unframe_cf_html(&bytes)?;
+                        return Ok(Some(TransferPayload::Html(html)));
+                    }
+                }
+                ClipboardFormat::Media(mime) => {
+                    let format = register_mime_format(mime);
+                    if format == 0 {
+                        continue;
+                    }
+                    if let Some(bytes) = self.read_raw_format(format, ask.limits())? {
+                        return Ok(Some(TransferPayload::Custom {
+                            mime: mime.clone(),
+                            bytes: Arc::from(bytes),
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "the session is the proof that this thread holds the clipboard open"
+    )]
+    fn read_text_with_limit(
+        &self,
+        limits: flui_platform::transfer::data::TransferLimits,
+    ) -> Result<Option<String>, ClipboardError> {
+        // SAFETY: same invariants as `read_text`: `self` holds the clipboard
+        // open on this thread, NUL scan is bounded by `GlobalSize`, and
+        // `GlobalUnlock` runs before any `tracing` call.
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+                return Ok(None);
+            }
+            let handle = match GetClipboardData(CF_UNICODETEXT.0 as u32) {
+                Ok(handle) => handle,
+                Err(error) => return Err(read_failure(&error)),
+            };
+            if handle.is_invalid() {
+                return Err(ClipboardError::Unavailable);
+            }
+            let hglobal = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                return Err(ClipboardError::Unavailable);
+            }
+            let byte_size = GlobalSize(hglobal);
+            let max_len = byte_size / std::mem::size_of::<u16>();
+            let wide_ptr = ptr as *const u16;
+            let mut len: usize = 0;
+            while len < max_len && *wide_ptr.add(len) != 0 {
+                len += 1;
+            }
+            if len == max_len {
+                let _ = GlobalUnlock(hglobal);
+                return Err(ClipboardError::Malformed);
+            }
+            let wide_slice = std::slice::from_raw_parts(wide_ptr, len);
+            let measured = decoded_len(wide_slice);
+            let fits = limits.enforce(measured as u64).is_ok();
+            let decoded = fits.then(|| String::from_utf16_lossy(wide_slice));
+            let _ = GlobalUnlock(hglobal);
+            crate::host::admit_payload_bytes(measured as u64, limits)?;
+            Ok(Some(decoded.unwrap_or_default()))
+        }
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "the session is the proof that this thread holds the clipboard open"
+    )]
+    fn read_raw_format(
+        &self,
+        format: u32,
+        limits: flui_platform::transfer::data::TransferLimits,
+    ) -> Result<Option<Vec<u8>>, ClipboardError> {
+        // SAFETY: `self` holds the clipboard open on this thread; `GlobalSize`
+        // bounds the slice and is checked against `limits` before copying.
+        unsafe {
+            if IsClipboardFormatAvailable(format).is_err() {
+                return Ok(None);
+            }
+            let handle = match GetClipboardData(format) {
+                Ok(handle) => handle,
+                Err(error) => return Err(read_failure(&error)),
+            };
+            if handle.is_invalid() {
+                return Err(ClipboardError::Unavailable);
+            }
+            let hglobal = HGLOBAL(handle.0);
+            let byte_size = GlobalSize(hglobal);
+            let fits = limits.enforce(byte_size as u64).is_ok();
+            if !fits {
+                crate::host::admit_payload_bytes(byte_size as u64, limits)?;
+            }
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                return Err(ClipboardError::Unavailable);
+            }
+            let bytes = std::slice::from_raw_parts(ptr as *const u8, byte_size).to_vec();
+            let _ = GlobalUnlock(hglobal);
+            Ok(Some(bytes))
+        }
+    }
+
     /// Replace the clipboard's text with `write`'s, or say why it could not.
     ///
     /// Every format's memory is made before the clipboard is emptied, so a
@@ -840,11 +982,11 @@ impl ClipboardSession {
     )]
     fn write(&self, write: ClipboardWrite) -> ClipboardWritten {
         let concealed = write.is_concealed();
-        let text = write.into_text();
+        let (text, extra) = write.into_parts();
         // The markers go first: a concealed write the clipboard could not
         // mark leaves no text behind rather than publish the secret to the
         // clipboard's history (ADR-0152 §6).
-        let mut formats = Vec::with_capacity(CONCEALMENT_FORMATS.len() + 1);
+        let mut formats = Vec::with_capacity(CONCEALMENT_FORMATS.len() + 1 + extra.len());
         if concealed {
             for (name, label) in CONCEALMENT_FORMATS {
                 // SAFETY: `name` is a static NUL-terminated wide string.
@@ -863,6 +1005,26 @@ impl ClipboardSession {
         // is the one other copy, and it goes before the clipboard is emptied.
         formats.push(Prepared::utf16(CF_UNICODETEXT.0 as u32, &text)?);
         drop(text);
+        for payload in extra {
+            match payload {
+                TransferPayload::Text(t) => {
+                    formats.push(Prepared::utf16(CF_UNICODETEXT.0 as u32, &t)?);
+                }
+                TransferPayload::Html(html) => {
+                    let format = register_format_str("HTML Format");
+                    if format != 0 {
+                        let framed = frame_cf_html(&html);
+                        formats.push(Prepared::try_new(format, &framed)?);
+                    }
+                }
+                TransferPayload::Custom { mime, bytes } => {
+                    let format = register_mime_format(&mime);
+                    if format != 0 {
+                        formats.push(Prepared::try_new(format, &bytes)?);
+                    }
+                }
+            }
+        }
 
         // SAFETY: `self` holds the clipboard open on this thread.
         if let Err(error) = unsafe { EmptyClipboard() } {
@@ -1077,6 +1239,69 @@ unsafe extern "system" fn owner_procedure(
         // Win32 delivers them on.
         || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     )
+}
+
+/// Register a Win32 clipboard format name from a UTF-8 string.
+fn register_format_str(name: &str) -> u32 {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string.
+    unsafe { RegisterClipboardFormatW(windows::core::PCWSTR(wide.as_ptr())) }
+}
+
+/// Map a [`Mime`] to its Win32 registered clipboard format ID.
+fn register_mime_format(mime: &Mime) -> u32 {
+    let name = match mime.as_str() {
+        "image/png" => "PNG",
+        "text/html" => "HTML Format",
+        other => other,
+    };
+    register_format_str(name)
+}
+
+/// Wrap an HTML fragment in the Windows `CF_HTML` clipboard framing.
+fn frame_cf_html(fragment: &str) -> Vec<u8> {
+    const PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
+    const SUFFIX: &str = "<!--EndFragment-->\r\n</body></html>";
+    // Fixed-width 10-digit offsets so header length is constant (105 bytes).
+    let header_len: usize = 105;
+    let start_html = header_len;
+    let start_frag = start_html + PREFIX.len();
+    let end_frag = start_frag + fragment.len();
+    let end_html = end_frag + SUFFIX.len();
+    let header = format!(
+        "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n"
+    );
+    debug_assert_eq!(header.len(), header_len);
+    let mut out = Vec::with_capacity(end_html + 1);
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(PREFIX.as_bytes());
+    out.extend_from_slice(fragment.as_bytes());
+    out.extend_from_slice(SUFFIX.as_bytes());
+    out.push(0);
+    out
+}
+
+/// Extract the HTML fragment (or whole HTML payload) from a Windows `CF_HTML`
+/// byte buffer.
+fn unframe_cf_html(raw: &[u8]) -> Result<String, ClipboardError> {
+    let trimmed = raw
+        .iter()
+        .position(|&b| b == 0)
+        .map_or(raw, |nul| &raw[..nul]);
+    let text = std::str::from_utf8(trimmed).map_err(|_| ClipboardError::Malformed)?;
+    let parse_offset = |label: &str| -> Option<usize> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .and_then(|val| val.trim().parse::<usize>().ok())
+    };
+    if let (Some(start), Some(end)) = (parse_offset("StartFragment:"), parse_offset("EndFragment:"))
+        && start <= end
+        && end <= trimmed.len()
+        && let Ok(fragment) = std::str::from_utf8(&trimmed[start..end])
+    {
+        return Ok(fragment.to_owned());
+    }
+    Ok(text.to_owned())
 }
 
 #[cfg(test)]

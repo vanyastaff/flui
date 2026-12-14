@@ -445,14 +445,7 @@ impl ChangeNotifier {
 ///
 /// An inner referent cannot expire before implicit notifier destruction:
 ///
-/// ```compile_fail
-/// use flui_foundation::ValueNotifier;
-/// let _notifier;
-/// {
-///     let message = String::from("temporary");
-///     _notifier = ValueNotifier::new(message.as_str());
-/// }
-/// ```
+/// `tests/ui/value_notifier_outlives_its_referent.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
 /// Moving the referent into the notifier instead of borrowing it compiles:
 ///

@@ -4,6 +4,7 @@
   ([tasks](../plans/specs/flui-interaction/completeness/tasks.md); design §4, §18)
 - **Date:** 2026-10-13
 - **Supersedes:** [ADR-0167](ADR-0167-arena-owned-recognizer-composition.md)
+- **Superseded-by:** [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) for §2 rule 4 only
 - **Related:** [ADR-0112](ADR-0112-gesture-terminal-reasons.md),
   [ADR-0127](ADR-0127-exceptional-path-retention.md),
   [ADR-0159](ADR-0159-gesture-arena-owner-delivery.md),

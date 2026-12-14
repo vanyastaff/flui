@@ -164,3 +164,401 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
     assert_eq!(pixel_at(&bytes, 96, 40, 20), [255, 0, 255, 255]);
     assert_eq!(pixel_at(&bytes, 96, 70, 10), [0, 255, 0, 255]);
 }
+
+#[test]
+fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_isolates_and_epoch_syncs()
+ {
+    use flui_foundation::memory::MemoryPressureLevel;
+    use flui_painting::{
+        paint::Paint,
+        scene3d::{Mesh3d, MeshInstance3d, PbrMaterial},
+        styling::Color,
+    };
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (device, queue) = crate::tests::support::test_device_and_queue("AtlasMaintenance Device");
+    let mut painter = FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+
+    // 1. Dimension validation rejects 0xN, Nx0, and > max_texture_dimension_2d uploads cleanly.
+    let zero_key = TextureKey::from_image(&Image::from_rgba8(1, 1, vec![255, 0, 0, 255]));
+    assert!(
+        painter
+            .texture_cache_mut()
+            .load_from_rgba(zero_key.clone(), 0, 0, &[])
+            .is_err(),
+        "0x0 RGBA upload must be rejected before wgpu::Device::create_texture"
+    );
+    let over_dim = device.limits().max_texture_dimension_2d + 1;
+    assert!(
+        painter
+            .texture_cache_mut()
+            .load_from_rgba(zero_key, over_dim, 1, &vec![0u8; (over_dim as usize) * 4])
+            .is_err(),
+        "oversized width > max_texture_dimension_2d must be rejected"
+    );
+
+    // 2. First-frame survival (`maybe_reset_atlas`, `evict_over_budget`, and `reclaim(Moderate)`):
+    //    entries uploaded on frame 0 survive frame 0's `end_frame_maintenance` even over budget,
+    //    and unused entries are evicted on frame 1 once `use_count` resets to `0`.
+    painter.texture_cache_mut().set_max_memory_bytes(1024);
+    let fresh_icon = Image::from_rgba8(8, 8, [200u8, 100, 50, 255].repeat(64));
+    let fresh_standalone = Image::from_rgba8(300, 300, vec![180u8; 300 * 300 * 4]);
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&fresh_icon)
+        .expect("upload fresh icon");
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&fresh_standalone)
+        .expect("upload fresh standalone");
+    painter.texture_cache_mut().mark_atlas_full();
+    let maint = painter.texture_cache_mut().end_frame_maintenance();
+    assert!(
+        !maint.atlas_reset && maint.evicted == 0,
+        "frame 0 uploads must survive both maybe_reset_atlas and evict_over_budget on frame 0: {maint:?}"
+    );
+    assert!(
+        painter
+            .texture_cache_mut()
+            .get(&TextureKey::from_image(&fresh_icon))
+            .is_some(),
+        "fresh atlas icon uploaded in frame 0 must survive frame 0 maintenance"
+    );
+    painter
+        .texture_cache_mut()
+        .reclaim(MemoryPressureLevel::Moderate);
+    // Neither entry is touched in frame 1 except `fresh_icon` above; `fresh_standalone` now has
+    // `use_count == 0` and exceeds the 1024 B budget, so frame 1 maintenance evicts it.
+    assert!(
+        painter
+            .texture_cache_mut()
+            .textures_contains_test(&TextureKey::from_image(&fresh_standalone)),
+        "standalone texture uploaded in frame 0 had drawn_last_frame == true and survives Moderate pressure"
+    );
+    let maint_f1 = painter.texture_cache_mut().end_frame_maintenance();
+    assert_eq!(
+        maint_f1.evicted, 1,
+        "unused over-budget standalone texture must evict on frame 1 maintenance"
+    );
+    painter
+        .texture_cache_mut()
+        .set_max_memory_bytes(100 * 1024 * 1024);
+
+    // 3. Both `1x1` and `16x16` images packed into the 2D atlas coexist simultaneously with
+    //    their `force_mipmaps = true` (`Scene3d` material) standalone counterparts under
+    //    `TextureKey::with_options(image, true)`, preserving BOTH the 2D atlas UVs and the
+    //    isolated 3D material texture in the same frame!
+    let red_1x1 = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    let mut split_16x16_rgba = Vec::with_capacity(16 * 16 * 4);
+    for _y in 0..16 {
+        for x in 0..16 {
+            if x < 8 {
+                split_16x16_rgba.extend_from_slice(&[255, 0, 0, 255]);
+            } else {
+                split_16x16_rgba.extend_from_slice(&[0, 255, 0, 255]);
+            }
+        }
+    }
+    let split_16x16 = Image::from_rgba8(16, 16, split_16x16_rgba);
+    let cyan_neighbor = Image::from_rgba8(64, 64, [0u8, 255, 255, 255].repeat(64 * 64));
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&red_1x1)
+        .expect("pack 1x1 into 2D atlas");
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&split_16x16)
+        .expect("pack 16x16 into 2D atlas");
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&cyan_neighbor)
+        .expect("pack 64x64 cyan neighbor into 2D atlas");
+    let upgraded_1x1 = painter
+        .texture_cache_mut()
+        .load_image_with_options(&red_1x1, true)
+        .expect("standalone 1x1 for 3D material");
+    assert!(
+        !upgraded_1x1.is_atlas_entry()
+            && upgraded_1x1.uv_rect.is_none()
+            && upgraded_1x1.mip_count == 1,
+        "1x1 image requested with force_mipmaps must be an isolated 1x1 standalone texture"
+    );
+    let atlas_16x16_still_resident = painter
+        .texture_cache_mut()
+        .get(&TextureKey::from_image(&split_16x16))
+        .expect("2D atlas entry remains resident alongside 3D standalone entry");
+    assert!(atlas_16x16_still_resident.is_atlas_entry());
+
+    // End-to-end GPU check: draw `split_16x16` in 2D at `(0..16, 0..16)` AND on a 3D quad at
+    // `(16..48, 0..32)` in the SAME frame; both the right-half green of the 2D quad and the
+    // right-half green / left-half red of the 3D quad must render intact without UV corruption!
+    let quad_3d =
+        flui_painting::scene3d::Scene3d::new(super::scene3d_readback::front_orthographic())
+            .with_clear_color(Color::BLACK)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(4.0, 4.0),
+                PbrMaterial::default()
+                    .roughness(1.0)
+                    .base_color_image(split_16x16.clone()),
+                Matrix4::IDENTITY,
+            ));
+    let mut sb_3d = SceneBuilder::new();
+    let mut cv_3d = Canvas::new();
+    cv_3d.draw_image(split_16x16, Rect::from_xywh(0.0, 0.0, 16.0, 16.0), None);
+    cv_3d.draw_image(cyan_neighbor, Rect::from_xywh(0.0, 16.0, 16.0, 16.0), None);
+    cv_3d.draw_scene3d(Rect::from_xywh(16.0, 0.0, 32.0, 32.0), quad_3d);
+    sb_3d.add_picture(cv_3d.finish());
+    let s3d_bytes = renderer
+        .render_scene(&sb_3d.build(), (48, 32))
+        .expect("render 16x16 2D+3D material");
+    // 2D quad left half `(4, 8)` is pure red; right half `(12, 8)` is pure green (would be red if 2D sampled `[0..16/2048]` of standalone!).
+    assert_eq!(pixel_at(&s3d_bytes, 48, 4, 8), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&s3d_bytes, 48, 12, 8), [0, 255, 0, 255]);
+    // 3D quad left half `(22, 16)` is shaded red; right half `(42, 16)` is shaded green.
+    let px_3d_l = pixel_at(&s3d_bytes, 48, 22, 16);
+    let px_3d_r = pixel_at(&s3d_bytes, 48, 42, 16);
+    assert!(
+        px_3d_l[0] > 100 && px_3d_l[1] < 20 && px_3d_r[1] > 100 && px_3d_r[0] < 20,
+        "16x16 base_color_image on 3D quad must sample standalone left=red ({px_3d_l:?}), right=green ({px_3d_r:?})"
+    );
+    let _ = painter.texture_cache_mut().end_frame_maintenance();
+
+    // 4. `FramePainter::end_frame_maintenance` syncs `GpuReplay`'s cached standalone bind groups
+    //    immediately when `TextureCache::bind_group_epoch` advances, even if no later frame draws images.
+    let (target, view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "epoch sync target",
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    painter.begin_frame().expect("begin standalone image frame");
+    let mut img_cv = Canvas::new();
+    img_cv.draw_image(
+        fresh_standalone.clone(),
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        None,
+    );
+    let mut img_sb = SceneBuilder::new();
+    img_sb.add_picture(img_cv.finish());
+    let img_scene = img_sb.build();
+    {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
+        crate::layers::walk::record_scene(
+            img_scene.version(),
+            None,
+            crate::record::cache::CachePolicy::Enabled,
+            &mut dispatcher,
+        )
+        .expect("record standalone image");
+    }
+    let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut enc)
+        .expect("render standalone image");
+    painter.submit_encoder(enc).expect("submit standalone");
+    painter.finish_frame();
+    assert_eq!(painter.cached_standalone_bind_group_count(), 1);
+
+    assert!(
+        painter
+            .texture_cache_mut()
+            .evict_entry(&TextureKey::from_image(&fresh_standalone))
+    );
+    painter.end_frame_maintenance();
+    assert_eq!(
+        painter.cached_standalone_bind_group_count(),
+        0,
+        "evicted standalone texture bind group must be dropped during end_frame_maintenance without waiting for another image frame"
+    );
+
+    // 5. Tessellated batches sharing one clip deduplicate their `ClipUniform` bind group (`2` binds, not `1 + K`).
+    painter.begin_frame().expect("begin tess dedup frame");
+    for i in 0..8 {
+        let color = if i % 2 == 0 {
+            Color::rgb(60, 120, 200)
+        } else {
+            Color::rgba(60, 120, 200, 180)
+        };
+        painter.draw_rect(
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            &Paint::stroke(color, 2.0),
+        );
+    }
+    let mut tess_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut tess_enc)
+        .expect("render 8 alternating tessellated batches");
+    let tess_work = tess_enc.work();
+    painter.submit_encoder(tess_enc).expect("submit tess");
+    painter.finish_frame();
+    assert_eq!(tess_work.draws, 8);
+    assert_eq!(
+        tess_work.bind_group_binds, 2,
+        "8 tessellated batches sharing one clip must bind group 0 once and group 1 once (2 total, got {})",
+        tess_work.bind_group_binds
+    );
+
+    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct `ClipUniform`
+    // bind groups (verified by pixel readback at the unclipped vs rounded-out corner!), and
+    // `> 8` (`10`) distinct rounded clips promote cleanly to the SipHash slot index.
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::Clip;
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    painter.begin_frame().expect("begin multi-clip tess frame");
+    // Batch 0: `radius = 0.0` clip at `(2..30, 2..30)` keeps corner `(3, 3)` inked red.
+    painter.save();
+    painter.clip_rrect(
+        RRect::from_rect_circular(Rect::from_xywh(2.0, 2.0, 28.0, 28.0), 0.0),
+        Clip::HardEdge,
+    );
+    painter.draw_rect(
+        Rect::from_xywh(3.0, 3.0, 26.0, 26.0),
+        &Paint::stroke(Color::rgb(255, 0, 0), 4.0),
+    );
+    painter.restore();
+    // Batch 1: `radius = 14.0` circle clip at `(34..62, 2..30)` clips out corner `(35, 3)`.
+    painter.save();
+    painter.clip_rrect(
+        RRect::from_rect_circular(Rect::from_xywh(34.0, 2.0, 28.0, 28.0), 14.0),
+        Clip::HardEdge,
+    );
+    painter.draw_rect(
+        Rect::from_xywh(35.0, 3.0, 26.0, 26.0),
+        &Paint::stroke(Color::rgb(0, 255, 0), 4.0),
+    );
+    painter.restore();
+    let mut mc_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut mc_enc)
+        .expect("render distinct rounded-clip tess batches");
+    painter.submit_encoder(mc_enc).expect("submit mc");
+    painter.finish_frame();
+    let mc_bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
+    assert_eq!(
+        pixel_at(&mc_bytes, 64, 3, 3),
+        [255, 0, 0, 255],
+        "batch 0 (radius 0) must keep corner (3, 3)"
+    );
+    assert_eq!(
+        pixel_at(&mc_bytes, 64, 35, 3),
+        [0, 0, 0, 255],
+        "batch 1 (radius 14) must clip out corner (35, 3) via its own ClipUniform slot"
+    );
+    assert_eq!(
+        pixel_at(&mc_bytes, 64, 48, 3),
+        [0, 255, 0, 255],
+        "batch 1 top midpoint (48, 3) inside circle clip must stay inked green"
+    );
+
+    painter.begin_frame().expect("begin 10-clip tess frame");
+    for i in 0..10 {
+        painter.save();
+        painter.clip_rrect(
+            RRect::from_rect_circular(
+                Rect::from_xywh(0.0, 0.0, 60.0, 60.0),
+                1.0 + f64::from(i) * 0.5,
+            ),
+            Clip::HardEdge,
+        );
+        painter.draw_rect(
+            Rect::from_xywh(16.0, 16.0, 16.0, 16.0),
+            &Paint::stroke(Color::rgb(80, 200, 120), 2.0),
+        );
+        painter.restore();
+    }
+    let mut ten_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut ten_enc)
+        .expect("render 10 distinct rounded-clip tess batches past CLIP_INDEX_THRESHOLD");
+    let ten_work = ten_enc.work();
+    painter.submit_encoder(ten_enc).expect("submit 10-clip");
+    painter.finish_frame();
+    assert_eq!(ten_work.draws - ten_work.clip_masks, 10);
+}
+
+/// Evicting a large solid-red atlas tile and packing smaller blue/green tiles
+/// into its reclaimed space must not bleed stale red pixels into the left or
+/// top edge of a rotated or subpixel-positioned green sprite.
+#[test]
+fn reclaimed_atlas_slot_does_not_bleed_evicted_pixels_on_left_or_top_edges() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (device, queue) = crate::tests::support::test_device_and_queue("Atlas Four-Side Gutter");
+    let mut painter = FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+
+    let big_red = Image::from_rgba8(32, 32, [255u8, 0, 0, 255].repeat(32 * 32));
+    let small_blue = Image::from_rgba8(8, 8, [0u8, 0, 255, 255].repeat(8 * 8));
+    let wide_green = Image::from_rgba8(16, 8, [0u8, 255, 0, 255].repeat(16 * 8));
+
+    let red_key = TextureKey::from_image(&big_red);
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&big_red)
+        .expect("upload big red");
+    assert!(painter.texture_cache_mut().evict_entry(&red_key));
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&small_blue)
+        .expect("upload small blue");
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&wide_green)
+        .expect("upload wide green");
+
+    let (target, _view) = crate::tests::support::create_target(
+        &device,
+        "Atlas Gutter Target",
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+
+    painter.begin_frame().expect("begin frame");
+    painter.save();
+    painter.translate(flui_foundation::geometry::Offset::new(24.3, 24.3));
+    painter.rotate(0.25);
+    painter.draw_image(
+        &wide_green,
+        Rect::from_xywh(0.0, 0.0, 24.0, 12.0),
+        BlendMode::SrcOver,
+    );
+    painter.restore();
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("render rotated green sprite");
+    painter.submit_encoder(encoder).expect("submit");
+    painter.finish_frame();
+
+    let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
+    let mut green_pixels = 0usize;
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let px = pixel_at(&bytes, 64, x, y);
+            if px[1] > 100 {
+                green_pixels += 1;
+            }
+            assert_eq!(px[0], 0, "stale red bleed at ({x}, {y}): pixel={px:?}");
+        }
+    }
+    assert!(
+        green_pixels > 50,
+        "rotated green sprite must actually render (got {green_pixels} green pixels)"
+    );
+    let _ = renderer;
+}

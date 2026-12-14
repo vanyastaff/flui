@@ -5,7 +5,7 @@
 //! browser never blocks on a full pipe. Chromium also writes the port to `DevToolsActivePort`
 //! in its profile, read as well in case its stderr is not a console's.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ impl AttachError {
 
 /// The browser's last lines of stderr, kept by the thread that drains it.
 #[derive(Clone, Default)]
-struct StderrTail(Arc<Mutex<VecDeque<String>>>);
+struct StderrTail(Arc<CrossThreadMutex<VecDeque<String>>>);
 
 impl StderrTail {
     /// Keeps `line`, which `cut` says was longer than what was read of it.

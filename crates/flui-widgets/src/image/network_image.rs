@@ -1,15 +1,14 @@
 //! [`NetworkImage`] — an [`ImageProvider`] fetched with the host's HTTP
 //! capability and decoded by `flui-assets`.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use flui_assets::ImageSource;
 use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 
 use super::cache_key::ImageCacheKey;
-use super::provider::{ImageProvider, ImageProviderError, ImageServices};
+use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolving};
 
 /// An [`ImageProvider`] that fetches an image over HTTP/HTTPS with the
 /// host's HTTP capability and decodes it through the UI runtime's
@@ -69,25 +68,21 @@ impl ImageProvider for NetworkImage {
     /// either way it sends nothing. Failed loads are not cached and a later
     /// request can retry. Dropping the future drops the request once no other
     /// request waits for it.
-    fn resolve_async(
-        &self,
-        services: &ImageServices,
-    ) -> Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>
-    {
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Resolving {
         let Some(http) = services.http() else {
             let url = self.url.to_string();
             return Box::pin(async move { Err(ImageProviderError::HttpUnavailable { url }) });
         };
-        services.load(&ImageSource::network(Arc::clone(&self.url), http))
+        services.load(&ImageSource::network(Arc::clone(&self.url), http), request)
     }
 
     /// The cache's decoded image for this URL as `services`' client
     /// fetched it; `None` without a client or a cache.
-    fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
+    fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {
         let http = services.http()?;
         services
             .image_cache()?
-            .get(&ImageSource::network(Arc::clone(&self.url), http))
+            .get(&ImageSource::network(Arc::clone(&self.url), http), request)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {

@@ -70,11 +70,8 @@
 //!
 //! # Example: Type-Safe IDs
 //!
-//! ```compile_fail
-//! use flui_interaction::{ids::PointerId, focus::FocusNode};
-//! fn process_pointer(id: PointerId) {}
-//! process_pointer(FocusNode::new().id()); // A focus identity cannot name a pointer.
-//! ```
+//! A focus identity cannot name a pointer: `tests/compile_fail/a_focus_identity_is_not_a_pointer_id.rs`
+//! pins the diagnostic (`tests/compile_fail.rs`).
 //!
 //! # Modules
 //!

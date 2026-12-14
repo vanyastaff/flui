@@ -401,11 +401,13 @@ pub struct TapAndDragGestureRecognizer {
 
 impl std::fmt::Debug for TapAndDragGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TapAndDragGestureRecognizer")
-            .field("contact", &self.contact)
-            .field("gesture_state", &*self.gesture_state.borrow())
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
+        let mut s = f.debug_struct("TapAndDragGestureRecognizer");
+        s.field("contact", &self.contact);
+        match self.gesture_state.try_borrow() {
+            Ok(state) => s.field("gesture_state", &*state),
+            Err(_) => s.field("gesture_state", &"<borrowed>"),
+        };
+        s.field("settings", &self.settings).finish_non_exhaustive()
     }
 }
 

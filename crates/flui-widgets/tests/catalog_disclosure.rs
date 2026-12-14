@@ -151,7 +151,7 @@ fn body_paint(app: &LaidOut) -> Vec<BodyPaint> {
                         offset.offset().dy,
                         0.0,
                     )),
-                    Layer::Transform(transform) => Some(*transform.transform()),
+                    Layer::Transform(transform) => Some(transform.transform()),
                     _ => None,
                 };
                 if let Some(transform) = transform {

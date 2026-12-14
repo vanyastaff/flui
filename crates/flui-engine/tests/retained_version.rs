@@ -70,7 +70,7 @@ fn version() -> flui_layer::SceneVersion {
     let mut content = BoundaryContent::builder();
     content.slot(boxes[0]);
     content.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::rotation_z(0.2))),
+        Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(0.2))),
         RenderId::new(2),
         0,
     );

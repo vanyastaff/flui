@@ -122,10 +122,7 @@ impl<T> Clone for Completer<T> {
 /// It is owner-thread state, a task on the owner thread awaits it, and it is
 /// not `Send`:
 ///
-/// ```compile_fail
-/// fn crosses_a_thread<T: Send>() {}
-/// crosses_a_thread::<flui_widgets::RouteResult<u32>>();
-/// ```
+/// `tests/ui/route_result_is_not_send.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 // Deliberately **not** `#[must_use]` (raised in the 2026-07-11 API review,
 // rejected with evidence): ignoring the handle is the *documented* contract
 // above — the route completes regardless, as an unawaited future does — and it is what 169 of this crate's own call sites correctly

@@ -464,6 +464,7 @@ impl SliverGeometry {
     /// commit instead would leave the node's previous geometry committed
     /// forever — every retry re-violates, and the viewport freezes
     /// silently. The commit path warns on these instead.
+    #[must_use]
     pub fn content_contract_violation(&self) -> Option<&'static str> {
         if self.layout_extent > self.paint_extent {
             return Some("layout_extent exceeds paint_extent");

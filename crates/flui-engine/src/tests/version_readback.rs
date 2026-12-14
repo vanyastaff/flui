@@ -277,8 +277,8 @@ fn a_boundary_in_the_last_partly_damaged_pixel_draws_its_share() {
     let mut walked = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     let mut flattened = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     let mut row = Row::new([Color::RED, Color::RED, Color::RED, Color::RED]);
-    // Box 1 starts 0.7 into pixel 35.
-    let _ = row.place(1, 35.7);
+    // Box 1 starts 0.3 into pixel 35, so its fitted edge takes pixel 35 whole (ADR-0425 §1).
+    let _ = row.place(1, 35.3);
     let version = row.version();
     let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
     both(&mut walked, &mut flattened, &version, full);
@@ -289,9 +289,9 @@ fn a_boundary_in_the_last_partly_damaged_pixel_draws_its_share() {
             .expect("the warm-up renders");
     }
 
-    // The damage ends at 35.5, short of box 1, and its scissor takes pixel
+    // The damage ends at 35.2, short of box 1, and its scissor takes pixel
     // 35 whole.
-    let damage = Rect::from_ltrb(20.0, 10.0, 35.5, 20.0);
+    let damage = Rect::from_ltrb(20.0, 10.0, 35.2, 20.0);
     walked.mark_dirty(damage);
     walked
         .render_scene(&Scene::from_version(version.clone()))
@@ -1196,7 +1196,7 @@ fn a_backdrop_filter_in_a_clipped_layer_reads_only_inside_the_clip() {
 }
 
 /// Publishes `holder`, whose own content clips a box ending at `right` with
-/// an anti-aliased clip from 89.6, filled with `color`, and slots it in the
+/// an anti-aliased clip from 89.4, filled with `color`, and slots it in the
 /// root at the origin when `root_too`.
 fn content_clipped_box(
     writer: &mut SceneWriter<'_>,
@@ -1213,7 +1213,7 @@ fn content_clipped_box(
     let mut content = BoundaryContent::builder();
     content.push_effect(
         Effect::from(ClipRectLayer::new(
-            Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
+            Rect::from_ltrb(89.4, 0.0, 128.0, 40.0),
             Clip::AntiAlias,
         )),
         RenderId::new(1),
@@ -1247,14 +1247,14 @@ fn content_clipped_box(
 }
 
 /// A box that a clip in its node's own content cuts away but for the pixel
-/// the clip's anti-aliased edge covers in part: a partial frame repaints
+/// the clip's fitted edge at 89 keeps (ADR-0425 §1): a partial frame repaints
 /// that pixel as a full frame does.
 #[test]
 fn a_box_a_content_clip_shows_in_one_pixel_repaints_in_a_partial_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    for right in [89.3, 89.6] {
+    for right in [89.5, 89.9] {
         let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
         let mut owner = SceneOwner::new();
         let holder = {
@@ -1442,22 +1442,22 @@ fn a_backdrop_filter_under_an_image_filter_draws_what_the_filter_spreads_into_th
     );
 }
 
-/// A backdrop filter in a clipped layer filters the pixel a clip's
-/// fractional edge shows in part, as it does the pixels the clip covers,
-/// and the pixel two nested clips' edges share though their exact
-/// intersection is empty.
+/// A backdrop filter in a clipped layer filters the pixel a clip's fitted
+/// edge keeps (ADR-0425 §1), as it does the pixels the clip covers, and the
+/// pixel two nested clips' fitted edges keep where their exact intersection
+/// is a tenth of a pixel wide.
 #[test]
 fn a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let backdrop = Some(Rect::from_ltrb(80.0, 8.0, 110.0, 24.0));
-    // (case, the nested clips, the pixel their edges show in part)
+    // (case, the nested clips, the pixel their fitted edges keep)
     for (case, clips, edge) in [
-        ("one clip", &[(90.6, 128.0)][..], 90),
+        ("one clip", &[(90.4, 128.0)][..], 90),
         (
             "two clips sharing a pixel",
-            &[(89.6, 128.0), (0.0, 89.4)][..],
+            &[(89.45, 128.0), (0.0, 89.55)][..],
             89,
         ),
     ] {
@@ -1466,7 +1466,7 @@ fn a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part() {
         assert_ne!(
             px(&without, edge, 16),
             px(&without, 0, 16),
-            "{case}: precondition: the clips show the pixel their edges cover in part"
+            "{case}: precondition: the clips show the pixel their fitted edges keep"
         );
         if clips.len() == 1 {
             assert!(
@@ -1476,7 +1476,7 @@ fn a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part() {
         }
         assert!(
             row_differs(&with, &without, edge..edge + 1),
-            "{case}: the filter blurs the pixel the clip's edge covers in part: {:?} {:?}",
+            "{case}: the filter blurs the pixel the clip's fitted edge keeps: {:?} {:?}",
             px(&with, edge, 16),
             px(&without, edge, 16)
         );
@@ -1700,27 +1700,50 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
 }
 
 /// A rounded clip whose interior holds every pixel its draws can write
-/// resolves no mask, and the frame is the frame of the inner clip alone; one
-/// whose draws reach a corner still resolves its mask and cuts the corner.
+/// resolves no mask, and the frame is the frame of the inner clip alone: a
+/// rounded rectangle and a superellipse on the surface, and a rounded
+/// rectangle inside a bounded layer, which draws into an offscreen attachment
+/// of its own. One whose draws reach a corner still resolves its mask and cuts
+/// the corner.
 #[test]
 fn a_clip_that_contains_its_draws_resolves_no_mask() {
     use crate::frame::encoder::GpuWork;
-    use flui_foundation::geometry::RRect;
+    use flui_foundation::geometry::{RRect, RSuperellipse};
+
+    /// The shape around the inner clip, if any.
+    #[derive(Clone, Copy)]
+    enum Outer {
+        Alone,
+        Rounded,
+        Squircle,
+    }
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let rounded = RRect::from_rect_circular(Rect::from_ltrb(8.0, 8.0, 120.0, 120.0), 24.0);
-    let frame = |rounded: Option<RRect>, inner: Rect<f64>| -> (GpuWork, Vec<u8>) {
+    let outer_bounds = Rect::from_ltrb(8.0, 8.0, 120.0, 120.0);
+    let layer_bounds = Rect::from_ltrb(30.0, 30.0, 100.0, 100.0);
+    let frame = |outer: Outer, inner: Rect<f64>, layered: bool| -> (GpuWork, Vec<u8>) {
         let mut owner = SceneOwner::new();
         {
             let mut writer = owner.writer();
             let root = writer.current().root();
             let version = writer.next_content_version().expect("a content version");
             let mut canvas = Canvas::new();
-            canvas.save();
-            if let Some(rounded) = rounded {
-                canvas.clip_rrect(rounded);
+            if layered {
+                canvas.save_layer_alpha(Some(layer_bounds), 128);
+            } else {
+                canvas.save();
+            }
+            match outer {
+                Outer::Alone => {}
+                Outer::Rounded => {
+                    canvas.clip_rrect(RRect::from_rect_circular(outer_bounds, 24.0));
+                }
+                Outer::Squircle => {
+                    canvas
+                        .clip_rsuperellipse(RSuperellipse::from_rect_circular(outer_bounds, 24.0));
+                }
             }
             canvas.clip_rect(inner);
             canvas.draw_rect(
@@ -1755,24 +1778,51 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
         )
     };
 
-    // The rounded rectangle's arms span 32..96 across its full width and
-    // height, so this square lies clear of every corner.
+    // Both shapes' arms span 32..96 across their full width and height, so
+    // this square lies clear of every corner.
     let inside = Rect::from_ltrb(40.0, 40.0, 88.0, 88.0);
-    let (contained, contained_pixels) = frame(Some(rounded), inside);
-    let (_, alone_pixels) = frame(None, inside);
+    let (_, alone_pixels) = frame(Outer::Alone, inside, false);
+    assert_eq!(px(&alone_pixels, 64, 64), [255, 0, 0, 255]);
+    assert_eq!(px(&alone_pixels, 39, 39), [255, 255, 255, 255]);
+    for (name, outer) in [
+        ("rounded rectangle", Outer::Rounded),
+        ("superellipse", Outer::Squircle),
+    ] {
+        let (contained, contained_pixels) = frame(outer, inside, false);
+        assert_eq!(
+            contained.clip_masks, 0,
+            "draws inside the {name}'s interior need no mask: {contained:?}"
+        );
+        assert!(
+            contained_pixels == alone_pixels,
+            "the {name} changes no pixel of draws it contains"
+        );
+    }
+
+    // In the layer the clip maps into the layer's attachment. The one mask
+    // the frame resolves is the layer's own: its composite reads the clip of
+    // its bounds over the whole surface's footprint, so the clip does not
+    // contain it.
+    let (layer_alone, layer_alone_pixels) = frame(Outer::Alone, inside, true);
+    let (layered, layered_pixels) = frame(Outer::Rounded, inside, true);
     assert_eq!(
-        contained.clip_masks, 0,
-        "draws inside the rounded clip's interior need no mask: {contained:?}"
+        layer_alone.clip_masks, 1,
+        "the layer composites through its bounds' mask: {layer_alone:?}"
     );
-    assert_eq!(px(&contained_pixels, 64, 64), [255, 0, 0, 255]);
-    assert_eq!(px(&contained_pixels, 39, 39), [255, 255, 255, 255]);
+    assert_eq!(
+        layered.clip_masks, layer_alone.clip_masks,
+        "draws inside the rounded clip's interior need no mask in a layer: \
+         {layer_alone:?} then {layered:?}"
+    );
+    assert_eq!(px(&layered_pixels, 64, 64), [255, 127, 127, 255]);
     assert!(
-        contained_pixels == alone_pixels,
-        "the rounded clip changes no pixel of draws it contains"
+        layered_pixels == layer_alone_pixels,
+        "the rounded clip changes no pixel of the layer's draws it contains"
     );
 
     // This square reaches into the top-left corner's curve.
-    let (corner, corner_pixels) = frame(Some(rounded), Rect::from_ltrb(8.0, 8.0, 60.0, 60.0));
+    let (corner, corner_pixels) =
+        frame(Outer::Rounded, Rect::from_ltrb(8.0, 8.0, 60.0, 60.0), false);
     assert_eq!(
         corner.clip_masks, 1,
         "draws that reach a corner resolve the rounded clip's mask: {corner:?}"
@@ -3078,10 +3128,13 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         row(
             "two shadows and an arc",
             |canvas| {
-                let mut path = Path::new();
-                path.add_rect(Rect::from_xywh(4.0, 4.0, 20.0, 12.0));
-                canvas.draw_shadow(&path, Color::BLACK, 4.0);
-                // A rounded rect takes the analytic shadow instance.
+                // A rectangle and a rounded rect each take the analytic
+                // shadow instance, which a moved chunk shifts.
+                canvas.draw_shadow(
+                    &Path::rectangle(Rect::from_xywh(4.0, 4.0, 20.0, 12.0)),
+                    Color::BLACK,
+                    4.0,
+                );
                 let rounded = Path::from_rrect(RRect::from_rect_and_radius(
                     Rect::from_xywh(4.0, 24.0, 20.0, 12.0),
                     Radius::circular(3.0),
@@ -3220,6 +3273,22 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                 (10.5, 20.0),
             )
         },
+        // A path no analytic shadow fits is a draw item of its own, which
+        // seals the segment the cache captures from, so its chunk records
+        // again, as a chunk holding any other draw item does (ADR-0428).
+        MoveRow {
+            hits: false,
+            ..row(
+                "a blurred path shadow",
+                |canvas| {
+                    let mut path = Path::new();
+                    path.add_rect(Rect::from_xywh(4.0, 4.0, 20.0, 12.0));
+                    canvas.draw_shadow(&path, Color::BLACK, 4.0);
+                },
+                (10.0, 20.0),
+                (14.0, 27.0),
+            )
+        },
     ];
     for MoveRow {
         row,
@@ -3269,7 +3338,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         let scaled = ratio != 1.0;
         if scaled {
             top.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::scaling(ratio, ratio, 1.0))),
+                Effect::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
                 RenderId::new(3),
                 0,
             );

@@ -46,7 +46,6 @@
 //! render tree must provide children or service those requests itself;
 //! the render object never constructs views during layout.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -64,6 +63,7 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use crate::shown::{PartsBuilder, SliverParts};
@@ -175,8 +175,8 @@ pub struct RenderSliverGrid {
     /// The collection's accessible name, published on its list or grid node.
     collection_label: Option<std::sync::Arc<str>>,
     /// Logical-index → dense-slot map rebuilt each pass from parent-data.
-    /// Kept as a field to reuse the `BTreeMap` allocation across passes.
-    logical_to_slot: BTreeMap<usize, usize>,
+    /// Kept as a field to reuse its [`LogicalSlotMap`] buffer across passes.
+    logical_to_slot: LogicalSlotMap,
     /// The tiles the last layout positioned in its window, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
@@ -258,7 +258,7 @@ impl RenderSliverGrid {
             item_count,
             collection: None,
             collection_label: None,
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             shown: SliverParts::new(),
             warned_truncation_for: None,
             placement: PlacementTrack::default(),
@@ -333,7 +333,7 @@ impl Clone for RenderSliverGrid {
             collection_label: self.collection_label.clone(),
             grid_delegate: self.grid_delegate.clone(),
             item_count: self.item_count,
-            logical_to_slot: BTreeMap::new(), // transient — reset each pass
+            logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
             shown: self.shown.clone(),
             // Carried, not reset: it tracks a configuration, so a clone that
             // dropped it would re-report the same misconfiguration.
@@ -521,7 +521,7 @@ impl RenderSliverGrid {
         // element tree owns construction.
         let mut requested = false;
         for logical_index in first_in_window..=last_in_window {
-            if let Some(&slot) = self.logical_to_slot.get(&logical_index) {
+            if let Some(slot) = self.logical_to_slot.get(logical_index) {
                 ctx.layout_box_child(slot, tile_constraints)?;
             } else {
                 // Absent — emit a build request.  The element tree's
@@ -567,7 +567,7 @@ impl RenderSliverGrid {
         // them between frames).
         self.placed.clear();
         for logical_index in first_in_window..=last_in_window {
-            if let Some(&slot) = self.logical_to_slot.get(&logical_index) {
+            if let Some(slot) = self.logical_to_slot.get(logical_index) {
                 let tile_scroll_offset = tile_layout.scroll_offset_of_child(logical_index);
                 let tile_cross_offset = tile_layout.cross_axis_offset_of_child(logical_index);
                 self.placed.push(Placed {

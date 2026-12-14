@@ -24,6 +24,7 @@ use flui_platform::PlatformInput;
 use flui_protocol::events::EventFilter;
 use flui_protocol::record::RecordParams;
 use flui_protocol::wait::SettleScope;
+use flui_scheduler::FrameSnapshot;
 use flui_view::__runtime::{Reply, WindowCall};
 use flui_view::dev_agent::{AgentEvents, AgentRecording};
 
@@ -86,6 +87,16 @@ pub(crate) trait AgentSide {
     ///
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
+
+    /// The platform reported a frame of `presentation` shown after its snapshot was recorded
+    /// (ADR-0347): a running perf span that took the frame before the report counts its inputs'
+    /// latency now.
+    fn frame_shown(
+        &self,
+        ui_runtime: &UiRuntime,
+        presentation: PresentationId,
+        frame: &FrameSnapshot,
+    );
 
     /// An owner turn ended without a frame: the acts, their queued input and the readings they owe
     /// whose deadline passed are answered in the windows `turn` answers ([`Frameless`]), and the
@@ -230,6 +241,16 @@ impl AgentSide for AgentOwnerSide {
         }
         ui_runtime.publish_agent_events();
         ui_runtime.evaluate_agent_waits(true);
+    }
+
+    fn frame_shown(
+        &self,
+        ui_runtime: &UiRuntime,
+        presentation: PresentationId,
+        frame: &FrameSnapshot,
+    ) {
+        // No user code runs in sampling.
+        ui_runtime.sample_agent_shown(presentation, frame);
     }
 
     fn after_turn(&self, ui_runtime: &UiRuntime, turn: Frameless) {

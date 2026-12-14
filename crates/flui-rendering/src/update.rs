@@ -59,36 +59,42 @@ impl RenderUpdateImpact {
 
     /// Returns whether no pipeline work is required.
     #[inline]
+    #[must_use]
     pub const fn is_none(self) -> bool {
         self.0 == 0
     }
 
     /// Returns whether layout is required.
     #[inline]
+    #[must_use]
     pub const fn needs_layout(self) -> bool {
         self.0 & LAYOUT_BIT != 0
     }
 
     /// Returns whether a paint is required.
     #[inline]
+    #[must_use]
     pub const fn needs_paint(self) -> bool {
         self.0 & PAINT_BIT != 0
     }
 
     /// Returns whether compositing bits must be recomputed.
     #[inline]
+    #[must_use]
     pub const fn needs_compositing_bits_update(self) -> bool {
         self.0 & COMPOSITING_BITS_BIT != 0
     }
 
     /// Returns whether only this node's own composited layers must be rebuilt.
     #[inline]
+    #[must_use]
     pub const fn needs_composited_layer_update(self) -> bool {
         self.0 & COMPOSITED_LAYER_UPDATE_BIT != 0
     }
 
     /// Returns whether semantics must be rebuilt.
     #[inline]
+    #[must_use]
     pub const fn needs_semantics_update(self) -> bool {
         self.0 & SEMANTICS_BIT != 0
     }
@@ -97,6 +103,7 @@ impl RenderUpdateImpact {
     /// recomputed. False when [`Self::needs_semantics_update`] is true, which
     /// re-describes the subtree and so covers its placement too.
     #[inline]
+    #[must_use]
     pub const fn needs_semantics_geometry_update(self) -> bool {
         self.0 & SEMANTICS_GEOMETRY_BIT != 0 && !self.needs_semantics_update()
     }

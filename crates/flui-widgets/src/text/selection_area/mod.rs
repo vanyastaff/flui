@@ -627,12 +627,17 @@ impl SelectionModel {
             self.backward.set(*backward);
         }
         let covered = coverage.map(|(parts, _)| parts);
-        let selected = covered.as_ref().map(|covered| self.joined(covered));
+        let has_selection = covered.is_some();
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
         *self.selection.borrow_mut() = selection;
         let rebuild = self.rebuild.borrow().clone();
         let listener = self.on_selection_changed.borrow().clone();
+        let selected = if listener.is_some() {
+            covered.as_ref().map(|covered| self.joined(covered))
+        } else {
+            None
+        };
         let primary = self.primary.borrow().clone();
         let controller = self.controller.borrow().clone();
         let mut failure = FirstPanic::new();
@@ -659,17 +664,18 @@ impl SelectionModel {
         // The claim reads the selection when another client asks, so it
         // answers with what the area holds selected then.
         failure.contain(|| {
-            primary.selection_changed(selected.is_some(), || {
+            primary.selection_changed(has_selection, || {
                 let this = Weak::clone(&self.this);
                 move || this.upgrade()?.selected_text()
             });
         });
-        let change = SelectionChange { selected, cause };
-        failure.contain(|| {
-            if let Some(listener) = listener {
+        if let Some(listener) = listener {
+            let change = SelectionChange { selected, cause };
+            failure.contain(|| {
                 listener(ctx, &change);
-            }
-        });
+            });
+            failure.retire(listener);
+        }
         if let Some(controller) = controller {
             controller.notify(&mut failure);
         }
@@ -887,18 +893,22 @@ impl SelectionModel {
     /// The covered parts' text, joined by `'\n'`.
     fn joined(&self, covered: &[Covered]) -> SelectedText {
         let entries = self.registry.entries.borrow();
-        let text = covered
+        let total_bytes: usize = covered
             .iter()
-            .map(|Covered { index, range, .. }| {
-                entries[*index]
-                    .text
-                    .borrow()
-                    .get(range.clone())
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+            .fold(0usize, |acc, part| acc.saturating_add(part.range.len()))
+            .saturating_add(covered.len().saturating_sub(1));
+        let mut text = String::with_capacity(total_bytes);
+        for (i, Covered { index, range, .. }) in covered.iter().enumerate() {
+            if i > 0 {
+                text.push('\n');
+            }
+            if let Some(entry) = entries.get(*index) {
+                let entry_text = entry.text.borrow();
+                if let Some(slice) = entry_text.get(range.clone()) {
+                    text.push_str(slice);
+                }
+            }
+        }
         SelectedText { text }
     }
 
@@ -921,11 +931,17 @@ impl SelectionModel {
         };
         let changed: Vec<Rc<SelectableEntry>> = {
             let entries = self.registry.entries.borrow();
+            let mut by_entry: Vec<Option<&Covered>> = vec![None; entries.len()];
+            for &part in &parts {
+                if let Some(slot) = by_entry.get_mut(part.index) {
+                    slot.get_or_insert(part);
+                }
+            }
             entries
                 .iter()
                 .enumerate()
                 .filter_map(|(index, entry)| {
-                    let part = parts.iter().find(|part| part.index == index).map(|part| {
+                    let part = by_entry[index].map(|part| {
                         let end = if part.to_end {
                             usize::MAX
                         } else {
@@ -978,11 +994,62 @@ impl SelectionModel {
                             .iter()
                             .find_map(|entry| semantics.document_texts(&entry.anchor))
                     }) {
-                        return published
-                            .iter()
-                            .filter_map(|anchor| {
-                                entries.iter().position(|entry| entry.anchor == *anchor)
+                        let mut ordered: Vec<usize> = if entries.len() > 8 {
+                            let mut index_by_anchor: rustc_hash::FxHashMap<
+                                &SemanticsAnchor,
+                                usize,
+                            > = rustc_hash::FxHashMap::with_capacity_and_hasher(
+                                entries.len(),
+                                rustc_hash::FxBuildHasher,
+                            );
+                            for (index, entry) in entries.iter().enumerate() {
+                                index_by_anchor.entry(&entry.anchor).or_insert(index);
+                            }
+                            published
+                                .iter()
+                                .filter_map(|anchor| index_by_anchor.get(anchor).copied())
+                                .collect()
+                        } else {
+                            published
+                                .iter()
+                                .filter_map(|anchor| {
+                                    entries.iter().position(|entry| entry.anchor == *anchor)
+                                })
+                                .collect()
+                        };
+                        // Empty paragraphs intentionally emit no semantics node,
+                        // so `document_texts` omits them. Re-insert visible empty
+                        // entries in layout reading order so multi-line copy
+                        // preserves blank lines regardless of semantics state.
+                        let empty_visible: Vec<usize> = (0..entries.len())
+                            .filter(|&index| {
+                                !ordered.contains(&index)
+                                    && !hidden(owner, &entries[index].subtree)
+                                    && entries[index].text.borrow().is_empty()
                             })
+                            .collect();
+                        if !empty_visible.is_empty() {
+                            for empty_idx in empty_visible {
+                                let empty_box = laid_out_box(owner, &entries[empty_idx].subtree)
+                                    .unwrap_or(UNPLACED);
+                                let insert_at = ordered
+                                    .iter()
+                                    .position(|&pub_idx| {
+                                        let pub_box =
+                                            laid_out_box(owner, &entries[pub_idx].subtree)
+                                                .unwrap_or(UNPLACED);
+                                        let pair = flui_semantics::reading_order(
+                                            &[empty_box, pub_box],
+                                            direction,
+                                        );
+                                        pair.first() == Some(&0)
+                                    })
+                                    .unwrap_or(ordered.len());
+                                ordered.insert(insert_at, empty_idx);
+                            }
+                        }
+                        return ordered
+                            .into_iter()
                             .map(|index| (index, shown(index)))
                             .collect();
                     }

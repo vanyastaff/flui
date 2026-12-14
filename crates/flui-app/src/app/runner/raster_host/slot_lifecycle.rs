@@ -203,7 +203,7 @@ impl RasterHost {
         // attaching (a refusal, a panic) detaches it before it is answered,
         // so no executor slot outlives its window unnamed.
         let mut caught = FirstPanic::new();
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
         // A raster thread attaches on its own turn: the owner waits for its
         // answer, so a window the thread refuses is refused here as it is
         // inline. A thread that dies or does not answer within the deadline
@@ -253,7 +253,7 @@ impl RasterHost {
         if let Some(error) = refusal {
             match placed.sender.send(RasterCommand::Detach { slot }) {
                 Ok(_) => {
-                    let _turned = caught.contain(|| placed.executor.turn());
+                    let _turned = caught.contain(|| placed.turn_executor());
                 }
                 Err(send) => {
                     tracing::warn!(error = %send, "raster host: a refused slot's detach was refused");
@@ -408,6 +408,10 @@ impl RasterHost {
     /// a driver without a disk cache of its own does not compile every
     /// pipeline again at each launch.
     #[cfg(not(target_arch = "wasm32"))]
+    #[expect(
+        unsafe_code,
+        reason = "loads the stored pipeline cache, an `unsafe fn`"
+    )]
     fn bootstrap_now(first: Arc<dyn SurfaceTarget>) -> Result<flui_engine::GpuInit, EngineError> {
         let display =
             super::super::host::with_owner_platform(flui_native::OwnerPlatform::display_connection)
@@ -419,10 +423,17 @@ impl RasterHost {
             // the owner thread itself drives: past the bound the context
             // starts with a cold cache rather than wait for a read that
             // cannot come, and its warm-up still saves for the next launch.
-            let loaded = wait_within(
-                bootstrap.context.load_pipeline_cache(Arc::clone(&storage)),
-                PIPELINE_CACHE_LOAD_BOUND,
-            );
+            // SAFETY: the host's storage is the platform store over the
+            // application's own data directory, and widgets reach it only
+            // through `HostStorageProvider`, whose handle refuses
+            // `flui_engine::PIPELINE_CACHE`, so no storage this crate hands
+            // out writes that name but the engine's. Code that writes the
+            // application's data files itself (`std::fs`, a `DataStore` of
+            // its own) is outside what a storage handle can refuse: those
+            // files carry the same trust as every other file the application
+            // reads back from its own data directory.
+            let load = unsafe { bootstrap.context.load_pipeline_cache(Arc::clone(&storage)) };
+            let loaded = wait_within(load, PIPELINE_CACHE_LOAD_BOUND);
             if loaded.is_none() {
                 tracing::warn!(
                     target: "flui.gpu",
@@ -464,7 +475,7 @@ impl RasterHost {
         if let Some(placed) = self.placed.as_mut() {
             // A frame still waiting in a slot's inbox hands its texture
             // frames to the backend in this turn, so they are kept below.
-            let _turned = caught.contain(|| placed.executor.turn());
+            let _turned = caught.contain(|| placed.turn_executor());
             // The registry hands a frame over once, so the images the context
             // kept are what the next one draws until their producers submit
             // again; images carried here that no frame took yet are newer.
@@ -583,7 +594,7 @@ impl RasterHost {
                 target: Arc::clone(&slot.surface_target),
             });
         }
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
     }
 
     /// Trim the GPU memory behind every slot, holding a panic of the turn in
@@ -599,7 +610,7 @@ impl RasterHost {
         if let Err(error) = placed.sender.send(RasterCommand::Trim(level)) {
             tracing::warn!(%error, "raster host: a memory trim was refused");
         }
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
     }
 
     /// Release `address`'s slot and its GPU target.
@@ -613,10 +624,6 @@ impl RasterHost {
     }
 
     /// Trim the GPU memory behind every slot.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "no browser reports memory pressure to the page")
-    )]
     pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
         let mut caught = FirstPanic::new();
         self.reclaim_held(level, &mut caught);

@@ -137,6 +137,10 @@ impl RenderBox for RenderDecoratedBox {
     type Arity = Single;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Single, Self::ParentData>,
@@ -158,9 +162,11 @@ impl RenderBox for RenderDecoratedBox {
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         let rect = Self::paint_rect(ctx.size());
         if self.position == DecorationPosition::Background {
+            let ratio = ctx.device_pixel_ratio();
             self.decoration.paint(
                 ctx.canvas(),
                 rect,
+                ratio,
                 DecorationPaintOptions::with_anti_alias(self.anti_alias),
             );
         }
@@ -168,9 +174,11 @@ impl RenderBox for RenderDecoratedBox {
             ctx.paint_child();
         }
         if self.position == DecorationPosition::Foreground {
+            let ratio = ctx.device_pixel_ratio();
             self.decoration.paint(
                 ctx.canvas(),
                 rect,
+                ratio,
                 DecorationPaintOptions::with_anti_alias(self.anti_alias),
             );
         }

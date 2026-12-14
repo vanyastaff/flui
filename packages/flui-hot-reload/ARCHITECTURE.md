@@ -15,38 +15,40 @@ expansions resolve it through `$crate`, so application authors can invoke either
 macro through `flui_hot_reload` or a renamed dependency. No consumer
 layer dependency is necessary.
 
-Every returned allocation has exactly two mutually exclusive consumption paths:
+Every returned allocation has one ownership path:
 
-- Keep the original initialized scene in its box, then call that image's
-  `flui_scene_drop` or `flui_app_drop` once.
-- Move the scene out with `ptr::read` exactly once, then call that image's
-  `flui_scene_free` or `flui_app_free` once to deallocate the emptied box.
+- Keep the initialized `Scene` in its plugin-allocated `Box<Scene>`, read it
+  in place through `PluginScene`'s `Deref<Target = Scene>`, and call that
+  image's `flui_scene_drop` or `flui_app_drop` once when `PluginScene` drops.
 
-The host never reconstructs a `Box` to free plugin memory. Free uses
-`MaybeUninit<Scene>`, which preserves allocation size/alignment without dropping
-the moved value. Both teardown functions are `unsafe extern "C"`: the caller
-must supply the live allocation, preserve unique ownership, and choose the
-matching consumption path. Null is a no-op.
+Moving `Scene` into the host with `ptr::read` and freeing only the outer box in
+the plugin is unsound across separate `cdylib` allocators: `Scene` owns
+`SceneVersion` tables and `Arc<BoundaryContent>` buffers allocated in the
+plugin image's heap, which a host-side `Drop` would deallocate through the
+host's allocator. Running `flui_scene_drop` or `flui_app_drop` inside the
+plugin image executes both `Scene`'s drop glue and every inner and outer
+deallocation against the allocator that produced them, under panic containment
+so a payload destructor panic cannot unwind across `extern "C"`. Null is a
+no-op.
 
 Keep the image loaded until both its allocation and every retained plugin-backed
-payload have been destroyed, including payloads moved out or cloned from a
-scene. Destroying the allocation alone does not discharge this obligation.
+payload have been destroyed. Destroying the allocation alone does not discharge
+this obligation if a caller cloned an `Arc` payload out of the borrowed scene.
 
 This follows Rust's ownership rules:
 [`Box::from_raw`](https://doc.rust-lang.org/std/boxed/struct.Box.html#method.from_raw)
-requires the original allocation layout and compatible allocator;
-[`ptr::read`](https://doc.rust-lang.org/std/ptr/fn.read.html) moves ownership without
-changing the allocation; [`MaybeUninit`](https://doc.rust-lang.org/std/mem/union.MaybeUninit.html)
-has its payload's layout and omits its destructor. The
+requires the original allocation layout and the allocator that produced it. The
 [Rust Edition Guide on unsafe attributes](https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-attributes.html)
 explains why symbol uniqueness is an explicit plugin-image obligation.
 
-External consumer tests reject an incorrectly typed factory and each safe
-teardown call separately, then compile both macros through ordinary and renamed
-facade dependencies. `tests/scene_ownership.rs` executes both consumption paths
-with a counted destructor and checks null handling under Miri. These tests do
-not establish arbitrary cross-compiler layout compatibility or make unloading
-live plugin-backed values safe.
+External consumer tests (`tests/facade_consumer.rs`) reject an incorrectly typed
+factory and each safe teardown call separately. `tests/scene_ownership.rs`
+executes `flui_scene_drop` and `flui_app_drop` with counted and panicking
+destructors and checks null handling, and
+`examples/hot_reload_lifecycle_fixture` verifies zero host-allocator traffic
+across a real `cdylib` scene build and drop. These tests do not establish
+arbitrary cross-compiler layout compatibility or make unloading live
+plugin-backed values safe.
 
 ### The host drives reload through a hook it does not name
 

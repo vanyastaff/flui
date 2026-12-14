@@ -72,6 +72,7 @@ impl ViewState<RotationTransition> for RotationTransitionState {
             },
             transform_hit_tests: true,
             text_direction: TextDirection::Ltr,
+            track: None,
             child: view.child.clone(),
         }
     }

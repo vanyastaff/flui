@@ -35,6 +35,9 @@
 //! - [`Scene`] and [`SceneSnapshot`] / [`DamageRegion`]: the version the
 //!   raster side draws and the per-frame package that crosses the raster
 //!   boundary.
+//! - [`MotionTrack`] and [`TransformTrack`]: a transform or an opacity layer's whole motion as
+//!   a pure function of time (ADR-0439), which the raster side samples at each tick of a
+//!   [`TrackCadence`] and the hit test at an event's time.
 //! - `testing::inspect` (feature `testing`): structural walkers for tests.
 //!
 //! ## Design
@@ -63,9 +66,9 @@
     )
 )]
 // Lint levels come from `[workspace.lints]`. Every public item is documented,
-// and a consuming builder that returns `Self` is `#[must_use]`.
+// and a query or a builder that returns `Self` is `#[must_use]`.
 #![deny(missing_docs)]
-#![warn(clippy::return_self_not_must_use)]
+#![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 
 mod compositor;
 mod damage;
@@ -77,6 +80,7 @@ mod scene_snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod texture_registry;
+mod track;
 mod tree;
 
 pub use compositor::SceneBuilder;
@@ -90,19 +94,24 @@ pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, FollowerLayer,
-    ImageFilterLayer, Layer, LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer,
-    SemanticLabel, ShaderMaskLayer, TransformLayer,
+    ImageFilterLayer, Layer, LeaderClip, LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer,
+    OpacityLayer, PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 pub use scene::{
-    Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, ContentVersion, Entry,
-    EntryAddress, EntryIndex, Lineage, Placement, Reclaimed, ReleasedContents, Scene, SceneError,
-    SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
-    SceneVersionId, SceneWriter, SubtreeCull, SurfaceKey, TextureDamageScratch,
+    AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
+    ContentVersion, Entry, EntryAddress, EntryIndex, Lineage, Placement, Reclaimed,
+    ReleasedContents, Scene, SceneError, SceneNode, SceneNodeId, SceneNodeMarker, SceneOp,
+    SceneOwner, ScenePublication, SceneVersion, SceneVersionId, SceneWriter, SubtreeCull,
+    SurfaceKey, TextureDamageScratch,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
+};
+pub use track::{
+    CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackCadence, TrackError,
+    TrackSample, TrackSettled, TrackTime, TransformTrack,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

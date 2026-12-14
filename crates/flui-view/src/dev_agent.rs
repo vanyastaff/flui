@@ -130,8 +130,8 @@ pub trait DevAgentHook: Send + 'static {
 
     /// What the host's reload loop did with a version of the code (ADR-0393 §5): each outcome
     /// it gives its reload hook's [`applied`](crate::dev_reload::DevReloadHook::applied), once,
-    /// after the reload hook has it. A version that reassembles is reported once per UI runtime
-    /// that reassembled. The default ignores it.
+    /// after the reload hook has it. A version that reassembles is reported once, for every UI
+    /// runtime that reassembled to it. The default ignores it.
     fn code_reloaded(&mut self, _outcome: &crate::dev_reload::ReloadOutcome<'_>) {}
 }
 

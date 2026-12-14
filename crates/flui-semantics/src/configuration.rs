@@ -400,6 +400,7 @@ impl SemanticsConfiguration {
         self.set_role(match collection.kind() {
             crate::SemanticsCollectionKind::List => SemanticsRole::List,
             crate::SemanticsCollectionKind::Grid => SemanticsRole::Grid,
+            crate::SemanticsCollectionKind::Tree => SemanticsRole::Tree,
         });
         self.attributes.collection.set_size = Some(
             collection
@@ -1327,8 +1328,10 @@ impl SemanticsConfiguration {
     /// [`Self::set_collection`] does.
     pub fn set_size_of_set(&mut self, size: SetSize) {
         self.attributes.collection.set_size = Some(size.normalized());
-        self.set_semantics_boundary(true);
-        self.set_explicit_child_nodes(true);
+        if self.attributes.collection.position_in_set.is_none() {
+            self.set_semantics_boundary(true);
+            self.set_explicit_child_nodes(true);
+        }
         self.mark_annotated();
     }
 

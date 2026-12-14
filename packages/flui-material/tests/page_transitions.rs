@@ -672,3 +672,84 @@ fn a_theme_keeps_one_transition_per_platform_and_compares_by_content() {
     );
     assert_ne!(one_order, replaced);
 }
+
+/// The motion each transform of the last frame states with its layer. A transform painted as
+/// an offset states none.
+fn stated_motions(t: &mut flui_testing::scenario::Tester) -> Vec<flui_sdk::rendering::Motion> {
+    t.frame()
+        .read_all::<flui_objects::RenderTransform, Option<flui_sdk::rendering::Motion>>(|node| {
+            flui_rendering::traits::RenderBox::paint_effects(
+                node,
+                flui_sdk::geometry::Size::new(WIDTH, HEIGHT),
+            )
+            .transform
+            .map(|transform| transform.motion())
+        })
+        .into_iter()
+        .filter_map(|(_, motion)| motion)
+        .collect()
+}
+
+/// The shared-axis page states its transforms `Moving` while the push runs, the page it covers
+/// included, and comes to rest with the run (ADR-0425 §2).
+#[test]
+fn a_rebuilt_transform_comes_to_rest_with_its_run() {
+    use flui_sdk::rendering::Motion;
+
+    for axis in [SharedAxis::Horizontal, SharedAxis::Scaled] {
+        let (platform, theme) = running(PageTransition::SharedAxis(axis));
+        let nav = Nav::default();
+        let pages = {
+            let nav = nav.clone();
+            move |screen: &Screen, ctx: &dyn BuildContext| {
+                let color = match screen {
+                    Screen::Home => {
+                        *nav.router.borrow_mut() = Router::<Screen>::of(ctx).ok();
+                        return SizedBox::shrink().into_view().boxed();
+                    }
+                    Screen::Covered => COVERED,
+                    Screen::Page => PAGE,
+                };
+                ColoredBox::new(color)
+                    .child(SizedBox::expand())
+                    .into_view()
+                    .boxed()
+            }
+        };
+        let mut t = flui_testing::scenario::Tester::mount(PlatformConvention::new(
+            platform,
+            MaterialApp::router(Router::new(Screen::Home, pages)).theme(theme),
+        ));
+        nav.push(Screen::Covered);
+        t.settle();
+        let moving = |t: &mut flui_testing::scenario::Tester| {
+            stated_motions(t)
+                .into_iter()
+                .filter(|motion| *motion == Motion::Moving)
+                .count()
+        };
+        assert_eq!(
+            moving(&mut t),
+            0,
+            "{axis:?}: premise: the pages are at rest"
+        );
+        nav.push(Screen::Page);
+        t.pump_for(Duration::ZERO);
+        t.pump_for(ms(150));
+        assert_eq!(
+            moving(&mut t),
+            2,
+            "{axis:?}: the covered page and the entering page each state a transform moving: {:?}",
+            stated_motions(&mut t)
+        );
+        t.pump_for(ms(150));
+        t.settle();
+        assert_eq!(
+            moving(&mut t),
+            0,
+            "{axis:?}: the run's end rests every transform: {:?}",
+            stated_motions(&mut t)
+        );
+        t.finish();
+    }
+}

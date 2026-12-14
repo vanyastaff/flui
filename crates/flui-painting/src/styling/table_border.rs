@@ -5,7 +5,7 @@
 //! columns.
 //!
 //! [`TableBorder::border_radius`] rounds the outer border only when it is
-//! uniform; see `TableBorder::paint`.
+//! uniform or its painted sides share one colour; see `TableBorder::paint`.
 
 use crate::styling::{BorderRadius, BorderRadiusExt, BorderSide};
 
@@ -34,7 +34,8 @@ pub struct TableBorder {
 
     /// Corner rounding for the outer border.
     ///
-    /// Only takes effect when the outer border is uniform; a non-uniform outer border paints square
+    /// Only takes effect when the outer border is uniform or its painted sides share one colour;
+    /// an outer border of several colours paints square
     /// regardless. Defaults to [`BorderRadius::ZERO`] (square corners).
     pub border_radius: BorderRadius,
 }
@@ -53,6 +54,7 @@ impl TableBorder {
 
     /// Creates a border with explicit per-side styling.
     #[inline]
+    #[must_use]
     pub const fn new(
         top: BorderSide,
         right: BorderSide,
@@ -74,6 +76,7 @@ impl TableBorder {
 
     /// A uniform border: every side (outer and interior) uses `side`.
     #[inline]
+    #[must_use]
     pub const fn all(side: BorderSide) -> Self {
         Self {
             top: side,
@@ -89,6 +92,7 @@ impl TableBorder {
     /// A border where every outer side uses `outside` and every interior side
     /// uses `inside`.
     #[inline]
+    #[must_use]
     pub const fn symmetric(inside: BorderSide, outside: BorderSide) -> Self {
         Self {
             top: outside,
@@ -102,7 +106,7 @@ impl TableBorder {
     }
 
     /// Builder: round the outer border by `border_radius` (takes effect only
-    /// when the outer border is uniform — see [`Self::border_radius`]).
+    /// when the outer border is uniform or of one colour; see [`Self::border_radius`]).
     #[must_use]
     pub const fn with_border_radius(mut self, border_radius: BorderRadius) -> Self {
         self.border_radius = border_radius;

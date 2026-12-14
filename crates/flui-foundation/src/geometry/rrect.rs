@@ -476,7 +476,7 @@ impl RRect {
     /// returned unchanged.
     #[must_use]
     pub fn normalized(&self) -> Self {
-        self.scale_radii(radii_fit_factor(
+        let factor = radii_fit_factor(
             [
                 self.top_left,
                 self.top_right,
@@ -485,7 +485,14 @@ impl RRect {
             ],
             self.width(),
             self.height(),
-        ))
+        );
+        Self::new(
+            self.rect,
+            sanitize_scaled_radius(self.top_left, factor),
+            sanitize_scaled_radius(self.top_right, factor),
+            sanitize_scaled_radius(self.bottom_right, factor),
+            sanitize_scaled_radius(self.bottom_left, factor),
+        )
     }
 
     /// Whether `point` lies inside the rounded rectangle as it is drawn:
@@ -605,9 +612,16 @@ pub(crate) fn radii_fit_factor(
     height: f64,
 ) -> f64 {
     let fitting = |a: f64, b: f64, extent: f64| {
+        if a.is_nan() || b.is_nan() || extent.is_nan() {
+            return 0.0;
+        }
+        let a = a.max(0.0);
+        let b = b.max(0.0);
         let maximum = a.max(b);
-        if maximum <= 0.0 {
+        if maximum == 0.0 {
             1.0
+        } else if extent <= 0.0 || !maximum.is_finite() {
+            0.0
         } else {
             ((extent / maximum) / (a / maximum + b / maximum)).min(1.0)
         }
@@ -616,6 +630,20 @@ pub(crate) fn radii_fit_factor(
         .min(fitting(bottom_left.x, bottom_right.x, width))
         .min(fitting(top_left.y, bottom_left.y, height))
         .min(fitting(top_right.y, bottom_right.y, height))
+}
+
+/// Scales a corner radius by `factor`, clamping non-finite or non-positive
+/// components to zero so `Inf * 0.0` never produces `NaN`.
+#[inline]
+pub(super) fn sanitize_scaled_radius(radius: Radius<f64>, factor: f64) -> Radius<f64> {
+    let scale = |value: f64| {
+        if value.is_finite() && value > 0.0 && factor.is_finite() && factor > 0.0 {
+            value * factor
+        } else {
+            0.0
+        }
+    };
+    Radius::new(scale(radius.x), scale(radius.y))
 }
 
 // ============================================================================
@@ -652,5 +680,160 @@ mod tests {
         let squared = rrect.inset(10.0);
         assert_eq!(squared.top_left, Radius::circular(0.0));
         assert_eq!(squared.bottom_left, Radius::circular(0.0));
+    }
+
+    #[test]
+    fn radii_fit_factor_clamps_negative_and_non_finite_radii() {
+        let neg_and_pos = radii_fit_factor(
+            [
+                Radius::circular(-20.0),
+                Radius::circular(20.0),
+                Radius::ZERO,
+                Radius::ZERO,
+            ],
+            10.0,
+            10.0,
+        );
+        assert_eq!(
+            neg_and_pos, 0.5,
+            "a negative corner radius must not cancel out a positive adjacent radius"
+        );
+
+        let infinite_radius = radii_fit_factor(
+            [
+                Radius::circular(f64::INFINITY),
+                Radius::circular(10.0),
+                Radius::ZERO,
+                Radius::ZERO,
+            ],
+            20.0,
+            20.0,
+        );
+        assert_eq!(
+            infinite_radius, 0.0,
+            "an infinite corner radius must not produce NaN.min(1.0) == 1.0"
+        );
+
+        assert_eq!(
+            radii_fit_factor(
+                [
+                    Radius::circular(f64::NAN),
+                    Radius::ZERO,
+                    Radius::ZERO,
+                    Radius::ZERO
+                ],
+                20.0,
+                20.0
+            ),
+            0.0,
+            "NaN radius must clamp fit factor to 0.0"
+        );
+        assert_eq!(
+            radii_fit_factor(
+                [
+                    Radius::circular(10.0),
+                    Radius::ZERO,
+                    Radius::ZERO,
+                    Radius::ZERO
+                ],
+                -5.0,
+                20.0
+            ),
+            0.0,
+            "non-positive extent must clamp positive radius fit factor to 0.0"
+        );
+
+        let rect = Rect::from_xywh(0.0, 0.0, 20.0, 20.0);
+        let rrect_inf = RRect::new(
+            rect,
+            Radius::circular(f64::INFINITY),
+            Radius::circular(-5.0),
+            Radius::circular(f64::NAN),
+            Radius::circular(4.0),
+        )
+        .normalized();
+        assert_eq!(rrect_inf.top_left, Radius::ZERO);
+        assert_eq!(rrect_inf.top_right, Radius::ZERO);
+        assert_eq!(rrect_inf.bottom_right, Radius::ZERO);
+        assert_eq!(rrect_inf.bottom_left, Radius::ZERO);
+
+        let rsuper = crate::geometry::RSuperellipse::from_rect_and_corners(
+            rect,
+            Radius::circular(f64::INFINITY),
+            Radius::circular(-5.0),
+            Radius::circular(f64::NAN),
+            Radius::circular(4.0),
+        );
+        let rsuper_norm = rsuper.normalized();
+        assert_eq!(rsuper_norm.tl_radius(), Radius::ZERO);
+        assert_eq!(rsuper_norm.tr_radius(), Radius::ZERO);
+        assert_eq!(rsuper_norm.br_radius(), Radius::ZERO);
+        assert_eq!(rsuper_norm.bl_radius(), Radius::ZERO);
+        assert!(
+            rsuper.contains(Point::new(10.0, 10.0)),
+            "center point must remain inside RSuperellipse with sanitized non-finite radii"
+        );
+
+        let rrect_neg_positive = RRect::new(
+            rect,
+            Radius::circular(-5.0),
+            Radius::circular(f64::NEG_INFINITY),
+            Radius::circular(20.0),
+            Radius::ZERO,
+        )
+        .normalized();
+        assert_eq!(rrect_neg_positive.top_left, Radius::ZERO);
+        assert_eq!(rrect_neg_positive.top_right, Radius::ZERO);
+        assert_eq!(rrect_neg_positive.bottom_right, Radius::circular(20.0));
+        assert_eq!(rrect_neg_positive.bottom_left, Radius::ZERO);
+
+        let rrect_scaled = RRect::new(
+            rect,
+            Radius::circular(-5.0),
+            Radius::circular(20.0),
+            Radius::circular(20.0),
+            Radius::ZERO,
+        )
+        .normalized();
+        assert_eq!(rrect_scaled.top_left, Radius::ZERO);
+        assert_eq!(rrect_scaled.top_right, Radius::circular(10.0));
+        assert_eq!(rrect_scaled.bottom_right, Radius::circular(10.0));
+
+        let rsuper_scaled = crate::geometry::RSuperellipse::from_rect_and_corners(
+            rect,
+            Radius::circular(-5.0),
+            Radius::circular(20.0),
+            Radius::circular(20.0),
+            Radius::circular(f64::NEG_INFINITY),
+        )
+        .normalized();
+        assert_eq!(rsuper_scaled.tl_radius(), Radius::ZERO);
+        assert_eq!(rsuper_scaled.tr_radius(), Radius::circular(10.0));
+        assert_eq!(rsuper_scaled.br_radius(), Radius::circular(10.0));
+        assert_eq!(rsuper_scaled.bl_radius(), Radius::ZERO);
+
+        let big_a = crate::geometry::Circle::new(Point::new(-1.0e308, 0.0), 1.5e308);
+        let big_b = crate::geometry::Circle::new(Point::new(1.0e308, 0.0), 1.5e308);
+        assert!(big_a.overlaps(&big_b));
+        let tiny_a = crate::geometry::Circle::new(Point::new(0.0, 0.0), 1e-200);
+        let tiny_b = crate::geometry::Circle::new(Point::new(1e-200, 0.0), 1e-200);
+        assert!(tiny_a.overlaps(&tiny_b));
+
+        // Disjoint, tangent, zero, negative, and NaN circles must not overlap.
+        let c0 = crate::geometry::Circle::new(Point::new(0.0, 0.0), 10.0);
+        let disjoint = crate::geometry::Circle::new(Point::new(25.0, 0.0), 10.0);
+        let tangent = crate::geometry::Circle::new(Point::new(20.0, 0.0), 10.0);
+        let zero = crate::geometry::Circle::new(Point::new(0.0, 0.0), 0.0);
+        let negative = crate::geometry::Circle::new(Point::new(0.0, 0.0), -5.0);
+        let nan_r = crate::geometry::Circle::new(Point::new(0.0, 0.0), f64::NAN);
+        let nan_c = crate::geometry::Circle::new(Point::new(f64::NAN, 0.0), 10.0);
+        assert!(!c0.overlaps(&disjoint));
+        assert!(!c0.overlaps(&tangent));
+        assert!(!zero.overlaps(&zero));
+        assert!(!negative.overlaps(&c0));
+        assert!(!c0.overlaps(&negative));
+        assert!(!negative.overlaps(&negative));
+        assert!(!c0.overlaps(&nan_r));
+        assert!(!c0.overlaps(&nan_c));
     }
 }

@@ -2347,6 +2347,46 @@ mod tests {
         services.shutdown(std::time::Instant::now() + Duration::from_secs(5));
     }
 
+    /// A factory that panics while building its future is contained into a
+    /// typed start failure: the service is not registered, so a later start
+    /// of the same name runs, and the shutdown waits only for that one.
+    ///
+    /// If reverted: call the factory outside containment and its panic
+    /// unwinds through whoever started the service.
+    fn a_panicking_factory_is_a_typed_start_failure() {
+        let services = Arc::new(ExecutionServices::with_defaults());
+        let mut registry = ServiceRegistry::new();
+        let failed = registry.start(
+            &ServiceDefinition::new("flaky", ServiceLifetime::StopsWithLastWindow, |_| {
+                panic!("the factory fails")
+            }),
+            &services,
+        );
+        assert!(
+            matches!(failed, Err(ServiceStartError::FactoryPanicked)),
+            "{failed:?}"
+        );
+
+        let flushed = Arc::new(AtomicBool::new(false));
+        registry
+            .start(
+                &until_cancelled_service(
+                    "flaky",
+                    ServiceLifetime::StopsWithLastWindow,
+                    Arc::clone(&flushed),
+                ),
+                &services,
+            )
+            .expect("the failed start registered nothing");
+        let report = registry.shutdown(Instant::now() + Duration::from_secs(10));
+        assert!(report.all_completed(), "report: {report:?}");
+        assert!(
+            flushed.load(Ordering::Acquire),
+            "the shutdown joined the service that started"
+        );
+        services.shutdown(std::time::Instant::now() + Duration::from_secs(5));
+    }
+
     /// Runs each job and future on a thread of its own, so a test's jobs
     /// all run at once whatever the machine's core count.
     struct ThreadPerJob;
@@ -2387,6 +2427,67 @@ mod tests {
             COMPUTE_ADMISSION,
             IO_ADMISSION,
         ))
+    }
+
+    /// A host whose pools refuse every job and future.
+    struct Refusing;
+
+    impl HostComputePool for Refusing {
+        fn spawn_job(&self, _job: ComputeJob) -> Result<(), SpawnError> {
+            Err(SpawnError::Unavailable)
+        }
+
+        fn room(&self) -> flui_runtime::execution::RoomFuture {
+            flui_runtime::execution::RoomFuture::ready(Ok(()))
+        }
+    }
+
+    impl flui_runtime::execution::HostIoPool for Refusing {
+        fn spawn_future(
+            &self,
+            _future: flui_runtime::execution::IoFuture,
+        ) -> Result<(), SpawnError> {
+            Err(SpawnError::Unavailable)
+        }
+
+        fn room(&self) -> flui_runtime::execution::RoomFuture {
+            flui_runtime::execution::RoomFuture::ready(Ok(()))
+        }
+    }
+
+    /// A service whose future the IO lane refuses fails to start with the
+    /// lane's own refusal, so the caller knows the service never ran.
+    ///
+    /// If reverted: drop the refusal and the start reports a service that
+    /// will never run as started.
+    fn a_refused_service_spawn_is_the_starts_error() {
+        let pool = Arc::new(Refusing);
+        let services = Arc::new(ExecutionServices::with_limits(
+            Some(HostExecutors::new(
+                Arc::clone(&pool) as Arc<dyn HostComputePool>,
+                pool,
+            )),
+            COMPUTE_ADMISSION,
+            IO_ADMISSION,
+        ));
+        let mut registry = ServiceRegistry::new();
+        let started = registry.start(
+            &until_cancelled_service(
+                "refused",
+                ServiceLifetime::StopsWithLastWindow,
+                Arc::default(),
+            ),
+            &services,
+        );
+        assert!(
+            matches!(
+                started,
+                Err(ServiceStartError::Spawn(SpawnError::Unavailable))
+            ),
+            "{started:?}"
+        );
+        drop(registry.shutdown(Instant::now() + Duration::from_secs(1)));
+        services.shutdown(Instant::now() + Duration::from_secs(1));
     }
 
     /// How long a job of these tests takes to wind down once cancelled, so
@@ -2628,6 +2729,14 @@ mod tests {
                 (
                     "shutdown_cancels_then_joins_and_the_flush_window_is_real",
                     shutdown_cancels_then_joins_and_the_flush_window_is_real as fn(),
+                ),
+                (
+                    "a_panicking_factory_is_a_typed_start_failure",
+                    a_panicking_factory_is_a_typed_start_failure as fn(),
+                ),
+                (
+                    "a_refused_service_spawn_is_the_starts_error",
+                    a_refused_service_spawn_is_the_starts_error as fn(),
                 ),
                 (
                     "shutdown_ends_the_applications_tasks_and_workers",

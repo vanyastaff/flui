@@ -73,6 +73,7 @@ pub enum ExternalColorEncoding {
 /// Explicit interpretation of an imported allocation. Dimensions and format
 /// come from the texture rather than caller-supplied duplicate metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ExternalTextureDescriptor {
     /// Default sampling for draws that select resource sampling.
     pub sampling: ExternalSampling,
@@ -80,6 +81,22 @@ pub struct ExternalTextureDescriptor {
     pub alpha: ExternalAlpha,
     /// Source color representation.
     pub color: ExternalColorEncoding,
+}
+
+impl ExternalTextureDescriptor {
+    /// A descriptor that states all three interpretations; none has a default.
+    #[must_use]
+    pub const fn new(
+        sampling: ExternalSampling,
+        alpha: ExternalAlpha,
+        color: ExternalColorEncoding,
+    ) -> Self {
+        Self {
+            sampling,
+            alpha,
+            color,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -271,11 +288,11 @@ impl ExternalTextureRegistry {
             let registered = self.register(
                 id,
                 texture,
-                ExternalTextureDescriptor {
-                    sampling: ExternalSampling::Linear,
-                    alpha: ExternalAlpha::Straight,
-                    color: ExternalColorEncoding::EncodedSrgb,
-                },
+                ExternalTextureDescriptor::new(
+                    ExternalSampling::Linear,
+                    ExternalAlpha::Straight,
+                    ExternalColorEncoding::EncodedSrgb,
+                ),
             );
             if registered.is_err()
                 && let Some(previous) = previous

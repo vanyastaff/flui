@@ -310,3 +310,100 @@ pub(super) fn harness_a_childless_sliver_proxy_has_zero_geometry() {
         );
     }
 }
+
+/// A sliver under `RenderSliverPadding` that returns a scroll offset correction
+/// and then panics at the corrected offset must not replay that correction on
+/// later frames when the walk serves its poisoned stand-in.
+#[test]
+fn a_failed_sliver_under_sliver_padding_does_not_replay_its_scroll_offset_correction() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::EdgeInsets;
+    use flui_foundation::inspect::Inspect;
+    use flui_objects::{RenderShrinkWrappingViewport, RenderSliverPadding};
+    use flui_rendering::traits::RenderSliver;
+    use flui_rendering::view::{ScrollPosition, ViewportOffset};
+
+    #[derive(Debug)]
+    struct CorrectsThenPanics {
+        layouts: Rc<Cell<usize>>,
+    }
+
+    impl Inspect for CorrectsThenPanics {
+        fn kind(&self) -> &'static str {
+            "CorrectsThenPanics"
+        }
+
+        fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+
+    impl RenderSliver for CorrectsThenPanics {
+        type Arity = flui_foundation::Leaf;
+        type ParentData = flui_rendering::parent_data::SliverParentData;
+
+        fn perform_layout(
+            &mut self,
+            _ctx: &mut flui_rendering::context::SliverLayoutContext<
+                '_,
+                Self::Arity,
+                Self::ParentData,
+            >,
+        ) -> flui_rendering::RenderResult<SliverGeometry> {
+            let n = self.layouts.get() + 1;
+            self.layouts.set(n);
+            if n == 1 {
+                Ok(SliverGeometry::ZERO.with_scroll_offset_correction(10.0))
+            } else {
+                panic!("deliberate test panic after correction");
+            }
+        }
+    }
+
+    for shrink_wrapping in [false, true] {
+        let position = ScrollPosition::fixed(0.0);
+        let layouts = Rc::new(Cell::new(0));
+        let vp = if shrink_wrapping {
+            box_node(RenderShrinkWrappingViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        } else {
+            box_node(RenderViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        };
+        let mut run = RenderTester::mount(
+            vp.label("viewport").child(
+                sliver_node(RenderSliverPadding::new(EdgeInsets::all(8.0)))
+                    .label("padding")
+                    .child(
+                        sliver_node(CorrectsThenPanics {
+                            layouts: Rc::clone(&layouts),
+                        })
+                        .label("fragile"),
+                    ),
+            ),
+        )
+        .with_size(Size::new(300.0, 400.0))
+        .run_layout();
+        let (fragile, vp_id) = (run.id("fragile"), run.id("viewport"));
+        assert!(
+            layouts.get() == 2 && run.owner().is_layout_poisoned(fragile),
+            "shrink-wrapping {shrink_wrapping}: precondition failed (layouts={})",
+            layouts.get()
+        );
+        for frame in 0..3 {
+            assert_eq!(
+                position.pixels(),
+                10.0,
+                "shrink-wrapping {shrink_wrapping}, frame {frame}: correction must not replay"
+            );
+            run.owner_mut().mark_needs_layout(vp_id);
+            let _ = run.owner_mut().layout_pass().run_layout();
+        }
+    }
+}

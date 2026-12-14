@@ -103,8 +103,8 @@ returning `None` (and `HapticCapabilities`, ADR-0210), `text_input()` for IME.
   delivered in order with surrounding input); `capability_change_is_ordered_with_input`;
   `devices_attached_before_the_window_opens_are_in_the_initial_snapshot`;
   availability rows per backend in `assert_backend_conforms` (pen, precise scroll, trackpad
-  gestures, input regions, outgoing drag, each `Native`, `Emulated` or `Unavailable` as that backend claims); a
-  `compile_fail` doctest that builds `InputCapabilities` with a struct literal outside
+  gestures, input regions, outgoing drag, each `Native`, `Emulated` or `Unavailable` as that backend claims);
+  `tests/compile_fail/input_capabilities_is_not_a_literal.rs`, which builds `InputCapabilities` with a struct literal outside
   `flui-platform` (struct literals only; the builder is public); a recording round trip of
   `PlatformInput::Capabilities`.
 - The headless backend's rows, and every backend's availability table as pure functions, run in

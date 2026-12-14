@@ -104,6 +104,11 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most fetches converting at once, one property each; more wait.
 const MAX_FETCHES: usize = 4;
 
+/// At most this many requests wait for a fetch slot; a request past this cap
+/// is refused [`TransferError::Busy`]. Dropped requests are pruned before
+/// checking the cap so cancelled waiters do not starve new ones.
+const MAX_WAITING: usize = 64;
+
 /// The most bytes an `INCR` fetch reserves on its announcement.
 const RESERVED: usize = 4 * 1024 * 1024;
 
@@ -2073,16 +2078,35 @@ impl DragTransport for X11Drag {
                 return TransferRequest::ready(Err(TransferError::SourceGone));
             }
             let time = offer.time;
-            let (request, completer) = TransferRequest::pending();
-            state.waiting.push_back(Wanted {
-                id,
-                target,
-                kind,
-                time,
-                limit: limits.max_bytes,
-                completer,
-            });
-            state.start_waiting(&self.wire(), &mut after);
+            // Prune cancelled waiters before enforcing `MAX_WAITING`, dropping
+            // cancelled completers after the borrow ends (ADR-0287).
+            let mut pruned_completers = Vec::new();
+            let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
+            while let Some(wanted) = state.waiting.pop_front() {
+                if wanted.completer.is_cancelled() {
+                    pruned_completers.push(wanted.completer);
+                } else {
+                    kept.push_back(wanted);
+                }
+            }
+            state.waiting = kept;
+            let request = if state.waiting.len() >= MAX_WAITING {
+                TransferRequest::ready(Err(TransferError::Busy))
+            } else {
+                let (request, completer) = TransferRequest::pending();
+                state.waiting.push_back(Wanted {
+                    id,
+                    target,
+                    kind,
+                    time,
+                    limit: limits.max_bytes,
+                    completer,
+                });
+                state.start_waiting(&self.wire(), &mut after);
+                request
+            };
+            drop(state);
+            drop(pruned_completers);
             request
         };
         self.finish(after);

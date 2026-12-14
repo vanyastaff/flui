@@ -19,9 +19,12 @@ pub fn contain<R>(entry: &'static str, code: impl FnOnce() -> R) -> Option<R> {
     let mut first = FirstPanic::new();
     let value = first.contain(code);
     if let Some(payload) = first.into_payload() {
-        let text = payload_text(payload.as_ref()).unwrap_or("a payload that is not text");
-        report(&format!("{entry}: the plugin's code panicked: {text}"));
+        let message = {
+            let text = payload_text(payload.as_ref()).unwrap_or("a payload that is not text");
+            format!("{entry}: the plugin's code panicked: {text}")
+        };
         discard_payload(payload);
+        report(&message);
     }
     value
 }
@@ -48,6 +51,44 @@ pub(crate) fn report(message: &str) {
     }
     #[cfg(not(target_os = "android"))]
     {
-        eprintln!("[flui-hot-reload] {message}");
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "[flui-hot-reload] {message}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contain;
+
+    #[test]
+    fn contain_reports_non_text_panic_to_stderr_and_returns_none() {
+        const PROBE_VAR: &str = "FLUI_HOT_RELOAD_ENTRY_STDERR_PROBE";
+        if std::env::var_os(PROBE_VAR).is_some() {
+            let outcome: Option<()> = contain("probe_entry", || {
+                std::panic::panic_any(42_u32);
+            });
+            assert!(outcome.is_none());
+            return;
+        }
+
+        let output = std::process::Command::new(
+            std::env::current_exe().expect("current test executable path"),
+        )
+        .env(PROBE_VAR, "1")
+        .args([
+            "--exact",
+            "entry::tests::contain_reports_non_text_panic_to_stderr_and_returns_none",
+            "--nocapture",
+        ])
+        .output()
+        .expect("run stderr probe subprocess");
+        assert!(output.status.success(), "probe failed: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "[flui-hot-reload] probe_entry: the plugin's code panicked: a payload that is not text"
+            ),
+            "expected formatted non-text panic report on stderr, got: {stderr}"
+        );
     }
 }

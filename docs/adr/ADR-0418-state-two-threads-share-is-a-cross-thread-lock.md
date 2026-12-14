@@ -120,8 +120,9 @@ holds it for each crate as soon as that crate moves.
   blocks (`debug_prints_the_value_and_never_blocks`); the reentrant lock admits its holder
   again, keeps another thread out until the last guard drops and prints `<locked>` to it
   (`a_reentrant_lock_admits_its_holder_and_blocks_another_thread`).
-- The `compile_fail` doctests on `CrossThreadMutex` and `CrossThreadReentrantMutex` (an `Rc`
-  refused) and the `const` size assertions in `crates/flui-foundation/src/sync.rs`.
+- `flui-foundation`'s `tests/ui/cross_thread_mutex_needs_send.rs` and
+  `cross_thread_reentrant_mutex_needs_send.rs` (an `Rc` refused, the diagnostic pinned by
+  trybuild) and the `const` size assertions in `crates/flui-foundation/src/sync.rs`.
 - `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in a crate outside the
   `wrappers`; [gaps](../gaps.md#crates-still-lock-with-raw-parking_lot-types) lists the crates
   still in them.

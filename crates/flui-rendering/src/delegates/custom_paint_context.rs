@@ -69,6 +69,7 @@ impl<'a> CustomPaintContext<'a> {
     }
 
     /// The size of the box to paint; paint stays inside it.
+    #[must_use]
     pub fn size(&self) -> Size {
         self.size
     }

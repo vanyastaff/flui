@@ -87,7 +87,13 @@ mod source;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most fetches reading at once, a thread each; more wait.
+/// At most this many fetches run at once on a seat; more wait in `waiting`.
 const MAX_FETCHES: usize = 4;
+
+/// At most this many requests wait for a fetch slot; a request past this cap
+/// is refused [`TransferError::Busy`]. Dropped requests are pruned before
+/// checking the cap so cancelled waiters do not starve new ones.
+const MAX_WAITING: usize = 64;
 
 /// `wl_data_offer.set_actions` and `finish` exist from version 3.
 const ACTIONS_VERSION: u32 = 3;
@@ -973,8 +979,11 @@ impl WaylandDrag for SeatDrag {
         failure.resume();
     }
 
-    fn source(self: Rc<Self>, window: WindowId) -> Rc<dyn PlatformDragSource> {
-        Rc::new(source::WindowDragSource { drag: self, window })
+    fn source(self: Rc<Self>, window: WindowId) -> Option<Rc<dyn PlatformDragSource>> {
+        if !self.devices.starts_drags() {
+            return None;
+        }
+        Some(Rc::new(source::WindowDragSource { drag: self, window }))
     }
 
     fn release(&self) {
@@ -1037,15 +1046,35 @@ impl DragTransport for SeatDrag {
                     index: representation,
                 }));
             };
-            let (request, completer) = TransferRequest::pending();
-            state.waiting.push_back(Wanted {
-                id,
-                mime,
-                kind,
-                limit: limits.max_bytes,
-                completer,
-            });
-            self.start_waiting(&mut state, &mut after);
+            // Prune cancelled waiters before enforcing `MAX_WAITING`, dropping
+            // cancelled completers after the borrow ends (ADR-0287).
+            let mut pruned_completers = Vec::new();
+            let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
+            while let Some(wanted) = state.waiting.pop_front() {
+                if wanted.completer.is_cancelled() {
+                    pruned_completers.push(wanted.completer);
+                } else {
+                    kept.push_back(wanted);
+                }
+            }
+            state.waiting = kept;
+            let busy = state.waiting.len() >= MAX_WAITING;
+            let request = if busy {
+                TransferRequest::ready(Err(TransferError::Busy))
+            } else {
+                let (request, completer) = TransferRequest::pending();
+                state.waiting.push_back(Wanted {
+                    id,
+                    mime,
+                    kind,
+                    limit: limits.max_bytes,
+                    completer,
+                });
+                self.start_waiting(&mut state, &mut after);
+                request
+            };
+            drop(state);
+            drop(pruned_completers);
             request
         };
         self.finish(after);

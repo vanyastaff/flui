@@ -1,0 +1,16 @@
+error[E0061]: this enum variant takes 1 argument but 2 arguments were supplied
+ --> tests/compile_fail/standard_range_display_takes_no_headroom.rs:7:13
+  |
+7 |     let _ = DisplayColor::Standard(ColorGamut::Srgb, Ok(Headroom::try_new(4.0).unwrap()));
+  |             ^^^^^^^^^^^^^^^^^^^^^^                   ----------------------------------- unexpected argument #2 of type `Result<Headroom, _>`
+  |
+note: tuple variant defined here
+ --> src/display.rs
+  |
+  |     Standard(ColorGamut),
+  |     ^^^^^^^^
+help: remove the extra argument
+  |
+7 -     let _ = DisplayColor::Standard(ColorGamut::Srgb, Ok(Headroom::try_new(4.0).unwrap()));
+7 +     let _ = DisplayColor::Standard(ColorGamut::Srgb);
+  |

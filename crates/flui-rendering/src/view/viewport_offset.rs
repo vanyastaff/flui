@@ -37,6 +37,7 @@ pub enum ScrollDirection {
 
 impl ScrollDirection {
     /// Returns the opposite scroll direction.
+    #[must_use]
     pub fn flip(self) -> Self {
         match self {
             Self::Idle => Self::Idle,
@@ -168,11 +169,13 @@ impl Debug for FixedViewportOffset {
 
 impl FixedViewportOffset {
     /// Creates a fixed viewport offset with the given pixels value.
+    #[must_use]
     pub fn new(pixels: f64) -> Self {
         Self { pixels }
     }
 
     /// Creates a fixed viewport offset at zero.
+    #[must_use]
     pub fn zero() -> Self {
         Self::new(0.0)
     }

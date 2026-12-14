@@ -8,7 +8,7 @@ use flui_foundation::geometry::{Point, Size};
 use flui_foundation::panic::commit;
 use flui_foundation::{Listenable, Subscription};
 use flui_layer::LayerLink;
-use flui_rendering::pipeline::{LeaderGeometry, LeaderWatch, PipelineCell, PipelineOwner};
+use flui_rendering::pipeline::{LeaderGeometry, LeaderWatch};
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, EventContext, EventOutcome, IntoView, ViewState, WriterSource};
 
@@ -31,15 +31,12 @@ pub struct ObservedGeometry {
 }
 
 impl ObservedGeometry {
-    /// The report of `geometry`, which a leader watch reads from the scene:
-    /// its size in logical pixels and its corner in the scene root's device
-    /// pixels, `scale` device pixels to a logical one.
-    fn of_leader(geometry: LeaderGeometry, scale: f64) -> Self {
+    /// The report of `geometry`, which a leader watch reads from the scene in
+    /// logical pixels.
+    fn of_leader(geometry: LeaderGeometry) -> Self {
         Self {
             size: geometry.size,
-            origin: geometry
-                .origin
-                .map(|origin| Point::new(origin.x / scale, origin.y / scale)),
+            origin: geometry.origin,
         }
     }
 }
@@ -64,9 +61,8 @@ impl ObservedGeometry {
 /// places a leader around the child, a compositing layer the scene records
 /// the child's placement in. A child taken out of the painted scene
 /// (offstage) is not reported while it is out, and when it is painted again
-/// it is reported, even at the place it left, unless a delivery put off by a
-/// panic (below) runs after it left and came back: the watch coalesces the two
-/// moves, the observer never sees the removal, and it reports nothing. A presentation that draws no
+/// it is reported, even at the place it left and even when a delivery put off
+/// by a panic (below) spans the round trip. A presentation that draws no
 /// frame while it is hidden or minimised keeps the scene it last drew, so
 /// the report that stands is the last one, and the frame it paints when it
 /// shows again reports only a size or a place that changed meanwhile. An
@@ -83,13 +79,10 @@ impl ObservedGeometry {
 /// for, with the geometry of that frame. The observer reports its next
 /// change; the change it panicked on is not delivered again.
 ///
-/// The watch compares the corner in the device pixels of the scene's root,
-/// so a change of the window's scale factor that moves a stationary child's
-/// corner in device pixels queues a delivery. The observer compares the
-/// logical geometry it would report with the last one and runs no callback
-/// when they are equal. A logical move that a scale change cancels in device
-/// pixels (x = 20 at scale 1, x = 10 at scale 2) queues no delivery, so it is
-/// not reported.
+/// The watch compares both size and corner in logical pixels, so a change of
+/// the window's scale factor that leaves a child stationary queues nothing,
+/// while a logical move is reported even if a simultaneous scale change keeps
+/// its device-pixel corner unchanged.
 ///
 /// The counterpart of Flutter's `SizeChangedLayoutNotifier`, which reports a
 /// size change from inside layout and never the first size, through a
@@ -169,35 +162,30 @@ struct Observing {
 /// callback alive.
 struct Observation {
     watch: LeaderWatch,
-    /// The pipeline the watch is on, whose scale factor the scene was painted
-    /// at.
-    pipeline: PipelineCell,
     writer: WriterSource,
     /// The callback of the observer's latest build.
     on_change: RefCell<ValueCallback<ObservedGeometry>>,
-    /// The geometry the last report carried, in logical pixels at the scale
-    /// of that report: `None` before the first and after a report found the
-    /// leader out of the scene. The watch compares each applied scene with
-    /// the scene before it, in device pixels, not with what the callback
-    /// heard: a delivery a panic put off to the next frame reads the watch
-    /// then, after that frame may have moved the leader back, and a change of
-    /// scale factor queues a delivery whose logical geometry is unchanged.
-    reported: Cell<Option<ObservedGeometry>>,
+    /// The geometry and `LeaderWatch::absence_epoch` the last report carried,
+    /// in logical pixels: `None` before the first and after a report found the
+    /// leader out of the scene. Comparing the epoch alongside the geometry
+    /// ensures an offstage round trip spanned by a deferred delivery still
+    /// reports the return.
+    reported: Cell<Option<(ObservedGeometry, u64)>>,
 }
 
 impl Observation {
     /// Reports the watch's geometry, which changed in the frame whose
     /// post-frame lane runs this or in one before it. A leader that left the
-    /// scene, or whose logical geometry equals the last report's, is not
-    /// reported.
+    /// scene, or whose logical geometry and absence epoch equal the last
+    /// report's, is not reported.
     fn report(&self) {
         let Some(geometry) = self.watch.geometry() else {
             self.reported.set(None);
             return;
         };
-        let scale = self.pipeline.with(PipelineOwner::device_pixel_ratio).get();
-        let observed = ObservedGeometry::of_leader(geometry, scale);
-        if self.reported.replace(Some(observed)) == Some(observed) {
+        let observed = ObservedGeometry::of_leader(geometry);
+        let key = (observed, self.watch.absence_epoch());
+        if self.reported.replace(Some(key)) == Some(key) {
             return;
         }
         commit(&self.on_change, |on_change, outbox| {
@@ -225,7 +213,6 @@ impl Observing {
         };
         let observation = Rc::new(Observation {
             watch: pipeline.watch_leader(link, lane),
-            pipeline,
             writer: ctx.writer_source(),
             on_change: RefCell::new(Rc::clone(on_change)),
             reported: Cell::new(None),

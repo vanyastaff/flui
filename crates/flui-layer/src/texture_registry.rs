@@ -90,9 +90,23 @@ impl TextureUpdates {
             *self = Self { frames, retired };
             return;
         }
-        self.frames.retain(|(id, _)| {
-            !retired.contains(id) && !frames.iter().any(|(newer_id, _)| newer_id == id)
-        });
+        if self
+            .frames
+            .len()
+            .saturating_mul(retired.len() + frames.len())
+            > 64
+        {
+            let superseded: rustc_hash::FxHashSet<TextureId> = retired
+                .iter()
+                .copied()
+                .chain(frames.iter().map(|(id, _)| *id))
+                .collect();
+            self.frames.retain(|(id, _)| !superseded.contains(id));
+        } else {
+            self.frames.retain(|(id, _)| {
+                !retired.contains(id) && !frames.iter().any(|(newer_id, _)| newer_id == id)
+            });
+        }
         self.frames.extend(frames);
         self.retired.extend(retired);
     }
@@ -167,9 +181,10 @@ impl TextureRegistry {
     }
 
     /// Takes the pending updates into `into`, folded as
-    /// [`TextureUpdates::merge`] folds a newer update: a backend that keeps
-    /// one buffer across frames takes them without allocating once the
-    /// buffer has grown to its working size.
+    /// [`TextureUpdates::merge`] folds a newer update. Small working sets
+    /// (`<= 8` live frames) scan in place without allocating once `into` has
+    /// grown; larger sets index `into.frames` with `FxHashMap`/`FxHashSet` to
+    /// stay linear in the number of textures.
     pub fn take_updates_into(&self, into: &mut TextureUpdates) {
         // The frames newer ones replace, and the frames of retired ids, drop
         // after the lock.
@@ -183,22 +198,51 @@ impl TextureRegistry {
                 ..
             } = &mut *state;
             if *pending > 0 {
-                for (id, frame) in live.iter_mut() {
-                    let Some(frame) = frame.take() else { continue };
-                    if let Some(at) = into.frames.iter().position(|(held, _)| held == id) {
-                        replaced.push(std::mem::replace(&mut into.frames[at].1, frame));
-                    } else {
-                        into.frames.push((*id, frame));
+                if into.frames.len() > 8 {
+                    let mut index: rustc_hash::FxHashMap<TextureId, usize> = into
+                        .frames
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (id, _))| (*id, i))
+                        .collect();
+                    for (id, frame) in live.iter_mut() {
+                        let Some(frame) = frame.take() else { continue };
+                        if let Some(&at) = index.get(id) {
+                            replaced.push(std::mem::replace(&mut into.frames[at].1, frame));
+                        } else {
+                            let at = into.frames.len();
+                            into.frames.push((*id, frame));
+                            index.insert(*id, at);
+                        }
+                    }
+                } else {
+                    for (id, frame) in live.iter_mut() {
+                        let Some(frame) = frame.take() else { continue };
+                        if let Some(at) = into.frames.iter().position(|(held, _)| held == id) {
+                            replaced.push(std::mem::replace(&mut into.frames[at].1, frame));
+                        } else {
+                            into.frames.push((*id, frame));
+                        }
                     }
                 }
                 *pending = 0;
             }
             if !retired.is_empty() {
-                replaced.extend(
-                    into.frames
-                        .extract_if(.., |(id, _)| retired.contains(id))
-                        .map(|(_, frame)| frame),
-                );
+                if into.frames.len().saturating_mul(retired.len()) > 64 {
+                    let retired_set: rustc_hash::FxHashSet<TextureId> =
+                        retired.iter().copied().collect();
+                    replaced.extend(
+                        into.frames
+                            .extract_if(.., |(id, _)| retired_set.contains(id))
+                            .map(|(_, frame)| frame),
+                    );
+                } else {
+                    replaced.extend(
+                        into.frames
+                            .extract_if(.., |(id, _)| retired.contains(id))
+                            .map(|(_, frame)| frame),
+                    );
+                }
                 into.retired.append(retired);
             }
         }

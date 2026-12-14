@@ -162,6 +162,7 @@ pub struct GlyphKey {
     hinted: bool,
     msdf: bool,
     synthesis: Synthesis,
+    foreground: Option<[u8; 4]>,
 }
 
 impl GlyphKey {
@@ -183,6 +184,7 @@ impl GlyphKey {
                 embolden: false,
                 skew_degrees: 0,
             },
+            foreground: None,
         }
     }
 
@@ -209,6 +211,20 @@ impl GlyphKey {
             self.x_bin = SubpixelBin::Zero;
         }
         self
+    }
+
+    /// Sets the caller foreground RGBA colour for `COLR` glyphs that reference
+    /// `CPAL` index `0xFFFF` (foreground).
+    #[must_use]
+    pub const fn with_foreground(mut self, rgba: [u8; 4]) -> Self {
+        self.foreground = Some(rgba);
+        self
+    }
+
+    /// The caller foreground RGBA colour for `COLR` `0xFFFF` lookups, if set.
+    #[must_use]
+    pub const fn foreground(self) -> Option<[u8; 4]> {
+        self.foreground
     }
 
     /// The face.

@@ -232,11 +232,13 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
     }
 
     /// The size of the flow layout.
+    #[must_use]
     pub fn size(&self) -> Size {
         self.size
     }
 
     /// Returns the number of children.
+    #[must_use]
     pub fn child_count(&self) -> usize {
         self.child_sizes.len()
     }
@@ -246,6 +248,7 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
     /// # Panics
     ///
     /// Panics if the index is out of bounds.
+    #[must_use]
     pub fn child_size(&self, index: usize) -> Size {
         self.child_sizes[index]
     }
@@ -303,7 +306,8 @@ impl<'ctx, 'cx> FlowPaintingContext<'ctx, 'cx> {
         self.paint_order.push(index);
         self.transforms[index] = Some(transform);
         if let Some(ctx) = self.live.as_deref_mut() {
-            ctx.with_transform(transform, |ctx| {
+            // A flow delegate states no motion: its matrices are at rest (ADR-0425 §2).
+            ctx.with_transform(crate::traits::PaintTransform::at_rest(transform), |ctx| {
                 ctx.with_opacity(opacity, |ctx| ctx.paint_child(index));
             });
         }

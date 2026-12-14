@@ -263,8 +263,15 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   failure resumes. Replaced and departed captures retire outside the tracker
   borrow (ADR-0281). Annotations are kept per surface, since two
   surfaces' trees may reuse a render id. The refresh after a frame
-  (`update_all_devices`) probes every surface's sources inside the window,
-  each through the hit test of its own surface. A source that leaves (its own
+  (`refresh_devices`) probes every surface's sources inside the window,
+  each through the hit test of its own surface. It is told the
+  [`HitRevision`](../src/pointer/hit_revision.rs) of what those hit tests
+  read; under the revision of the last refresh that probed, with no motion,
+  annotation change or failed hit test since and no publication owed for a
+  cursor a device owns, it probes nobody, so an idle frame costs no hit
+  test. A refresh whose hit tests answered only in part is forgotten
+  (`forget_refresh`), and the next
+  one probes again. A source that leaves (its own
   `Leave`, its device removed) exits what it hovered and is forgotten; a
   window leave keeps sources for their return. Either way the regions no
   source still hovers are released after the exits run.
@@ -419,12 +426,16 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   `sequenced_successor_fails_with_its_hold`,
   `unhanded_successor_is_rejected_when_its_contact_ends` and
   `composition_refuses_a_path_past_the_delay_ceiling` pin them.
-- **A hold is an admission kind, not a widget rule (ADR-0208 rule 4).** A
+- **A hold is an admission kind, not a widget rule (ADR-0208 rule 4, ADR-0424 §4).** A
   member admitted through `ArenaMembership::holding_contact` rejects, on its
   admission, every member of the contact admitted without a motion role or
   a hold, and the arena refuses such members joining after it; moving
   members still compete and take the contact from the hold. Hit testing is
-  untouched: the tap under a flinging list is admitted, then loses.
+  untouched: the tap under a flinging list is admitted, then loses. A hold
+  has three producers: a scrollable touched while it moves
+  (`HoldGestureRecognizer`), a double tap for a bounced second down, and the
+  binding for a contact whose down is outside a live tap region that consumes
+  (`TapContact`, joined before the route's dispatch of the down).
   `PrimaryContact::begin` records the hold's contact before the beaten members
   hear their rejections, so one that fails or ends the contest finds the hold
   tracking it. `HoldGestureRecognizer` reports the hold and its end
@@ -433,7 +444,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   and settles from rest on release.
   `a_hold_tracks_its_contact_before_beaten_members_hear` pins the order.
   `hold_on_down_beats_tap_and_long_press_not_drag` pins the rule, the widget
-  rows of `assert_ownership_table` the pager.
+  rows of `assert_ownership_table` the pager and the consuming region.
 - **Hover freezes while a moving member owns a contact (ADR-0208 rule 6).** A
   verdict that gives a continuing contact to a member with a motion role,
   by claim or as the lone member, latches it until its terminal event; a
@@ -555,7 +566,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   actor; rejecting its claim after invocation would already mutate the newer
   session. `binding_input_contract_matrix` covers both observation paths,
   competing observation failure and subsequent Update/End recovery.
-- **Focus scope identity is explicit.** A `FocusScopeNode` owns an inner `FocusNode`, and that backing node carries a `Weak<FocusScopeNode>` owner link. This keeps enclosing-scope lookup, focused-child history, and `FocusManager::focus_next` / `focus_previous` rooted in the same tree instead of relying on a parallel manager structure. `descendants_are_focusable=false` gates descendant requests; a true-to-false transition evicts focus held by the node or its subtree while leaving the node eligible for a later explicit request. FLUI clears primary focus to `None` rather than selecting a previously focused child.
+- **Focus scope identity is explicit.** A `FocusScopeNode` owns an inner `FocusNode`, and that backing node carries a `Weak<FocusScopeNode>` owner link. This keeps enclosing-scope lookup, focused-child history, and `FocusManager::focus_next` / `focus_previous` rooted in the same tree instead of relying on a parallel manager structure. `descendants_are_focusable=false` gates descendant requests; a true-to-false transition evicts focus held by the node or its subtree while leaving the node eligible for a later explicit request. FLUI clears primary focus to `None` rather than selecting a previously focused child. A change of a node's effective `can_request_focus` (an ancestor's `descendants_are_focusable`, a scope's own `can_request_focus`, a move under another parent) is delivered to the listeners of every node whose answer it flipped, so a `Focus` widget that publishes the flag in its semantics hears it (`focus_transition_contracts`).
 - **`gesture`'s `lsq_solver` is crate-internal.** `VelocityTracker` is its only user; the resampler interpolates linearly and does not fit a polynomial.
 - **Observability is crate-public.** `pub mod observability` exports stable `GestureEvent` spellings, component-name constants, and `pointer_event_kind`. `flui-app` configures a generic subscriber; gesture-specific devtools consumption requires its own integration. `stable_recognizer_observability_kinds_reach_the_subscriber` pins admission and dispatch fields through public recognizer calls.
 - **Synchronous FIFO reentrant-focus queue vs six different reference shapes, none of them adopted as-is.** Surveyed in [`.rust-studio/specs/1040-ordered-focus-notifications/survey.md`](https://github.com/vanyastaff/flui/blob/e30ab7194d50ac1c11ffe17c59230958d2fbeecd/.rust-studio/specs/1040-ordered-focus-notifications/survey.md) (issue #1040). Six engines/frameworks solve "a focus listener changes focus again" six different ways:
@@ -740,6 +751,47 @@ callback capture whose ordinary destructor panics: refusal does not invoke the
 callback, the retirement failure propagates, and a healthy sibling still uses
 the parent coordinate space. It does not promise containment of multiple
 panicking destructors within one opaque capture.
+
+## Tap regions
+
+The binding classifies a pointer contact against the tap regions a widget tree mounts
+(ADR-0424 §1 to §4), and the registry tells them of an accessibility activation (§6). A region is a `TapRegionCell` registered in the binding's
+`TapRegionRegistry`, which holds weak cells, newest first, and mints its region, group and
+contact identities with `IdMint`.
+
+- **One record per contact, built at its down.** The closure that answers a down's hit test
+  returns a `DownHit`. Inside the binding's own hit-test closure, before the first-click and
+  admission refusals read the path, a `TapContact` is built from the unpruned path: the
+  members whose `TapRegionMember` mark is on it, or in `enclosing` for an embedded surface,
+  are inside with every member of their group, the rest are outside, and a member whose
+  `is_live` answers false for the `TapRegionScopeMark`s on the path is left out. A refused
+  down, an `Unanswered` one and a registry with no live member build no record. A `cut`
+  answer lists only the members inside.
+- **Events in route order.** The members hear `Down` after the route's dispatch of the down,
+  then one `Up` or `Cancel`, and `Tap` after an `Up` when the contact never left its slop
+  (every reading of a move, coalesced history included) and no other arena member held it on
+  its down. A terminal is heard after the motion it owes and before its own dispatch.
+- **One end.** `Removed::end` commits the end on the record before any callback, so a
+  contact ended twice or ended from inside its own `Down` delivery is told once; an end
+  committed while the `Down` is in flight is told, as `Cancel`, after the callback that ended
+  it returns, and only to the members that heard the `Down`. A close tells its contacts after
+  the arena's drain, in the drain's mode: `Cancel` in an ordinary close, nothing in a
+  preserving one. A terminal in flight when a close asked from inside a dispatch withholds
+  delivery waits for that retirement. A lifecycle pause tells `Cancel` after the arena's
+  abandonment, and a claimed hand-off ends no contact.
+- **Consuming.** For a down outside a live member that consumes, the record joins the arena
+  as a hold before the route's dispatch, so no tap detector under it acts and a drag still
+  takes the contact.
+- **An accessibility activation.** `TapRegionRegistry::tell_activation` tells the live
+  members `Down`, `Up` and `Tap` from `TapOrigin::Semantics` under one contact id, each phase
+  to every member before the next (ADR-0424 §6). The presentation's door, in `flui-runtime`,
+  answers which members are inside from the render ancestry of the activated node in both
+  directions, and passes the scopes on that ancestry for liveness. It joins no arena, so no
+  consume flag stops it, and the first panic of the members' callbacks is the door's to
+  resume after the handler ran.
+- `ScriptedTapRegion` (`testing`) is a cell a test drives; `tests/tap_regions.rs` holds the
+  binding's cases, and `a_move_allocates_nothing_for_the_regions_of_its_contact`
+  (`pointer_route_hot_path`) the cost of a move.
 
 ## Press claims
 

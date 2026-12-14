@@ -11,7 +11,9 @@
 // statistics (`surface::present::dxgi_frame_statistics`), whose swap chain wgpu hands
 // out only through its hal escape, and the creation of the pipeline cache
 // from stored data (`pipelines::store::create_cache`), which wgpu offers only as
-// an `unsafe fn`; each carries its own `expect`. `deny` rather than `forbid` because
+// an `unsafe fn`, and whose contract only the storage's writer can keep, so
+// `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own;
+// each carries its own `expect`. `deny` rather than `forbid` because
 // wgsl_bindgen's generated wrappers (`*/generated.rs`) declare an
 // `unsafe fn from_raw` this crate never calls and `allow` it locally.
 // `surface::target` uses test-only raw-handle borrows for synthetic window
@@ -35,6 +37,7 @@
     clippy::needless_pass_by_ref_mut,
     clippy::needless_pass_by_value,
     clippy::or_fun_call,
+    clippy::return_self_not_must_use,
     clippy::significant_drop_tightening,
     clippy::tuple_array_conversions,
     clippy::unused_peekable,
@@ -159,6 +162,7 @@ mod graph;
 mod layers;
 mod painter;
 mod pipelines;
+mod pixel_space;
 mod record;
 mod replay;
 mod resources;
@@ -189,6 +193,8 @@ pub use executor::ExecutorHandle;
 pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
 pub use gpu_context::GpuContext;
 pub use headless::HeadlessRenderer;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
 
 /// Common entry points and protocol types for driving the GPU engine.

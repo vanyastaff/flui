@@ -75,7 +75,7 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   frame, so a render object that does not override them pays nothing.
 - **Attach follows insertion.** The owner calls `attach` once the node's id is minted and its
   links are wired, with a handle bound to the node's next `AttachmentEpoch`
-  (`attach_inserted_node`, `crates/flui-rendering/src/pipeline/owner/insertion.rs:252`;
+  (`attach_inserted_node`, `crates/flui-rendering/src/pipeline/owner/insertion.rs:248`;
   `RenderNode::attach`, `crates/flui-rendering/src/storage/node.rs:169`).
 - **Detach covers removal and relocation.** `detach` runs for every node of a removed subtree
   (`PipelineOwner::remove_render_object`,
@@ -154,8 +154,8 @@ fails both rows because selected peer handles still admit work.
 `insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id` pins attach after
 insertion, and `a_relocated_subtree_takes_its_new_depth` pins relocation through a detached
 token (both in `crates/flui-rendering/tests/attach_detach_lifecycle.rs`, rows of
-`lifecycle_matrix`). The token's no-`Clone` shape is a compile-time fact (the `compile_fail`
-doctest on `DetachedRenderSubtrees`, `relocation.rs:35`), and the `flui-animation` edge is
+`lifecycle_matrix`). The token's no-`Clone` shape is a compile-time fact (`crates/flui-rendering/tests/compile_fail/detached_subtrees_cannot_be_cloned.rs`),
+and the `flui-animation` edge is
 visible in the manifest. No test pins that a failed attach returns the usable token; that row is
 to be added to the same file.
 

@@ -11,6 +11,7 @@ use flui_foundation::InputSequenceId;
 use flui_platform::EventTime;
 use smallvec::SmallVec;
 
+use super::tap_contact::{OwedTap, TapContact, TapEnd};
 use crate::{
     events::{DeviceId, PointerSource},
     ids::{InputSurface, PointerId},
@@ -54,6 +55,28 @@ pub(super) struct CachedPointerRoute {
     /// Last accepted measured contact timestamp, retained for lifecycle
     /// cancellation that has no new platform timestamp of its own.
     pub(super) time: EventTime,
+    /// The contact's tap record, `None` when no live region heard its down (ADR-0424 §3).
+    pub(super) tap: Option<Rc<TapContact>>,
+}
+
+/// A route [`PointerSequences`] removed: by [`detach`](PointerSequences::detach),
+/// [`drain`](PointerSequences::drain) or an [`admit`](PointerSequences::admit) that replaced
+/// it. The route is reached only through [`end`](Self::end), which commits how the contact
+/// ended on its tap record before any callback runs (ADR-0424 §3).
+#[must_use = "a removed route is reached only through `Removed::end`"]
+pub(super) struct Removed {
+    route: CachedPointerRoute,
+}
+
+impl Removed {
+    /// Commits `end` on the contact's tap record and answers the route with what the
+    /// caller owes the regions: the terminal, or nothing when no region heard the contact,
+    /// the record had already ended, or a delivery of its `Down` on the stack owes it.
+    #[must_use]
+    pub(super) fn end(self, end: TapEnd) -> (CachedPointerRoute, Option<OwedTap>) {
+        let owed = self.route.tap.as_ref().and_then(|tap| tap.end(end));
+        (self.route, owed)
+    }
 }
 
 /// What lifecycle cancellation needs of a contact, copied out of the map
@@ -422,27 +445,45 @@ impl PointerSequences {
         })
     }
 
-    pub(super) fn admit(&self, pointer: PointerId, route: CachedPointerRoute) {
+    /// Admit `route` for `pointer`, answering the route the pointer already had: a contact a
+    /// callback earlier in this down's arm admitted for the same pointer.
+    #[must_use]
+    pub(super) fn admit(&self, pointer: PointerId, route: CachedPointerRoute) -> Option<Removed> {
         let replaced = self.routes.borrow_mut().insert(pointer, route);
-        drop(replaced);
+        replaced.map(|route| Removed { route })
     }
 
     /// Remove a contact, ending its capture before any callback can observe it.
-    pub(super) fn detach(&self, pointer: PointerId) -> Option<CachedPointerRoute> {
+    #[must_use]
+    pub(super) fn detach(&self, pointer: PointerId) -> Option<Removed> {
         let cached = self.routes.borrow_mut().remove(&pointer);
         if let Some(cached) = cached.as_ref() {
             cached.capture.end();
         }
-        cached
+        cached.map(|route| Removed { route })
     }
 
     /// Yield every admitted contact, in pointer order, and forget refusals.
     /// The maps are empty before the caller runs any callback or destructor.
-    pub(super) fn drain(&self) -> Vec<(PointerId, CachedPointerRoute)> {
+    #[must_use]
+    pub(super) fn drain(&self) -> Vec<(PointerId, Removed)> {
         self.refused.take();
-        let mut routes: Vec<_> = self.routes.take().into_iter().collect();
+        let mut routes: Vec<_> = self
+            .routes
+            .take()
+            .into_iter()
+            .map(|(pointer, route)| (pointer, Removed { route }))
+            .collect();
         routes.sort_unstable_by_key(|(pointer, _)| *pointer);
         routes
+    }
+
+    /// The tap record of `pointer`'s contact, for the slop latch of an admitted sample.
+    pub(super) fn tap_of(&self, pointer: PointerId) -> Option<Rc<TapContact>> {
+        self.routes
+            .borrow()
+            .get(&pointer)
+            .and_then(|route| route.tap.clone())
     }
 
     pub(super) fn refuses_tail(&self, pointer: PointerId, device: Option<DeviceId>) -> bool {

@@ -26,20 +26,13 @@ impl UpdateScheduler {
         timing: &FrameTiming,
     ) -> FirstPanic {
         let mut failure = FirstPanic::new();
-        let Ok(mut callbacks) = owner.take_post_frame_queue_for(self) else {
+        let Ok(total_callbacks) = owner.take_post_frame_queue_for(self) else {
             return failure;
         };
-        callbacks.sort_unstable();
-        let mut callbacks = callbacks.into_iter();
         failure.contain(|| {
-            tracing::debug!(
-                total_callbacks = callbacks.len(),
-                "draining post-frame callback batch"
-            );
-            for id in callbacks.by_ref() {
-                if let Some(entry) = owner.take_active_post_frame(id) {
-                    (entry.callback)(timing);
-                }
+            tracing::debug!(total_callbacks, "draining post-frame callback batch");
+            while let Some(entry) = owner.pop_next_active_post_frame() {
+                (entry.callback)(timing);
             }
         });
         // Keep both a panic tail and entries whose presentation became

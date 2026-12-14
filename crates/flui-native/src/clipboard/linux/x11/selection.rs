@@ -394,6 +394,10 @@ struct Atoms {
     text: xproto::Atom,
     /// [`CONCEALED_HINT`], offered with a concealed write's text.
     concealed_hint: xproto::Atom,
+    /// `CLIPBOARD_MANAGER` selection for exit handoff.
+    clipboard_manager: xproto::Atom,
+    /// `SAVE_TARGETS` target for exit handoff to a clipboard manager.
+    save_targets: xproto::Atom,
     /// Each of [`TextForm::OFFERED`], by its position there.
     forms: [xproto::Atom; 4],
     /// The thread's window's properties marks replace, in turn ([`Pending`]).
@@ -408,6 +412,8 @@ impl Atoms {
             incr,
             text,
             concealed_hint,
+            clipboard_manager,
+            save_targets,
             first,
             second,
         ] = intern(
@@ -418,6 +424,8 @@ impl Atoms {
                 b"INCR",
                 b"TEXT",
                 CONCEALED_HINT.as_bytes(),
+                b"CLIPBOARD_MANAGER",
+                b"SAVE_TARGETS",
                 b"FLUI_SELECTION_MARK_0",
                 b"FLUI_SELECTION_MARK_1",
             ],
@@ -432,6 +440,8 @@ impl Atoms {
             incr,
             text,
             concealed_hint,
+            clipboard_manager,
+            save_targets,
             forms,
             marks: [first, second],
         })
@@ -1233,6 +1243,9 @@ pub(super) struct Selections {
     transfers: Vec<Transfer>,
     chunk: usize,
     phase: Phase,
+    /// True while waiting for `CLIPBOARD_MANAGER` to finish `SAVE_TARGETS` on
+    /// exit.
+    save_targets_pending: bool,
     /// The reports owed for this step's changes, made once they are
     /// committed ([`Self::report`]).
     diagnostics: Vec<Diagnostic>,
@@ -1291,6 +1304,7 @@ impl Selections {
             transfers: Vec::new(),
             chunk,
             phase: Phase::Serving,
+            save_targets_pending: false,
             diagnostics: Vec::new(),
         })
     }
@@ -1484,7 +1498,10 @@ impl Selections {
                 }
             }
             Event::SelectionNotify(event) => {
-                if event.requestor == self.window
+                if event.requestor == self.window && event.selection == self.atoms.clipboard_manager
+                {
+                    self.save_targets_pending = false;
+                } else if event.requestor == self.window
                     && let Some(name) = self.named(event.selection)
                 {
                     let (connection, window, atoms, selection) = self.split(name);
@@ -2327,9 +2344,61 @@ impl Selections {
         let stream = self.connection.stream();
         stream.end_by(deadline);
         stream.begin_step();
+        let _ = self.handoff_to_manager(deadline);
         let delivered = self.deliver_owed(deadline);
         self.report();
         delivered
+    }
+
+    /// Hand off a non-concealed owned `CLIPBOARD` selection to the X11
+    /// `CLIPBOARD_MANAGER` via `SAVE_TARGETS` before the connection closes,
+    /// bounded by `deadline`. Concealed/expiring entries are never handed off.
+    fn handoff_to_manager(&mut self, deadline: Instant) -> Result<(), ReplyOrIdError> {
+        let should_handoff =
+            self.clipboard.owned.as_ref().is_some_and(
+                |owned| matches!(&owned.content, Content::Text(enc) if !enc.concealed),
+            );
+        if !should_handoff {
+            return Ok(());
+        }
+        let owner = self
+            .connection
+            .get_selection_owner(self.atoms.clipboard_manager)?
+            .reply()?
+            .owner;
+        if owner == NONE {
+            return Ok(());
+        }
+        let mut targets = Vec::with_capacity(self.atoms.forms.len() + 1);
+        targets.extend_from_slice(&self.atoms.forms);
+        targets.push(self.atoms.text);
+        self.connection.change_property32(
+            PropMode::REPLACE,
+            self.window,
+            self.atoms.save_targets,
+            AtomEnum::ATOM,
+            &targets,
+        )?;
+        self.connection.convert_selection(
+            self.window,
+            self.atoms.clipboard_manager,
+            self.atoms.save_targets,
+            self.atoms.save_targets,
+            CURRENT_TIME,
+        )?;
+        self.save_targets_pending = true;
+        while self.save_targets_pending {
+            let now = Instant::now();
+            if now >= deadline {
+                self.save_targets_pending = false;
+                break;
+            }
+            self.connection.flush()?;
+            if !self.handle_events(1)? && self.save_targets_pending {
+                wait_for_connection(&self.connection, deadline - now)?;
+            }
+        }
+        Ok(())
     }
 
     /// The close's answers, under marks read back by `deadline`.

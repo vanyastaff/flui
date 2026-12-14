@@ -44,7 +44,7 @@ What the code doesn't tell you about FLUI, an open-source declarative UI framewo
 ## Code for the next reader
 
 The reader is a contributor who opens one file without the conversation that produced it. After
-0.2.0 every public name is published API, and a rename is a breaking change.
+0.1.0 every public name is published API, and a rename is a breaking change.
 
 - **A module is one concept behind a small surface**, its invariant held by a type (a newtype,
   an RAII guard, a typestate) so that the wrong call does not compile. A new concept gets a

@@ -7,7 +7,7 @@
 //! `build` the scene, as `dart:ui`'s `SceneBuilder` does.
 
 use flui_foundation::LayerId;
-use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Rect};
+use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Rect};
 use flui_painting::paint::{Clip, ColorFilter, ImageFilter, Path};
 
 use crate::{
@@ -47,6 +47,7 @@ pub struct SceneBuilder {
 
 impl SceneBuilder {
     /// A builder with nothing under its root.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             tree: LayerTree::new(Layer::from(OffsetLayer::zero())),
@@ -104,9 +105,9 @@ impl SceneBuilder {
         self.push(OffsetLayer::new(offset))
     }
 
-    /// Pushes a [`TransformLayer`].
-    pub fn push_transform(&mut self, transform: Matrix4) -> &mut Self {
-        self.push(TransformLayer::new(transform))
+    /// Pushes `transform`, whose motion the caller states.
+    pub fn push_transform(&mut self, transform: TransformLayer) -> &mut Self {
+        self.push(transform)
     }
 
     /// Pushes an [`OpacityLayer`] (`alpha` in `0.0..=1.0`).
