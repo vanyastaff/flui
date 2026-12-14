@@ -4,7 +4,7 @@
 //! bounds off the display, an accessibility service running), what a dump cannot show, and the
 //! lane reading and refusing through a scripted device.
 //!
-//! Every dump here is literal XML, written by hand from what `accesskit_android` 0.9.1
+//! Every dump here is literal XML, written by hand from what `accesskit_android` 0.10.0
 //! (`NodeWrapper::populate_node_info`, `NodeWrapper::class_name`) hands Android and what AOSP's
 //! `AccessibilityNodeInfoDumper` writes, never generated from the app's tree or the lane's tables:
 //! the class from the node's AccessKit role, the label (a static text's value) as the content
@@ -260,7 +260,7 @@ fn find<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
     })
 }
 
-/// Every arm of `accesskit_android` 0.9.1's `NodeWrapper::class_name`, written out from its
+/// Every arm of `accesskit_android` 0.10.0's `NodeWrapper::class_name`, written out from its
 /// source: the AccessKit roles of each arm and the class it names.
 #[test]
 fn each_accesskit_role_takes_the_class_accesskit_android_names() {

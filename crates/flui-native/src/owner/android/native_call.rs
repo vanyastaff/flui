@@ -18,12 +18,10 @@
 //! in the tests a stand-in, so the sequence the tests run is the one Android
 //! runs.
 //!
-//! Work posted to the Java main thread needs no guard of its own: it runs
-//! under android-activity's attachment of that thread, whose
-//! `attach_current_thread` catches what its closure leaves pending. The
-//! accessibility bridge takes the guard around each call into AccessKit's
-//! adapter all the same, whose JNI calls `unwrap`, from a native method and
-//! from posted work alike.
+//! Work posted to the Java main thread runs on a thread Java already
+//! attached, where `attach_current_thread` catches nothing its closure leaves
+//! pending, so `JavaView::attached` and `activity::with_activity` take the
+//! same guard around their closure.
 
 use std::fmt;
 
