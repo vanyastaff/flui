@@ -465,6 +465,12 @@ impl UiRuntime {
             // The caches providers keep for this runtime, its decoded images
             // among them (`ProviderContext::runtime_cache`).
             self.owner_jobs.locals().reclaim(*level, &mut first);
+            // Each presentation's render pipeline: the room its dirty queues
+            // grew. A pipeline checked out by a frame keeps it until the next
+            // notice.
+            for presentation in self.presentations.iter() {
+                let _ = presentation.pipeline().reclaim(*level);
+            }
         }
         // A locked or sleeping session shows no window, so no covered window
         // owes its surface a frame while either holds (ADR-0357).
