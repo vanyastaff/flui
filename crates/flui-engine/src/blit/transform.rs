@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::{FullscreenVertex, PreparedCost, SurfaceBlitter};
+use super::{PreparedCost, SurfaceBlitter};
 use crate::error::Result;
 use crate::surface::color::{OutputParams, OutputTransform};
 
@@ -86,7 +86,7 @@ impl SurfaceBlitter {
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(FullscreenVertex::layout())],
+                    buffers: &[],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -137,7 +137,7 @@ impl SurfaceBlitter {
         })?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);
-        let (sampler, vertex_buffer) = self.shared_quad();
+        let sampler = self.nearest_sampler();
         let blit = self.transform_pipeline(surface_format, super::Asked::ByFrame);
         // Written ahead of the frame's submission, and a frame has one blit.
         queue.write_buffer(
@@ -193,8 +193,7 @@ impl SurfaceBlitter {
         });
         pass.set_pipeline(&blit.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-        pass.draw(0..6, 0..1);
+        pass.draw(0..3, 0..1);
         drop(pass);
         Ok(permit)
     }

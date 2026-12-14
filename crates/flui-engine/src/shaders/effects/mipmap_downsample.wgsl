@@ -5,11 +5,6 @@
 // `[0, 0, 0, 0]` average to `[0.5, 0.5, 0.5, 0.5]`, which composites at quarter brightness).
 // Downsampling in premultiplied space and converting back to straight alpha preserves edge chroma.
 
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-}
-
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -18,11 +13,14 @@ struct VertexOutput {
 @group(0) @binding(0)
 var source_texture: texture_2d<f32>;
 
+// Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(input: VertexInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    let x = f32(vertex_index & 2u);
+    let y = f32((vertex_index << 1u) & 2u);
     var output: VertexOutput;
-    output.position = vec4<f32>(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    output.uv = vec2<f32>(x, y);
     return output;
 }
 

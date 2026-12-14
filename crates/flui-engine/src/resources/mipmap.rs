@@ -6,13 +6,10 @@
 //! mip levels `1..mip_level_count` on the GPU by averaging `2x2` taps in
 //! premultiplied space and writing straight-alpha `Rgba8Unorm` texels.
 
-use wgpu::util::DeviceExt;
-
 #[derive(Clone)]
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    quad_buffer: wgpu::Buffer,
 }
 
 impl GpuMipmapGenerator {
@@ -45,31 +42,13 @@ impl GpuMipmapGenerator {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        #[rustfmt::skip]
-        const QUAD: [f32; 24] = [
-            -1.0, -1.0, 0.0, 1.0,
-             1.0, -1.0, 1.0, 1.0,
-             1.0,  1.0, 1.0, 0.0,
-            -1.0, -1.0, 0.0, 1.0,
-             1.0,  1.0, 1.0, 0.0,
-            -1.0,  1.0, 0.0, 0.0,
-        ];
-        let quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("FLUI Mipmap Fullscreen Quad"),
-            contents: bytemuck::cast_slice(&QUAD),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
         let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FLUI Mipmap Downsample Pipeline"),
             layout: Some(&pipe_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 16,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
-                })],
+                buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -88,11 +67,7 @@ impl GpuMipmapGenerator {
             multiview_mask: None,
             cache: None,
         });
-        Self {
-            layout,
-            pipeline,
-            quad_buffer,
-        }
+        Self { layout, pipeline }
     }
 
     /// Encodes mip levels `1..mip_level_count` for `texture` onto the frame's
@@ -145,8 +120,7 @@ impl GpuMipmapGenerator {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            pass.set_vertex_buffer(0, self.quad_buffer.slice(..));
-            pass.draw(0..6, 0..1);
+            pass.draw(0..3, 0..1);
         }
     }
 }
