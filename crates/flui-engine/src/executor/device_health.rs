@@ -338,6 +338,7 @@ mod tests {
                     at.duration_since(now) <= REBUILD_CAP,
                     "never past the ceiling"
                 );
+                assert!(rebuilds.is_due(at), "the rebuild is due at its deadline");
             }
         }
         // 16, 32, … 512 ms below the ceiling, then ten failures at it.
@@ -351,6 +352,11 @@ mod tests {
             }
         );
         assert_eq!(outcomes[below_cap], FailedRebuild::ReachedCap);
+        assert_eq!(
+            outcomes[below_cap + 1],
+            FailedRebuild::Again { wait: REBUILD_CAP },
+            "the ceiling is reported once, at the failure that reaches it"
+        );
         let failures = u32::try_from(outcomes.len()).expect("a short streak");
         assert_eq!(
             rebuilds.health(),
