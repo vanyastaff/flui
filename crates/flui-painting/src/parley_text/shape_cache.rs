@@ -861,9 +861,11 @@ mod tests {
         assert!(!cache.remember(3), "3 was forgotten when it was found");
     }
 
-    /// A hash found again is forgotten but keeps its node, the first a new
-    /// hash takes, so a table at its bound asks the heap for nothing however
-    /// many hashes are found; the hashes still remembered outlive it.
+    /// A hash found again is forgotten but keeps its node, as the least
+    /// recently seen, so a new hash at the bound takes that node and not a
+    /// remembered hash's, and a table at its bound asks the heap for nothing
+    /// however many hashes are found. A forgotten hash seen again before its
+    /// node is taken is remembered as the most recently seen.
     #[test]
     fn a_found_hash_leaves_its_node_to_the_next_new_hash() {
         let mut cache = ShapeCache::default();
@@ -874,13 +876,21 @@ mod tests {
         for hash in 1..=3 {
             assert!(!cache.remember(hash), "{hash} is new");
         }
-        assert!(cache.remember(1), "1 is remembered");
-        assert_eq!(cache.seen.len(), 3, "1's node is kept");
+        assert!(cache.remember(2), "2 is remembered");
+        assert_eq!(cache.seen.len(), 3, "2's node is kept");
         assert!(!cache.remember(4), "4 is new");
         assert_eq!(cache.seen.len(), 3);
-        assert!(cache.remember(2), "4 took 1's node, not 2's");
-        assert!(cache.remember(3), "nor 3's");
-        assert!(!cache.remember(1), "1 stays forgotten");
+        assert!(cache.remember(1), "4 took 2's node, not 1's");
+        assert!(!cache.remember(1), "1 was forgotten when it was found");
+        assert!(!cache.remember(5), "5 is new");
+        assert!(
+            cache.remember(1),
+            "1 is remembered again, after 5's node was taken"
+        );
+        assert!(
+            !cache.remember(3),
+            "3 was the least recently seen when 5 came"
+        );
     }
 
     /// A spec whose spans differ from the key's in their text, their
