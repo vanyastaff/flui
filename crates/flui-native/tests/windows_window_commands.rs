@@ -2153,6 +2153,7 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
     let within = |at: &Instant| *at > span.from && *at < span.to;
     let idle_asks = asks.borrow().iter().filter(|at| within(at)).count();
     let messages = MESSAGES_AT.with(|at| at.borrow().iter().filter(|at| within(at)).count());
+    eprintln!("modal-loop span: {idle_asks} questions, {messages} messages");
     // Two more: a question under way as the span opened, and one the last
     // message before it left to the loop's next pass.
     assert!(

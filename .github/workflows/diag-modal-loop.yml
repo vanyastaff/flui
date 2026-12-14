@@ -1,0 +1,41 @@
+name: Diagnostic modal loop
+
+# Throwaway: runs the Win32 idle modal-loop case 12 times on the run's desktop
+# and 12 on the runner's. The pull request carrying it is closed unmerged.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/diag-modal-loop.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  modal-loop:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - name: The case on the run's desktop, then the runner's
+        shell: bash
+        run: |
+          status=0
+          for desktop in "" 1; do
+            for run in $(seq 1 12); do
+              FLUI_TEST_VISIBLE_DESKTOP="$desktop" cargo nextest run -p flui-native --locked --all-features \
+                --no-capture -E 'test(=windows_window_commands::native_idle_modal_loops)' 2>&1 \
+                | grep -E 'modal-loop span|PASS|FAIL|panicked|questions' || true
+              [ "${PIPESTATUS[0]}" = 0 ] || status=1
+            done
+          done
+          exit "$status"
