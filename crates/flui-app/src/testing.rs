@@ -74,6 +74,28 @@ impl HeadlessRun {
         Self::start_run(
             application.into_run(move |_: &AppHandle| root.clone(), StartupWindow::Open),
             platform,
+            flui_scheduler::ClockSource::Platform,
+        )
+    }
+
+    /// [`start_on`](Self::start_on), with the run reading time from `clock`: every deadline,
+    /// backoff and frame time of the loop and its UI runtimes. The test moves time with
+    /// [`ManualClock::advance`](flui_foundation::ManualClock::advance) and gives the turn that
+    /// time asks for with [`HeadlessRunHandle::run_owner_turn_at`].
+    #[must_use]
+    pub fn start_on_clock<V>(
+        application: Application,
+        root: V,
+        platform: HeadlessPlatform,
+        clock: flui_foundation::ManualClock,
+    ) -> HeadlessRunHandle
+    where
+        V: View + Clone + 'static,
+    {
+        Self::start_run(
+            application.into_run(move |_: &AppHandle| root.clone(), StartupWindow::Open),
+            platform,
+            flui_scheduler::ClockSource::Manual(clock),
         )
     }
 
@@ -100,7 +122,11 @@ impl HeadlessRun {
         V: View + Clone + 'static,
         F: FnMut(&AppHandle) -> V + 'static,
     {
-        Self::start_run(application.into_run(factory, StartupWindow::None), platform)
+        Self::start_run(
+            application.into_run(factory, StartupWindow::None),
+            platform,
+            flui_scheduler::ClockSource::Platform,
+        )
     }
 
     /// Run the application `hook`'s entry hands over, as a development
@@ -118,12 +144,14 @@ impl HeadlessRun {
         Ok(Self::start_run(
             crate::app::hot_reload::launcher::first_run(hook)?,
             HeadlessPlatform::new(),
+            flui_scheduler::ClockSource::Platform,
         ))
     }
 
     fn start_run<V, F>(
         application: DesktopRun<V, F>,
         platform: HeadlessPlatform,
+        clock: flui_scheduler::ClockSource,
     ) -> HeadlessRunHandle
     where
         V: View + Clone + 'static,
@@ -141,6 +169,7 @@ impl HeadlessRun {
                 || Ok(Box::new(platform) as Box<dyn flui_native::Platform>),
                 Rc::clone(&teardown),
                 RasterFactory::StandIn(renderers.clone()),
+                clock,
             )
         });
         let state = match started {

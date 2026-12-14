@@ -52,13 +52,7 @@ fn remembering(storage: &MemoryStorage) -> Application {
 fn start_on_manual_clock(application: Application) -> (HeadlessRunHandle, ManualClock) {
     let run = HeadlessRun::start_resident(application, |_| flui_widgets::SizedBox::shrink());
     let clock = ManualClock::new();
-    let placement_clock = clock.clone();
-    APP_RUNTIME.with(|slot| {
-        slot.borrow()
-            .application
-            .placement
-            .set_clock(Rc::new(placement_clock));
-    });
+    crate::app::runner::run_clock::install(flui_scheduler::ClockSource::Manual(clock.clone()));
     let ingress = APP_RUNTIME
         .with(|slot| slot.borrow().application.main_ingress.clone())
         .expect("a running loop has its main window's ingress");

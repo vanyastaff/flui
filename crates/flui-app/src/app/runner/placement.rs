@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::time::{Duration, Instant};
 
+use flui_foundation::PresentationAddress;
 use flui_foundation::panic::{FirstPanic, drop_contained};
-use flui_foundation::{MonotonicClock, PresentationAddress, SystemClock};
 use flui_platform::{DisplaySnapshot, StorageName, WindowOptions};
 use flui_runtime::capability::{CapabilityRegistry, HostCapabilities};
 use flui_view::persist::{StorageCapability, StorageHandle};
@@ -51,9 +51,6 @@ pub(in crate::app) struct PlacementHost {
 
 /// The placement state the runtime and every window's close handle share.
 pub(in crate::app) struct PlacementShared {
-    /// The clock the placement read's bound and the write interval are
-    /// measured on: the system's, a manual one in tests.
-    clock: RefCell<Rc<dyn MonotonicClock>>,
     /// Where the host acquires the application's storage, from the launch
     /// registry; `None` before a loop installs it and after it retires.
     capabilities: RefCell<Option<Rc<HostCapabilities>>>,
@@ -77,7 +74,6 @@ pub(in crate::app) struct PlacementShared {
 impl Default for PlacementShared {
     fn default() -> Self {
         Self {
-            clock: RefCell::new(Rc::new(SystemClock)),
             capabilities: RefCell::new(None),
             claims: Claims::default(),
             live: RefCell::new(Vec::new()),
@@ -116,12 +112,6 @@ impl PlacementHost {
         // already announced is not announced again.
         self.shared.announced.set(due);
         due
-    }
-
-    /// Measure placements on `clock` from now on.
-    #[cfg(all(test, feature = "testing"))]
-    pub(in crate::app) fn set_clock(&self, clock: Rc<dyn MonotonicClock>) {
-        self.shared.clock.replace(clock);
     }
 
     /// The state every window's close handle shares.
@@ -172,11 +162,6 @@ impl PlacementShared {
         if let Some(wake) = wake {
             wake();
         }
-    }
-
-    fn now(&self) -> Instant {
-        let clock = Rc::clone(&*self.clock.borrow());
-        clock.now()
     }
 
     /// The open windows' recorders, cloned out of the list.
@@ -297,7 +282,7 @@ impl RememberedPlacement {
                 Some(succession),
             ),
             HandOver::Nothing | HandOver::Busy => (
-                PlacementRecall::start(&storage, name, shared.now(), owner_waker()?),
+                PlacementRecall::start(&storage, name, super::run_now(), owner_waker()?),
                 None,
             ),
         };
@@ -313,7 +298,7 @@ impl RememberedPlacement {
     /// Whether the read settled, taking storage's answer or giving up on it at
     /// the bound.
     pub(super) fn poll(&mut self) -> bool {
-        let now = self.shared.now();
+        let now = super::run_now();
         self.recall.poll(now).is_some()
     }
 
@@ -390,14 +375,14 @@ impl RememberedPlacement {
         let clock = Rc::downgrade(&shared);
         let Ok((state, subscription)) = handle.subscribe(move |state| {
             if let (Some(recorder), Some(shared)) = (weak.upgrade(), clock.upgrade()) {
-                recorder.observe(state, &current_displays(), shared.now());
+                recorder.observe(state, &current_displays(), super::run_now());
                 shared.announce_turn_deadline();
             }
         }) else {
             return None;
         };
         recorder.hold(subscription);
-        recorder.observe(&state, &current_displays(), shared.now());
+        recorder.observe(&state, &current_displays(), super::run_now());
         shared.live.borrow_mut().push(LiveWindow {
             address,
             recorder,
@@ -461,7 +446,7 @@ fn finish_in(shared: &PlacementShared, address: PresentationAddress) -> Closing 
     } = window;
     drop(claim);
     recorder.release_window();
-    let now = shared.now();
+    let now = super::run_now();
     recorder.begin_flush(now);
     if recorder.continue_flush(now) == FlushState::Waiting {
         shared.closing.borrow_mut().push(recorder);
@@ -565,7 +550,8 @@ pub(super) fn flush_all_by(deadline: Instant) {
     let mut posted = FirstPanic::new();
     let _: Vec<StorageName> = settle(
         &recorders,
-        shared.now(),
+        super::run_now(),
+        // wall clock: the writer thread's flush is waited for in real time.
         deadline.saturating_duration_since(Instant::now()),
         || {
             if let Some(capabilities) = &capabilities {
@@ -585,7 +571,7 @@ pub(super) fn flush_all_by(deadline: Instant) {
     // session end that does not end the application goes on: the writes still
     // out are polled once more with their own wakers, which wake the owner,
     // and a closed window's unfinished write stays to be taken at a turn.
-    let now = shared.now();
+    let now = super::run_now();
     for recorder in shared.live_recorders() {
         recorder.tick(now);
     }
@@ -616,7 +602,7 @@ pub(super) fn tick() {
     for address in deferred {
         let _: Option<Closing> = first.contain(|| finish_in(&shared, address));
     }
-    let now = shared.now();
+    let now = super::run_now();
     for recorder in shared.live_recorders() {
         first.contain(|| recorder.tick(now));
     }
@@ -679,7 +665,7 @@ pub(super) fn displays_changed() {
         return;
     }
     let displays = current_displays();
-    let now = shared.now();
+    let now = super::run_now();
     for recorder in live {
         recorder.redisplay(&displays, now);
     }
