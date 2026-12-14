@@ -15,7 +15,7 @@ use flui_protocol::report::UnpassedCheck;
 use flui_protocol::wait::{Condition, WaitOutcome};
 
 /// A connection that forwards every request to `inner` and records the `max_matches` of each
-/// `semantics.locate` it carries, in order.
+/// `element.locate` it carries, in order.
 pub(crate) struct RecordingConnection<C> {
     inner: C,
     located: Vec<Option<u32>>,

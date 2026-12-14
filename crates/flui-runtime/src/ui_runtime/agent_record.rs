@@ -1,4 +1,4 @@
-//! The recordings agents ask of a UI runtime (`record.start`, ADR-0288 §11).
+//! The recordings agents ask of a UI runtime (`recording.start`, ADR-0288 §11).
 //!
 //! Each recording is a tap beside the application's own (ADR-0215 §1): it turns every row the
 //! runtime delivers into the recording format and queues it for the agent's reader. The queue is

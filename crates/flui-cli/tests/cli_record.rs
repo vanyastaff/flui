@@ -1,8 +1,8 @@
 //! `flui record`, end to end against a stand-in agent.
 //!
 //! The stand-in binds the endpoint in the environment `flui record` reads, answers the
-//! protocol's hello, and plays one recording: `record.start`'s answer, `record` events, and
-//! `record.stop`'s. The real server's half is pinned by `flui-runtime`'s agent tests; what is
+//! protocol's hello, and plays one recording: `recording.start`'s answer, `recording.row` events, and
+//! `recording.stop`'s. The real server's half is pinned by `flui-runtime`'s agent tests; what is
 //! pinned here is the CLI's: the role it connects in, the file it writes, and how it ends.
 #![cfg(unix)]
 
@@ -28,9 +28,9 @@ fn deadline(t: u64) -> Value {
     json!({ "deadline": { "window": 1, "t": t, "member": 1 } })
 }
 
-/// The `record` event carrying `row` of recording `recording`.
+/// The `recording.row` event carrying `row` of recording `recording`.
 fn row(recording: u64, row: &Value) -> String {
-    json!({ "event": "record", "params": { "recording": recording, "window": "w1", "row": row } })
+    json!({ "event": "recording.row", "params": { "recording": recording, "window": "w1", "row": row } })
         .to_string()
 }
 
@@ -84,19 +84,19 @@ impl Peer {
     }
 }
 
-/// A recording started as `flui record` asks for one: `record.start` answered with number 7.
+/// A recording started as `flui record` asks for one: `recording.start` answered with number 7.
 fn started(peer: &mut Peer) -> Value {
     let (id, method, params) = peer.request();
-    assert_eq!(method, "record.start");
+    assert_eq!(method, "recording.start");
     let header: Value = serde_json::from_str(HEADER).expect("header");
     peer.answer(&id, &json!({ "recording": 7, "header": header }));
     params
 }
 
-/// `record.stop` of recording 7, answered with `summary` after `rows`.
+/// `recording.stop` of recording 7, answered with `summary` after `rows`.
 fn stopped(peer: &mut Peer, rows: &[Value], summary: &Value) {
     let (id, method, params) = peer.request();
-    assert_eq!(method, "record.stop");
+    assert_eq!(method, "recording.stop");
     assert_eq!(params, json!({ "recording": 7 }));
     for value in rows {
         peer.send(&row(7, value));
@@ -267,7 +267,7 @@ fn a_recording_the_app_refuses_says_why_and_writes_nothing() {
 
     let mut peer = Peer::accept(&listener);
     let (id, method, _) = peer.request();
-    assert_eq!(method, "record.start");
+    assert_eq!(method, "recording.start");
     peer.send(
         &json!({ "id": id, "error": {
             "code": "busy",
@@ -285,9 +285,9 @@ fn a_recording_the_app_refuses_says_why_and_writes_nothing() {
     assert!(written.is_empty(), "{written}");
 }
 
-/// The `record_native` event carrying `line` of native `stream` of recording `recording`.
+/// The `recording.native_line` event carrying `line` of native `stream` of recording `recording`.
 fn native(recording: u64, stream: u32, line: &Value) -> String {
-    json!({ "event": "record_native", "params": {
+    json!({ "event": "recording.native_line", "params": {
         "recording": recording, "window": "w1", "stream": stream, "line": line,
     } })
     .to_string()

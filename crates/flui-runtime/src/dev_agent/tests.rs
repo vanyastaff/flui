@@ -349,7 +349,7 @@ fn a_published_window_is_read_until_the_host_detaches() {
     );
     assert!(
         window
-            .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+            .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
             .is_ok(),
         "the window reads while open"
     );

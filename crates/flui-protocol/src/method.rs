@@ -2,8 +2,8 @@
 //! name, the side that serves it, its effect class, its MCP tier and its typed parameters and
 //! output.
 //!
-//! [`METHODS`] is the one list. The MCP tool list (in this order, tool name `group_verb`), the
-//! CLI's `flui drive <group> <verb>` subcommands, the agent's dispatch and the schema golden
+//! [`METHODS`] is the one list. The MCP tool list (in this order, tool name `group_member`), the
+//! CLI's `flui drive <group> <member>` subcommands, the agent's dispatch and the schema golden
 //! file are all read from it, so none of the front ends can know a method the others do not.
 //! [`Method`] is sealed: a method exists only by being declared here.
 //!
@@ -14,7 +14,7 @@
 //! driver composes it from the agent's methods and its lane (ADR-0238 §5).
 //!
 //! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`,
-//! `input.os`, `capture.os`), pixel baselines, recording and traces, layout facts, the other
+//! `device.*`), pixel baselines, recording and traces, layout facts, the other
 //! audits, review and reports, devices and exploration.
 
 use std::fmt;
@@ -94,9 +94,9 @@ vocabulary! {
         /// Listed by default: at most [`MAX_CORE`] methods, enough to launch, read, locate,
         /// act, type, wait, capture and audit a screen.
         Core => "core",
-        /// Session and window control beyond the core: attach, capabilities, placement,
-        /// frame and settle waits, the animation clock.
-        Session => "session",
+        /// Control beyond the core: attach, capabilities, placement, the reload, the build status,
+        /// frame and settle waits and the animation clock.
+        Control => "control",
         /// Raw input, the other gestures, actionability and the journal.
         Input => "input",
         /// The widget, render and layer trees.
@@ -121,20 +121,66 @@ vocabulary! {
 /// The most methods [`Tier::Core`] may hold: the set MCP lists by default (ADR-0238 §9).
 pub const MAX_CORE: usize = 13;
 
+/// What a group of the method table is for (ADR-0403 §1).
+///
+/// A method is placed by the procedure of ADR-0403 §1, which reads the kind of each group the
+/// row could belong to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GroupKind {
+    /// Something a caller addresses: the connection, the application, a window, an element.
+    Subject,
+    /// A development facility that keeps state a call leaves in the app: held input and its
+    /// journal, a stream, a clock's rate, what is drawn over a window, a span, a recording.
+    Instrument,
+    /// A family of rows with one output type, each a judgement of a window. A row that must
+    /// drive the app to judge it declares that it acts.
+    Examination,
+    /// The app as the operating system shows and drives it. Every row is a lane's.
+    Lane,
+}
+
+/// The groups of the method table, each with its kind: the first word of every method name
+/// (ADR-0403 §1). A group joins the table with the record that lands its first row.
+pub const GROUPS: &[(&str, GroupKind)] = &[
+    ("app", GroupKind::Subject),
+    ("audit", GroupKind::Examination),
+    ("clock", GroupKind::Instrument),
+    ("element", GroupKind::Subject),
+    ("events", GroupKind::Instrument),
+    ("input", GroupKind::Instrument),
+    ("inspect", GroupKind::Examination),
+    ("overlay", GroupKind::Instrument),
+    ("perf", GroupKind::Instrument),
+    ("recording", GroupKind::Instrument),
+    ("session", GroupKind::Subject),
+    ("wait", GroupKind::Examination),
+    ("window", GroupKind::Subject),
+];
+
+/// The kind of the group `group`, or `None` for a name the table does not hold.
+#[must_use]
+pub fn group_kind(group: &str) -> Option<GroupKind> {
+    GROUPS
+        .iter()
+        .find(|(name, _)| *name == group)
+        .map(|(_, kind)| *kind)
+}
+
 mod sealed {
     pub trait Sealed {}
 }
 
 /// One operation of the protocol. Each is an uninhabited type named for its method, so a
-/// client writes `driver.call::<SemanticsLocate>(params)` and gets `Matches` back.
+/// client writes `driver.call::<ElementLocate>(params)` and gets `Matches` back.
 ///
 /// With the `serde` feature every `Params` and `Output` serializes both ways, and with
 /// `schemars` each has a JSON schema; generic code states the bound it needs
 /// (`where M::Params: serde::Serialize`), or reads the concrete types from
 /// [`for_each_method!`](crate::for_each_method).
 pub trait Method: sealed::Sealed + 'static {
-    /// The wire name, `group.verb`; the CLI path is `<group> <verb>`, the MCP tool
-    /// `group_verb`.
+    /// The wire name, `group.member`; the CLI path is `<group> <member>`, the MCP tool
+    /// `group_member`.
     const NAME: &'static str;
     /// Which side answers it.
     const SERVED_BY: ServedBy;
@@ -190,12 +236,12 @@ macro_rules! addressed_by_window_field {
 
 addressed_by_window_field!(
     crate::audit::AuditParams,
-    crate::build::BuildReportParams,
-    crate::capture::CaptureParams,
+    crate::overlay::BuildStatusParams,
+    crate::window::ScreenshotParams,
     crate::log::LogParams,
     crate::input::JournalParams,
     crate::inspect::InspectParams,
-    crate::motion::MotionParams,
+    crate::clock::ClockParams,
     crate::perf::PerfStartParams,
     crate::events::AnnouncementsParams,
     crate::session::WindowParams,
@@ -281,7 +327,7 @@ addressed_by_gesture_target!(
     crate::input::LongPressParams,
     crate::input::PinchParams,
     crate::input::ScrollIntoViewParams,
-    crate::input::ScrollUntilParams,
+    crate::input::ScrollUntilVisibleParams,
     crate::input::SwipeParams,
     crate::input::TapParams,
     crate::input::TypeTextParams,
@@ -333,7 +379,7 @@ impl Addressed for crate::wait::WaitParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct MethodRow {
-    /// The wire name, `group.verb`.
+    /// The wire name, `group.member`.
     pub name: &'static str,
     /// Which side answers it.
     pub served_by: ServedBy,
@@ -363,10 +409,10 @@ impl MethodRow {
             .map_or(self.name, |(group, _)| group)
     }
 
-    /// The verb, the part of the name after the dot.
+    /// The member, the part of the name after the dot.
     #[must_use]
-    pub fn verb(&self) -> &'static str {
-        self.name.split_once('.').map_or("", |(_, verb)| verb)
+    pub fn member(&self) -> &'static str {
+        self.name.split_once('.').map_or("", |(_, member)| member)
     }
 
     /// The MCP tool name: the wire name with `_` for the dot.
@@ -388,7 +434,7 @@ pub fn find(name: &str) -> Option<&'static MethodRow> {
 /// name:
 ///
 /// ```text
-/// $(#[doc = "…"])* Type = "group.verb", ServedBy $((window))?, MethodEffect, Tier, Params => Output;
+/// $(#[doc = "…"])* Type = "group.member", ServedBy $((window))?, MethodEffect, Tier, Params => Output;
 /// ```
 ///
 /// `Type` names [`flui_protocol::method::Type`](crate::method), and the three middle words
@@ -408,7 +454,7 @@ macro_rules! for_each_method {
 /// expands to `rows! { … }` with one entry per window method, sorted by wire name:
 ///
 /// ```text
-/// Type = "group.verb", MethodEffect, Tier, Params => Output;
+/// Type = "group.member", MethodEffect, Tier, Params => Output;
 /// ```
 ///
 /// A host that answers window methods generates its dispatch from it, so a window method the
@@ -457,23 +503,24 @@ macro_rules! __method_table {
     ([$($callback:tt)+] $($prefix:tt)*) => {
         $($callback)+! {
             $($prefix)*
+            /// Start an app with the agent attached.
+            AppLaunch = "app.launch", Driver, Acts, Core,
+                $crate::session::LaunchParams => $crate::session::Attached;
+            /// Rebuild the application and apply the build at a tier, at least the one asked
+            /// for; answered once the build is applied (a new process is applied once it is
+            /// started) or failed.
+            AppReload = "app.reload", Supervisor, Destructive, Control,
+                $crate::reload::ReloadParams => $crate::reload::ReloadReport;
             /// Accessibility rules over a window's published tree.
-            AuditA11y = "audit.a11y", Agent(window), ReadOnly, Audit,
+            AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, Audit,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// The screen audit: every rule this build applies, saying what was checked and
             /// what was not.
             AuditScreen = "audit.screen", Driver, ReadOnly, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
-            /// Show a window where the application's next build is: building, failed with its
-            /// diagnostics, or done.
-            BuildReport = "build.report", Agent(window), Annotates, Session,
-                $crate::build::BuildReportParams => $crate::session::Empty;
-            /// The pixels the window last put on screen.
-            CapturePresented = "capture.presented", Agent(window), ReadOnly, Core,
-                $crate::capture::CaptureParams => $crate::capture::Screenshot;
-            /// The committed layer tree rendered again offscreen.
-            CaptureRendered = "capture.rendered", Agent(window), ReadOnly, Pixels,
-                $crate::capture::CaptureParams => $crate::capture::Screenshot;
+            /// Change, step or read a window's animation clock (ADR-0176).
+            ClockSet = "clock.set", Agent(window), Acts, Control,
+                $crate::clock::ClockParams => $crate::clock::ClockState;
             /// Attached, visible, stable, enabled and receives, from one frame.
             ElementActionability = "element.actionability", Agent(window), ReadOnly, Input,
                 $crate::act::ActionabilityParams => $crate::act::Actionability;
@@ -486,9 +533,15 @@ macro_rules! __method_table {
             /// A stroke that ends above the fling velocity.
             ElementFling = "element.fling", Agent(window), Acts, Input,
                 $crate::input::SwipeParams => $crate::act::ActOutcome;
+            /// The elements a locator matches now.
+            ElementLocate = "element.locate", Agent(window), ReadOnly, Core,
+                $crate::locator::LocateParams => $crate::locator::Matches;
             /// Press and hold.
             ElementLongPress = "element.long_press", Agent(window), Acts, Input,
                 $crate::input::LongPressParams => $crate::act::ActOutcome;
+            /// One semantics action on one element.
+            ElementPerformAction = "element.perform_action", Agent(window), Acts, Core,
+                $crate::act::ActParams => $crate::act::ActOutcome;
             /// Two contacts spreading or closing.
             ElementPinch = "element.pinch", Agent(window), Acts, Input,
                 $crate::input::PinchParams => $crate::act::ActOutcome;
@@ -499,8 +552,8 @@ macro_rules! __method_table {
             ElementScrollIntoView = "element.scroll_into_view", Agent(window), Acts, Core,
                 $crate::input::ScrollIntoViewParams => $crate::act::ActOutcome;
             /// Scroll a scrollable a viewport at a time until a locator resolves inside it.
-            ElementScrollUntil = "element.scroll_until", Agent(window), Acts, Input,
-                $crate::input::ScrollUntilParams => $crate::act::ActOutcome;
+            ElementScrollUntilVisible = "element.scroll_until_visible", Agent(window), Acts, Input,
+                $crate::input::ScrollUntilVisibleParams => $crate::act::ActOutcome;
             /// A stroke that ends below the fling velocity.
             ElementSwipe = "element.swipe", Agent(window), Acts, Input,
                 $crate::input::SwipeParams => $crate::act::ActOutcome;
@@ -523,23 +576,24 @@ macro_rules! __method_table {
             InputJournal = "input.journal", Agent(window), ReadOnly, Input,
                 $crate::input::JournalParams => $crate::input::Journal;
             /// Input by the path the policy chooses.
-            InputPerform = "input.perform", Driver, Acts, Input,
+            InputPerformActions = "input.perform_actions", Driver, Acts, Input,
                 $crate::input::InputParams => $crate::act::ActOutcome;
             /// Release every contact and key the agent holds.
-            InputRelease = "input.release", Agent(window), Acts, Input,
+            InputReleaseActions = "input.release_actions", Agent(window), Acts, Input,
                 $crate::session::WindowParams => $crate::input::Released;
             /// The layer tree.
-            InspectLayers = "inspect.layers", Agent(window), ReadOnly, Inspect,
+            InspectLayerTree = "inspect.layer_tree", Agent(window), ReadOnly, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
             /// The render tree.
-            InspectRender = "inspect.render", Agent(window), ReadOnly, Inspect,
+            InspectRenderTree = "inspect.render_tree", Agent(window), ReadOnly, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
             /// The widget (element) tree.
-            InspectWidgets = "inspect.widgets", Agent(window), ReadOnly, Inspect,
+            InspectWidgetTree = "inspect.widget_tree", Agent(window), ReadOnly, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
-            /// Change, step or read the animation clock (ADR-0176).
-            MotionSet = "motion.set", Agent(window), Acts, Session,
-                $crate::motion::MotionParams => $crate::motion::MotionState;
+            /// Show a window where the application's next build is: building, failed with its
+            /// diagnostics, or done.
+            OverlayShowBuildStatus = "overlay.show_build_status", Agent(window), Annotates, Control,
+                $crate::overlay::BuildStatusParams => $crate::session::Empty;
             /// Judge runs against a target's budget.
             PerfExpect = "perf.expect", Driver, ReadOnly, Perf,
                 $crate::perf::PerfExpectParams => $crate::perf::PerfVerdict;
@@ -549,59 +603,52 @@ macro_rules! __method_table {
             /// End the span and report it.
             PerfStop = "perf.stop", Agent(window), ReadOnly, Perf,
                 $crate::session::WindowParams => $crate::perf::PerfReport;
-            /// Record what a window's UI runtime applies, sent row by row as `record` events.
-            RecordStart = "record.start", Agent, ReadOnly, Record,
+            /// Record what a window's UI runtime applies, sent row by row as `recording.row`
+            /// events.
+            RecordingStart = "recording.start", Agent, ReadOnly, Record,
                 $crate::record::RecordParams => $crate::record::Recording;
             /// End a recording, once its `end` row was sent.
-            RecordStop = "record.stop", Agent, ReadOnly, Record,
+            RecordingStop = "recording.stop", Agent, ReadOnly, Record,
                 $crate::record::RecordStopParams => $crate::record::RecordSummary;
-            /// Rebuild the application and apply the build at a tier, at least the one asked
-            /// for; answered once the build is applied (a new process is applied once it is
-            /// started) or failed.
-            RunReload = "run.reload", Supervisor, Destructive, Session,
-                $crate::reload::ReloadParams => $crate::reload::ReloadReport;
-            /// One semantics action on one element.
-            SemanticsAct = "semantics.act", Agent(window), Acts, Core,
-                $crate::act::ActParams => $crate::act::ActOutcome;
-            /// The announcements spoken since a sequence number.
-            SemanticsAnnouncements = "semantics.announcements", Agent(window), ReadOnly, Record,
-                $crate::events::AnnouncementsParams => $crate::events::AnnouncementJournal;
-            /// The elements a locator matches now.
-            SemanticsLocate = "semantics.locate", Agent(window), ReadOnly, Core,
-                $crate::locator::LocateParams => $crate::locator::Matches;
-            /// A window's semantics tree.
-            SemanticsRead = "semantics.read", Agent(window), ReadOnly, Core,
-                $crate::tree::ReadParams => $crate::tree::Tree;
             /// Connect to an app already running with the agent.
-            SessionAttach = "session.attach", Driver, Acts, Session,
+            SessionAttach = "session.attach", Driver, Acts, Control,
                 $crate::session::AttachParams => $crate::session::Attached;
             /// What the target can do.
-            SessionCapabilities = "session.capabilities", Driver, ReadOnly, Session,
+            SessionCapabilities = "session.capabilities", Driver, ReadOnly, Control,
                 $crate::session::Empty => $crate::session::Capabilities;
             /// End the session, and the app it launched.
             SessionClose = "session.close", Driver, Destructive, Core,
                 $crate::session::CloseParams => $crate::session::Closed;
-            /// Start an app with the agent attached.
-            SessionLaunch = "session.launch", Driver, Acts, Core,
-                $crate::session::LaunchParams => $crate::session::Attached;
             /// Hold out until a window presents more frames.
-            WaitFrames = "wait.frames", Agent(window), ReadOnly, Session,
+            WaitFrames = "wait.frames", Agent(window), ReadOnly, Control,
                 $crate::wait::FramesParams => $crate::wait::WaitOutcome;
             /// Hold out until a window settles.
-            WaitSettled = "wait.settled", Agent(window), ReadOnly, Session,
+            WaitSettled = "wait.settled", Agent(window), ReadOnly, Control,
                 $crate::wait::SettledParams => $crate::wait::WaitOutcome;
             /// Hold out for a condition on the frame and event timeline.
             WaitUntil = "wait.until", Agent(window), ReadOnly, Core,
                 $crate::wait::WaitParams => $crate::wait::WaitOutcome;
+            /// The announcements spoken since a sequence number.
+            WindowAnnouncements = "window.announcements", Agent(window), ReadOnly, Record,
+                $crate::events::AnnouncementsParams => $crate::events::AnnouncementJournal;
+            /// The app's windows.
+            WindowList = "window.list", Agent, ReadOnly, Core,
+                $crate::session::Empty => $crate::window::Windows;
             /// The entries of the window's log since a sequence number: the failures it contained.
             WindowLog = "window.log", Agent(window), ReadOnly, Record,
                 $crate::log::LogParams => $crate::log::LogJournal;
             /// A window's size, scale, position and focus.
-            WindowPlacement = "window.placement", Agent(window), ReadOnly, Session,
+            WindowPlacement = "window.placement", Agent(window), ReadOnly, Control,
                 $crate::session::WindowParams => $crate::session::Placement;
-            /// The app's windows.
-            WindowsList = "windows.list", Agent, ReadOnly, Core,
-                $crate::session::Empty => $crate::session::WindowList;
+            /// The committed layer tree rendered again offscreen.
+            WindowRenderedScreenshot = "window.rendered_screenshot", Agent(window), ReadOnly, Pixels,
+                $crate::window::ScreenshotParams => $crate::window::Screenshot;
+            /// The pixels the window last put on screen.
+            WindowScreenshot = "window.screenshot", Agent(window), ReadOnly, Core,
+                $crate::window::ScreenshotParams => $crate::window::Screenshot;
+            /// A window's semantics tree, or the part of it under one element.
+            WindowSnapshot = "window.snapshot", Agent(window), ReadOnly, Core,
+                $crate::tree::ReadParams => $crate::tree::Tree;
         }
     };
 }

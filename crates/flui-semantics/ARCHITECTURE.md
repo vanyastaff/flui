@@ -515,7 +515,7 @@ and the semantics phase flushes an owner that needs it without assembling.
 
 An agent reads the interface, not the announcer nodes: `read_wire` and `locate_wire` leave them
 out by their identities. It hears announcements through the journal
-(`SemanticsOwner::announcement_journal`, protocol `semantics.announcements`): each delivered
+(`SemanticsOwner::announcement_journal`, protocol `window.announcements`): each delivered
 message is one entry with its urgency and the revision that delivered it, kept in the shared
 queue so it outlives owner replacement; the last 256 are held and the rest counted as dropped.
 
@@ -922,7 +922,7 @@ is user code, under the pipeline's borrows.
 ### Locators and actionability are pure reads of the published tree
 
 **Rule.** A `Locator` resolves over the filtered tree the adapters see, reading the same wire
-`Node` as `semantics.read`, so a locator matches what the outline shows. `within` and `has` are
+`Node` as `window.snapshot`, so a locator matches what the outline shows. `within` and `has` are
 scopes over that tree: an unlabelled container that is lifted away is no ancestor. A strict
 locator lists every match in `locate_wire`, `max_matches` keeping the first and counting the rest;
 where one element is needed, the list read with `max_matches` of `STRICT_CANDIDATES` goes to
@@ -981,7 +981,7 @@ can be reached. WCAG's spacing exception (an undersized target whose 24 px circl
 target) applies to its 24 px minimum alone and is not built.
 
 The rules live with the tree they read (ADR-0400 §5); the development agent's
-`audit.a11y` is their caller. Scrolling reveals the rest of a row a viewport cuts, so the part it
+`audit.accessibility` is their caller. Scrolling reveals the rest of a row a viewport cuts, so the part it
 shows now says nothing about the target's size: judging it is the defect Flutter's tracker
 records for `MinimumTapTargetGuideline`, which fails a row partly scrolled under a pinned app bar
 (flutter/flutter#144121). A clip that never moves (a clip rect, the window's edge) leaves a

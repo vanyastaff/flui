@@ -17,7 +17,7 @@
 //! [`PROTOCOL_VERSION`](crate::version::PROTOCOL_VERSION).
 //!
 //! With the `serde` feature its types read and write the recording; without it they are the
-//! plain data the driver agent's `record` event carries.
+//! plain data the driver agent's `recording.row` event carries.
 
 /// The input recording format's major version. It changes only with an incompatible change;
 /// unknown fields are skipped within one version.

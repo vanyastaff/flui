@@ -32,7 +32,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use flui_protocol::build::Diagnostics;
+use flui_protocol::overlay::Diagnostics;
 use serde::{Deserialize, Serialize};
 
 use super::IMAGE_CFG;

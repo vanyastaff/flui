@@ -932,7 +932,7 @@ mod tests {
         let chip = || {
             let banner = crate::build_overlay::BuildBanner::default();
             assert_eq!(
-                banner.report(flui_protocol::build::BuildState::Building),
+                banner.report(flui_protocol::overlay::BuildState::Building),
                 Ok(true)
             );
             banner
@@ -970,7 +970,7 @@ mod tests {
         let chip = || {
             let banner = crate::build_overlay::BuildBanner::default();
             assert_eq!(
-                banner.report(flui_protocol::build::BuildState::Building),
+                banner.report(flui_protocol::overlay::BuildState::Building),
                 Ok(true)
             );
             banner
