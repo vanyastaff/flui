@@ -483,3 +483,82 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     painter.finish_frame();
     assert_eq!(ten_work.draws - ten_work.clip_masks, 10);
 }
+
+/// Evicting a large solid-red atlas tile and packing smaller blue/green tiles
+/// into its reclaimed space must not bleed stale red pixels into the left or
+/// top edge of a rotated or subpixel-positioned green sprite.
+#[test]
+fn reclaimed_atlas_slot_does_not_bleed_evicted_pixels_on_left_or_top_edges() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (device, queue) = crate::tests::support::test_device_and_queue("Atlas Four-Side Gutter");
+    let mut painter = FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+
+    let big_red = Image::from_rgba8(32, 32, [255u8, 0, 0, 255].repeat(32 * 32));
+    let small_blue = Image::from_rgba8(8, 8, [0u8, 0, 255, 255].repeat(8 * 8));
+    let wide_green = Image::from_rgba8(16, 8, [0u8, 255, 0, 255].repeat(16 * 8));
+
+    let red_key = TextureKey::from_image(&big_red);
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&big_red)
+        .expect("upload big red");
+    assert!(painter.texture_cache_mut().evict_entry(&red_key));
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&small_blue)
+        .expect("upload small blue");
+    let _ = painter
+        .texture_cache_mut()
+        .load_image(&wide_green)
+        .expect("upload wide green");
+
+    let (target, _view) = crate::tests::support::create_target(
+        &device,
+        "Atlas Gutter Target",
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+
+    painter.begin_frame().expect("begin frame");
+    painter.save();
+    painter.translate(flui_foundation::geometry::Offset::new(24.3, 24.3));
+    painter.rotate(0.25);
+    painter.draw_image(
+        &wide_green,
+        Rect::from_xywh(0.0, 0.0, 24.0, 12.0),
+        BlendMode::SrcOver,
+    );
+    painter.restore();
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("render rotated green sprite");
+    painter.submit_encoder(encoder).expect("submit");
+    painter.finish_frame();
+
+    let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
+    let mut green_pixels = 0usize;
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let px = pixel_at(&bytes, 64, x, y);
+            if px[1] > 100 {
+                green_pixels += 1;
+            }
+            assert_eq!(px[0], 0, "stale red bleed at ({x}, {y}): pixel={px:?}");
+        }
+    }
+    assert!(
+        green_pixels > 50,
+        "rotated green sprite must actually render (got {green_pixels} green pixels)"
+    );
+    let _ = renderer;
+}
