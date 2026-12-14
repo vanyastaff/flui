@@ -77,7 +77,7 @@ pub struct DeviceSnapshot {
     /// device renders or its rebuild is given up.
     pub retry_at: Option<Instant>,
     /// The `RetryDevice` commands the executor has served (ADR-0305 §8). A
-    /// retry counted as served has left `health` as its adoption left it.
+    /// retry counted here is one whose adoption `health` already shows.
     pub retries: DeviceRetryStats,
     /// How many times the executor let its painter go (ADR-0305 §7, §8). A
     /// window whose last frame was drawn before the count moved repaints in
