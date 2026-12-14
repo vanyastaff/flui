@@ -2,9 +2,9 @@
 //!
 //! [`PipelineSet`] owns the named instanced and filter `wgpu::RenderPipeline`s
 //! built eagerly in [`PipelineSet::new`] alongside the keyed sub-caches:
-//! - [`PipelineVariants`](crate::pipelines::variants::PipelineVariants) (tessellated shapes + shared viewport bind-group layout)
-//! - [`GradientPipelines`](crate::pipelines::effects::GradientPipelines) (linear, radial, and sweep gradients per blend mode)
-//! - [`TextureCompositePipelines`](crate::pipelines::textures::TextureCompositePipelines) (premultiplied offscreen/SSAA composites, filtered decoded images, and image isolation)
+//! - [`PipelineVariants`] (tessellated shapes + shared viewport bind-group layout)
+//! - [`GradientPipelines`] (linear, radial, and sweep gradients per blend mode)
+//! - [`TextureCompositePipelines`] (premultiplied offscreen/SSAA composites, filtered decoded images, and image isolation)
 //! - [`ClipMaskPipeline`](crate::replay::clip_mask::ClipMaskPipeline), [`PathShadowPipeline`](crate::replay::path_shadow::PathShadowPipeline), [`PortableCoveragePipeline`](crate::replay::portable_coverage::PortableCoveragePipeline)
 //! - [`FragmentProgramPipelines`](crate::pipelines::fragment_program::FragmentProgramPipelines) and [`Scene3dPipelines`](crate::scene3d::Scene3dPipelines)
 //!
@@ -15,7 +15,7 @@
 //!
 //! ## Viewport bind-group layout identity
 //!
-//! [`PipelineVariants`](crate::pipelines::variants::PipelineVariants) owns one
+//! [`PipelineVariants`] owns one
 //! viewport `BindGroupLayout` per set, exposed via
 //! [`PipelineSet::viewport_bind_group_layout`]. Every pipeline in a set binds
 //! that shared layout at group 0, and every set in a [`super::library::PipelineLibrary`]
