@@ -1500,9 +1500,42 @@ impl NavigatorHandle {
     /// evaluates it unlocked, and a genuine pop is a second, independent
     /// acquisition ([`pop`](Self::pop)) — never the same critical section.
     pub fn pop_until(&self, mut keep: impl FnMut(RouteId) -> bool) {
+        // Local-history entries on a route consume a pop while keeping the
+        // same route as `current()`, so allow bounded same-route progress
+        // while `will_handle_pop_internally` is true, and stop immediately on
+        // the first refused pop when it is false.
+        const MAX_SAME_ROUTE_POPS: usize = 64;
+        let mut last_candidate: Option<RouteId> = None;
+        let mut same_route_pops: usize = 0;
         while let Some(candidate) = self.current() {
-            if keep(candidate) || !self.pop() {
+            if keep(candidate) {
                 break;
+            }
+            let handled_internally = self
+                .shared
+                .history
+                .borrow()
+                .will_handle_pop_internally(candidate)
+                .unwrap_or(false);
+            if !self.pop() {
+                break;
+            }
+            if self.current() == Some(candidate) {
+                if !handled_internally {
+                    break;
+                }
+                if last_candidate == Some(candidate) {
+                    same_route_pops += 1;
+                } else {
+                    last_candidate = Some(candidate);
+                    same_route_pops = 1;
+                }
+                if same_route_pops >= MAX_SAME_ROUTE_POPS {
+                    break;
+                }
+            } else {
+                last_candidate = None;
+                same_route_pops = 0;
             }
         }
     }

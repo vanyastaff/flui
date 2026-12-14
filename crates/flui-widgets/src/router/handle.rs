@@ -145,6 +145,7 @@ impl<R: Routable> RouterHandle<R> {
         let navigator = self.shared.navigator()?;
         let _told = self.shared.announce_on_exit();
         self.dismiss_popups(&navigator);
+        self.mounted()?;
         let target = self.top_page();
         let page = self.shared.page_route::<()>(&route);
         let retired = navigator.push_replacement_page(target, page, |id| {
@@ -239,6 +240,11 @@ impl<R: Routable> RouterHandle<R> {
         // Parsed values can own arbitrary destructors, including values in the
         // retained prefix. Protect them before popup dismissal delivers effects.
         let mut target = RouterRetiredValues(R::back_stack(path)?);
+        if target.0.is_empty() {
+            return Err(RouterError::Parse(RouteParseError::NoMatch {
+                path: path.clone(),
+            }));
+        }
         // The routes' `==` runs on a snapshot, outside the stack's borrow, and
         // may navigate: only the matching pages still in place are kept.
         let common_prefix = || {
