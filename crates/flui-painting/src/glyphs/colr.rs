@@ -33,7 +33,7 @@ const MAX_COLR_LAYER_PIXELS: usize = 512 * 512 * 4;
 
 /// OpenType `CPAL` special index meaning "use caller foreground colour".
 const FOREGROUND_PALETTE_INDEX: u16 = 0xFFFF;
-const DEFAULT_FOREGROUND_RGBA: [u8; 4] = [128, 128, 128, 255];
+pub(super) const DEFAULT_FOREGROUND_RGBA: [u8; 4] = [128, 128, 128, 255];
 
 /// 2D affine matrix `[xx, yx, xy, yy, dx, dy]` mapping Y-up font coordinates
 /// into Y-up pixel coordinates:
@@ -155,6 +155,7 @@ impl Aabb {
 /// Reusable scratch buffers borrowed from [`super::FontRasterizer`] during
 /// `COLRv0` / `COLRv1` glyph composition.
 pub(super) struct ColrScratch<'a> {
+    pub foreground: [u8; 4],
     pub outline: &'a mut OutlineBuf,
     pub scratch: &'a mut Scratch,
     pub mask_buf: &'a mut Vec<u8>,
@@ -170,6 +171,7 @@ pub(super) fn rasterize_color_glyph(
     work: ColrScratch<'_>,
 ) -> Option<GlyphImage> {
     let ColrScratch {
+        foreground,
         outline,
         scratch,
         mask_buf,
@@ -236,6 +238,7 @@ pub(super) fn rasterize_color_glyph(
         outlines: &outlines,
         location,
         palette: palette.as_ref(),
+        foreground,
         outline,
         scratch,
         mask_buf,
@@ -390,6 +393,7 @@ struct ColrCanvas<'a, 'b> {
     outlines: &'b OutlineGlyphCollection<'a>,
     location: LocationRef<'a>,
     palette: Option<&'b ColorPalette<'a>>,
+    foreground: [u8; 4],
     outline: &'b mut OutlineBuf,
     scratch: &'b mut Scratch,
     mask_buf: &'b mut Vec<u8>,
@@ -414,7 +418,7 @@ impl ColrCanvas<'_, '_> {
 
     fn resolve_palette_color(&self, palette_index: u16, alpha_mul: f32) -> [f32; 4] {
         let [r, g, b, a] = if palette_index == FOREGROUND_PALETTE_INDEX {
-            DEFAULT_FOREGROUND_RGBA
+            self.foreground
         } else if let Some(rec) = self
             .palette
             .and_then(|pal| pal.colors().get(usize::from(palette_index)))
@@ -978,5 +982,23 @@ mod tests {
             ),
             "in-bounds finite transform must be accepted"
         );
+    }
+
+    #[test]
+    fn glyph_key_foreground_color_distinguishes_colr_variants() {
+        use crate::glyphs::{FaceKey, GlyphKey, SubpixelBin};
+
+        let face = FaceKey {
+            blob_id: 7,
+            index: 0,
+        };
+        let base = GlyphKey::new(face, 42, 24.0, SubpixelBin::Zero);
+        let red = base.with_foreground([255, 0, 0, 255]);
+        let blue = base.with_foreground([0, 0, 255, 255]);
+
+        assert_eq!(base.foreground(), None);
+        assert_eq!(red.foreground(), Some([255, 0, 0, 255]));
+        assert_ne!(base, red);
+        assert_ne!(red, blue);
     }
 }
