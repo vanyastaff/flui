@@ -111,8 +111,9 @@ pub(super) fn wake_action(
 /// boundary asked for a redraw), `needs_redraw` and `pending` (the UI runtime's
 /// own dirty state, its tree, input and due work), the fallback, and `next_attempt_at.is_some()` —
 /// an armed raster deadline of the window's own (`RasterSlot::frame_deadline`:
-/// a device rebuild, or a restore of this window's surface the raster host
-/// paces; the loop wakes for it while the window's frames run,
+/// a device rebuild, a restore of this window's surface the raster host
+/// paces, an inline executor's next tick or its idle release; the loop wakes
+/// for it while the window's frames run,
 /// `RasterHost::wake_deadline`). Dropping that last term loses the
 /// deadline: wired into the wake-deadline hook but invisible to this gate,
 /// it reaches `WakeAction::Skip` and returns before the raster host's turn

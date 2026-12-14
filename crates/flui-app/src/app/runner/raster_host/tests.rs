@@ -1681,17 +1681,29 @@ fn a_surface_deadline_is_only_its_own_windows() {
         })
         .expect("the host is idle");
 
-    assert!(own.frame_deadline().is_some(), "its own frame serves it");
-    assert_eq!(others.frame_deadline(), None, "no frame of this one does");
+    // The executor's idle release, which the frame drawn owes, is every window's, as its next
+    // tick is: a window has a surface deadline of its own only beside it.
+    let idle = shared
+        .try_read(RasterHost::idle_release_at)
+        .expect("the host is idle");
+    assert!(idle.is_some(), "the frame drawn owes the idle release");
+    assert!(
+        own.frame_deadline().is_some_and(|at| Some(at) != idle),
+        "its own frame serves it"
+    );
+    assert_eq!(others.frame_deadline(), idle, "no frame of this one does");
     shared
         .try_read(|host| {
-            assert_eq!(host.window_deadline(other), None);
+            assert_eq!(host.window_deadline(other), idle);
             assert_eq!(
                 host.wake_deadline(|address| address == other),
-                None,
+                idle,
                 "the loop does not wake for it while only the other window's frames run"
             );
-            assert!(host.wake_deadline(|address| address != other).is_some());
+            assert!(
+                host.wake_deadline(|address| address != other)
+                    .is_some_and(|at| Some(at) != idle)
+            );
         })
         .expect("the host is idle");
 }
@@ -1751,9 +1763,12 @@ pub(in crate::app::runner) fn attach_a_window(
         .expect("the scripted backend attaches any window");
 }
 
-/// What the loop would wake for if every window's frames ran.
+/// What the loop would wake for if every window's frames ran, past the executor's idle
+/// release: that one every window that drew owes, and these tests read the surface's pace,
+/// which comes well before it.
 fn owed_surface(host: &RasterHost) -> Option<web_time::Instant> {
-    host.wake_deadline(|_| true)
+    let idle = host.idle_release_at();
+    host.wake_deadline(|_| true).filter(|&at| Some(at) != idle)
 }
 
 /// Each verdict the executor settles a frame with reaches the UI runtime as
@@ -3433,4 +3448,46 @@ fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
         tick > framed_at.checked_sub(interval).expect("a recent instant"),
         "the tick follows the frame on the executor's clock: {tick:?}, framed at {framed_at:?}"
     );
+}
+
+/// An inline executor's idle release is owed to the loop as its next tick is: the frame's turn
+/// answers it, the window's deadline and the loop's wake count it, and the next frame moves it.
+/// Nothing is owed before a frame drew.
+///
+/// Fails if the host drops a turn's `idle_release_at`, or `window_deadline` leaves it out, so
+/// the loop never wakes for a release that no frame of the owner's comes to turn.
+#[test]
+fn an_inline_executors_idle_release_is_owed_to_the_loop_like_its_next_tick() {
+    let (mut host, _slots) = host();
+    assert_eq!(host.idle_release_at(), None, "nothing drew");
+    let mut scene = TestScene::new(AT);
+    let framed_at = web_time::Instant::now();
+    let publication = scene.publication();
+    let id = publication.scene.id();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    scene.acknowledge(id);
+    let release = host
+        .idle_release_at()
+        .expect("a frame drawn owes the idle release");
+    assert!(
+        release > framed_at,
+        "the release follows the frame on the executor's clock: {release:?}, framed at {framed_at:?}"
+    );
+    assert_eq!(host.window_deadline(address()), Some(release));
+    assert_eq!(host.wake_deadline(|_| true), Some(release));
+
+    scene.apply_empty_patch();
+    let publication = scene.publication();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    let moved = host
+        .idle_release_at()
+        .expect("the next frame owes the release again");
+    assert!(moved > release, "the next frame moves the release");
+    assert_eq!(host.window_deadline(address()), Some(moved));
 }

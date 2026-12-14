@@ -32,7 +32,7 @@ use flui_engine::{
     Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
     executor::{
         FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
-        SlotVisibility,
+        SlotVisibility, StepOutcome,
     },
     surface::SurfaceState,
 };
@@ -143,6 +143,11 @@ struct Placed {
     /// the owner turns it again by then (ADR-0439 §3). `None` while no track moves, after a
     /// turn that panicked, and for a raster thread.
     next_tick: Option<flui_layer::TrackTime>,
+    /// When an inline executor gives its transient pools back unless a slot draws first, as its
+    /// last turn answered: the owner turns it again by then, a turn that needs no frame of the
+    /// owner's. `None` once they were given back, before any slot drew, after a turn that
+    /// panicked, and for a raster thread, which waits for it itself.
+    idle_release_at: Option<Instant>,
 }
 
 /// The executor as the owner holds it in each placement (ADR-0305 §10).
@@ -160,13 +165,13 @@ impl Executor {
     /// Turn an inline executor; a raster thread turns on its own, rung by
     /// every send.
     ///
-    /// Answers the next tick an inline executor draws a moving scene at, `None` while no track
-    /// moves and for a raster thread, which waits for its ticks itself (ADR-0439 §3).
-    fn turn(&mut self) -> Option<flui_layer::TrackTime> {
+    /// Answers what an inline executor's turn did, its next tick (ADR-0439 §3) and its idle
+    /// release included; a default outcome for a raster thread, which waits for both itself.
+    fn turn(&mut self) -> StepOutcome {
         match self {
-            Self::Inline(executor) => executor.step().next_tick,
+            Self::Inline(executor) => executor.step(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded(_) => None,
+            Self::Threaded(_) => StepOutcome::default(),
         }
     }
 
@@ -436,14 +441,19 @@ impl Placed {
             retries_unadopted: 0,
             texture_damage: flui_layer::TextureDamageScratch::default(),
             next_tick: None,
+            idle_release_at: None,
         }
     }
 
-    /// Turn the executor and keep the next tick it answers. The tick is cleared first, so a
-    /// turn that panics leaves no past tick to wake the loop for again and again.
+    /// Turn the executor and keep the next tick and the idle release it answers. Both are
+    /// cleared first, so a turn that panics leaves no past deadline to wake the loop for again
+    /// and again; a turn at or past the idle release gives the pools back and answers `None`.
     fn turn_executor(&mut self) {
         self.next_tick = None;
-        self.next_tick = self.executor.turn();
+        self.idle_release_at = None;
+        let turned = self.executor.turn();
+        self.next_tick = turned.next_tick;
+        self.idle_release_at = turned.idle_release_at;
     }
 }
 
@@ -458,6 +468,16 @@ impl RasterHost {
         let epoch = flui_foundation::MonotonicClock::epoch(&flui_foundation::SystemClock);
         // A tick past what an instant holds is never due.
         epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
+    }
+
+    /// When the owner turns an inline executor again so that it gives its transient pools back
+    /// after no slot drew for a while: an instant on the executor's clock, the system clock its
+    /// placement gives it. `None` once they were given back, before any slot drew, and for a
+    /// raster thread, which waits for it itself. The loop wakes for it and the wake's dirty
+    /// gate counts it, as it does a tick; the frame's turn releases, and the frame finds nothing
+    /// dirty to build, lay out or paint.
+    pub(crate) fn idle_release_at(&self) -> Option<Instant> {
+        self.placed.as_ref()?.idle_release_at
     }
 }
 
