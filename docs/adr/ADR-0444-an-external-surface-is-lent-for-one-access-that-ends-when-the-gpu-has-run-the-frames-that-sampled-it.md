@@ -1,4 +1,4 @@
-# ADR-0440: An external surface is lent for one access that ends when the GPU has run the frames that sampled it
+# ADR-0444: An external surface is lent for one access that ends when the GPU has run the frames that sampled it
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
@@ -18,10 +18,11 @@
   deferred pipeline list),
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (user code runs after
   state is committed)
-- **Sources:** wgpu 30.0.2 and wgpu-hal 30.0.1 as `Cargo.lock` pins them, read in the registry:
-  `wgpu-hal/src/vulkan/device.rs` (`texture_from_dmabuf_fd`, `texture_from_raw`),
-  `wgpu/src/api/device.rs` (`create_texture_from_hal`, `create_external_texture`),
-  `wgpu-types/src/features.rs` (`EXTERNAL_TEXTURE`, `VULKAN_EXTERNAL_MEMORY_DMA_BUF`,
+- **Sources:** wgpu and wgpu-hal 31.0.1 as `Cargo.lock` pins them, read in the registry:
+  `wgpu-hal/src/vulkan/device.rs` (`texture_from_dmabuf_fd`, `texture_from_raw`,
+  `enabled_device_extensions`), `wgpu-hal/src/vulkan/adapter.rs` (the optional DMA-BUF
+  extensions a device enables), `wgpu/src/api/device.rs` (`create_texture_from_hal`,
+  `create_external_texture`), `wgpu-types/src/features.rs` (`EXTERNAL_TEXTURE`,
   `TEXTURE_FORMAT_NV12`). Other projects are cited by the name of the type or document, not at a
   pinned commit.
 
@@ -228,15 +229,17 @@ types it re-exports: the engine's manifest gains no OS binding, as its read of D
 statistics has none (`surface::present`).
 
 - **Linux, Vulkan, built.** `SurfaceMemory::DmaBuf` holds a descriptor, an offset and a stride per
-  plane and the DRM format modifier. The device asks for `VULKAN_EXTERNAL_MEMORY_DMA_BUF` where
-  its adapter offers it (`VK_EXT_external_memory_dma_buf` with `VK_EXT_image_drm_format_modifier`),
-  and each plane goes through `hal::vulkan::Device::texture_from_dmabuf_fd` and
-  `Device::create_texture_from_hal`. A device without the feature refuses `Unsupported`; planes
-  whose count or stride does not fit the format refuse `Layout` before the driver sees a
-  descriptor; a driver error refuses `Driver`. wgpu's first barrier on the image starts from
-  `VK_IMAGE_LAYOUT_UNDEFINED` without a foreign-queue acquire, which Mesa's drivers keep the
-  contents across for an image without auxiliary surfaces; a compressed modifier may not, and a
-  producer exports a linear or plainly tiled one until a run shows otherwise.
+  plane and the DRM format modifier. wgpu-hal enables `VK_KHR_external_memory_fd`,
+  `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier` on a device wherever its
+  adapter offers them, and wgpu names no feature for the import, so the slot reads the hal
+  device's enabled extensions before it imports. Each plane goes through
+  `hal::vulkan::Device::texture_from_dmabuf_fd` and `Device::create_texture_from_hal`, wrapped as
+  cleared, since its texels are the producer's. A device without the three extensions refuses
+  `Unsupported`; planes whose count or stride does not fit the format refuse `Layout` before the
+  driver sees a descriptor; a driver error refuses `Driver`. wgpu's first barrier on the image
+  starts from `VK_IMAGE_LAYOUT_UNDEFINED` without a foreign-queue acquire, which Mesa's drivers
+  keep the contents across for an image without auxiliary surfaces; a compressed modifier may
+  not, and a producer exports a linear or plainly tiled one until a run shows otherwise.
 - **Windows, DX12, not built.** A `DxgiSharedHandle` holds the NT handle of
   `IDXGIResource1::CreateSharedHandle` as an `OwnedHandle`. The import is
   `ID3D12Device::OpenSharedHandle`, `hal::dx12::Device::texture_from_raw` and

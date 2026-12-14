@@ -343,7 +343,7 @@ Managed submission transfers leases and their bookkeeping charges to completion;
 CPU `finish_frame` is not evidence of GPU completion. The weak domain stamp avoids
 a queue/callback/domain cycle and checks engine routing, not raw wgpu provenance.
 
-A producer's surface (ADR-0440) reaches the same registry without an upload: the slot
+A producer's surface (ADR-0444) reaches the same registry without an upload: the slot
 imports its planes as textures of its device (`resources/external_textures/import.rs`, the
 crate's one use of `wgpu::hal` on producer memory), and the allocation holds the surface's
 `SurfaceAccess` beside them, declared after the planes so the textures are released first.

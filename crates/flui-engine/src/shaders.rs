@@ -301,7 +301,7 @@ shader_texts! {
         wgsl_source!("texture_isolation.wgsl")
     );
     /// A two-plane Y'CbCr texture sampled in place and converted at the draw
-    /// (`pipelines::external_yuv`, ADR-0440).
+    /// (`pipelines::external_yuv`, ADR-0444).
     TEXTURE_YUV = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),

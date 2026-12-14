@@ -1,5 +1,5 @@
 //! A GPU surface its producer owns, lent to the raster side for one access
-//! (ADR-0440).
+//! (ADR-0444).
 //!
 //! A decoder, a camera or another renderer builds an [`ExternalSurface`] over
 //! a buffer whose writes are finished and hands it to

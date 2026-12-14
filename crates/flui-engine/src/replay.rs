@@ -125,7 +125,7 @@ pub(super) struct GpuReplay {
         CapturedExternalBinding,
     >,
     /// The conversion rows of each Y'CbCr matrix and range a frame drew, in
-    /// a uniform buffer made once (ADR-0440).
+    /// a uniform buffer made once (ADR-0444).
     yuv_conversions: rustc_hash::FxHashMap<flui_layer::YuvColor, wgpu::Buffer>,
 
     // ── Per-frame texture-instance scratch batch ─────────────────────────────

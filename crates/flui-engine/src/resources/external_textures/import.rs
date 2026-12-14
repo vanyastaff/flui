@@ -1,5 +1,5 @@
 //! Platform memory imported as textures of the engine's device, without
-//! copying a texel (ADR-0440).
+//! copying a texel (ADR-0444).
 //!
 //! Each platform's import goes through `wgpu::hal`: the backend wraps the
 //! producer's memory in its own texture object, and wgpu takes that object
@@ -74,6 +74,7 @@ pub(crate) fn blank_planes(
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     Ok(match access.format() {
@@ -107,6 +108,11 @@ pub(crate) fn blank_planes(
         },
     })
 }
+
+/// Whether a device imports DMA-BUFs, for a test that expects its refusal.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use dma_buf::imports_dma_buf;
+
 #[cfg(target_os = "linux")]
 mod dma_buf {
     use flui_layer::{DmaBuf, DmaBufPlane, SurfaceAccess, SurfaceFormat, SurfaceRefusal};
@@ -122,10 +128,7 @@ mod dma_buf {
         access: &SurfaceAccess,
         buffer: &DmaBuf,
     ) -> Result<SurfacePlanes, SurfaceRefusal> {
-        if !device
-            .features()
-            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
-        {
+        if !imports_dma_buf(device) {
             return Err(SurfaceRefusal::Unsupported);
         }
         let (width, height) = access.size();
@@ -176,6 +179,34 @@ mod dma_buf {
         }
     }
 
+    /// The device extensions wgpu-hal's DMA-BUF import needs. wgpu-hal enables
+    /// each on a device wherever the adapter offers it.
+    const DMA_BUF_EXTENSIONS: [&std::ffi::CStr; 3] = [
+        c"VK_KHR_external_memory_fd",
+        c"VK_EXT_external_memory_dma_buf",
+        c"VK_EXT_image_drm_format_modifier",
+    ];
+
+    /// Whether `device` is a Vulkan device with every extension of
+    /// [`DMA_BUF_EXTENSIONS`] enabled.
+    #[expect(
+        unsafe_code,
+        reason = "a device's Vulkan extensions are read only through wgpu's hal, whose `as_hal` is an `unsafe fn`"
+    )]
+    pub(crate) fn imports_dma_buf(device: &wgpu::Device) -> bool {
+        // SAFETY: `as_hal` asks that the device it hands out is not destroyed
+        // through the guard and that wgpu-hal's rules hold. The guard is read
+        // for its list of enabled extensions and dropped; nothing is created
+        // or destroyed through it.
+        let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
+            return false;
+        };
+        let enabled = hal_device.enabled_device_extensions();
+        DMA_BUF_EXTENSIONS
+            .iter()
+            .all(|needed| enabled.contains(needed))
+    }
+
     #[expect(
         unsafe_code,
         reason = "a DMA-BUF becomes a texture only through wgpu's hal, whose import and wrap are `unsafe fn`s"
@@ -211,6 +242,7 @@ mod dma_buf {
             format,
             usage: wgpu::TextureUses::RESOURCE,
             memory_flags: wgpu::hal::MemoryFlags::empty(),
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
             view_formats: Vec::new(),
         };
         // SAFETY: `as_hal` asks that the device it hands out is not destroyed
@@ -220,8 +252,8 @@ mod dma_buf {
         let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
             return Err(SurfaceRefusal::Unsupported);
         };
-        // SAFETY: the device has `VULKAN_EXTERNAL_MEMORY_DMA_BUF`, checked by
-        // the caller. `fd` is an owned descriptor the producer states is a
+        // SAFETY: the device has every extension of `DMA_BUF_EXTENSIONS`
+        // enabled, checked by the caller. `fd` is an owned descriptor the producer states is a
         // DMA-BUF; the driver validates it (`vkGetMemoryFdPropertiesKHR`) and
         // answers an error for any other file, and the call closes it on every
         // failure. `hal_descriptor` describes the image created here, one mip
@@ -246,9 +278,10 @@ mod dma_buf {
         // SAFETY: `hal_texture` was created just above from this device's hal
         // device with the same size, format, mip and sample counts as the
         // descriptor below, and wgpu-hal owns its image and memory. Its
-        // texels are the producer's, so it is initialized; the image was
-        // created in `VK_IMAGE_LAYOUT_UNDEFINED`, which `UNINITIALIZED` names
-        // as the state of wgpu's first barrier on it.
+        // texels are the producer's, so it is initialized and `cleared`: a
+        // lazy clear would erase them. The image was created in
+        // `VK_IMAGE_LAYOUT_UNDEFINED`, which `UNINITIALIZED` names as the
+        // state of wgpu's first barrier on it.
         let texture = unsafe {
             device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(
                 hal_texture,
@@ -261,8 +294,10 @@ mod dma_buf {
                     format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
                 },
                 wgpu::TextureUses::UNINITIALIZED,
+                true,
             )
         };
         Ok(texture)

@@ -1,4 +1,4 @@
-//! External surfaces through a presentation's texture registry (ADR-0440):
+//! External surfaces through a presentation's texture registry (ADR-0444):
 //! one pending frame per texture of either kind, and an access that ends
 //! once, outside the registry's lock, on every exit.
 
@@ -135,6 +135,59 @@ pub(crate) fn held_updates_keep_one_entry_per_texture_across_kinds() {
     );
     assert_eq!(held.retired, [id]);
     assert_eq!(seen(&log).len(), 3);
+}
+
+/// Past eight held entries the fold indexes the held buffer: each texture
+/// still keeps one entry when its new frame is of the other kind, the
+/// replaced surfaces end, and a retirement takes entries of both kinds.
+pub(crate) fn a_large_held_buffer_keeps_one_entry_per_texture_across_kinds() {
+    let (registry, _) = registry();
+    let textures: Vec<_> = (0..12).map(|_| registry.register().expect("id")).collect();
+    let log = ends();
+    for (at, texture) in textures.iter().enumerate() {
+        if at % 2 == 0 {
+            texture.submit_surface(nv12(&log));
+        } else {
+            texture.submit_frame(frame());
+        }
+    }
+    let mut held = registry.take_updates();
+    assert_eq!((held.frames.len(), held.surfaces.len()), (6, 6));
+
+    // Every texture but the first two changes kind.
+    for (at, texture) in textures.iter().enumerate() {
+        if (at % 2 == 0) == (at >= 2) {
+            texture.submit_frame(frame());
+        } else {
+            texture.submit_surface(nv12(&log));
+        }
+    }
+    registry.take_updates_into(&mut held);
+    assert_eq!((held.frames.len(), held.surfaces.len()), (6, 6));
+    let ids: rustc_hash::FxHashSet<_> = held.changed().collect();
+    assert_eq!(ids.len(), 12, "one entry per texture");
+    assert!(held.surfaces.iter().any(|(id, _)| *id == textures[0].id()));
+    assert!(held.frames.iter().any(|(id, _)| *id == textures[1].id()));
+    assert!(held.surfaces.iter().any(|(id, _)| *id == textures[3].id()));
+    assert!(held.frames.iter().any(|(id, _)| *id == textures[2].id()));
+    assert_eq!(
+        seen(&log),
+        [SurfaceEnd::Unused; 6],
+        "texture 0's replaced surface and the five that became frames ended"
+    );
+
+    // Retiring eight textures of both kinds holds more than 64 pairs.
+    let mut textures = textures;
+    let retired: Vec<_> = textures.drain(..8).map(|texture| texture.id()).collect();
+    registry.take_updates_into(&mut held);
+    assert_eq!(held.frames.len() + held.surfaces.len(), 4);
+    let mut kept =
+        (held.frames.iter().map(|(id, _)| *id)).chain(held.surfaces.iter().map(|(id, _)| *id));
+    assert!(
+        kept.all(|id| !retired.contains(&id)),
+        "a retired texture keeps no entry"
+    );
+    assert_eq!(seen(&log).len(), 6 + 4, "the retired surfaces ended");
 }
 
 /// Dropping a registration ends its waiting surface and retires the id.

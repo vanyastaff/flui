@@ -179,6 +179,10 @@ fn external_surface() {
                 t::held_updates_keep_one_entry_per_texture_across_kinds,
             ),
             (
+                "a_large_held_buffer_keeps_one_entry_per_texture_across_kinds",
+                t::a_large_held_buffer_keeps_one_entry_per_texture_across_kinds,
+            ),
+            (
                 "dropping_the_registration_ends_its_waiting_surface",
                 t::dropping_the_registration_ends_its_waiting_surface,
             ),

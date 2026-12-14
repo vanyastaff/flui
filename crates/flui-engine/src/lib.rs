@@ -14,7 +14,7 @@
 // an `unsafe fn`, and whose contract only the storage's writer can keep, so
 // `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own,
 // and the import of a producer's memory as a texture
-// (`resources::external_textures::import`, ADR-0440), which wgpu offers only
+// (`resources::external_textures::import`, ADR-0444), which wgpu offers only
 // through its hal; each carries its own `expect`. `deny` rather than `forbid` because
 // wgsl_bindgen's generated wrappers (`*/generated.rs`) declare an
 // `unsafe fn from_raw` this crate never calls and `allow` it locally.

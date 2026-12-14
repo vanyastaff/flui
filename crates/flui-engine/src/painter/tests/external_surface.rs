@@ -1,4 +1,4 @@
-//! External surfaces drawn from their own planes (ADR-0440): the Y'CbCr
+//! External surfaces drawn from their own planes (ADR-0444): the Y'CbCr
 //! conversion read back, and the access a frame holds until the GPU has run
 //! it. The planes are textures these tests make once, standing in for a
 //! platform import; no frame under test writes to them.
@@ -41,6 +41,7 @@ fn plane(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let texel_bytes = texels.len() as u32 / (width * height);
     queue.write_texture(
@@ -367,7 +368,7 @@ fn a_sampled_surface_ends_only_after_the_gpu_has_run_its_frame() {
 
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(index),
+            submission_index: index,
             timeout: Some(std::time::Duration::from_secs(10)),
         })
         .expect("bounded completion");

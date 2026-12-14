@@ -6,7 +6,7 @@
   §8 for the path of a frame to the screen only: a frame wakes the runtime, whose next frame
   publishes the held version with it, and the `Texture` widget neither listens nor rebuilds;
   the registry, its ids, its updates and the slot's uploads stand;
-  [ADR-0440](ADR-0440-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
+  [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   for the kind of a frame only: a frame is a CPU image or a GPU surface a producer lends
 - **Related:** ADR-0078 (lifecycle capabilities), ADR-0115 (image source regions)
 
@@ -24,10 +24,9 @@ no scene.
 through `LifecycleContext::texture_registry`. `register()` issues a
 `TextureRegistration` whose `TextureId` is never issued again; exhausting ids
 refuses permanently. The registration is owned: `submit_frame(Image)` hands over the
-next frame from any thread, and dropping it retires the id. A frame is a CPU image
-(straight-alpha, encoded-sRGB RGBA8), which the slot uploads, or a GPU surface the
-producer lends with `submit_surface(ExternalSurface)`, which the slot's device samples
-in place and returns when the GPU has run the frames that sampled it (ADR-0440).
+next frame from any thread, and dropping it retires the id. Frames are CPU images
+(straight-alpha, encoded-sRGB RGBA8); importing a GPU texture without a copy needs a
+shared device and is not part of this contract.
 
 A frame's path to the screen is ADR-0304 §8's: the registry holds it as its id's pending
 frame and wakes the runtime, whose next frame publishes the version it holds when that

@@ -1,4 +1,4 @@
-// Two-plane 4:2:0 Y'CbCr sampled in place (ADR-0440). Appended to
+// Two-plane 4:2:0 Y'CbCr sampled in place (ADR-0444). Appended to
 // `texture_instanced.wgsl`: the vertex stage, the instance and the clip fold
 // are that file's, `texture_view` is the luma plane, and this file adds the
 // chroma plane and the conversion.

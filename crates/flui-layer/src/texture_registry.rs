@@ -5,7 +5,7 @@
 //! issues a [`TextureRegistration`]: an owned handle whose [`TextureId`] is never
 //! issued again, which accepts frames until it is dropped. A frame is a CPU image
 //! ([`TextureRegistration::submit_frame`]) or a GPU surface its producer lends
-//! ([`TextureRegistration::submit_surface`], ADR-0440). Each is held as
+//! ([`TextureRegistration::submit_surface`], ADR-0444). Each is held as
 //! its id's pending frame and wakes the presentation, as Flutter's
 //! `markTextureFrameAvailable` schedules a frame: the runtime's next frame,
 //! finding the registry holding updates its held version draws
@@ -72,7 +72,7 @@ pub struct TextureUpdates {
     /// The newest CPU frame per texture since the previous update.
     pub frames: Vec<(TextureId, Image)>,
     /// The newest GPU surface per texture since the previous update
-    /// (ADR-0440).
+    /// (ADR-0444).
     pub surfaces: Vec<(TextureId, SurfaceAccess)>,
     /// Textures whose registration was dropped.
     pub retired: Vec<TextureId>,
@@ -439,7 +439,7 @@ impl TextureRegistration {
     }
 
     /// Lends the texture a GPU surface as its next frame, from any thread,
-    /// and wakes the presentation to draw it (ADR-0440). The raster side
+    /// and wakes the presentation to draw it (ADR-0444). The raster side
     /// samples the surface's memory in place: no texel is copied on the CPU
     /// or uploaded. A surface not yet drawn is replaced like a frame, and
     /// every surface's [`ExternalSurface::ended`] callback runs once, when no

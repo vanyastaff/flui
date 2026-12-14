@@ -100,7 +100,7 @@ pub(crate) struct PipelineSet {
     pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
     pub(super) portable_coverage:
         Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
-    /// The two-plane Y'CbCr pipeline of an external texture (ADR-0440).
+    /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444).
     pub(super) external_yuv: Option<crate::pipelines::external_yuv::ExternalYuvPipeline>,
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,

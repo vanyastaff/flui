@@ -1,5 +1,5 @@
 //! The pipeline that draws a two-plane Y'CbCr external texture, sampling its
-//! planes in place and converting to R'G'B' in the fragment (ADR-0440).
+//! planes in place and converting to R'G'B' in the fragment (ADR-0444).
 
 use flui_layer::YuvColor;
 

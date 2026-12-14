@@ -1,5 +1,5 @@
 //! The textures a slot samples for its external textures: an image the slot
-//! uploaded, or the planes of a surface a producer lent (ADR-0440), which
+//! uploaded, or the planes of a surface a producer lent (ADR-0444), which
 //! [`import`] brings to the device without copying a texel.
 //!
 //! A raw wgpu import is a trusted boundary: callers must supply textures from
@@ -77,7 +77,7 @@ pub enum ExternalColorEncoding {
     EncodedSrgb,
     /// Two planes of 4:2:0 Y'CbCr, 8-bit luma and interleaved 8-bit chroma at
     /// half its size, converted to nonlinear R'G'B' in the fragment that
-    /// samples them (ADR-0440).
+    /// samples them (ADR-0444).
     Nv12(YuvColor),
 }
 
@@ -1246,9 +1246,7 @@ mod tests {
             offset: 0,
             stride,
         };
-        let can_import = device
-            .features()
-            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+        let can_import = import::imports_dma_buf(&device);
         let refusal_of = |format: SurfaceFormat, planes: Vec<DmaBufPlane>| {
             let ends = Ends::default();
             let log = Arc::clone(&ends);
