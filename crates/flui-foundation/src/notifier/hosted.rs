@@ -28,9 +28,13 @@ use crate::sequence::ListenerId;
 ///
 /// A `Hosted` moved out of its `Rc` (`Rc::into_inner`, `Rc::try_unwrap`) is
 /// orphaned: the subscriptions made while it was shared can no longer reach
-/// it, so it refuses new listeners (their subscription is
-/// [`inert`](Subscription::inert)), and its next `notify` delivers nothing and
-/// drops every listener it still holds.
+/// it. That is the only way out of the allocation: the weak reference the
+/// value keeps to it makes `Rc::get_mut` refuse, so no `&mut` reaches a
+/// shared value to swap or replace it. A `listen` or `notify` on an orphan is
+/// a defect of its caller and panics in a debug build. A release build warns
+/// and stays consistent: `listen` drops the listener and hands out an
+/// [`inert`](Subscription::inert) subscription, and `notify` delivers nothing
+/// and drops every listener the value still holds.
 ///
 /// ```
 /// use std::{cell::Cell, rc::Rc};
@@ -74,19 +78,25 @@ impl<T: 'static> Hosted<T> {
     ///
     /// The caller commits what the listeners read before it calls this
     /// (ADR-0287 §1). A listener may notify again: that call delivers its
-    /// own round before the rest of this one. An orphaned value delivers
-    /// nothing and drops the listeners it holds.
+    /// own round before the rest of this one.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, on a value moved out of its `Rc`, after it dropped
+    /// the listeners it held; a release build warns and delivers nothing.
+    #[track_caller]
     pub fn notify(&self) {
         // Kept for the round: a listener that drops the last outside owner
         // leaves this list alive until the round ends.
         let Some(held) = self.this.upgrade() else {
             self.listeners.release_all();
+            orphan_used("notify");
             return;
         };
+        // A round nested in one that already caught a panic inherits that
+        // failure through `deliver`'s latch on the list, so its own panic is
+        // dropped and it returns to the listener that called it.
         let mut recovery = PanicRecovery::new();
-        if self.listeners.failed() {
-            recovery.inherit_failure();
-        }
         {
             let mut scope = recovery.scope();
             Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, || {});
@@ -104,14 +114,43 @@ impl<T: 'static> Hosted<T> {
 
     /// Admits `listener`, or drops it and hands out an inert subscription
     /// when the value is orphaned: no subscription could detach it.
+    #[track_caller]
     fn admit(&self, listener: NotificationCallback<()>) -> Subscription {
         if self.this.strong_count() == 0 {
             drop(listener);
+            orphan_used("listen");
             return Subscription::inert();
         }
         let id = self.listeners.admit(listener);
         let channel: Weak<dyn SubscribedChannel> = self.this.clone();
         Subscription::for_channel(channel, id)
+    }
+}
+
+/// Reports a `listen` or `notify` on a [`Hosted`] moved out of its `Rc`,
+/// once the value has done what it does in a release build: no listener of
+/// it would ever be told again, so the misuse must not pass quietly.
+#[cold]
+#[track_caller]
+fn orphan_used(operation: &'static str) {
+    #[cfg(debug_assertions)]
+    panic!(
+        "BUG: Hosted::{operation} on a value moved out of the Rc that Hosted::new made: \
+         its subscriptions cannot reach it, so it tells no listener"
+    );
+    #[cfg_attr(
+        debug_assertions,
+        expect(
+            unreachable_code,
+            reason = "the `panic!` above diverges in debug builds; the release-only warning is reachable"
+        )
+    )]
+    {
+        tracing::warn!(
+            target: "flui.notifier",
+            operation,
+            "Hosted used after it was moved out of its Rc: it tells no listener"
+        );
     }
 }
 

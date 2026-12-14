@@ -85,7 +85,11 @@ Option 3.
    it, which each `Subscription` holds and detaches through, so the list costs no allocation of
    its own, and the layout is `flui-foundation`'s: no code of the value runs to find the list, and
    a value moved out of its `Rc` admits no listener and drops the ones it holds at its next
-   notify. The owner stores the record and then notifies when a field changed (ADR-0287), and the
+   notify, and a debug build panics on either use. Moving it out is the only way a value leaves
+   its allocation: the weak reference it keeps makes `Rc::get_mut` refuse. A `Pin<Rc<_>>` with
+   `PhantomPinned` would refuse the move at compile time, but it takes `Rc::downgrade` from the
+   readers that hold their source weakly and changes every signature that takes the source. The
+   owner stores the record and then notifies when a field changed (ADR-0287), and the
    source is the `Listenable` its readers subscribe to: a commit that changes any field notifies
    once, the source holds one listener entry per render object that reads it, and a reader's
    subscription costs its relay. The buttons' owner data (`ButtonStyleOwner`) keeps the default
@@ -233,8 +237,9 @@ Option 3.
   one rebuild with the re-entered listener calls `Busy`, where a nested resolve would overflow
   the stack; a resolve that does not settle within its rounds stores nothing; a control removed
   while pressed runs none of its resolvers as it goes.
-- `flui-foundation`: a `Hosted` value moved out of its `Rc` admits no listener and releases the
-  ones it holds at its next notify (`hosted_contract`).
+- `flui-foundation`: a `Hosted` value moved out of its `Rc` admits no listener, releases the
+  ones it holds at its next notify and panics in a debug build; a nested round after a contained
+  panic returns to its caller (`hosted_contract`).
 - `flui-objects`: a `RenderPhysicalShape` whose live colour notifies is marked for paint and not
   layout; values that read one source subscribe it once, and the subscription goes when no value
   reads it; a detached one holds no subscription, a setter called while it is detached subscribes

@@ -1,8 +1,8 @@
 //! `Hosted`: a listener list inside its value's allocation delivers as a
 //! `ChangeNotifier` does (registration order, each listener contained, a
 //! re-entrant round first), its subscriptions detach through that
-//! allocation, and a value moved out of it admits nothing and keeps no
-//! listener (ADR-0423 §1, ADR-0287 §1).
+//! allocation, and a value moved out of it admits nothing, keeps no
+//! listener and panics in a debug build (ADR-0423 §1, ADR-0287 §1).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -138,14 +138,81 @@ fn a_subscription_outliving_its_value_detaches_quietly() {
     listening.detach();
 }
 
-/// A value moved out of its `Rc` is orphaned: a listener it is offered is
-/// dropped at once with an inert subscription, and its next `notify` calls
-/// none of the listeners it held and drops them.
+/// A listener that notifies again after an earlier listener of the round
+/// panicked gets its nested round back, even when a listener panics in it:
+/// the outer round's failure is the one the round resumes, and the nested
+/// panic is dropped beside it, as a second panic of one round is.
+///
+/// Red-check: let `deliver` ignore the list's failure latch, and a nested
+/// round's own panic unwinds out of the listener that called it.
+fn a_nested_round_after_a_contained_panic_returns_to_its_caller() {
+    let level = Hosted::new(Cell::new(0));
+    let seen = Seen::default();
+    let _first = level.listen({
+        let level = Rc::downgrade(&level);
+        Rc::new(move || {
+            let level = level.upgrade().expect("the level outlives its round");
+            assert!(level.get() != 1, "outer listener failed");
+        })
+    });
+    let _again = level.listen({
+        let (level, seen) = (Rc::downgrade(&level), Rc::clone(&seen));
+        Rc::new(move || {
+            let level = level.upgrade().expect("the level outlives its round");
+            if level.get() == 1 {
+                set(&level, 2);
+                seen.borrow_mut()
+                    .push(("after the nested round", level.get()));
+            }
+        })
+    });
+    let _last = level.listen({
+        let level = Rc::downgrade(&level);
+        Rc::new(move || {
+            let level = level.upgrade().expect("the level outlives its round");
+            assert!(level.get() != 2, "nested listener failed");
+        })
+    });
+
+    let failure = catch(|| set(&level, 1)).expect_err("the outer round resumes its first panic");
+    assert_eq!(
+        payload_text(failure.payload()),
+        Some("outer listener failed")
+    );
+    assert_eq!(
+        *seen.borrow(),
+        [("after the nested round", 2)],
+        "the nested round returned to the listener that ran it"
+    );
+}
+
+/// Two listeners that panic in one round: both run, and the first panic is
+/// the one `notify` resumes.
+fn of_two_panicking_listeners_the_first_resumes() {
+    let level = Hosted::new(Cell::new(0));
+    let seen = Seen::default();
+    let _first = level.listen(Rc::new(|| panic!("first listener failed")));
+    let _second = level.listen(Rc::new(|| panic!("second listener failed")));
+    let _after = level.listen(recording(&level, &seen, "after"));
+
+    let failure = catch(|| set(&level, 3)).expect_err("a listener's panic resumes");
+    assert_eq!(
+        payload_text(failure.payload()),
+        Some("first listener failed")
+    );
+    assert_eq!(*seen.borrow(), [("after", 3)], "the round ran to its end");
+}
+
+/// A value moved out of its `Rc` is orphaned. A listener it is offered is
+/// dropped at once, and its `notify` drops the listeners it held and calls
+/// none of them; each use panics in a debug build and hands out an inert
+/// subscription or returns in a release build.
 ///
 /// Red-check: admit a listener while orphaned, and the list grows by one
 /// entry per listen that no detach removes; deliver while orphaned, and the
-/// listener whose subscription can no longer reach it still runs.
-fn a_value_moved_out_of_its_allocation_admits_nothing_and_releases_its_listeners() {
+/// listener whose subscription can no longer reach it still runs; drop the
+/// report, and a debug build's `listen` and `notify` pass quietly.
+fn a_value_moved_out_of_its_allocation_is_refused_loudly() {
     let level = Hosted::new(Cell::new(0));
     let runs = Rc::new(Cell::new(0_u32));
     let counting = {
@@ -156,8 +223,24 @@ fn a_value_moved_out_of_its_allocation_admits_nothing_and_releases_its_listeners
     let moved: Level = Rc::into_inner(level).expect("the only owner");
     assert_eq!(Rc::strong_count(&counting), 2, "the moved list holds it");
 
+    let orphan_use = |used: Result<(), flui_foundation::panic::CaughtPanic>, operation: &str| {
+        if cfg!(debug_assertions) {
+            let failure = used.expect_err("a debug build panics on an orphan's use");
+            let text = payload_text(failure.payload()).expect("a text payload");
+            assert!(
+                text.contains(&format!("Hosted::{operation} on a value moved out")),
+                "{text}"
+            );
+        } else {
+            used.expect("a release build warns and goes on");
+        }
+    };
+
     for _ in 0..3 {
-        moved.listen(Rc::clone(&counting)).detach();
+        orphan_use(
+            catch(|| moved.listen(Rc::clone(&counting)).detach()),
+            "listen",
+        );
     }
     assert_eq!(
         Rc::strong_count(&counting),
@@ -166,7 +249,7 @@ fn a_value_moved_out_of_its_allocation_admits_nothing_and_releases_its_listeners
     );
 
     moved.set(4);
-    moved.notify();
+    orphan_use(catch(|| moved.notify()), "notify");
     assert_eq!(runs.get(), 0, "an orphaned value delivers nothing");
     assert_eq!(
         Rc::strong_count(&counting),
@@ -205,8 +288,16 @@ fn hosted_contract() {
             a_subscription_outliving_its_value_detaches_quietly,
         ),
         (
-            "a value moved out of its allocation admits nothing and releases its listeners",
-            a_value_moved_out_of_its_allocation_admits_nothing_and_releases_its_listeners,
+            "a nested round after a contained panic returns to its caller",
+            a_nested_round_after_a_contained_panic_returns_to_its_caller,
+        ),
+        (
+            "of two panicking listeners the first resumes",
+            of_two_panicking_listeners_the_first_resumes,
+        ),
+        (
+            "a value moved out of its allocation is refused loudly",
+            a_value_moved_out_of_its_allocation_is_refused_loudly,
         ),
     ]);
 }

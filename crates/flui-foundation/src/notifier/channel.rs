@@ -260,11 +260,6 @@ impl<Arg> ListenerStorage<Arg> {
         self.entries.borrow().len()
     }
 
-    /// Whether the delivery in progress, if any, already caught a panic.
-    pub(super) fn failed(&self) -> bool {
-        self.failed.get()
-    }
-
     /// Drops every registration, outside the borrow, in registration order.
     pub(super) fn release_all(&self) {
         let taken = std::mem::take(&mut *self.entries.borrow_mut());
