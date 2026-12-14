@@ -285,7 +285,7 @@ impl RasterHost {
                 redraw,
                 in_flight_limit: limit,
                 pending: Vec::with_capacity(self.placement.depth().get()),
-                painters: placed.sender.painter_epoch(),
+                painters: placed.sender.device().painter_epoch,
                 last_counters: None,
             },
         );
