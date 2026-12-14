@@ -123,7 +123,7 @@ use flui_sdk::foundation::{Listenable, ListenerCallback, Subscription};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
-use flui_sdk::painting::{Field, PaintRecord, PaintSource, PaintValue};
+use flui_sdk::painting::{PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::RenderPhysicalShape;
 use flui_sdk::semantics::{SemanticsRole, Toggled};
@@ -451,10 +451,10 @@ impl PaintedFields {
 type PaintedRecord = (Color, f64);
 
 /// The surface's fill, read from the button's source at paint.
-const SURFACE_FILL: Field<0> = Field;
+const SURFACE_FILL: RecordField<0> = RecordField;
 
 /// The surface's elevation, read from the button's source at paint.
-const SURFACE_ELEVATION: Field<1> = Field;
+const SURFACE_ELEVATION: RecordField<1> = RecordField;
 
 /// A style resolved against one set of states: what the surface paints from
 /// the control's source, and what the build reads.

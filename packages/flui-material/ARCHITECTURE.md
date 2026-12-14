@@ -488,7 +488,7 @@ the build fields of the last build as the listener compares them, and the mark o
 resolve), with the source's listener list in the same allocation. The source is the `Listenable`
 the `Material` surface's `RenderPhysicalShape` subscribes to, once for both values, so the
 surface's relay is the subscription's one allocation; the fields `SURFACE_FILL` and
-`SURFACE_ELEVATION` (`Field<0>` and `Field<1>` of the record) are read at paint by
+`SURFACE_ELEVATION` (`RecordField<0>` and `RecordField<1>` of the record) are read at paint by
 `flui_painting`'s own code, so no application code runs at paint, and a commit that changes either
 field notifies once. A resolve reads the tiers
 under a shared borrow: only `did_update_view` replaces them, and it never runs inside a resolve.
@@ -515,8 +515,8 @@ resolves and commits again when they moved, up to `RESOLVE_ROUNDS` commits, and 
 since a rebuild asked during a build joins the same drain. A write the controller takes while a
 control under it disposes (`WidgetStatesController::is_disposing`, held over the whole of
 `InteractiveNode`'s dispose, a cancelled contact included) runs no resolver: the listener returns
-`Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or a press builds nothing beyond `InkWell`'s
-attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
+`Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
+a press builds nothing beyond `InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
 the shape, the text style or `Disabled` resolves otherwise than at the last build, when the
 states moved as above, or when a resolver panics; it schedules before a panicking reader's panic
 resumes. A resolver's panic is contained there, commits nothing, and the rebuild raises it in

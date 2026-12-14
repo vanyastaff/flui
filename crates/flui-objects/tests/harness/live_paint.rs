@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use flui_painting::styling::Color;
-use flui_painting::{Field, PaintRecord, PaintSource, PaintValue};
+use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
 
 /// A source that paints one value.
 pub(crate) type OneValue<T> = PaintSource<(T,)>;
@@ -45,7 +45,7 @@ pub(crate) fn set<T: Copy + PartialEq + 'static>(source: &OneValue<T>, value: T)
 
 /// `source`'s value, read at paint.
 pub(crate) fn live<T: Copy + PartialEq + 'static>(source: &Rc<OneValue<T>>) -> PaintValue<T> {
-    PaintValue::live(Rc::clone(source), Field::<0>)
+    PaintValue::live(Rc::clone(source), RecordField::<0>)
 }
 
 /// A surface's fill, shadow colour and elevation, written as one record.
@@ -67,10 +67,10 @@ impl SurfacePaint {
 }
 
 /// The fill of a [`SurfaceSource`].
-pub(crate) const FILL: Field<0> = Field;
+pub(crate) const FILL: RecordField<0> = RecordField;
 
 /// The shadow colour of a [`SurfaceSource`].
-pub(crate) const SHADOW: Field<1> = Field;
+pub(crate) const SHADOW: RecordField<1> = RecordField;
 
 /// The elevation of a [`SurfaceSource`].
-pub(crate) const ELEVATION: Field<2> = Field;
+pub(crate) const ELEVATION: RecordField<2> = RecordField;

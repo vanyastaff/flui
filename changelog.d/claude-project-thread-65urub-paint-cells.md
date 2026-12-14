@@ -8,7 +8,7 @@
   this is its first step).
 - **`flui-painting`**: `PaintValue<T>`, a painted value that is `Fixed` or `Live`, and
   `PaintSource<R, O>`, a `PaintRecord` (a `Copy` tuple record in a `Cell`, beside its owner's
-  data) in a `Hosted`. `PaintValue::live(source, Field::<I>)` reads field `I` of the record at
+  data) in a `Hosted`. `PaintValue::live(source, RecordField::<I>)` reads field `I` of the record at
   paint through the sealed `PaintField`, so no application code runs at paint and the values one
   source paints share one subscription (ADR-0423 §3).
 - **`flui-widgets`**: `WidgetStatesController::is_disposing`, whether a control that writes the

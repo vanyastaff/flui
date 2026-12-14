@@ -4,7 +4,7 @@
 //! What runs at paint is this module's: a copy of the source's record out
 //! of its `Cell` and a read of one of its tuple fields. The record is
 //! `Copy`, so the copy runs no code of the owner, and a field is a
-//! [`Field`] index whose [`PaintField`] impls are sealed here, so no
+//! [`RecordField`] index whose [`PaintField`] impls are sealed here, so no
 //! application code runs at paint whatever source a value reads.
 
 use std::any::Any;
@@ -26,11 +26,11 @@ use flui_foundation::{Hosted, Listenable};
 /// ```
 /// use std::rc::Rc;
 ///
-/// use flui_painting::{Field, PaintRecord, PaintValue};
+/// use flui_painting::{RecordField, PaintRecord, PaintValue};
 ///
 /// /// The fill and the shadow a control paints.
 /// let source = PaintRecord::source((1.0_f64, 0.0_f64), ());
-/// let fill = PaintValue::live(Rc::clone(&source), Field::<0>);
+/// let fill = PaintValue::live(Rc::clone(&source), RecordField::<0>);
 /// source.replace_record((3.0, 0.0));
 /// source.notify();
 /// assert_eq!(fill.get(), 3.0);
@@ -90,14 +90,14 @@ impl<R: Copy + fmt::Debug, O> fmt::Debug for PaintRecord<R, O> {
 /// The field at index `I` of a [`PaintRecord`]'s tuple, as a
 /// [`PaintValue::live`] reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Field<const I: usize>;
+pub struct RecordField<const I: usize>;
 
 mod sealed {
     /// Implemented only in this module: a field read is a tuple index.
     pub trait Sealed<R> {}
 }
 
-/// How a [`Field`] reads a record of type `R`: the tuple's field at the
+/// How a [`RecordField`] reads a record of type `R`: the tuple's field at the
 /// field's index. Sealed: its impls are this crate's, for tuples of up to
 /// eight `Copy` values, so reading a value at paint runs no code of the
 /// value's owner.
@@ -119,9 +119,9 @@ macro_rules! tuple_fields {
 
 macro_rules! tuple_field {
     ([$($param:ident),+] $record:ty, $index:tt, $value:ident) => {
-        impl<$($param: Copy + 'static),+> sealed::Sealed<$record> for Field<$index> {}
+        impl<$($param: Copy + 'static),+> sealed::Sealed<$record> for RecordField<$index> {}
 
-        impl<$($param: Copy + 'static),+> PaintField<$record> for Field<$index> {
+        impl<$($param: Copy + 'static),+> PaintField<$record> for RecordField<$index> {
             type Value = $value;
 
             #[inline]
@@ -222,15 +222,15 @@ impl<T> Clone for LiveValue<T> {
 impl<T: Copy + 'static> PaintValue<T> {
     /// The field `field` of `source`'s record, read at each paint.
     #[must_use]
-    pub fn live<const I: usize, R, O>(source: Rc<PaintSource<R, O>>, _field: Field<I>) -> Self
+    pub fn live<const I: usize, R, O>(source: Rc<PaintSource<R, O>>, _field: RecordField<I>) -> Self
     where
         R: Copy + 'static,
         O: 'static,
-        Field<I>: PaintField<R, Value = T>,
+        RecordField<I>: PaintField<R, Value = T>,
     {
         Self::Live(LiveValue {
             source,
-            read: read_field::<R, O, Field<I>>,
+            read: read_field::<R, O, RecordField<I>>,
         })
     }
 }

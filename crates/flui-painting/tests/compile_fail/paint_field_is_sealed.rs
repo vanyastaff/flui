@@ -2,7 +2,7 @@
 //! cannot name a reader of its own, whose code would run in paint
 //! (ADR-0423 §3).
 
-use flui_painting::{Field, PaintField};
+use flui_painting::{RecordField, PaintField};
 
 struct Twice;
 
@@ -15,5 +15,5 @@ impl PaintField<(f64,)> for Twice {
 }
 
 fn main() {
-    let _ = Field::<0>;
+    let _ = RecordField::<0>;
 }

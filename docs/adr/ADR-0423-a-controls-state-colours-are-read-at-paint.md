@@ -135,14 +135,15 @@ Option 3.
    controller takes while a control that writes it disposes (`InteractiveNode`'s whole teardown,
    a cancelled contact included, marked by `WidgetStatesController::is_disposing`) resolves
    nothing: the listener returns `Deferred` and schedules a rebuild, which runs only if the
-   control still builds, so removing a control runs none of its resolvers. No application code runs in paint.
+   control still builds, so removing a control runs none of its resolvers. No application code
+   runs in paint.
 3. **The surface reads a field of the source.** `RenderPhysicalShape` takes `PaintValue<Color>`
    for its colour and shadow colour and `PaintValue<f64>` for its elevation, in `flui-painting`:
    `enum PaintValue<T> { Fixed(T), Live(LiveValue<T>) }`, where a `LiveValue<T>` holds the source
    as an `Rc` and the function that reads one field of it, made by
-   `PaintValue::live(source, Field::<I>)` for the record's tuple field `I`. The reader is
-   `flui-painting`'s own: `PaintField` is sealed and implemented for `Field<I>` of tuples of up to
-   eight `Copy` fields, so the read at paint copies a field out of the record's `Cell` and no
+   `PaintValue::live(source, RecordField::<I>)` for the record's tuple field `I`. The reader is
+   `flui-painting`'s own: `PaintField` is sealed and implemented for `RecordField<I>` of tuples of
+   up to eight `Copy` fields, so the read at paint copies a field out of the record's `Cell` and no
    application code runs. A field is a type, not a closure, so a live value is two pointers and its
    construction allocates nothing, and one source paints any number of values of one type. The
    render object subscribes each distinct source of its live values once, compared by its `Rc`, to
