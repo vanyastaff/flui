@@ -732,12 +732,12 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
 
     show(&mut executor, withheld.0, SlotVisibility::Hidden);
     assert_eq!(draw(&mut executor, withheld), FrameStatus::NotShown);
-    let before = sender.painter_epoch();
+    let before = sender.device().painter_epoch;
     executor.backend_mut().panic_in_next_frame();
     assert_eq!(draw(&mut executor, sibling), FrameStatus::Retry);
     drop(sender.take_failure(sibling.0));
     assert_ne!(
-        sender.painter_epoch(),
+        sender.device().painter_epoch,
         before,
         "the sibling's panic is counted, so the host repaints the withheld window"
     );
@@ -873,14 +873,14 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     let stale = current();
     assert_eq!(draw(&mut executor, stale), [FrameStatus::DeviceLost; 2]);
     assert_eq!(
-        sender.device_health(),
+        sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
         sender.take_device_failure(),
         Some(Error::GpuUnavailable)
     ));
-    let retry_at = sender.device_retry_at().expect("the next rebuild is paced");
+    let retry_at = sender.device().retry_at.expect("the next rebuild is paced");
     clock.advance(retry_at.duration_since(MonotonicClock::now(&clock)));
 
     // The turn that starts the rebuild's request does not wait for it:
@@ -892,7 +892,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
         [FrameStatus::SurfaceStale; 2],
         "the frames stamped before the rebuild are refused"
     );
-    assert_eq!(sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(sender.device().health, DeviceHealth::Healthy);
     let rebuilt = executor.backend().builds();
     assert_eq!(rebuilt.devices, 2, "one device more");
     assert_eq!(instances() - before, 1, "the instance is the context's");
@@ -1036,7 +1036,9 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
         .expect("the detach is accepted");
     let _ = executor.step();
     assert!(
-        !executor.backend().textures.contains_key(&detached),
+        crate::executor::RasterBackend::kept_textures(executor.backend(), detached)
+            .frames
+            .is_empty(),
         "a detach drops the slot's textures"
     );
 }
@@ -1200,20 +1202,28 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
             .expect("the change is accepted");
         let _ = executor.step();
     };
+    let pending = |context: &GpuContext| {
+        context
+            .slots
+            .get(slot)
+            .and_then(|record| record.textures.as_ref())
+            .expect("the slot keeps its textures")
+            .pending_count()
+    };
 
     assert_eq!(draw(&mut executor, 10), FrameStatus::Presented);
     show(&mut executor, SlotVisibility::Hidden);
     for shade in 20..=23 {
         assert_eq!(draw(&mut executor, shade), FrameStatus::NotShown);
         assert_eq!(
-            executor.backend().textures[&slot].pending_count(),
+            pending(executor.backend()),
             1,
             "the hidden slot keeps one image per texture off the queue"
         );
     }
     show(&mut executor, SlotVisibility::Shown);
     assert_eq!(draw(&mut executor, 30), FrameStatus::Presented);
-    assert_eq!(executor.backend().textures[&slot].pending_count(), 0);
+    assert_eq!(pending(executor.backend()), 0);
     let pixels = executor
         .backend()
         .read_slot(slot)
@@ -2648,13 +2658,13 @@ fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device
         .expect("the detach is accepted");
     let _ = executor.step();
     assert!(
-        sender.device_health().is_lost(),
+        sender.device().health.is_lost(),
         "the window closed while the device was asked for"
     );
     release.send(()).expect("the worker waits for its release");
     executor.backend_mut().await_device_request();
     let _ = executor.step();
-    assert_eq!(sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(sender.device().health, DeviceHealth::Healthy);
     assert!(
         executor.backend().read_slot(closed).is_err(),
         "the closed slot has no target on the new device"
@@ -2774,6 +2784,84 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
     assert!(textures > 0, "a shown slot's frame pools its texture again");
 }
 
+/// The transient reclaim an idle executor asks for gives the pooled offscreen
+/// textures and buffers back while every slot stays shown, and keeps what a
+/// frame would rebuild: the glyph atlas, and the recordings, which the next
+/// frame replays to the same pixels.
+///
+/// Red-check: drop the painter's `reclaim_transient_pools` from
+/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at a
+/// pressure level in its place and the next frame records its chunk again.
+#[cfg(feature = "testing")]
+#[test]
+fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
+    use crate::executor::{RasterBackend, SlotMint};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let layered = mint.mint().expect("a slot id");
+    let recorded = mint.mint().expect("a slot id");
+    for slot in [layered, recorded] {
+        context
+            .attach_offscreen(slot, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+            .expect("the slot attaches");
+    }
+    let scene = one_chunk_scene();
+    let draw_chunk = |context: &mut GpuContext| {
+        context
+            .render(
+                recorded,
+                drawn_frame(),
+                &scene,
+                DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                flui_layer::TrackTime::REST,
+            )
+            .expect("the slot draws");
+        let counters = context.slot_counters(recorded);
+        (counters.chunks_recorded, counters.recording_cache_hits)
+    };
+    for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
+        let _admitted = draw_chunk(&mut context);
+    }
+    assert_eq!(draw_chunk(&mut context), (0, 1), "the chunk replays");
+    let pixels = context.read_slot(recorded).expect("readback");
+    render_opacity_over_text(&mut context, layered);
+    let (textures, buffers) = context.transient_scratch_bytes().expect("painter built");
+    assert!(
+        textures > 0,
+        "the opacity layer's texture went back to the pool"
+    );
+    assert!(buffers > 0, "the buffer pool holds the frame's buffers");
+    let glyphs = context
+        .glyph_atlas_occupancy_permille()
+        .expect("painter built");
+    assert!(glyphs > 0, "glyph atlas holds shaped glyphs");
+
+    RasterBackend::reclaim_transient(&mut context);
+    assert_eq!(context.transient_scratch_bytes(), Some((0, 0)));
+    assert_eq!(
+        context.glyph_atlas_occupancy_permille(),
+        Some(glyphs),
+        "the glyph atlas stays"
+    );
+
+    assert_eq!(
+        draw_chunk(&mut context),
+        (0, 1),
+        "the frame after the reclaim replays what it recorded before"
+    );
+    assert_eq!(
+        context.read_slot(recorded).expect("readback"),
+        pixels,
+        "and draws the same pixels"
+    );
+    render_opacity_over_text(&mut context, layered);
+    let (textures, _) = context.transient_scratch_bytes().expect("painter kept");
+    assert!(textures > 0, "the next frame refills the pool");
+}
+
 /// The last shown slot detached leaves only hidden slots, which reclaims the
 /// pools as hiding it would; a slot attached hidden counts as hidden.
 ///
@@ -2830,6 +2918,122 @@ fn a_detach_or_a_hidden_attach_leaving_no_shown_slot_reclaims_transient_scratch(
     assert!(textures > 0, "attaching a hidden slot reclaims nothing");
     context.set_visibility(hidden, SlotVisibility::Hidden);
     assert_eq!(context.transient_scratch_bytes(), Some((0, 0)));
+}
+
+/// A detach that unwinds after the slot's target is released, where
+/// dropping its kept textures or its recordings can panic, leaves the window's
+/// surface dropped and the slot gone: the executor reports the slot detached
+/// even when the backend's detach panics, and the host may then destroy the
+/// window the surface presents to.
+///
+/// Red-check: take the slot's record out of the table after the injected
+/// panic and the surface still holds the window, and the slot stays attached.
+#[cfg(feature = "testing")]
+#[test]
+fn a_detach_that_unwinds_has_released_the_slots_surface() {
+    use std::sync::Arc;
+
+    use flui_foundation::panic::{FirstPanic, discard_payload};
+
+    use crate::{
+        executor::SlotMint,
+        surface::slot::WindowSlot,
+        testing::{FakeWindow, ScriptedAcquire},
+    };
+
+    let (mut context, factory) = noop_context();
+    let window = Arc::new(FakeWindow::new(7));
+    let surface = factory
+        .create(Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>)
+        .expect("the no-op backend makes a surface for any window");
+    let slot = SlotMint::default().mint().expect("a slot id");
+    context
+        .insert(
+            slot,
+            super::ContextSlot::Window(Box::new(WindowSlot::configured_without_capabilities(
+                surface,
+                (32, 16),
+                ScriptedAcquire::Timeout,
+            ))),
+        )
+        .expect("the slot's index is free");
+    assert!(
+        Arc::strong_count(&window) > 1,
+        "the slot's surface holds the window"
+    );
+
+    let scene = flui_layer::Scene::default();
+    assert!(
+        context
+            .lineages
+            .draws(slot, Some(scene.version()))
+            .is_none(),
+        "the slot draws its first lineage"
+    );
+
+    context.panic_in_next_detach();
+    let mut caught = FirstPanic::new();
+    assert!(
+        caught.contain(|| context.detach(slot)).is_none(),
+        "the injected panic unwound the detach"
+    );
+    if let Some(payload) = caught.into_payload() {
+        discard_payload(payload);
+    }
+    assert_eq!(
+        Arc::strong_count(&window),
+        1,
+        "no surface of the slot holds the window"
+    );
+    assert!(context.window_slot(slot).is_none(), "the slot is gone");
+    assert!(
+        context.lineages.draws(slot, None).is_none(),
+        "the steps after the one that unwound ran: the slot draws no lineage"
+    );
+    assert!(!context.detach(slot), "a second detach finds nothing");
+}
+
+/// A record is reached only by the id it is held under: an id of the same
+/// index from another generation reads, takes and replaces nothing.
+#[test]
+fn a_stale_slot_id_reaches_no_record() {
+    use flui_foundation::generation::Generation;
+
+    let offscreen = || {
+        super::ContextSlot::Offscreen(super::OffscreenSlot {
+            texture: None,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            size: (8, 8),
+            shown: true,
+        })
+    };
+    let held = SlotId::new_gen(3, Generation::FIRST);
+    let stale = SlotId::new_gen(
+        3,
+        Generation::FIRST
+            .next()
+            .expect("the first generation has a next"),
+    );
+    let mut table = super::SlotTable::default();
+    assert!(table.insert(held, offscreen()));
+    table
+        .get_mut(held)
+        .expect("the held id reads its record")
+        .unread_counters = Some(crate::frame::protocol::RasterCounters::default());
+
+    assert!(table.get(stale).is_none());
+    assert!(table.get_mut(stale).is_none());
+    assert!(table.remove(stale).is_none());
+    assert!(
+        !table.insert(stale, offscreen()),
+        "the index holds the other generation's slot"
+    );
+    let record = table.remove(held).expect("the held id takes its record");
+    assert!(
+        record.unread_counters.is_some(),
+        "the record keeps what its slot was given"
+    );
+    assert!(table.get(held).is_none(), "taken once");
 }
 
 #[cfg(feature = "testing")]
@@ -3252,7 +3456,7 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 ///
 /// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
 /// `release_replay` in `GpuResources::reclaim` and the critical
-/// (`ReclaimMode::Pressure`) or hidden (`ReclaimMode::HiddenTransient`) case
+/// (`ReclaimMode::Pressure`) or transient (`ReclaimMode::Transient`) case
 /// keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]

@@ -1,6 +1,7 @@
-//! Captures of what a window shows. The pixels never travel inside a JSON line: the result
-//! announces a [`BlobRef`], and the bytes follow as a length-prefixed frame on byte transports
-//! or a base64 string over BiDi (ADR-0238 §2).
+//! What a window answers about itself: [`Screenshot`], the capture `window.screenshot` and
+//! `window.rendered_screenshot` describe, and [`Windows`], the list `window.list` answers. The
+//! pixels never travel inside a JSON line: a capture announces a [`BlobRef`], and the bytes follow
+//! as a length-prefixed frame on byte transports or a base64 string over BiDi (ADR-0238 §2).
 
 use crate::framing::BlobId;
 use crate::geometry::LogicalRect;
@@ -26,12 +27,12 @@ vocabulary! {
     }
 }
 
-/// `capture.presented` and `capture.rendered`.
+/// `window.screenshot` and `window.rendered_screenshot`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct CaptureParams {
+pub struct ScreenshotParams {
     /// The window.
     pub window: WindowId,
     /// Only this part of it, in the window's surface; the whole surface when absent.
@@ -42,7 +43,7 @@ pub struct CaptureParams {
     pub region: Option<LogicalRect>,
 }
 
-impl CaptureParams {
+impl ScreenshotParams {
     /// The whole of `window`.
     #[must_use]
     pub const fn new(window: WindowId) -> Self {
@@ -79,16 +80,10 @@ impl BlobRef {
     }
 }
 
-/// What a capture answers; the pixels are the blob.
+/// What a screenshot answers; the pixels are the blob.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-// The schema keeps the definition name it published as `CaptureMeta`: renaming a definition is a
-// break, and the bytes on the wire are the same.
-#[cfg_attr(
-    feature = "schemars",
-    derive(schemars::JsonSchema),
-    schemars(rename = "CaptureMeta")
-)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Screenshot {
     /// Where the pixels came from: `rendered` whenever they were not the presented texture.
@@ -113,4 +108,22 @@ pub struct Screenshot {
     pub region: Option<LogicalRect>,
     /// The pixels.
     pub blob: BlobRef,
+}
+
+/// What `window.list` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct Windows {
+    /// The app's windows with content, in the order they opened.
+    pub windows: Vec<WindowId>,
+}
+
+impl Windows {
+    /// `windows`.
+    #[must_use]
+    pub fn new(windows: Vec<WindowId>) -> Self {
+        Self { windows }
+    }
 }

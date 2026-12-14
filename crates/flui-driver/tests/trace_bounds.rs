@@ -294,7 +294,7 @@ fn a_command_numbered_twice_is_refused() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = root.path().join("twice.flui-trace");
     std::fs::create_dir_all(&dir).expect("the directory");
-    let command = r#"{"command":{"seq":1,"t_ms":0,"method":"windows.list","params":{}}}"#;
+    let command = r#"{"command":{"seq":1,"t_ms":0,"method":"window.list","params":{}}}"#;
     std::fs::write(
         dir.join("trace.jsonl"),
         format!("{NATIVE_HEADER}\n{command}\n{command}\n"),
@@ -405,7 +405,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     let report = trace::replay(&Trace::open(&dir).expect("it reads"), &mut counter())
         .expect("the replay runs");
     let refused = report.refused.expect("the input sequence is refused");
-    assert_eq!(refused.method, "input.perform");
+    assert_eq!(refused.method, "input.perform_actions");
 
     // One redacted text among sources that hold none is enough; the refusal comes before
     // anything is sent, so the trace need not have come from this app.
@@ -414,7 +414,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     let header = format!(
         r#"{{"flui_trace":1,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"headless","os":"any"}},"isolation":"in_process","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"redact"}}"#
     );
-    let perform = serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "input.perform", "params": {
+    let perform = serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "input.perform_actions", "params": {
         "actions": { "sources": [
             { "type": "pointer", "id": "p", "device": "mouse", "actions": [{ "type": "pause", "duration_ms": 1 }] },
             { "type": "text", "text": flui_driver::protocol::input_recording::REDACTED },
@@ -444,7 +444,7 @@ mod scripted {
 
     fn native_line(line: Value) -> Value {
         json!({
-            "event": "record_native",
+            "event": "recording.native_line",
             "params": { "recording": 1, "window": "w1", "stream": 0, "line": line },
         })
     }
@@ -452,11 +452,11 @@ mod scripted {
     fn capabilities() -> Capabilities {
         let mut capabilities = Capabilities::default();
         capabilities.methods = [
-            "windows.list",
+            "window.list",
             "window.placement",
-            "record.start",
-            "record.stop",
-            "semantics.locate",
+            "recording.start",
+            "recording.stop",
+            "element.locate",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -490,13 +490,13 @@ mod scripted {
         // dropped, and which they were is not known.
         let overflow = move || -> Vec<Value> {
             (0..1024 + lost)
-                .map(|_| json!({ "event": "gap", "params": { "missed": 0 } }))
+                .map(|_| json!({ "event": "events.gap", "params": { "missed": 0 } }))
                 .collect()
         };
         let agent = ScriptedAgent::start_with(
             capabilities(),
             Box::new(move |method, _| match method {
-                "windows.list" => {
+                "window.list" => {
                     listed += 1;
                     // The first is the trace's own read of the main window, the second takes
                     // the stream's first lines; then a loss, the app ending its recording
@@ -504,7 +504,7 @@ mod scripted {
                     let lines = match listed {
                         3 | 5 => overflow(),
                         4 => vec![json!({
-                            "event": "record",
+                            "event": "recording.row",
                             "params": { "recording": 1, "window": "w1", "row": { "end": { "lost_rows": 0 } } },
                         })],
                         _ => Vec::new(),
@@ -515,7 +515,7 @@ mod scripted {
                     }
                 }
                 "window.placement" => Reply::Result(placement()),
-                "record.start" => Reply::ResultThenLines {
+                "recording.start" => Reply::ResultThenLines {
                     result: recording(),
                     lines: vec![
                         native_line(
@@ -525,7 +525,7 @@ mod scripted {
                     ],
                     then: AfterLines::Serve,
                 },
-                "record.stop" => {
+                "recording.stop" => {
                     Reply::Result(json!({ "rows": 0, "lost_rows": 0, "complete": false }))
                 }
                 _ => Reply::Close,
@@ -543,7 +543,11 @@ mod scripted {
         let (events, dropped) = driver.take_events();
         assert_eq!(dropped, lost, "the caller's count has the loss");
         assert_eq!(events.len(), 1024);
-        assert!(events.iter().all(|event| matches!(event, Event::Gap(_))));
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, Event::EventsGap(_)))
+        );
         driver.windows().expect("the recording's end");
         driver.windows().expect("a loss after the end");
         driver.finish_trace(&mut Report::new()).expect("finished");
@@ -594,9 +598,9 @@ mod scripted {
         let agent = ScriptedAgent::start_with(
             capabilities(),
             Box::new(move |method, params| match method {
-                "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 "window.placement" => Reply::Result(placement()),
-                "record.start" => {
+                "recording.start" => {
                     started.fetch_add(1, Ordering::SeqCst);
                     if refuse {
                         Reply::Error(ErrorObject::new(ErrorCode::Busy, "a recording is running"))
@@ -604,7 +608,7 @@ mod scripted {
                         Reply::Result(recording())
                     }
                 }
-                "record.stop" => {
+                "recording.stop" => {
                     if params["recording"] == 1 {
                         stopped.fetch_add(1, Ordering::SeqCst);
                     }
@@ -732,10 +736,10 @@ mod scripted {
         }] } });
         let rows = [
             header,
-            json!({ "command": { "seq": 1, "t_ms": 0, "method": "windows.list", "params": {} } })
+            json!({ "command": { "seq": 1, "t_ms": 0, "method": "window.list", "params": {} } })
                 .to_string(),
             json!({ "result": { "seq": 1, "t_ms": 0, "ok": { "windows": ["w1"] } } }).to_string(),
-            json!({ "command": { "seq": 2, "t_ms": 0, "method": "semantics.locate", "params": {
+            json!({ "command": { "seq": 2, "t_ms": 0, "method": "element.locate", "params": {
                 "locator": { "window": "w1", "name": { "match": "exact", "text": "w1" } },
             } } })
             .to_string(),
@@ -744,12 +748,12 @@ mod scripted {
                 .to_string(),
             json!({ "result": { "seq": 3, "t_ms": 0, "ok": { "done": true } } }).to_string(),
             // An element no result named, in a window one did: its window is the replay's.
-            json!({ "command": { "seq": 4, "t_ms": 0, "method": "semantics.act", "params": {
+            json!({ "command": { "seq": 4, "t_ms": 0, "method": "element.perform_action", "params": {
                 "target": { "element": "w1/e3" }, "action": "focus",
             } } })
             .to_string(),
             json!({ "result": { "seq": 4, "t_ms": 0, "ok": { "done": true } } }).to_string(),
-            json!({ "command": { "seq": 5, "t_ms": 0, "method": "semantics.locate", "params": {
+            json!({ "command": { "seq": 5, "t_ms": 0, "method": "element.locate", "params": {
                 "locator": { "window": "w1" },
             } } })
             .to_string(),
@@ -764,16 +768,16 @@ mod scripted {
         let mut located = 0;
         let agent = ScriptedAgent::start(
             &[
-                "windows.list",
-                "semantics.locate",
+                "window.list",
+                "element.locate",
                 "input.inject",
-                "semantics.act",
+                "element.perform_action",
             ],
             Box::new(move |method, params| {
                 seen.lock().push(params.clone());
                 match method {
-                    "windows.list" => Reply::Result(json!({ "windows": ["w7"] })),
-                    "semantics.locate" => {
+                    "window.list" => Reply::Result(json!({ "windows": ["w7"] })),
+                    "element.locate" => {
                         located += 1;
                         if located == 1 {
                             Reply::Result(found("w7/e9", "e9"))
@@ -782,7 +786,9 @@ mod scripted {
                             Reply::Result(json!({ "matches": [], "note": "w7" }))
                         }
                     }
-                    "input.inject" | "semantics.act" => Reply::Result(json!({ "done": true })),
+                    "input.inject" | "element.perform_action" => {
+                        Reply::Result(json!({ "done": true }))
+                    }
                     _ => Reply::Close,
                 }
             }),

@@ -485,13 +485,14 @@ impl FramePainter {
         self.recording_cache.advance_epoch();
     }
 
-    /// Reclaim transient GPU and CPU scratch pools when all attached window
-    /// slots become hidden, while preserving warm `GlyphAtlas`, `PipelineLibrary`
-    /// and `RecordingCache` state for instant un-minimize.
+    /// Reclaim transient GPU and CPU scratch pools, while preserving warm
+    /// `GlyphAtlas`, `PipelineLibrary` and `RecordingCache` state, so the next
+    /// frame refills the pools and re-records nothing: called when no slot is
+    /// shown and when the executor stands idle.
     pub(crate) fn reclaim_transient_pools(&mut self) {
         let replay = &mut self.replay;
         self.resources
-            .reclaim(crate::resources::ReclaimMode::HiddenTransient, |pool| {
+            .reclaim(crate::resources::ReclaimMode::Transient, |pool| {
                 replay.reclaim(MemoryPressureLevel::Critical, pool);
             });
         self.state.clear_clip_pool();

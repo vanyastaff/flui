@@ -985,8 +985,9 @@ every user listed with it.
 - ADR-0402 §1's "leases counted and released" and "the recordings swept" in the drain's list,
   which read "a lease's open and end" (§2).
 - ADR-0403 §3's core set and `app.launch`'s tier; §5's decision that a filter for an event
-  nothing emits is accepted and selects nothing, whose test its Confirmation names
-  (ADR-0403:794) and no code holds (`docs/gaps.md:784`); §7's last sentence (§8, §9, §10).
+  nothing emits is accepted and selects nothing, which
+  `a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing` holds; §7's last sentence
+  (§8, §9, §10).
 - ADR-0410, wherever it lets a window give more than one lease that holds input (§1): the
   sentence "A window gives out any number of leases (`AgentWindow::input_lease`)"; the problem
   statement's "whichever lease it plays through" and "another lease's cancel" (`:37`, `:41–42`);

@@ -142,6 +142,7 @@ fn drive_owner() {
     });
     first.contain(super::host::drive_native_text_sizing);
     first.contain(super::host::serve_clipboard_expiries);
+    first.contain(super::host::serve_raster_idle_release);
     // What an opened URL's loan returned is routed here, outside the
     // destructor that returned it.
     first.contain(super::host::route_owed_opened_urls);
@@ -543,7 +544,7 @@ impl IosFrameDriver {
         // decides; the pump below enters the ui_runtime itself.
         let raster_deadline = self.raster.frame_deadline();
         let (action, now, display_color, plugin_frame) = ui_runtime.enter(|ui_runtime| {
-            let now = web_time::Instant::now();
+            let now = crate::app::runner::run_now();
             // Development reload: applies a queued rebuild at the frame
             // boundary (the `dlopen` stays owner-thread), exactly as the
             // desktop runner does.

@@ -55,15 +55,15 @@ impl PendingLayerRead {
 /// Which of a window's trees an inspection reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectTarget {
-    /// The element tree (`inspect.widgets`, ids `v3.2`).
+    /// The element tree (`inspect.widget_tree`, ids `v3.2`).
     Widgets,
-    /// The render tree (`inspect.render`, ids `r12`).
+    /// The render tree (`inspect.render_tree`, ids `r12`).
     Render,
-    /// The layers of the next scene the window shows (`inspect.layers`, ids `l4.2:3@7`).
+    /// The layers of the next scene the window shows (`inspect.layer_tree`, ids `l4.2:3@7`).
     Layers,
 }
 
-/// The owner half of `inspect.widgets` and `inspect.render`, read at the owner's turn.
+/// The owner half of `inspect.widget_tree` and `inspect.render_tree`, read at the owner's turn.
 pub(super) fn inspect(
     state: &PresentationState,
     target: InspectTarget,

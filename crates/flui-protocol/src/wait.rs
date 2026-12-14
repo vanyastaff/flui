@@ -5,9 +5,9 @@
 //! delivery, so a wait never polls. A timeout answers the last observation and why the app had
 //! not settled.
 
-use crate::build::SourceLocation;
 use crate::events::EventFilter;
 use crate::locator::{Locator, StateFilter, TextMatch};
+use crate::overlay::SourceLocation;
 use crate::tree::{ElementRef, Node, TreeRevision, WindowId};
 
 /// What a matched element must show.

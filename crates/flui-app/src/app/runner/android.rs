@@ -406,6 +406,7 @@ where
                     let mut first = flui_foundation::panic::FirstPanic::new();
                     first.contain(super::host::drive_native_text_sizing);
                     first.contain(super::host::serve_clipboard_expiries);
+                    first.contain(super::host::serve_raster_idle_release);
                     // What an opened URL's loan returned is routed here,
                     // outside the destructor that returned it.
                     first.contain(super::host::route_owed_opened_urls);
@@ -490,7 +491,7 @@ impl AndroidFrameDriver {
         // and decides; the pump below enters the ui_runtime itself.
         let raster_deadline = raster.frame_deadline();
         let (action, now, display_color, plugin_frame) = ui_runtime.enter(|ui_runtime| {
-            let now = web_time::Instant::now();
+            let now = crate::app::runner::run_now();
             // Owner-inbox drain: commands and worker results commit HERE,
             // at the frame boundary while the scheduler phase is Idle,
             // never inside the frame transaction below, and before the
@@ -573,7 +574,7 @@ impl AndroidFrameDriver {
                     ui_runtime.scheduler().is_frame_scheduled(),
                     ui_runtime.has_pending_work(),
                 ) {
-                    self.background_pace.defer(web_time::Instant::now());
+                    self.background_pace.defer(crate::app::runner::run_now());
                 }
                 // A backgrounded presentation reports what its earlier frames
                 // left.

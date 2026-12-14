@@ -1627,6 +1627,8 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
 
     fn reclaim(&mut self, _: MemoryPressureLevel) {}
 
+    fn reclaim_transient(&mut self) {}
+
     fn is_device_lost(&self) -> bool {
         false
     }
@@ -1923,7 +1925,7 @@ fn a_device_rebuild_refuses_the_frames_stamped_before_it_and_redraws_in_full() {
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1, "the first rebuild runs at once");
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
         [(2, FrameStatus::SurfaceStale)],
@@ -1973,7 +1975,7 @@ fn a_device_rebuild_keeps_the_barrier_of_a_refused_size() {
         }));
     rig.backend.lose_device();
     let _ = rig.executor.step();
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     let _ = rig
         .sender
         .send(frame(restamped(&rig, at), 1))
@@ -2003,7 +2005,7 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
         [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
@@ -2013,7 +2015,8 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     assert!(rig.sender.take_device_failure().is_none(), "taken once");
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a failed rebuild arms the next");
 
     let _ = rig.executor.step();
@@ -2026,8 +2029,8 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
         .expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 2);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
-    assert_eq!(rig.sender.device_retry_at(), None);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().retry_at, None);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
         [(2, FrameStatus::SurfaceStale)]
@@ -2048,7 +2051,8 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
     let _ = rig.executor.step();
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a failed rebuild arms the next");
     assert_eq!(
         retry_at.duration_since(MonotonicClock::now(&rig.clock)),
@@ -2072,7 +2076,7 @@ fn give_up(rig: &mut Rig) {
             .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     }
     let mut turns = 0;
-    while !matches!(rig.sender.device_health(), DeviceHealth::GivenUp { .. }) {
+    while !matches!(rig.sender.device().health, DeviceHealth::GivenUp { .. }) {
         assert!(turns < 64, "the rebuild is given up");
         let _ = rig.executor.step();
         rig.clock.advance(Duration::from_secs(1));
@@ -2093,12 +2097,12 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
     give_up(&mut rig);
     let given_up = rebuilds(&rig.backend);
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::GivenUp {
             attempts: u32::try_from(given_up).expect("a short streak")
         }
     );
-    assert_eq!(rig.sender.device_retry_at(), None, "nothing to wake for");
+    assert_eq!(rig.sender.device().retry_at, None, "nothing to wake for");
     rig.clock.advance(Duration::from_secs(3600));
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let _ = rig.executor.step();
@@ -2122,7 +2126,7 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
         rig.backend.calls().contains(&SlotCall::AdoptDevice),
         "the backend adopts the probed device"
     );
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     let record = rig
         .sender
         .slot_status(at.slot)
@@ -2163,7 +2167,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
                 .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
             let _ = rig.executor.step();
             assert_eq!(
-                rig.sender.device_health(),
+                rig.sender.device().health,
                 DeviceHealth::Rebuilding { attempts: 1 }
             );
         }
@@ -2180,7 +2184,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
                 .count()
         };
         assert_eq!(adoptions(), 1, "lost: {lost}");
-        assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+        assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
         let record = rig
             .sender
             .slot_status(at.slot)
@@ -2211,7 +2215,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
         adoptions, 2,
         "the second probe is the one the owner's factory serves"
     );
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// A rebuild that panics once its new device is in place leaves the backend
@@ -2237,7 +2241,7 @@ fn a_rebuild_that_panics_with_its_device_in_place_restamps_every_slot() {
         [(1, FrameStatus::SurfaceStale)],
         "a frame stamped before the loss is refused"
     );
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     let _ = rig
         .sender
         .send(frame(restamped(&rig, at), 2))
@@ -2264,18 +2268,18 @@ fn a_loss_met_by_a_frame_is_published_with_its_rebuild_due_now() {
         [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 0 }
     );
     assert_eq!(
-        rig.sender.device_retry_at(),
+        rig.sender.device().retry_at,
         Some(MonotonicClock::now(&rig.clock)),
         "the first rebuild is due now"
     );
     assert_eq!(rebuilds(&rig.backend), 0, "the next turn rebuilds");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// A clock over a manual timeline that panics on every read once armed: the
@@ -2320,10 +2324,10 @@ fn a_panicking_clock_still_publishes_a_loss_and_wakes_the_owner() {
         "the clock's panic is resumed"
     );
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 0 }
     );
-    assert!(rig.sender.device_retry_at().is_some(), "a rebuild is due");
+    assert!(rig.sender.device().retry_at.is_some(), "a rebuild is due");
     assert!(
         rig.wakes.load(Ordering::SeqCst) > woken,
         "the owner is woken"
@@ -2340,11 +2344,11 @@ fn a_backend_that_cannot_request_devices_gives_up_at_once() {
     rig.backend.lose_device();
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::GivenUp { attempts: 0 }
     );
     assert_eq!(rebuilds(&rig.backend), 0, "no attempt is made");
-    assert_eq!(rig.sender.device_retry_at(), None);
+    assert_eq!(rig.sender.device().retry_at, None);
     assert!(matches!(
         rig.sender.take_device_failure(),
         Some(Error::GpuUnavailable)
@@ -2513,13 +2517,13 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
     assert_eq!(rig.backend.held_device_requests(), 1);
     assert_eq!(rebuilds(&rig.backend), 0, "nothing is installed yet");
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 0 }
     );
     // The request's deadline: `DEVICE_REQUEST_DEADLINE`, five seconds.
     let requested = MonotonicClock::now(&rig.clock);
     assert_eq!(
-        rig.sender.device_retry_at(),
+        rig.sender.device().retry_at,
         Some(requested + Duration::from_secs(5)),
         "a request under way owes only its deadline"
     );
@@ -2539,7 +2543,7 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
         .expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
         [(2, FrameStatus::SurfaceStale)],
@@ -2571,7 +2575,7 @@ fn an_answer_nobody_waits_for_installs_nothing() {
     let _ = rig.executor.step();
     rig.backend.recover_device();
     let _ = rig.executor.step();
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 
     assert!(rig.backend.answer_device_request(), "the late answer");
     let _ = rig.executor.step();
@@ -2587,7 +2591,7 @@ fn an_answer_nobody_waits_for_installs_nothing() {
     assert!(rig.backend.answer_device_request());
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// A request that answers no device fails its attempt when the answer is
@@ -2609,7 +2613,7 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     let answered = MonotonicClock::now(&rig.clock);
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
@@ -2618,7 +2622,8 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     ));
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a failed request arms the next");
     assert_eq!(
         retry_at.duration_since(answered),
@@ -2642,13 +2647,14 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     let _ = rig.executor.step();
     let deadline = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a request under way owes its deadline");
     rig.clock
         .advance(deadline.duration_since(MonotonicClock::now(&rig.clock)));
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
@@ -2657,7 +2663,8 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     ));
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("the failed attempt arms the next");
     rig.clock
         .advance(retry_at.duration_since(MonotonicClock::now(&rig.clock)));
@@ -2669,7 +2676,7 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     );
     assert!(rig.backend.answer_device_request());
     let _ = rig.executor.step();
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// The GPU times a backend read back reach the owner through the slot's
@@ -2793,4 +2800,194 @@ fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     times.clear();
     assert_eq!(rig.sender.drain_gpu_times(at.slot, &mut times), 1);
     assert_eq!(times[0].epoch.get(), 2);
+}
+
+/// How many transient reclaims the backend was asked for.
+fn transient_reclaims(backend: &ScriptedSlots) -> usize {
+    backend
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, SlotCall::ReclaimTransient))
+        .count()
+}
+
+/// Send `at`'s frame `epoch` and turn: answers the turn's idle release, after
+/// checking the frame was drawn.
+fn draw(rig: &mut Rig, at: Attached, epoch: u64) -> Option<web_time::Instant> {
+    let _ = rig.sender.send(frame(at, epoch)).expect("accepted");
+    let turn = rig.executor.step();
+    assert_eq!(
+        verdicts(&rig.sender, at.slot),
+        [(epoch, FrameStatus::Presented)]
+    );
+    turn.idle_release_at
+}
+
+/// An executor whose slot drew gives its transient pools back once, after no
+/// slot has drawn for the idle time: the turns before the deadline report it
+/// and release nothing, the turn at the deadline releases and reports none,
+/// later turns release nothing more, and the next frame owes the release
+/// again from its own time. The release is the transient one, never a
+/// pressure reclaim, which would make the next frame re-record.
+///
+/// Red-check: without `follow_idle` in `RasterExecutor::step` nothing is
+/// released and no deadline is reported; without `take_due` marking the
+/// release taken it repeats on every turn; with `drew` left out of the frame's
+/// service the deadline never moves past the first frame.
+#[test]
+fn a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let drew = rig.clock.now();
+    let deadline = draw(&mut rig, at, 1).expect("a frame drawn owes the idle release");
+    let idle = deadline.saturating_duration_since(drew);
+    assert!(idle > Duration::ZERO, "the release waits after the draw");
+
+    rig.clock.advance(
+        idle.checked_sub(Duration::from_nanos(1))
+            .expect("an idle time"),
+    );
+    let before = rig.executor.step();
+    assert_eq!(before.idle_release_at, Some(deadline));
+    assert_eq!(transient_reclaims(&rig.backend), 0, "not due yet");
+
+    rig.clock.advance(Duration::from_nanos(1));
+    let due = rig.executor.step();
+    assert_eq!(due.idle_release_at, None, "a release taken owes no wake");
+    assert_eq!(transient_reclaims(&rig.backend), 1);
+    assert!(
+        !rig.backend
+            .calls()
+            .iter()
+            .any(|call| matches!(call, SlotCall::Reclaim(_))),
+        "the idle release is no pressure reclaim"
+    );
+
+    for _ in 0..2 {
+        rig.clock.advance(idle * 2);
+        let later = rig.executor.step();
+        assert_eq!(later.idle_release_at, None);
+    }
+    assert_eq!(transient_reclaims(&rig.backend), 1, "released once");
+
+    let drew_again = rig.clock.now();
+    assert_eq!(
+        draw(&mut rig, at, 2),
+        Some(drew_again + idle),
+        "the next frame owes the release from its own time"
+    );
+}
+
+/// A frame drawn before the deadline moves it to the frame's time; a frame
+/// the slot does not draw, being hidden, does not.
+///
+/// Red-check: with the deadline kept from the first draw the release comes
+/// while the slot still draws; with a hidden frame counted as a draw the
+/// deadline moves for a frame nothing drew.
+#[test]
+fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_not() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let first = draw(&mut rig, at, 1).expect("a deadline");
+    let idle = first.saturating_duration_since(rig.clock.now());
+    rig.clock.advance(idle / 2);
+    let moved = draw(&mut rig, at, 2).expect("a deadline");
+    assert_eq!(moved, rig.clock.now() + idle);
+    rig.clock
+        .advance(first.saturating_duration_since(rig.clock.now()));
+    assert_eq!(rig.executor.step().idle_release_at, Some(moved));
+    assert_eq!(transient_reclaims(&rig.backend), 0, "the slot drew since");
+
+    let _ = rig
+        .sender
+        .send(RasterCommand::Configure {
+            slot: at.slot,
+            change: SlotChange::Visibility(SlotVisibility::Hidden),
+        })
+        .expect("accepted");
+    let _ = rig.sender.send(frame(at, 3)).expect("accepted");
+    let hidden = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(3, FrameStatus::NotShown)]);
+    assert_eq!(
+        hidden.idle_release_at,
+        Some(moved),
+        "a frame not drawn holds no release off"
+    );
+}
+
+/// A render the backend was asked for counts as a draw whatever came of it:
+/// a frame that failed at its present filled the pools all the same, and a
+/// scene lent to `render_immediate` is drawn like a frame.
+///
+/// Red-check: with only a presented frame counted, a released executor whose
+/// next frame fails, or that draws only lent scenes, stays released and keeps
+/// the pools those draws filled.
+#[test]
+fn a_failed_frame_and_a_lent_scene_count_as_draws() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    assert_eq!(rig.executor.step().idle_release_at, None, "nothing drew");
+
+    rig.backend
+        .script_render(ScriptedAnswer::Fail(Error::Timeout));
+    let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+    let failed = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(1, FrameStatus::Retry)]);
+    let after_failure = failed
+        .idle_release_at
+        .expect("the failed frame's render owes the release");
+
+    rig.clock.advance(Duration::from_secs(1));
+    let lent = rig
+        .executor
+        .render_immediate(at.slot, &scene(), flui_engine::executor::FontReset::Keep)
+        .expect("the scripted backend draws");
+    assert_eq!(lent, PresentOutcome::Presented);
+    assert_eq!(
+        rig.executor.idle_release_at(),
+        Some(after_failure + Duration::from_secs(1)),
+        "the lent scene's draw moved the release to its own time"
+    );
+}
+
+/// An executor whose slots never drew owes no release and asks for none,
+/// however long it stands.
+///
+/// Red-check: with the executor starting `Idle::Since` its first turns report
+/// a deadline and release pools no frame filled.
+#[test]
+fn an_executor_that_never_drew_owes_no_idle_release() {
+    let mut rig = rig();
+    let _at = attached(&mut rig, 1);
+    assert_eq!(rig.executor.step().idle_release_at, None);
+    rig.clock.advance(Duration::from_secs(3600));
+    assert_eq!(rig.executor.step().idle_release_at, None);
+    assert_eq!(transient_reclaims(&rig.backend), 0);
+}
+
+/// A release that panics resumes from the turn that asked for it and is not
+/// asked again: the release counts as taken, so no later turn retries it.
+///
+/// Red-check: with the release marked taken only after it returned, every
+/// later turn panics again.
+#[test]
+fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let deadline = draw(&mut rig, at, 1).expect("a deadline");
+    rig.backend.script_reclaim(ScriptedAnswer::Panic);
+    rig.clock
+        .advance(deadline.saturating_duration_since(rig.clock.now()));
+    let mut caught = FirstPanic::new();
+    let turn = caught.contain(|| rig.executor.step());
+    assert!(
+        turn.is_none() && caught.into_payload().is_some(),
+        "the release's panic is resumed from the turn"
+    );
+    assert_eq!(transient_reclaims(&rig.backend), 1);
+
+    rig.clock.advance(Duration::from_secs(3600));
+    let after = rig.executor.step();
+    assert_eq!(after.idle_release_at, None);
+    assert_eq!(transient_reclaims(&rig.backend), 1, "not retried");
 }

@@ -33,7 +33,7 @@ vocabulary! {
     }
 }
 
-/// `audit.a11y` and `audit.screen`.
+/// `audit.accessibility` and `audit.screen`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

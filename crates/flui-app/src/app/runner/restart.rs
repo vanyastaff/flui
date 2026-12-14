@@ -301,6 +301,7 @@ fn retire_application() -> Option<KeptMain> {
     }
     super::owner_dispatch::end_application_work(
         &mut first,
+        // wall clock: bounds the wait for the retired application's threads.
         std::time::Instant::now() + RETIRE_BOUND,
         &mut |_| {},
     );

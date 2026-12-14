@@ -10,8 +10,8 @@
 //! `reclaim` delivers the system's critical memory-pressure notice to the
 //! settled dashboard: the framework gives back what it can rebuild before any
 //! application subscriber hears it (ADR-0237 decision 9). The bytes it frees
-//! (`freed_bytes`) are held by the files; the pipeline's dirty queues, grown
-//! once by the mount, are among them.
+//! (`freed_bytes`) are held by the files; the pipeline's dirty queues and the
+//! build owner's, grown once by the mount, are among them.
 //!
 //! `idle` rests a mouse over the middle of the orders table, lets the row it
 //! entered settle, and pumps one frame: nothing is built, laid out, painted or

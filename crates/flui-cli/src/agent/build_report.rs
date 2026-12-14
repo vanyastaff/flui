@@ -1,9 +1,9 @@
-//! The build reports `flui run` sends to the running application's windows (`build.report`,
+//! The build reports `flui run` sends to the running application's windows (`overlay.show_build_status`,
 //! ADR-0395): that a rebuild started, or that it failed and with which errors, so the window
 //! the author is looking at says so over the code it keeps running.
 //!
 //! A [`BuildReporter`] connects to the app's agent as an observer, so it never takes the seat of
-//! the driver `flui mcp` may hold, and calls `build.report` in every window `windows.list`
+//! the driver `flui mcp` may hold, and calls `overlay.show_build_status` in every window `window.list`
 //! names. It does that on a thread of its own: a report never holds up the build it reports, and
 //! an app that does not answer (stopped in a debugger, gone) costs the run nothing but the
 //! report. Reports that arrive while one is being sent are folded into the latest, which is the
@@ -13,9 +13,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use flui_protocol::build::{BuildReportParams, BuildState, Diagnostics};
-use flui_protocol::method::{BuildReport, Method as _, WindowsList};
-use flui_protocol::session::{ClientRole, WindowList};
+use flui_protocol::method::{Method as _, OverlayShowBuildStatus, WindowList};
+use flui_protocol::overlay::{BuildState, BuildStatusParams, Diagnostics};
+use flui_protocol::session::ClientRole;
+use flui_protocol::window::Windows;
 
 use super::Credentials;
 use super::client::{Connection, Failure};
@@ -99,14 +100,14 @@ fn latest(state: BuildState, pending: &mpsc::Receiver<BuildState>) -> BuildState
 /// Show `state` in every window over `connection`.
 fn show(connection: &mut Connection, state: &BuildState) -> Result<(), String> {
     let listed = connection
-        .request(WindowsList::NAME, serde_json::json!({}), Duration::ZERO)
+        .request(WindowList::NAME, serde_json::json!({}), Duration::ZERO)
         .map_err(|failure| describe(&failure))?;
-    let windows: WindowList = serde_json::from_value(listed)
-        .map_err(|error| format!("`windows.list` answered {error}"))?;
+    let windows: Windows = serde_json::from_value(listed)
+        .map_err(|error| format!("`window.list` answered {error}"))?;
     for window in windows.windows {
-        let params = serde_json::to_value(BuildReportParams::new(window, state.clone()))
+        let params = serde_json::to_value(BuildStatusParams::new(window, state.clone()))
             .map_err(|error| format!("the report did not serialize: {error}"))?;
-        match connection.request(BuildReport::NAME, params, Duration::ZERO) {
+        match connection.request(OverlayShowBuildStatus::NAME, params, Duration::ZERO) {
             Ok(_) => {}
             // A window that closed since the list, or a build without the method: the other
             // windows still get the report.
@@ -156,7 +157,7 @@ mod conversation_tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::os::unix::net::{UnixListener, UnixStream};
 
-    use flui_protocol::build::{Diagnostic, Diagnostics, SourceLocation};
+    use flui_protocol::overlay::{Diagnostic, Diagnostics, SourceLocation};
     use flui_protocol::version::PROTOCOL_VERSION;
     use serde_json::{Value, json};
 
@@ -180,7 +181,7 @@ mod conversation_tests {
     }
 
     /// One conversation of a stand-in agent with the windows `w1` and `w2`: the hello it was
-    /// opened with, then each `build.report`'s parameters, until `expected` reports were asked or
+    /// opened with, then each `overlay.show_build_status`'s parameters, until `expected` reports were asked or
     /// the client went quiet for ten seconds. A report to a window in `refused` is answered
     /// `not_found`, as a window that closed since the list.
     fn serve(stream: &UnixStream, refused: &[&str], expected: usize) -> (Value, Vec<Value>) {
@@ -192,10 +193,10 @@ mod conversation_tests {
             let Ok(line) = line else { break };
             let request: Value = serde_json::from_str(&line).expect("json");
             let answer = match request["method"].as_str() {
-                Some("windows.list") => {
+                Some("window.list") => {
                     json!({ "id": request["id"], "result": { "windows": ["w1", "w2"] } })
                 }
-                Some("build.report") => {
+                Some("overlay.show_build_status") => {
                     asked += 1;
                     let window = request["params"]["window"].as_str().unwrap_or_default();
                     if refused.contains(&window) {
@@ -239,7 +240,7 @@ mod conversation_tests {
         windows
             .iter()
             .map(|window| {
-                serde_json::to_value(BuildReportParams::new(
+                serde_json::to_value(BuildStatusParams::new(
                     window.parse().expect("a window handle"),
                     state.clone(),
                 ))

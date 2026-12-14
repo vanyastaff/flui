@@ -1,0 +1,3 @@
+{"flui_native_recording":4,"backend":"wayland","stream":"window","devices":[]}
+{"row":"key","event":{"state":"down","key":{"character":"a"},"code":"KeyA","location":"standard","t":15200882}}
+{"row":"key","event":{"state":"up","key":{"character":"a"},"code":"KeyA","location":"standard","t":15201291}}

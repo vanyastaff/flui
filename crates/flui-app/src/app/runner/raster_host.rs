@@ -143,6 +143,11 @@ struct Placed {
     /// the owner turns it again by then (ADR-0439 §3). `None` while no track moves, after a
     /// turn that panicked, and for a raster thread.
     next_tick: Option<flui_layer::TrackTime>,
+    /// Whether an inline executor owed its idle release after the last turn.
+    idle_owed: bool,
+    /// An idle release became owed since the loop was last asked for an owner turn: a loop
+    /// that reads its turn deadline only after such a turn (AppKit) has not read this one.
+    owner_turn_owed: bool,
 }
 
 /// The executor as the owner holds it in each placement (ADR-0305 §10).
@@ -436,28 +441,89 @@ impl Placed {
             retries_unadopted: 0,
             texture_damage: flui_layer::TextureDamageScratch::default(),
             next_tick: None,
+            idle_owed: false,
+            owner_turn_owed: false,
         }
     }
 
     /// Turn the executor and keep the next tick it answers. The tick is cleared first, so a
-    /// turn that panics leaves no past tick to wake the loop for again and again.
+    /// turn that panics leaves no past tick to wake the loop for again and again. A turn that
+    /// leaves an idle release owed where none was owes the loop an owner turn, after which the
+    /// loop reads its turn deadline.
     fn turn_executor(&mut self) {
         self.next_tick = None;
         self.next_tick = self.executor.turn();
+        let owed = self
+            .executor
+            .inline()
+            .is_some_and(|executor| executor.idle_release_at().is_some());
+        self.owner_turn_owed |= owed && !self.idle_owed;
+        self.idle_owed = owed;
     }
 }
 
 impl RasterHost {
     /// When the owner turns an inline executor again to draw a moving scene's next tick
-    /// (ADR-0439 §3): the tick on the executor's clock, the system clock its placement gives
+    /// (ADR-0439 §3): the tick on the executor's clock, the run's clock its placement gives
     /// it. `None` while no track moves, and for a raster thread, which draws its ticks
     /// itself. The loop wakes for it and the wake's dirty gate counts it, so the frame's turn
     /// draws the tick ([`Self::before_frame`]).
     pub(crate) fn track_tick_at(&self) -> Option<Instant> {
         let tick = self.placed.as_ref()?.next_tick?;
-        let epoch = flui_foundation::MonotonicClock::epoch(&flui_foundation::SystemClock);
+        let epoch = flui_foundation::MonotonicClock::epoch(&super::run_clock());
         // A tick past what an instant holds is never due.
         epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
+    }
+
+    /// When an inline executor gives its transient pools back unless a slot
+    /// draws first: an instant on the executor's clock, the run's clock its
+    /// placement gives it, read from the executor so that a turn that
+    /// unwound loses no release it owes. `None` once they were given back,
+    /// before any slot drew, and for a raster thread, which waits for it
+    /// itself. No frame serves it: the loop gives the owner a turn at it
+    /// (`AppRuntime::turn_deadline`), and that turn calls
+    /// [`release_idle`](Self::release_idle).
+    pub(crate) fn idle_release_at(&self) -> Option<Instant> {
+        // A dead executor releases nothing: its deadline would ask for a turn
+        // at a past instant for good.
+        if self.executor_died() {
+            return None;
+        }
+        self.placed.as_ref()?.executor.inline()?.idle_release_at()
+    }
+
+    /// Turn an inline executor whose idle release is due by `now`, which
+    /// gives its transient pools back; nothing before that instant, and
+    /// nothing for a raster thread.
+    pub(crate) fn release_idle(&mut self, now: Instant) {
+        if self.idle_release_at().is_none_or(|at| at > now) {
+            return;
+        }
+        if let Some(placed) = self.placed.as_mut() {
+            placed.turn_executor();
+        }
+    }
+
+    /// Whether an idle release became owed since the loop was last asked for
+    /// an owner turn; asked once for each.
+    pub(super) fn take_owner_turn_owed(&mut self) -> bool {
+        self.placed
+            .as_mut()
+            .is_some_and(|placed| std::mem::take(&mut placed.owner_turn_owed))
+    }
+
+    /// Have an inline executor give its transient pools back at once
+    /// (`RasterExecutor::release_idle_now`), for a test that reads the
+    /// loop's turn deadline for another source.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn release_idle_now(&mut self) {
+        if let Some(executor) = self
+            .placed
+            .as_mut()
+            .and_then(|placed| placed.executor.inline_mut())
+        {
+            executor.release_idle_now();
+        }
     }
 }
 

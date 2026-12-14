@@ -12,17 +12,16 @@ use crossbeam_channel::{Sender, TrySendError};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel};
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use web_time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::inbox::THREADED_DEPTH;
 use super::{
-    DeviceHealth, SlotId,
+    SlotId,
     command::{
         ExecutorFailure, ExecutorHealth, RasterCommand, RasterSendError, SlotConfig, SlotTarget,
     },
     inbox::{INLINE_DEPTH, SlotInbox},
-    sender::{DeviceRetryStats, PainterEpoch},
+    sender::DeviceSnapshot,
 };
 use crate::{PendingSurface, error::Error};
 
@@ -80,19 +79,16 @@ impl Lifecycle {
 /// The context's device as the executor last published it.
 #[derive(Default)]
 pub(crate) struct DeviceRecord {
-    pub(crate) health: DeviceHealth,
-    /// When the executor must next turn for the device, for the owner's
-    /// wake: the next rebuild, or the deadline of the request under way.
-    pub(crate) next_attempt_at: Option<Instant>,
+    /// What the owner reads in one [`RasterSender::device`] call. The
+    /// executor writes its health, its retry instant and a served retry's
+    /// count in one critical section, so no read sees a served retry with the
+    /// health before its adoption. The painter epoch moves before the
+    /// settlement of the frame that let the painter go is written.
+    ///
+    /// [`RasterSender::device`]: super::RasterSender::device
+    pub(crate) snapshot: DeviceSnapshot,
     /// Why the last rebuild failed, until the owner takes it.
     pub(crate) failure: Option<Error>,
-    /// The `RetryDevice` commands the executor served, counted after the
-    /// health their adoption left is published: an owner that reads these
-    /// before the health never reads a served retry with the health before it.
-    pub(crate) retries: DeviceRetryStats,
-    /// The painter resets so far, counted before the settlement of the
-    /// frame that caused one is written.
-    pub(crate) painter_epoch: PainterEpoch,
 }
 
 /// What the owner and the executor share: the lifecycle queue, the coalesced
@@ -202,10 +198,10 @@ impl SharedState {
     }
 
     /// The executor let its painter go: counted for every window's owner
-    /// ([`RasterSender::painter_epoch`](super::RasterSender::painter_epoch)).
+    /// ([`DeviceSnapshot::painter_epoch`]).
     pub(crate) fn note_painter_reset(&self) {
         let mut record = self.device.lock();
-        record.painter_epoch = record.painter_epoch.next();
+        record.snapshot.painter_epoch = record.snapshot.painter_epoch.next();
     }
 
     pub(crate) fn health(&self) -> ExecutorHealth {

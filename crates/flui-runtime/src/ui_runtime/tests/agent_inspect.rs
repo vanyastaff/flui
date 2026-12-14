@@ -39,9 +39,9 @@ fn ask(
     params: InspectParams,
 ) -> Result<AgentAnswer<InspectReading>, ErrorObject> {
     match target {
-        InspectTarget::Widgets => window.call::<method::InspectWidgets>(params),
-        InspectTarget::Render => window.call::<method::InspectRender>(params),
-        InspectTarget::Layers => window.call::<method::InspectLayers>(params),
+        InspectTarget::Widgets => window.call::<method::InspectWidgetTree>(params),
+        InspectTarget::Render => window.call::<method::InspectRenderTree>(params),
+        InspectTarget::Layers => window.call::<method::InspectLayerTree>(params),
     }
 }
 
