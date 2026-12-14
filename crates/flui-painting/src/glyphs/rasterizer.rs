@@ -407,6 +407,9 @@ impl GlyphRasterizer for FontRasterizer {
                 offset,
                 skew,
                 super::colr::ColrScratch {
+                    foreground: key
+                        .foreground()
+                        .unwrap_or(super::colr::DEFAULT_FOREGROUND_RGBA),
                     outline: &mut self.outline,
                     scratch: &mut self.scratch,
                     mask_buf: &mut self.mask_buf,

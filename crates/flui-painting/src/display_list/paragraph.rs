@@ -409,14 +409,29 @@ impl<'a> ShapedRun<'a> {
             let horizontal = glyph.x.mul_add(scale, fraction.0);
             device_coordinate(f64::from(horizontal))?;
             device_coordinate(base.0 + f64::from(horizontal))?;
-            let (column, bin) = SubpixelBin::split(horizontal);
+            let (column, raw_bin) = SubpixelBin::split(horizontal);
+            // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
+            // offsets during rasterization, so collapsing them to `Zero` avoids
+            // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
+            // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
+            let bin = if !key.has_colr && key.has_bitmaps {
+                SubpixelBin::Zero
+            } else {
+                raw_bin
+            };
             let x = device_coordinate(base.0 + f64::from(column))?;
             let dy = glyph.dy.mul_add(scale, fraction.1).floor();
             let y = device_coordinate(f64::from(baseline) + base.1 + f64::from(dy))?;
+            let mut glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
+                .with_variation(key.variation)
+                .with_synthesis(synthesis);
+            if key.has_colr
+                && let Some(c) = color
+            {
+                glyph_key = glyph_key.with_foreground(c.to_rgba8());
+            }
             Some(PlacedGlyph {
-                key: GlyphKey::new(key.face, glyph.id, size, bin)
-                    .with_variation(key.variation)
-                    .with_synthesis(synthesis),
+                key: glyph_key,
                 x,
                 y,
                 color,

@@ -522,9 +522,9 @@ bitflags = "2.10"
 # servo/rust-url implementation of the URL path-segment set. Already in the
 # graph through `url`.
 percent-encoding = "2"
-# Glyph outline/COLRv1/bitmap scaling on the same skrifa 0.49 Parley already builds,
+# Glyph outline/COLRv1/bitmap scaling on the same skrifa 0.50 Parley already builds,
 # paired with zeno's analytic scanline coverage and yazi's zero-dep zlib stream for PNG strikes.
-skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 zeno = { version = "0.3.3", default-features = false, features = ["std", "eval"] }
 yazi = { version = "0.2.1", default-features = false, features = ["std"] }
 # BC7, ETC2 and ASTC blocks decoded on the CPU, behind flui-painting's
@@ -545,12 +545,12 @@ sys-locale = "0.3"
 language-tags = "0.3.2"
 # A character's Unicode script, for the painting test harness's
 # fallback-coverage query. The copy Parley already builds.
-icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # Web logical-key admission uses the same ICU4X data cohort for NFC and combining classes.
-icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # Parley shaping and measurement (ADR-0416 §1).
 # No `system`: fontique's host scan reaches `windows`, which tier S forbids.
-parley = { version = "0.13.0", default-features = false, features = ["std"] }
+parley = { version = "0.14.0", default-features = false, features = ["std"] }
 # ICU4X grapheme and word segmentation for hit-testing and word boundaries on
 # the Parley layout (ADR-0416 §6): the copy Parley already builds and
 # marks its clusters with, so no second one, and no dictionary or LSTM data.
