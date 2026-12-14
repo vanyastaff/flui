@@ -36,7 +36,7 @@ late present.
 2. **A timestamp pair on every render pass**, using `RenderPassDescriptor::timestamp_writes`
    across the painter's passes.
 3. **Two empty compute passes bracketing the frame**, each writing a timestamp at its start,
-   on a small per-slot ring of query sets read back after the GPU finished.
+   on one per-slot query set partitioned into a small ring read back after the GPU finished.
 4. **CPU time from submission to `Queue::on_submitted_work_done`.**
 
 ## Decision
@@ -94,7 +94,7 @@ impl FrameClock {
    frame's time is `None`.
 2. **One timer per slot.** `GpuContext` builds a slot's `FrameGpuTimer` at its first timed
    frame, drops it with the slot, and drops every timer when the device is rebuilt, since the
-   query sets were the old device's. Frames lent outside the slot's frames are not timed.
+   query set was the old device's. Frames lent outside the slot's frames are not timed.
 3. **The frame is bracketed in its own encoder.** The first timestamp pass comes after the
    encoder is created and before the frame's clear. The second comes after the frame's last
    pass, before submission. Resolve, copy and `map_buffer_on_submit` are recorded in the same
@@ -104,7 +104,8 @@ impl FrameClock {
    the slot's next frame begins belonged to a frame that failed or unwound before submission,
    and gets a new readback, since a panic after the queue took the frame may have left its
    mapping live. A readback that fails to map (the device was lost) frees its entry with no
-   time.
+   time, and a map callback dropped without running (as wgpu 30.0.x does during
+   `Surface::configure`) reclaims its entry with a fresh readback buffer.
 5. **Collected at the slot's next frame.** After each frame the timer reads back every entry
    whose mapping completed and publishes its time under its epoch, oldest first, three at
    most. So the last frame before an idle period has its time only once the slot renders
