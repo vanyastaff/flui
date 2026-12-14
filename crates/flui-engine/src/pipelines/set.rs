@@ -29,8 +29,7 @@ use flui_painting::paint::BlendMode;
 use crate::{
     filters::{
         advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline, color_chain::ColorChainPipeline,
-        color_matrix::ColorMatrixPipeline, gamma::GammaPipeline,
-        lut::LutPipeline,
+        color_matrix::ColorMatrixPipeline, gamma::GammaPipeline, lut::LutPipeline,
         mode::ModePipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
         resample::ResamplePipeline,
     },
@@ -86,7 +85,6 @@ pub(crate) struct PipelineSet {
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
 
     pub(crate) advanced_blend: AdvancedBlendPipeline,
-    pub(crate) color_chain: ColorChainPipeline,
     pub(crate) color_matrix: ColorMatrixPipeline,
     pub(crate) morphology: MorphologyPipeline,
     pub(crate) resample: ResamplePipeline,
@@ -103,6 +101,7 @@ pub(crate) struct PipelineSet {
     pub(super) portable_coverage:
         Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
+    pub(super) color_chain: Option<ColorChainPipeline>,
     pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
     pub(super) surface_format: wgpu::TextureFormat,
@@ -270,6 +269,17 @@ impl PipelineSet {
         self.portable_coverage.get_or_insert_with(|| {
             crate::replay::portable_coverage::PortableCoveragePipeline::new(gpu, format)
         })
+    }
+
+    /// Fused multi-stage colour-filter chain pipeline, built lazily on first
+    /// multi-filter `LayerFilterChain` so cold start pays zero extra builds.
+    pub(crate) fn color_chain(&mut self, device: &wgpu::Device) -> &ColorChainPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let format = self.surface_format;
+        let sampler = self.color_matrix.sampler.clone();
+        self.color_chain
+            .get_or_insert_with(|| ColorChainPipeline::new(gpu, format, sampler))
     }
 
     /// The path shadow's pipelines, built the first time a frame draws one
@@ -731,7 +741,6 @@ impl PipelineSet {
             shape_cache.viewport_bind_group_layout(),
             &filter_samplers,
         );
-        let color_chain = ColorChainPipeline::new(gpu, surface_format, &filter_samplers);
         let color_matrix = ColorMatrixPipeline::new(gpu, surface_format, &filter_samplers);
         let morphology = MorphologyPipeline::new(gpu, surface_format, &filter_samplers);
         let resample = ResamplePipeline::new(gpu, surface_format, &filter_samplers);
@@ -772,7 +781,6 @@ impl PipelineSet {
             shape_group_one,
             image_filter_layout,
             advanced_blend,
-            color_chain,
             color_matrix,
             morphology,
             resample,
@@ -786,6 +794,7 @@ impl PipelineSet {
             scene3d: None,
             portable_coverage: None,
             path_shadow: None,
+            color_chain: None,
             clip_mask,
             surface_format,
             driver_cache: gpu.owned_cache(),

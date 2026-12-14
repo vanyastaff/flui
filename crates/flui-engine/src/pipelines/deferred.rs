@@ -193,6 +193,7 @@ impl PipelineSet {
             scene3d,
             portable_coverage,
             path_shadow,
+            color_chain,
             clip_mask,
             // The warm-up's builds are no frame's: its count is not taken.
             mid_frame_builds: _,
@@ -219,7 +220,6 @@ impl PipelineSet {
             glyph_atlas_bind_group_layout: _,
             gradient_bind_group_layout: _,
             advanced_blend: _,
-            color_chain: _,
             color_matrix: _,
             morphology: _,
             resample: _,
@@ -256,6 +256,9 @@ impl PipelineSet {
         }
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
+        }
+        if self.color_chain.is_none() {
+            self.color_chain = color_chain;
         }
     }
 }

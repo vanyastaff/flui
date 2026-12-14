@@ -105,11 +105,12 @@ pub(crate) struct ColorChainPipeline {
 }
 
 impl ColorChainPipeline {
-    /// Build the pipeline for `surface_format`.
+    /// Build the pipeline for `surface_format`, reusing `sampler` (nearest
+    /// `ClampToEdge`).
     pub(crate) fn new(
         gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        samplers: &crate::filters::pass::FilterSamplers,
+        sampler: wgpu::Sampler,
     ) -> Self {
         let bind_group_layout =
             gpu.device()
@@ -161,7 +162,7 @@ impl ColorChainPipeline {
         Self {
             pipeline,
             bind_group_layout,
-            sampler: samplers.nearest.clone(),
+            sampler,
         }
     }
 }
