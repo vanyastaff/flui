@@ -35,7 +35,7 @@ enum TestRoute {
         #[query]
         page: u32,
     },
-    #[route("/café/:s")]
+    #[route("/été/:s")]
     Cafe { s: String },
 }
 
@@ -651,9 +651,9 @@ fn nest_variants_of_every_shape_print_and_parse() {
         Ok(AppRoute::Login { next: None })
     );
     assert_eq!(
-        AppRoute::parse("/help/caf%C3%A9"),
+        AppRoute::parse("/help/%C3%A9t%C3%A9"),
         Ok(AppRoute::from(PageRoute::Help {
-            topic: "café".to_owned()
+            topic: "été".to_owned()
         }))
     );
 }
@@ -697,7 +697,7 @@ enum PickyParent {
 }
 
 #[test]
-fn a_hand_written_childs_failures_reach_the_parent_by_kind() {
+fn a_hand_written_child_failures_reach_the_parent_by_kind() {
     assert_eq!(
         PickyParent::parse("/picky/ok"),
         Ok(PickyParent::from(Picky))
@@ -949,11 +949,11 @@ fn a_nested_location_allocates_only_its_values() {
     // A segment that fills a field is decoded once, beside the `String` the
     // value holds.
     assert_eq!(
-        parse("/one/two/three/named/caf%C3%A9"),
+        parse("/one/two/three/named/%C3%A9t%C3%A9"),
         (
             2,
             Ok(deep(LevelThree::Named {
-                name: "café".to_owned()
+                name: "été".to_owned()
             }))
         ),
         "an escaped segment's decoded copy and the value's `String`"

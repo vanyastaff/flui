@@ -263,12 +263,12 @@ impl fmt::Display for RoutePath {
 /// ```
 /// use flui_view::navigation::{RoutePath, RoutePathRef};
 ///
-/// let path = RoutePath::parse("/settings/caf%C3%A9?q=1")?;
+/// let path = RoutePath::parse("/settings/%C3%A9t%C3%A9?q=1")?;
 /// let suffix = RoutePathRef::from(&path).suffix_after(1);
-/// assert_eq!(suffix.to_route_path(), RoutePath::parse("/café?q=1")?);
+/// assert_eq!(suffix.to_route_path(), RoutePath::parse("/été?q=1")?);
 /// let segment = suffix.segments().next().expect("one segment");
-/// assert!(segment.decodes_to("café"));
-/// assert_eq!(segment.decoded(), "café");
+/// assert!(segment.decodes_to("été"));
+/// assert_eq!(segment.decoded(), "été");
 /// # Ok::<(), flui_view::navigation::RouteParseError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -353,7 +353,7 @@ impl fmt::Display for RoutePathRef<'_> {
 }
 
 /// One segment of a location as the location's canonical text spells it,
-/// escapes and all: `caf%C3%A9` for `café`.
+/// escapes and all: `%C3%A9t%C3%A9` for `été`.
 ///
 /// A route type's parse compares its literal segments with
 /// [`decodes_to`](Self::decodes_to), which decodes as it compares, and

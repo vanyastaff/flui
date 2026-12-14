@@ -36,10 +36,10 @@ fn join_path_appends_segments_and_then_query_pairs() {
 
 #[test]
 fn suffix_after_cuts_whole_segments_and_keeps_the_query() {
-    let path = location("/a/caf%C3%A9/c?q=1");
+    let path = location("/a/%C3%A9t%C3%A9/c?q=1");
     let cases: [(usize, &str); 5] = [
-        (0, "/a/caf%C3%A9/c?q=1"),
-        (1, "/caf%C3%A9/c?q=1"),
+        (0, "/a/%C3%A9t%C3%A9/c?q=1"),
+        (1, "/%C3%A9t%C3%A9/c?q=1"),
         (2, "/c?q=1"),
         (3, "/?q=1"),
         (7, "/?q=1"),
@@ -55,20 +55,20 @@ fn suffix_after_cuts_whole_segments_and_keeps_the_query() {
 
 #[test]
 fn a_segment_is_compared_and_decoded_as_its_text_spells_it() {
-    let path = location("/caf%C3%A9/plain/a%2Fb");
+    let path = location("/%C3%A9t%C3%A9/plain/a%2Fb");
     let segments: Vec<_> = RoutePathRef::from(&path).segments().collect();
     let [cafe, plain, slash] = segments.as_slice() else {
         panic!("three segments: {segments:?}");
     };
-    assert!(cafe.decodes_to("café"));
-    assert!(!cafe.decodes_to("caf"), "a prefix of the decoded text");
-    assert!(!cafe.decodes_to("café!"), "a longer text");
-    assert!(!cafe.decodes_to("caf%C3%A9"), "the escaped spelling");
+    assert!(cafe.decodes_to("été"));
+    assert!(!cafe.decodes_to("ét"), "a prefix of the decoded text");
+    assert!(!cafe.decodes_to("été!"), "a longer text");
+    assert!(!cafe.decodes_to("%C3%A9t%C3%A9"), "the escaped spelling");
     assert!(slash.decodes_to("a/b"));
     assert!(matches!(plain.decoded(), Cow::Borrowed("plain")));
-    assert!(matches!(cafe.decoded(), Cow::Owned(ref text) if text == "café"));
+    assert!(matches!(cafe.decoded(), Cow::Owned(ref text) if text == "été"));
     assert_eq!(
         path.segments().collect::<Vec<Cow<'_, str>>>(),
-        ["café", "plain", "a/b"]
+        ["été", "plain", "a/b"]
     );
 }

@@ -812,7 +812,7 @@ pub enum PopOutcome { Popped, Refused }
   `a_nested_location_parses_through_each_level`, `own_routes_rank_above_a_nest_prefix`,
   `a_child_no_match_lets_the_next_prefix_try`, `a_nested_location_allocates_only_its_values`,
   `two_nests_of_one_child_type_round_trip`, `nest_variants_of_every_shape_print_and_parse`,
-  `a_hand_written_childs_failures_reach_the_parent_by_kind`; `crates/flui-view/tests/route_path.rs`
+  `a_hand_written_child_failures_reach_the_parent_by_kind`; `crates/flui-view/tests/route_path.rs`
   for `join_path`, `suffix_after` and `RouteSegment`;
   `routable_ui/pass/nest.rs`, `routable_ui/pass/one_child_type_under_two_nests.rs` and
   `routable_ui/fail/`: `nest_without_nested_field.rs`,
