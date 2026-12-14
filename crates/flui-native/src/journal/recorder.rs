@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
-use flui_platform::input::keyboard::{Key, KeyEvent};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, Location};
 use flui_protocol::native_recording::{Budget, Line};
 
 use super::capture::{CaptureGuard, CaptureSource, Captured, capture};
@@ -354,16 +354,28 @@ pub(super) fn fold(
     Some(row)
 }
 
-/// `event` with its text replaced, and whether it had any to replace: a
-/// character key's text is what was typed, while a named or dead key, its
-/// code and its modifiers stay, as the input recording keeps them.
+/// `event` with what it typed replaced, and whether it typed anything: a
+/// character's text, a dead key's accent, and the physical key and location
+/// that spell them under a known layout, as the input recording replaces
+/// them. A named key, the modifiers and the time stay.
 fn redacted_key(event: &KeyEvent) -> (KeyEvent, bool) {
     let mut event = event.clone();
-    let redacted = matches!(event.key, Key::Character(_));
-    if redacted {
-        event.key = Key::character(REDACTED);
+    let typed = match &mut event.key {
+        Key::Character(_) => {
+            event.key = Key::character(REDACTED);
+            true
+        }
+        Key::Dead(accent) => {
+            *accent = None;
+            true
+        }
+        _ => false,
+    };
+    if typed {
+        event.code = Code::Unidentified;
+        event.location = Location::Standard;
     }
-    (event, redacted)
+    (event, typed)
 }
 
 /// `event` with its text replaced, and whether it had any to replace.

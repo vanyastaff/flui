@@ -507,28 +507,31 @@ fn window_recordings_replay_on_the_headless_host() {
     );
 }
 
-/// The keys XTest typed into an X11 window replay on a headless window to
-/// the events the X11 host delivered, in order and whole.
-fn x11_key_recordings_replay_on_the_headless_host() {
-    let recording = family("x11_xtest_keys");
-    let recorded: Vec<Delivered> = recording
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            Row::Key { event, .. } => Some(Delivered::Key(event.clone())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(recorded.len(), 12, "six keys pressed and released");
-    let log = AppLog::new();
-    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &log);
-    let (window, handler) = headless_window(&owner);
-    whole(
-        recording
-            .replay_into(&mut WindowTarget::new(window))
-            .expect("an X11 window stream replays on a headless window"),
-    );
-    assert_eq!(window_inputs(&handler), recorded);
+/// The keys XTest typed into an X11 window and the keys a compositor sent a
+/// Wayland window through `wl_keyboard` replay on a headless window to the
+/// events the host delivered, in order and whole.
+fn key_recordings_replay_on_the_headless_host() {
+    for (name, keys) in [("x11_xtest_keys", 12), ("wayland_scripted_keys", 2)] {
+        let recording = family(name);
+        let recorded: Vec<Delivered> = recording
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Key { event, .. } => Some(Delivered::Key(event.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded.len(), keys, "{name}: every press and release");
+        let log = AppLog::new();
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &log);
+        let (window, handler) = headless_window(&owner);
+        whole(
+            recording
+                .replay_into(&mut WindowTarget::new(window))
+                .expect("a window stream replays on a headless window"),
+        );
+        assert_eq!(window_inputs(&handler), recorded, "{name}");
+    }
 }
 
 /// A handler that keeps its window at the first close request and grants
@@ -1625,8 +1628,8 @@ pub(super) const CASES: [(&str, fn()); 17] = [
         window_recordings_replay_on_the_headless_host,
     ),
     (
-        "x11_key_recordings_replay_on_the_headless_host",
-        x11_key_recordings_replay_on_the_headless_host,
+        "key_recordings_replay_on_the_headless_host",
+        key_recordings_replay_on_the_headless_host,
     ),
     (
         "platform_recordings_replay_on_the_headless_host",
@@ -1835,6 +1838,21 @@ fn session_keys() -> [KeyEvent; 4] {
     ]
 }
 
+/// [`session_keys`] and a right Shift released: every location a key is
+/// written with.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn every_key() -> Vec<KeyEvent> {
+    use flui_platform::input::keyboard::{Code, Key, KeyState, Location, NamedKey};
+    let right = KeyEvent::new(
+        KeyState::Up,
+        Key::Named(NamedKey::Shift),
+        Code::ShiftRight,
+        flui_platform::EventTime::from_nanos(5_000),
+    )
+    .with_location(Location::Right);
+    session_keys().into_iter().chain([right]).collect()
+}
+
 /// The one recording of `stream` among `recordings`.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
 fn only(
@@ -2015,28 +2033,27 @@ fn captured_streams_replay_to_what_the_session_delivered() {
         .collect();
     assert_eq!(
         lost,
-        [0, 3, 5, 7],
-        "the typed character's press and release, the preedit and the commit lost their text"
+        [0, 1, 3, 5, 7],
+        "the typed character's press and release, the accent, the preedit and the commit lost \
+         what they typed"
     );
     let [shifted, accent, repeated, _] = session_keys();
     let mut hidden = shifted;
     hidden.key = flui_platform::input::keyboard::Key::character("\u{fffd}");
-    assert_eq!(
-        window.rows[0],
-        Row::Key {
-            event: hidden,
-            redacted: true
-        },
-        "a redacted key keeps its code, modifiers and time: only its text goes"
-    );
-    for (row, kept) in [(1, accent), (4, repeated)] {
+    hidden.code = flui_platform::input::keyboard::Code::Unidentified;
+    let mut unaccented = accent;
+    unaccented.key = flui_platform::input::keyboard::Key::Dead(None);
+    unaccented.code = flui_platform::input::keyboard::Code::Unidentified;
+    for (row, event, redacted) in [
+        (0, hidden, true),
+        (1, unaccented, true),
+        (4, repeated, false),
+    ] {
         assert_eq!(
             window.rows[row],
-            Row::Key {
-                event: kept,
-                redacted: false
-            },
-            "a dead or named key has no typed text to lose"
+            Row::Key { event, redacted },
+            "a redacted key loses its text, accent and the physical key that spells them, and \
+             keeps its modifiers and time; a named key types nothing and keeps all"
         );
     }
     assert!(
@@ -3279,6 +3296,63 @@ fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
     );
 }
 
+/// A key the window is handed while its handler runs is queued and answered
+/// "not handled", and the platform's follow-up for it is recognized and
+/// dropped: the journal holds the key once, where the window delivered it,
+/// so its replay delivers what the live window did.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
+    use super::capture::record_windows;
+    use flui_native::journal::codec::Backend;
+    use flui_platform::DispatchEventResult;
+
+    let [first, nested, ..] = session_keys();
+    let (delivered, recordings) = record_windows(Backend::Headless, || {
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+        let (window, handler) = headless_window(&owner);
+        let inside = window.clone();
+        let handed = std::cell::Cell::new(false);
+        let (nested, answers) = (nested.clone(), Rc::new(RefCell::new(Vec::new())));
+        let heard = Rc::clone(&answers);
+        handler.react_to_input(move |_| {
+            if !handed.replace(true) {
+                // The key, then the platform's follow-up for it.
+                for _ in 0..2 {
+                    let answer = inside.inject_event(PlatformInput::Keyboard(nested.clone()));
+                    heard.borrow_mut().push(answer);
+                }
+            }
+            DispatchEventResult::default()
+        });
+        window.inject_event(PlatformInput::Keyboard(first));
+        assert_eq!(
+            *answers.borrow(),
+            [
+                DispatchEventResult::DEFERRED_UNHANDLED,
+                DispatchEventResult::default()
+            ],
+            "the nested key is answered unhandled and its follow-up is recognized"
+        );
+        window_inputs(&handler)
+    });
+    assert_eq!(
+        delivered.len(),
+        2,
+        "the window delivered the first key and the nested one, once: {delivered:?}"
+    );
+    let [recording] = recordings.as_slice() else {
+        panic!("one window, one window stream: {recordings:?}");
+    };
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (window, handler) = headless_window(&owner);
+    whole(
+        recording
+            .replay_into(&mut WindowTarget::new(window))
+            .expect("the keys replay"),
+    );
+    assert_eq!(window_inputs(&handler), delivered);
+}
+
 /// A capture that keeps text journals each key a window delivers as it was
 /// delivered, its text included, and the journal replays to those keys.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
@@ -3289,7 +3363,7 @@ fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
     let (delivered, recordings) = record_windows(Backend::Headless, || {
         let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
         let (window, handler) = headless_window(&owner);
-        for key in session_keys() {
+        for key in every_key() {
             window.inject_event(PlatformInput::Keyboard(key));
         }
         window_inputs(&handler)
@@ -3299,7 +3373,7 @@ fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
     };
     assert_eq!(
         recording.rows,
-        session_keys()
+        every_key()
             .into_iter()
             .map(|event| Row::Key {
                 event,
@@ -3320,7 +3394,11 @@ fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
 
 /// The capture cases of the streams beside a registry's.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
-pub(super) const CAPTURE_CASES: [(&str, fn()); 13] = [
+pub(super) const CAPTURE_CASES: [(&str, fn()); 14] = [
+    (
+        "a_key_handed_over_during_a_dispatch_is_journalled_once",
+        a_key_handed_over_during_a_dispatch_is_journalled_once,
+    ),
     (
         "a_capture_that_keeps_text_journals_each_key_as_delivered",
         a_capture_that_keeps_text_journals_each_key_as_delivered,

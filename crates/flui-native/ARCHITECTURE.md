@@ -5458,9 +5458,10 @@ replay issues one id of its own for each label across all its streams
 (`DisplayKey::Injected`). A snapshot's revision is written as a fact; a replay
 publishes the snapshot through `WindowState::successor`, so the replaying
 window earns its own revisions and the successor's rules hold as they did live.
-The recorder redacts a typed character's text, input method text and window
-titles by default (ADR-0215 §5) and marks each row that lost it (a key keeps
-its code, modifiers and time; a named or dead key has no text to lose), and it replaces a display's name and gives
+The recorder redacts what a key typed, input method text and window titles by
+default (ADR-0215 §5) and marks each row that lost it (a character's text, a
+dead key's accent, and the code and location that spell them; a named key, the
+modifiers and the time stay), and it replaces a display's name and gives
 its persistent key a pseudonym counted within the recording, a row that stays
 replayable. `NativeRecording::replay_into` replays every row, in order, into
 a `ReplayTarget`, which takes the kinds of row it reproduces: a registry's rows
@@ -5478,7 +5479,7 @@ message; a headless source fails a read only as its own kind of source does,
 so a failure of another kind is refused
 (`app_recordings_replay_on_the_headless_host`,
 `window_recordings_replay_on_the_headless_host`,
-`x11_key_recordings_replay_on_the_headless_host`,
+`key_recordings_replay_on_the_headless_host`,
 `platform_recordings_replay_on_the_headless_host`,
 `window_state_recordings_replay_on_the_headless_host`,
 `captured_streams_replay_to_what_the_session_delivered`,

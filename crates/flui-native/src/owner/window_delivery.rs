@@ -927,14 +927,9 @@ impl WindowDelivery {
     /// ([`Self::set_input_capabilities`]).
     pub(crate) fn dispatch_input(&self, event: PlatformInput) -> DispatchEventResult {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
-        match &event {
-            PlatformInput::Ime(ime) => self
-                .journal
-                .record(crate::journal::capture::Captured::Ime(ime)),
-            PlatformInput::Keyboard(key) => self
-                .journal
-                .record(crate::journal::capture::Captured::Key(key)),
-            _ => {}
+        if let PlatformInput::Ime(ime) = &event {
+            self.journal
+                .record(crate::journal::capture::Captured::Ime(ime));
         }
         if let PlatformInput::Capabilities(capabilities) = event {
             self.set_input_capabilities(capabilities);
@@ -950,6 +945,14 @@ impl WindowDelivery {
                 unanswered.remove(index);
                 return DispatchEventResult::default();
             }
+        }
+        // A follow-up recognized above was delivered once already, as the key
+        // it follows: only a key the window delivers is journalled, so a
+        // replay delivers each once (ADR-0445).
+        #[cfg(all(debug_assertions, feature = "native-capture"))]
+        if let Some(key) = &key {
+            self.journal
+                .record(crate::journal::capture::Captured::Key(key));
         }
         let Some(drain) = Drain::begin(&self.dispatch, Delivery::Input(event)) else {
             // Queued behind the running method. A key cannot wait for its

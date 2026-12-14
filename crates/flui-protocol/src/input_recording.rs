@@ -1696,13 +1696,27 @@ impl HostInput {
 impl PlatformInput {
     fn redact(&mut self) -> bool {
         match self {
-            Self::Keyboard(event) => event.key.redact(),
+            Self::Keyboard(event) => event.redact(),
             Self::Ime(event) => event.redact(),
             Self::Pointer(_)
             | Self::PointerFrame(_)
             | Self::DragDrop(_)
             | Self::Capabilities(_) => false,
         }
+    }
+}
+
+impl KeyEvent {
+    /// Replace what the key typed: a character's text, a dead key's accent, and the physical
+    /// key and location that spell them under a known layout. A named key, the modifiers and
+    /// the time stay, since they type no text.
+    fn redact(&mut self) -> bool {
+        let typed = self.key.redact();
+        if typed {
+            "Unidentified".clone_into(&mut self.code);
+            self.location = Location::Standard;
+        }
+        typed
     }
 }
 
@@ -1713,7 +1727,11 @@ impl Key {
                 REDACTED.clone_into(text);
                 true
             }
-            Self::Named(_) | Self::Dead(_) => false,
+            Self::Dead(accent) => {
+                *accent = None;
+                true
+            }
+            Self::Named(_) => false,
         }
     }
 }

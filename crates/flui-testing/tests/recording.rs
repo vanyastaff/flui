@@ -599,7 +599,7 @@ fn text_rows() -> Vec<InputRecord> {
     .collect()
 }
 
-const SECRETS: [&str; 7] = [
+const SECRETS: [&str; 8] = [
     "\"q\"",
     "passw",
     "password",
@@ -607,6 +607,7 @@ const SECRETS: [&str; 7] = [
     "s3cret",
     "Private window",
     "Secret pen",
+    "KeyQ",
 ];
 
 fn written(privacy: Privacy) -> Vec<u8> {
