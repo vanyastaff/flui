@@ -3344,7 +3344,9 @@ mod native_windows {
             WindowsAndMessaging::{PT_TOUCH, WindowFromPoint},
         };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
-        let _cursor = ParkedCursor::in_a_corner();
+        let Some(_cursor) = ParkedCursor::try_in_a_corner() else {
+            return;
+        };
         let Some((window, _close)) = open_pointer_target(&platform) else {
             return;
         };
@@ -3467,6 +3469,9 @@ mod native_windows {
             pump_pointer_thread();
             std::thread::sleep(Duration::from_millis(2));
         }
+        // One settle more, so a lift the system sends after the press is
+        // read here.
+        settle();
         let held_touch = touch();
         assert!(
             held_touch.first() == Some(&"down") && !held_touch.contains(&"up"),
@@ -4167,7 +4172,9 @@ mod native_windows {
         };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let mut watches = Vec::<TouchKeyboardWatch>::new();
-        let _cursor = ParkedCursor::in_a_corner();
+        let Some(_cursor) = ParkedCursor::try_in_a_corner() else {
+            return;
+        };
         let (delivered, recordings) = record(Backend::Win32, || {
             let (window, _close) = open_pointer_target(&platform)?;
             let hwnd = hwnd_of(&window);
@@ -4738,18 +4745,24 @@ mod native_windows {
     struct ParkedCursor(POINT);
 
     impl ParkedCursor {
+        /// `None`, with a `CANNOT_VERIFY` line, where the session lets no
+        /// program read or move the cursor; the row then skips as its
+        /// foreground refusal does.
         #[expect(
             unsafe_code,
             reason = "reads and moves the system cursor, which drop restores"
         )]
-        fn in_a_corner() -> Self {
+        fn try_in_a_corner() -> Option<Self> {
             use windows::Win32::UI::WindowsAndMessaging::{
                 GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
                 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
             };
             let mut original = POINT::default();
             // SAFETY: an initialized point; nothing is retained.
-            unsafe { GetCursorPos(&raw mut original) }.expect("capture cursor for restoration");
+            if let Err(error) = unsafe { GetCursorPos(&raw mut original) } {
+                eprintln!("CANNOT_VERIFY native input: the cursor cannot be read: {error}");
+                return None;
+            }
             // SAFETY: plain metric queries.
             let (left, top, width, height) = unsafe {
                 (
@@ -4760,12 +4773,13 @@ mod native_windows {
                 )
             };
             // SAFETY: a point on the virtual desktop; drop moves it back.
-            unsafe { SetCursorPos(left + width - 1, top + height - 1) }
-                .expect("park the cursor in the desktop's corner");
-            Self(original)
+            if let Err(error) = unsafe { SetCursorPos(left + width - 1, top + height - 1) } {
+                eprintln!("CANNOT_VERIFY native input: the cursor cannot be parked: {error}");
+                return None;
+            }
+            Some(Self(original))
         }
     }
-
     impl Drop for ParkedCursor {
         #[expect(unsafe_code, reason = "restores the cursor position captured on park")]
         fn drop(&mut self) {
