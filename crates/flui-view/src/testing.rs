@@ -17,6 +17,7 @@ use crate::{
 mod recorder;
 pub mod seam;
 pub mod stale;
+pub mod windows;
 
 pub use recorder::{Record, Recorder, RecorderState, Recording};
 
