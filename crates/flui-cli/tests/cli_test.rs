@@ -77,9 +77,12 @@ fn flui_test_names_the_capture_root_and_capture_every_step() {
                 .to_owned()
         };
         let printed = line("CAPTURE=");
+        let expected_escaped = format!("{capture:?}");
+        let expected_suffix = expected_escaped.trim_matches('"');
         assert!(
-            printed.starts_with("Some(") && printed.trim_end_matches("\")").ends_with(capture),
-            "{args:?} with {caller:?}: the root is {printed}, not one ending in {capture}"
+            printed.starts_with("Some(")
+                && printed.trim_end_matches("\")").ends_with(expected_suffix),
+            "{args:?} with {caller:?}: the root is {printed}, not one ending in {expected_suffix}"
         );
         assert_eq!(line("EVERY="), every, "{args:?}: the capture of every step");
     }
