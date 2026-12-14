@@ -17,6 +17,22 @@ use crate::damage::DamageRegion;
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
+/// Where a leader is drawn on the surface ([`SceneVersion::leader_placement`]),
+/// in the surface's device pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct LeaderPlacement {
+    /// The map from the leader's local space onto the surface: every
+    /// placement, offset and transform on its chain, a follower's resolved
+    /// placement included.
+    pub transform: Matrix4,
+    /// The part of the surface the clips on the leader's chain leave it, each
+    /// clip mapped onto the surface as the rect that covers it; `None` when
+    /// no clip lies on the chain, and an empty rect when the clips leave
+    /// nothing.
+    pub clip: Option<Rect<f64>>,
+}
+
 /// Where an entry sits: its boundary's node and its index in that content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntryAddress {
@@ -449,6 +465,16 @@ impl SceneVersion {
     #[must_use]
     pub fn leader_origin(&self, link: LayerLink) -> Option<Point<f64>> {
         Geometry::shown(&self.0).leader_origin(link)
+    }
+
+    /// Where the leader publishing `link` is drawn on the surface: the map
+    /// from its local space and the part of the surface the clips on its
+    /// chain leave it. `None` without an attached leader, or when its chain
+    /// is not finite or holds a follower that resolves to nothing, as
+    /// [`Self::leader_origin`] reads the same chain.
+    #[must_use]
+    pub fn leader_placement(&self, link: LayerLink) -> Option<LeaderPlacement> {
+        Geometry::shown(&self.0).leader_placement(link)
     }
 
     /// The size of the leader publishing `link` that a follower resolves

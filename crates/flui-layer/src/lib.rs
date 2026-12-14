@@ -107,9 +107,9 @@ pub use layer::{
 pub use link::LayerLink;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
-    ContentVersion, Entry, EntryAddress, EntryIndex, Lineage, Placement, Reclaimed,
-    ReleasedContents, Scene, SceneError, SceneNode, SceneNodeId, SceneNodeMarker, SceneOp,
-    SceneOwner, ScenePublication, SceneVersion, SceneVersionId, SceneWriter, SubtreeCull,
+    ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
+    Reclaimed, ReleasedContents, Scene, SceneError, SceneNode, SceneNodeId, SceneNodeMarker,
+    SceneOp, SceneOwner, ScenePublication, SceneVersion, SceneVersionId, SceneWriter, SubtreeCull,
     SurfaceKey, TextureDamageScratch,
 };
 pub use scene_snapshot::SceneSnapshot;

@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 
 use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
-use super::version::{Address, NodeRecord, VersionInner};
+use super::version::{Address, LeaderPlacement, NodeRecord, VersionInner};
 use crate::damage::closure::{device_spread, footprint, moved};
 use crate::layer::{Layer, Motion};
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
@@ -1258,6 +1258,44 @@ impl<'v> Geometry<'v> {
         self.up_links(&steps, &mut links, 1);
         let (x, y) = product(&links).ok()?.project_plane_point(0.0, 0.0)?;
         (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
+    }
+
+    /// The map from the local space of the leader publishing `link` onto the
+    /// surface, and the part of the surface the clips on its chain leave it,
+    /// read over the chain [`Self::leader_origin`] reads: `None` without an
+    /// attached leader, or when the chain is not finite or holds a follower
+    /// that resolves to nothing.
+    pub(crate) fn leader_placement(self, link: LayerLink) -> Option<LeaderPlacement> {
+        let at = self.leader(link)?;
+        let mut steps = self.ancestry(at).ok()?;
+        steps.insert(0, Up::Effect(at));
+        let mut links = Links::new();
+        self.up_links(&steps, &mut links, 1);
+        let transform = product(&links).ok()?;
+        // Each clip is mapped onto the surface by the steps outside it and
+        // cut from what the clips outside it left, as the renderer applies
+        // them, a clip under a rotation by the rect that covers it.
+        let mut ctm = Matrix4::IDENTITY;
+        let mut left = Reach::Unbounded;
+        for link in &links.steps {
+            match *link {
+                Link::Clip(clip) => left = clipped(left, mapped(&ctm, clip)),
+                Link::Hidden => return None,
+                Link::Filter(_) | Link::Extent(_) | Link::Everywhere => {}
+                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+                    if let Some(map) = links.map(link) {
+                        map.after(&mut ctm);
+                    }
+                }
+            }
+        }
+        let clip = match left {
+            Reach::Unbounded => None,
+            Reach::Rect(rect) => Some(rect),
+            Reach::Nothing => Some(Rect::ZERO),
+            Reach::NonFinite => return None,
+        };
+        Some(LeaderPlacement { transform, clip })
     }
 
     /// Whether every clip above the leader on its chain (`steps`, innermost
