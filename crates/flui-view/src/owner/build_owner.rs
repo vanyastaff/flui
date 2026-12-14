@@ -51,6 +51,7 @@ mod global_keys;
 mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
+mod reclaim;
 
 use build_pass::MAX_MID_DRAIN_ABSORBS;
 pub(crate) use build_report::ElementCounts;
