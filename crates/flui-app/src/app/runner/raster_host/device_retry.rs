@@ -47,13 +47,11 @@ pub(super) fn retry_given_up(
     placed: &mut Placed,
     send: impl FnOnce(&mut Placed, RasterCommand) -> Result<SendOutcome, RasterSendError>,
 ) -> Retry {
-    // Read before the health: a retry counted as served has published the
-    // health its adoption left, so a retry served after this read is waited
-    // for, not probed for twice.
-    let retries = placed.sender.device_retry_stats();
+    let device = placed.sender.device();
+    let retries = device.retries;
     let unadopted = retries.unadopted > placed.retries_unadopted;
     placed.retries_unadopted = retries.unadopted;
-    if !matches!(placed.sender.device_health(), DeviceHealth::GivenUp { .. }) {
+    if !matches!(device.health, DeviceHealth::GivenUp { .. }) {
         return Retry::NotGivenUp;
     }
     if placed.retries_sent > retries.served {

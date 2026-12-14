@@ -324,7 +324,7 @@ impl RasterHost {
             slot,
             failure,
             FirstPanic::new(),
-            placed.sender.painter_epoch(),
+            placed.sender.device().painter_epoch,
         ) == SlotTurn::Panicked;
         if panicked {
             for held in &mut slot.pending {

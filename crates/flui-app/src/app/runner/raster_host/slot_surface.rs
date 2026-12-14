@@ -406,7 +406,7 @@ impl RasterHost {
         let Some(placed) = self.placed.as_mut() else {
             return false;
         };
-        let now = placed.sender.painter_epoch();
+        let now = placed.sender.device().painter_epoch;
         placed
             .slots
             .get_mut(&address)

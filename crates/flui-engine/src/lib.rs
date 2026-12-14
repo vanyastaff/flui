@@ -213,7 +213,7 @@ pub mod prelude {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::ExecutorHandle;
     pub use crate::device::{
-        DeviceHealth, DeviceProbe, DeviceRetryStats, GpuBackend, GpuDevice, GpuInit,
+        DeviceHealth, DeviceProbe, DeviceRetryStats, DeviceSnapshot, GpuBackend, GpuDevice, GpuInit,
     };
     pub use crate::executor::{
         ExecutorHealth, FontReset, FrameOutcome, FrameStatus, PainterEpoch, PresentOutcome,
