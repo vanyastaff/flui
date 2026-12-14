@@ -10,7 +10,7 @@ page is what you need beyond the workspace-wide
 | File | Answers |
 |---|---|
 | [`README.md`](README.md) | What are the entry points? Which one do I use? |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside — the module map, the record/replay split, ownership, mapping decisions, open items? |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside: the module map, the record/replay split, ownership, the invariants of each stage? |
 | this file | How do I compile, test, and debug a change? |
 
 ## Build
@@ -143,8 +143,8 @@ For a change confined to this crate, the parts that matter most:
   record/replay section.
 - **A public method that accepts a blend mode must honour it.** Two defects in
   this crate's history were exactly this: a mode accepted, carried on the
-  wire, and dropped at the last step. `ARCHITECTURE.md` mapping decisions 5
-  and 10 record both. If your change routes a mode anywhere, add a test that
+  wire, and dropped at the last step. `ARCHITECTURE.md`'s "Gradients" and "Layers, effects
+  and compositing" state the rule for each. If your change routes a mode anywhere, add a test that
   fails when the mode is discarded.
 
 ## Where the code lives
