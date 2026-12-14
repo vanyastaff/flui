@@ -1256,7 +1256,9 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         if let Some(states) = self.states.take() {
             let _inside: u32 = states.take_pointers_inside();
             let _contact: bool = states.take_contact_pressed();
-            failure.contain(|| states.write(WRITTEN, WidgetStates::NONE));
+            failure.contain(|| {
+                states.while_disposing(|| states.write(WRITTEN, WidgetStates::NONE));
+            });
         }
         failure.resume();
     }
