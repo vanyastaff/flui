@@ -1158,6 +1158,17 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
     started.renderer.panic_in_next_frames(0);
     observed.schedule_rebuild();
     started.run.run_owner_turn();
+    // The loop's deadlines run on the wall clock, so on a loaded runner the change can land at a
+    // later turn the loop wakes for (#3988).
+    for _ in 0..8 {
+        if started.renderer.frames_presented() > presented {
+            break;
+        }
+        let Some(deadline) = started.run.wake_deadline() else {
+            break;
+        };
+        wake_at(&started, deadline);
+    }
     assert!(
         started.renderer.frames_presented() > presented,
         "the window's next change drew again after the panic"
