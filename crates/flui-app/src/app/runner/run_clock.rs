@@ -29,8 +29,12 @@ pub(crate) fn now() -> Instant {
 }
 
 /// Read time from `clock` for the run this thread starts, until the returned guard drops. Called
-/// before anything of the run reads the time.
-#[cfg(any(test, feature = "testing"))]
+/// before anything of the run reads the time. Only the desktop runner's `main_window::start_loop`
+/// installs one, so mobile and web builds carry none of it.
+#[cfg(all(
+    any(test, feature = "testing"),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 pub(super) fn install(clock: ClockSource) -> InstalledClock {
     APP_RUNTIME.with(|slot| slot.borrow_mut().clock = clock);
     InstalledClock(())
@@ -38,11 +42,17 @@ pub(super) fn install(clock: ClockSource) -> InstalledClock {
 
 /// A run's clock installed on this thread: its drop gives the thread the system's clock back,
 /// so a later run or runtime of the thread does not read a manual clock nobody advances.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(all(
+    any(test, feature = "testing"),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 #[must_use = "the thread reads the installed clock only until this guard drops"]
 pub(crate) struct InstalledClock(());
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(all(
+    any(test, feature = "testing"),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 impl Drop for InstalledClock {
     fn drop(&mut self) {
         // The thread's runtime is gone in its own teardown, and nothing reads a clock then; a
