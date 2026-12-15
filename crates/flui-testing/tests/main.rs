@@ -294,6 +294,42 @@ mod mount_bootstrap;
 mod multi_presentation_clock;
 #[path = "occluded_window.rs"]
 mod occluded_window;
+#[path = "opened_windows.rs"]
+mod opened_windows;
+
+#[test]
+fn opened_windows() {
+    run_table(
+        "opened_windows",
+        &[
+            (
+                "opened_windows::a_widget_opens_a_window_that_reaches_open_with_a_handle",
+                opened_windows::a_widget_opens_a_window_that_reaches_open_with_a_handle as fn(),
+            ),
+            (
+                "opened_windows::dropping_the_open_window_asks_it_through_its_guard",
+                opened_windows::dropping_the_open_window_asks_it_through_its_guard as fn(),
+            ),
+            (
+                "opened_windows::close_now_closes_past_the_guard",
+                opened_windows::close_now_closes_past_the_guard as fn(),
+            ),
+            (
+                "opened_windows::a_quit_fails_a_pending_open_as_quitting",
+                opened_windows::a_quit_fails_a_pending_open_as_quitting as fn(),
+            ),
+            (
+                "opened_windows::a_root_that_panics_while_mounting_fails_as_panicked",
+                opened_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
+            ),
+            (
+                "opened_windows::dropping_an_opening_window_cancels_it",
+                opened_windows::dropping_an_opening_window_cancels_it as fn(),
+            ),
+        ],
+    );
+}
+
 #[path = "owner_local_write_paths.rs"]
 mod owner_local_write_paths;
 #[path = "recompute.rs"]
