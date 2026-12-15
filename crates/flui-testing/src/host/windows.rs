@@ -136,6 +136,7 @@ impl MountWatch {
         }
     }
 }
+
 /// An admitted open the host's next turn installs.
 struct PendingOpen {
     ticket: OpenTicket,
@@ -220,12 +221,20 @@ impl HeadlessHost {
         table.closed(address);
     }
 
-    /// The application quits: a window whose root no frame has mounted yet
-    /// is answered installed, so the close that follows ends its record as
-    /// `Closed`; an open still pending fails with [`OpenError::Quitting`],
-    /// and every later open is refused with it. A panic goes to `first`.
+    /// The application quits: an open still pending, or whose window's root
+    /// no frame has mounted yet, fails with [`OpenError::Quitting`] and its
+    /// window closes, as a runner's quit cancels an open still installing;
+    /// every later open is refused with it. A panic goes to `first`.
     pub(super) fn quit_windows(&mut self, first: &mut FirstPanic) {
-        self.answer_mounted(first);
+        let mounts = Rc::clone(&self.windows.mounts);
+        let mounting = std::mem::take(&mut *mounts.mounting.borrow_mut());
+        mounts.recovered.borrow_mut().clear();
+        let table = Rc::clone(&self.windows.table);
+        for Mounting { ticket, id, handle } in mounting {
+            first.retire(handle);
+            first.contain(|| self.close_opened(id));
+            first.contain(|| table.failed(ticket, OpenError::Quitting));
+        }
         self.refuse_opens(Refusal::Quitting, first);
     }
 
@@ -344,6 +353,11 @@ impl HeadlessHost {
     /// from a panic while its root mounted is closed and fails with that
     /// panic's text, one that closed meanwhile opened and closed, and every
     /// other is open. A panic goes to `first`.
+    ///
+    /// A pump attaches roots in its settle and answers them after its frame,
+    /// and between the two no host path closes a window: the closed branch
+    /// keeps a record from staying `Opening` should one come to, and no test
+    /// reaches it.
     pub(super) fn answer_mounted(&mut self, first: &mut FirstPanic) {
         let mounts = Rc::clone(&self.windows.mounts);
         let mounting = std::mem::take(&mut *mounts.mounting.borrow_mut());

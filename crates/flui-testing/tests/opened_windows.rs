@@ -1,7 +1,10 @@
 //! A window a widget opens through `LifecycleContext::windows` on a headless
 //! host (ADR-0446): the host installs it at its next turn, its `OpenWindow`
-//! owns it, a drop asks it to close through its guard, `close_now` closes it
-//! past the guard, and a quit fails an open still pending.
+//! owns it, a drop asks it to close through its guard, whose hold refuses
+//! until it is released or its record discarded, `close_now` closes it past
+//! the guard, a drop's record and a quit's stay apart, a quit fails an open
+//! still pending and closes an open window, and a host whose last window
+//! closed fails an open still pending as `LoopGone`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -190,13 +193,24 @@ pub(crate) fn a_widget_opens_a_window_that_reaches_open_with_a_handle() {
     );
 }
 
+/// How the window a dropped `OpenWindow` asked to close is let go.
+#[derive(Clone, Copy, Debug)]
+enum LetGo {
+    /// Nothing holds its close.
+    Unheld,
+    /// Its content holds the close, and releases the hold.
+    Released,
+    /// Its content holds the close, and discards the recorded close.
+    Discarded,
+}
+
 /// Dropping the `OpenWindow` asks the window to close for its owner: a hold
 /// of its guard refuses and records the close, the window stays with the
-/// loop, and releasing the hold closes it. Without a hold it closes at the
-/// next turn.
+/// loop, and releasing the hold or discarding the recorded close with
+/// `discard_and_close` closes it. Without a hold it closes at the next turn.
 pub(crate) fn dropping_the_open_window_asks_it_through_its_guard() {
-    for hold in [true, false] {
-        let (mut host, opened) = opened_window(hold);
+    for case in [LetGo::Unheld, LetGo::Released, LetGo::Discarded] {
+        let (mut host, opened) = opened_window(!matches!(case, LetGo::Unheld));
         let address = opened
             .window
             .borrow()
@@ -207,22 +221,71 @@ pub(crate) fn dropping_the_open_window_asks_it_through_its_guard() {
 
         drop(opened.window.take());
         let _ = host.pump(Duration::ZERO);
-        if !hold {
+        if matches!(case, LetGo::Unheld) {
             assert!(host.is_closed(id), "nothing holds the owner's close");
             continue;
         }
-        assert!(!host.is_closed(id), "the hold keeps the window open");
+        assert!(
+            !host.is_closed(id),
+            "{case:?}: the hold keeps the window open"
+        );
         let guard = opened.guard.borrow().clone().expect("guard acquired");
+        let pending = guard.pending().expect("the refused close is recorded");
         assert_eq!(
-            guard.pending().map(|pending| pending.reason()),
-            Some(CloseReason::Owner),
-            "the refusal is recorded as the owner's close"
+            pending.reason(),
+            CloseReason::Owner,
+            "{case:?}: the refusal is recorded as the owner's close"
         );
 
-        opened.holds.borrow_mut().clear();
+        match case {
+            LetGo::Released => opened.holds.borrow_mut().clear(),
+            LetGo::Discarded => pending
+                .discard_and_close()
+                .expect("the recorded close is the current one"),
+            LetGo::Unheld => unreachable!("handled above"),
+        }
         let _ = host.pump(Duration::ZERO);
-        assert!(host.is_closed(id), "the released close is carried out");
+        assert!(
+            host.is_closed(id),
+            "{case:?}: the owner's close is carried out"
+        );
     }
+}
+
+/// A drop's record and a quit's record stay apart: a held window keeps the
+/// owner's close and the quit's close as two records, and keeping the
+/// window after the drop (`stay_open` on the owner's record) does not cancel
+/// the quit, which closes the window once the hold is released.
+pub(crate) fn a_drop_and_a_quit_stay_apart() {
+    let (mut host, opened) = opened_window(true);
+    let address = opened
+        .window
+        .borrow()
+        .as_ref()
+        .and_then(OpenWindow::address)
+        .expect("the window is open");
+    let id = host.window_at(address).expect("the window is the host's");
+    drop(opened.window.take());
+    let _ = host.pump(Duration::ZERO);
+    let guard = opened.guard.borrow().clone().expect("guard acquired");
+
+    host.request_quit();
+    let _ = host.pump(Duration::ZERO);
+    assert!(!host.is_closed(id), "the hold refuses the quit too");
+    let owner = guard.pending().expect("the owner's close is recorded");
+    assert_eq!(owner.reason(), CloseReason::Owner, "the earliest record");
+    owner
+        .stay_open()
+        .expect("the owner's record is the current one");
+    assert_eq!(
+        guard.pending().map(|pending| pending.reason()),
+        Some(CloseReason::Program),
+        "the quit's record stays when the owner's is withdrawn"
+    );
+
+    opened.holds.borrow_mut().clear();
+    let _ = host.pump(Duration::ZERO);
+    assert!(host.is_closed(id), "the quit closes the window");
 }
 
 /// `close_now` closes the window past its guard's hold.
@@ -241,11 +304,54 @@ pub(crate) fn close_now_closes_past_the_guard() {
     );
 }
 
-/// A quit fails an open still pending as `Quitting`, and refuses a later open
-/// with it.
-pub(crate) fn a_quit_fails_a_pending_open_as_quitting() {
+/// A quit fails an open still pending as `Quitting` and refuses a later open
+/// with it; a window already open closes with the quit and reads `Closed`.
+pub(crate) fn a_quit_fails_a_pending_open_and_closes_an_open_one() {
+    for installed in [false, true] {
+        let opened = Opened::default();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+        host.attach(&Opener {
+            opened: opened.clone(),
+            hold: false,
+            panics: false,
+        })
+        .expect("the primary root attaches");
+        let _ = host.pump(Duration::ZERO);
+        if installed {
+            let _ = host.pump(Duration::ZERO);
+            assert!(state(&opened).is_open());
+        } else {
+            assert!(matches!(state(&opened), OpenState::Opening));
+        }
+
+        host.request_quit();
+        let _ = host.pump(Duration::ZERO);
+        let state = state(&opened);
+        if installed {
+            assert!(
+                matches!(state, OpenState::Closed),
+                "the quit closes the open window, got {state:?}"
+            );
+        } else {
+            assert!(
+                matches!(state, OpenState::Failed(OpenError::Quitting)),
+                "the quit cancels the pending open, got {state:?}"
+            );
+        }
+        let windows = opened.windows.borrow().clone().expect("capability taken");
+        assert!(matches!(
+            windows.open(NewWindow::new(), flui_widgets::SizedBox::new(1.0, 1.0)),
+            Err(OpenError::Quitting)
+        ));
+    }
+}
+
+/// An open still pending when the host's last window closes fails as
+/// `LoopGone` at the next turn, which refuses a later open with it.
+pub(crate) fn an_open_pending_as_the_last_window_closes_fails_as_loop_gone() {
     let opened = Opened::default();
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+    let primary = host.primary_window();
     host.attach(&Opener {
         opened: opened.clone(),
         hold: false,
@@ -255,17 +361,17 @@ pub(crate) fn a_quit_fails_a_pending_open_as_quitting() {
     let _ = host.pump(Duration::ZERO);
     assert!(matches!(state(&opened), OpenState::Opening));
 
-    host.request_quit();
+    assert!(host.request_close(primary, CloseReason::User));
     let _ = host.pump(Duration::ZERO);
+    let state = state(&opened);
     assert!(
-        matches!(state(&opened), OpenState::Failed(OpenError::Quitting)),
-        "the quit cancels the pending open, got {:?}",
-        state(&opened)
+        matches!(state, OpenState::Failed(OpenError::LoopGone)),
+        "the retired host fails the pending open, got {state:?}"
     );
     let windows = opened.windows.borrow().clone().expect("capability taken");
     assert!(matches!(
         windows.open(NewWindow::new(), flui_widgets::SizedBox::new(1.0, 1.0)),
-        Err(OpenError::Quitting)
+        Err(OpenError::LoopGone)
     ));
 }
 

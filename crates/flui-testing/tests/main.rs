@@ -315,8 +315,8 @@ fn opened_windows() {
                 opened_windows::close_now_closes_past_the_guard as fn(),
             ),
             (
-                "opened_windows::a_quit_fails_a_pending_open_as_quitting",
-                opened_windows::a_quit_fails_a_pending_open_as_quitting as fn(),
+                "opened_windows::a_quit_fails_a_pending_open_and_closes_an_open_one",
+                opened_windows::a_quit_fails_a_pending_open_and_closes_an_open_one as fn(),
             ),
             (
                 "opened_windows::a_root_that_panics_while_mounting_fails_as_panicked",
@@ -325,6 +325,15 @@ fn opened_windows() {
             (
                 "opened_windows::dropping_an_opening_window_cancels_it",
                 opened_windows::dropping_an_opening_window_cancels_it as fn(),
+            ),
+            (
+                "opened_windows::a_drop_and_a_quit_stay_apart",
+                opened_windows::a_drop_and_a_quit_stay_apart as fn(),
+            ),
+            (
+                "opened_windows::an_open_pending_as_the_last_window_closes_fails_as_loop_gone",
+                opened_windows::an_open_pending_as_the_last_window_closes_fails_as_loop_gone
+                    as fn(),
             ),
         ],
     );

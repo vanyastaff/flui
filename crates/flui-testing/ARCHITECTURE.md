@@ -55,7 +55,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   panic of the root (`MountWatch`). A drop's ask joins the queue a widget's
   own close request takes (`CloseReason::Owner`), `close_now` closes past the
   guards, every close of a window reaches `WindowTable::closed`, and a quit
-  fails the opens still waiting as `Quitting` and refuses new ones.
+  fails the opens still waiting, and a window still mounting, as `Quitting`
+  (closing that window) and refuses new ones with it; an open pending when
+  the last window closes fails as `LoopGone`.
   `HeadlessHost::window_at` turns an `OpenWindow`'s address into the window's
   id. `opened_windows` (in `tests/main.rs`) pins each of these.
 - **A turn runs a runner's owner-turn steps, not copies of them.** The host
