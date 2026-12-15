@@ -409,6 +409,11 @@ impl<R: Routable> RouterState<R> {
     /// is one.
     fn new(router: &Router<R>, build_phase: BuildPhase, url_slot: Option<UrlOwnerSlot>) -> Self {
         let navigator = NavigatorHandle::addressed(type_name::<R>(), build_phase.clone());
+        // The Router that owns the URL is its presentation's Back root; one
+        // in a page is reached through the descent (ADR-0443 §3).
+        if url_slot.is_some() {
+            navigator.mark_back_root();
+        }
         let shared = Rc::new(RouterShared {
             navigator: navigator.downgrade(),
             stack: RefCell::new(Vec::new()),
@@ -582,7 +587,10 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     fn build(&self, _view: &Router<R>, _ctx: &dyn BuildContext) -> impl IntoView {
         RouterScope {
             shared: Rc::clone(&self.shared),
-            child: Terminal::new(Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed()),
+            child: Terminal::new(crate::navigator::back_root::activation_bounds(
+                &self.navigator,
+                Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed(),
+            )),
         }
     }
 
@@ -799,13 +807,6 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
             Refusal::Edit(error) => Self::refused(error),
             Refusal::Refused(refused) => refused,
         })
-    }
-
-    fn handles_back(&self) -> bool {
-        self.shared
-            .upgrade()
-            .and_then(|shared| shared.navigator().ok())
-            .is_some_and(|navigator| navigator.handles_back())
     }
 
     fn location(&self) -> Option<RoutePath> {

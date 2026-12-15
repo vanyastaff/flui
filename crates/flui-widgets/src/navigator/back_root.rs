@@ -1,0 +1,318 @@
+//! A presentation's one Back root and the descent from it (ADR-0443 §3).
+//!
+//! Every Back (the platform's, the Back key's `BackIntent`) reaches the
+//! presentation's Back root: the navigator of the `Router` that owns the URL,
+//! or the root navigator of a `WidgetsApp` with a home page. The root asks
+//! the stacks built in its top page first: the one whose subtree holds the
+//! focus, then the others by activation, latest first. A stack below a
+//! hidden scope is never asked. The first stack that has a page to pop, or a
+//! scope that refuses the pop, takes the Back; with none, the root pops its
+//! own top page.
+//!
+//! Android's `OnBackPressedDispatcher` asks its callbacks latest first and
+//! only while their owner is started; Flutter's root `BackButtonDispatcher`
+//! asks its children by `takePriority`. Here the order needs no call from
+//! the application: focus, a pointer down and being shown again activate a
+//! stack, and hiding takes it out of the order.
+
+use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
+use std::num::NonZeroU64;
+use std::rc::Rc;
+
+use flui_foundation::IdMint;
+use flui_interaction::focus::FocusNode;
+use flui_interaction::pointer::HitTestBehavior;
+use flui_view::__runtime::{BackParticipant, BackRootRegistration, UrlOwnerSlot};
+use flui_view::{BoxedView, ViewExt};
+
+use crate::interaction::{Focus, Listener};
+
+use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
+use super::route::RouteId;
+
+/// What a navigator holds for the descent: its place in it, the stacks
+/// built in its pages, and what orders it among its siblings.
+pub(super) struct BackStacks {
+    /// Whether this navigator is its presentation's Back root; set before
+    /// it mounts by the constructor that builds a root.
+    is_root: Cell<bool>,
+    /// Where this navigator is registered.
+    place: RefCell<BackPlace>,
+    /// The stacks built in this navigator's pages, in mount order.
+    inner: RefCell<Vec<InnerStack>>,
+    /// When this navigator was last activated; `None` before its first
+    /// registration.
+    activated: Cell<Option<NonZeroU64>>,
+    /// The root's mint of activation stamps, which every stack below it
+    /// draws from, so two stacks never share one.
+    activations: IdMint<NonZeroU64>,
+    /// Whether a hidden scope covers this navigator.
+    hidden: Cell<bool>,
+    /// A node around the navigator's overlay that neither takes focus nor
+    /// joins traversal: it tells whether the focus is in this subtree.
+    focus: Rc<FocusNode>,
+}
+
+/// A stack built in one of a navigator's pages.
+struct InnerStack {
+    page: RouteId,
+    stack: WeakNavigatorHandle,
+}
+
+#[derive(Default)]
+enum BackPlace {
+    #[default]
+    Unplaced,
+    /// The slot holds the root weakly; this holds it alive.
+    Root(Rc<dyn BackParticipant>, BackRootRegistration),
+    Inner(InnerRegistration),
+}
+
+/// A stack's entry in the navigator whose page holds it; dropping it removes
+/// that entry only.
+struct InnerRegistration {
+    host: WeakNavigatorHandle,
+    page: RouteId,
+    stack: WeakNavigatorHandle,
+}
+
+impl Drop for InnerRegistration {
+    fn drop(&mut self) {
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        // Dropping a `WeakNavigatorHandle` runs no user code, so the borrow
+        // covers none.
+        let removed = {
+            let mut inner = host.back().inner.borrow_mut();
+            let at = inner
+                .iter()
+                .position(|entry| entry.stack.same_navigator(&self.stack));
+            at.map(|at| inner.remove(at))
+        };
+        drop(removed);
+    }
+}
+
+impl BackStacks {
+    pub(super) fn new() -> Self {
+        let focus = FocusNode::with_debug_label("Navigator");
+        focus.set_can_request_focus(false);
+        focus.set_skip_traversal(true);
+        Self {
+            is_root: Cell::new(false),
+            place: RefCell::new(BackPlace::Unplaced),
+            inner: RefCell::new(Vec::new()),
+            activated: Cell::new(None),
+            activations: IdMint::new(),
+            hidden: Cell::new(false),
+            focus,
+        }
+    }
+
+    /// Mark this navigator as its presentation's Back root.
+    pub(super) fn mark_root(&self) {
+        self.is_root.set(true);
+    }
+
+    /// The node the navigator's build places around its overlay.
+    pub(super) fn focus_node(&self) -> Rc<FocusNode> {
+        Rc::clone(&self.focus)
+    }
+
+    /// Leave the descent: the navigator is disposed.
+    pub(super) fn unplace(&self) {
+        let place = self.place.replace(BackPlace::Unplaced);
+        drop(place);
+    }
+}
+
+/// Register `navigator` where it belongs: as the Back root of `slot` when it
+/// is one, else in the page of `enclosing` that holds it. A navigator that is
+/// neither takes no Back. A registration already in that place is kept, so
+/// this runs on every change of dependencies.
+pub(super) fn place(
+    navigator: &NavigatorHandle,
+    slot: Option<&UrlOwnerSlot>,
+    enclosing: Option<(NavigatorHandle, RouteId)>,
+) {
+    let back = navigator.back();
+    let unchanged = match (&*back.place.borrow(), back.is_root.get(), slot, &enclosing) {
+        (BackPlace::Root(_, registration), true, Some(slot), _) => registration.is_in(slot),
+        (BackPlace::Inner(registration), false, _, Some((host, page))) => {
+            registration.page == *page && registration.host.same_navigator(&host.downgrade())
+        }
+        (BackPlace::Unplaced, true, None, _) | (BackPlace::Unplaced, false, _, None) => true,
+        _ => false,
+    };
+    if unchanged {
+        return;
+    }
+    // The old registration leaves before the new one is made, so a host
+    // never lists this navigator twice.
+    back.unplace();
+    let placed = if back.is_root.get() {
+        slot.map(|slot| {
+            let root: Rc<dyn BackParticipant> = Rc::new(BackRoot(navigator.downgrade()));
+            let registration = slot.register_back_root(&root);
+            BackPlace::Root(root, registration)
+        })
+    } else {
+        enclosing.map(|(host, page)| {
+            host.back().inner.borrow_mut().push(InnerStack {
+                page,
+                stack: navigator.downgrade(),
+            });
+            BackPlace::Inner(InnerRegistration {
+                host: host.downgrade(),
+                page,
+                stack: navigator.downgrade(),
+            })
+        })
+    };
+    let first = back.activated.get().is_none();
+    *back.place.borrow_mut() = placed.unwrap_or_default();
+    if first {
+        activate(navigator);
+    }
+}
+
+/// Record whether a hidden scope covers `navigator`; being shown again
+/// activates it.
+pub(super) fn set_hidden(navigator: &NavigatorHandle, hidden: bool) {
+    let was = navigator.back().hidden.replace(hidden);
+    if was && !hidden {
+        activate(navigator);
+    }
+}
+
+/// Stamp `navigator` as the latest activated stack of its presentation.
+pub(super) fn activate(navigator: &NavigatorHandle) {
+    let Some(root) = navigator.self_and_enclosing().last() else {
+        return;
+    };
+    // An exhausted mint keeps the stack's last stamp: 2^64 activations are
+    // not reached, and a stale order is the only cost.
+    if let Ok(stamp) = root.back().activations.next() {
+        navigator.back().activated.set(Some(stamp));
+    }
+}
+
+/// The descent from `navigator`: the stacks built in its top page first,
+/// then its own top page. With `act`, the first that can take the Back pops
+/// (or hears its scope refuse); without, it answers whether one could.
+pub(super) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
+    if !navigator.is_mounted() {
+        return false;
+    }
+    if let Some(top) = navigator.current() {
+        for stack in candidates(navigator, top) {
+            if descend(&stack, act) {
+                return true;
+            }
+        }
+    }
+    if act {
+        navigator.maybe_pop()
+    } else {
+        navigator.handles_back()
+    }
+}
+
+/// The shown stacks built in `page`, in the order the descent asks them:
+/// the one whose subtree holds the focus, then by activation, latest first.
+fn candidates(navigator: &NavigatorHandle, page: RouteId) -> Vec<NavigatorHandle> {
+    let mut shown: Vec<NavigatorHandle> = navigator
+        .back()
+        .inner
+        .borrow()
+        .iter()
+        .filter(|entry| entry.page == page)
+        .filter_map(|entry| entry.stack.upgrade())
+        .filter(|stack| !stack.back().hidden.get())
+        .collect();
+    // Mount order is registration order and the sort is stable, so two
+    // stacks no one activated since they mounted keep tree order.
+    shown.sort_by_key(|stack| {
+        let back = stack.back();
+        (
+            Reverse(back.focus.has_focus()),
+            Reverse(back.activated.get()),
+        )
+    });
+    shown
+}
+
+/// The slot's view of a Back root.
+struct BackRoot(WeakNavigatorHandle);
+
+impl BackParticipant for BackRoot {
+    fn handles_back(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|navigator| descend(&navigator, false))
+    }
+
+    fn pop_back(&self) -> bool {
+        let Some(navigator) = self.0.upgrade() else {
+            return false;
+        };
+        // A Back that arrives while the tree builds would edit a history
+        // the build is reading.
+        if navigator.is_building() {
+            return false;
+        }
+        descend(&navigator, true)
+    }
+}
+
+/// The Back root above `navigator`: the outermost navigator it is nested in.
+pub(super) fn root_of(navigator: &NavigatorHandle) -> NavigatorHandle {
+    navigator
+        .self_and_enclosing()
+        .last()
+        .unwrap_or_else(|| navigator.clone())
+}
+
+impl std::fmt::Debug for BackStacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackStacks")
+            .field("is_root", &self.is_root.get())
+            .field(
+                "inner",
+                &self.inner.try_borrow().map(|inner| inner.len()).ok(),
+            )
+            .field("hidden", &self.hidden.get())
+            .finish_non_exhaustive()
+    }
+}
+
+/// `child` (a `Router`'s navigator) inside what activates it for the Back
+/// descent: a node that tells whether the focus is in it and activates it
+/// when the focus arrives, and a listener that activates it on a pointer
+/// down anywhere in its bounds. Neither takes part in the gesture arena or
+/// in focus traversal.
+pub(crate) fn activation_bounds(navigator: &NavigatorHandle, child: BoxedView) -> BoxedView {
+    let on_down = navigator.downgrade();
+    let on_focus = navigator.downgrade();
+    let listened = Listener::new()
+        .behavior(HitTestBehavior::Translucent)
+        .on_pointer_down(move |_ctx, _event| {
+            if let Some(navigator) = on_down.upgrade() {
+                activate(&navigator);
+            }
+        })
+        .child(child);
+    Focus::new(listened)
+        .focus_node(navigator.back().focus_node())
+        .can_request_focus(false)
+        .skip_traversal(true)
+        .include_semantics(false)
+        .on_focus_change(move |_ctx, gained| {
+            if gained && let Some(navigator) = on_focus.upgrade() {
+                activate(&navigator);
+            }
+        })
+        .boxed()
+}

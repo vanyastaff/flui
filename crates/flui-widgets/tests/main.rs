@@ -63,6 +63,8 @@ mod animated_rest;
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+#[path = "back_root.rs"]
+mod back_root;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

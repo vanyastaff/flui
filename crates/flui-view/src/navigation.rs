@@ -80,13 +80,6 @@ pub trait UrlOwner: 'static {
     /// [`NavigationRefused::NoUrlOwner`] when the owner has unmounted.
     fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
 
-    /// Whether a [`NavigationOp::Pop`] would handle a system Back request
-    /// rather than leaving it to the platform (`NothingToPop`).
-    #[must_use]
-    fn handles_back(&self) -> bool {
-        false
-    }
-
     /// The owner's current route path, if it publishes one to the platform
     /// shell (for example, `window.history` on the web).
     #[must_use]
