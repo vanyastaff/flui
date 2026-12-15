@@ -17,6 +17,8 @@
   face cache's lock, §3) and [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md)
   (`FontRasterizer` over `skrifa` and `zeno`, §5). Each of the ten stays in force for its other
   decisions, and its `Supersedes` line still names the ADR-0092 clause it replaced.
+- **Superseded-by:** [ADR-0451](ADR-0451-a-host-face-joins-the-bundled-family-with-a-weight-or-style-it-lacks.md)
+  for §7's host copy of the bundled family
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's
@@ -278,8 +280,11 @@ built, since it reaches `windows`, which tier S forbids).
   fantasy, `system-ui`) are Roboto with `bundled-fonts`, and a feed rebinds none of them; without
   it an unbound one takes the scan's pick of a family that sets Latin text, and `system-ui` names
   sans-serif's. The emoji generic is not among them: the feed writes it (above).
-- **No host copy of a held family, and no host icon face.** A feed adds no face of a family the
-  collection holds when it starts, and none of the two icon families, embedded or not (ADR-0397 §2).
+- **A host face joins only the bundled family, only with what it lacks, and no host icon face.**
+  A feed adds a face of a family the collection holds when it starts only when every face of
+  that family is a text face the build embeds and none has its width, style and weight
+  (ADR-0451); a family the application registered takes none, and no face of the two icon
+  families joins, embedded or not (ADR-0397 §2).
 
 `FontCollection::with_host_feed` returns the embedded-face collection and a `HostFontFeed`.
 `flui-app` runs the feed on a thread of its own, `flui-host-fonts`. The feed asks the platform
@@ -367,7 +372,8 @@ separating from recording.
   (`crates/flui-widgets/tests/editable_text.rs`) and `text_store_kit`.
 - §7: `family_resolution` (`a_style_resolves_by_the_family_rule`,
   `a_missing_family_never_takes_its_space_from_an_emoji_face`) and
-  `a_host_copy_of_a_bundled_family_is_not_fed`, `a_missing_path_is_skipped_and_the_feed_completes`,
+  `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`,
+  `a_missing_path_is_skipped_and_the_feed_completes`,
   `a_source_that_panics_is_skipped_and_the_collection_stays_usable` and
   `a_host_never_supplies_an_icon_family_flui_embeds` (`src/text_layout/context.rs`);
   `fallback_chain`'s `platform_tables_match_the_recorded_lists`, `a_platform_chain_picks_han_by_locale`,
