@@ -165,17 +165,18 @@ impl UrlOwnerSlot {
         }
     }
 
-    /// Register `root` as the presentation's Back root. The oldest root still
+    /// Register `root` as the presentation's Back root, owned by the returned
+    /// registration; the slot holds it weakly. The oldest root still
     /// alive answers [`handles_back`](Self::handles_back) and
     /// [`pop_back`](Self::pop_back); a second one is warned of and waits
     /// until the first leaves, as a second URL owner does.
     #[must_use = "the root leaves the slot when the registration drops"]
-    pub fn register_back_root(&self, root: &Rc<dyn BackParticipant>) -> BackRootRegistration {
+    pub fn register_back_root(&self, root: Rc<dyn BackParticipant>) -> BackRootRegistration {
         let others = {
             let mut roots = self.0.back_roots.borrow_mut();
             roots.retain(|registered| registered.strong_count() > 0);
             let others = roots.len();
-            roots.push(Rc::downgrade(root));
+            roots.push(Rc::downgrade(&root));
             others
         };
         if others > 0 {
@@ -186,7 +187,7 @@ impl UrlOwnerSlot {
         }
         BackRootRegistration {
             slot: Rc::downgrade(&self.0),
-            root: Rc::downgrade(root),
+            root,
         }
     }
 
@@ -301,7 +302,8 @@ impl fmt::Debug for UrlOwnerRegistration {
 /// registration.
 pub struct BackRootRegistration {
     slot: Weak<SlotInner>,
-    root: Weak<dyn BackParticipant>,
+    /// The registration keeps the root alive.
+    root: Rc<dyn BackParticipant>,
 }
 
 impl BackRootRegistration {
@@ -321,9 +323,9 @@ impl Drop for BackRootRegistration {
         // borrow covers no user code.
         let removed = {
             let mut roots = slot.back_roots.borrow_mut();
-            let at = roots
-                .iter()
-                .position(|registered| Weak::ptr_eq(registered, &self.root));
+            let at = roots.iter().position(|registered| {
+                std::ptr::addr_eq(registered.as_ptr(), Rc::as_ptr(&self.root))
+            });
             at.map(|at| roots.remove(at))
         };
         drop(removed);
@@ -333,7 +335,7 @@ impl Drop for BackRootRegistration {
 impl fmt::Debug for BackRootRegistration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BackRootRegistration")
-            .field("root_alive", &(self.root.strong_count() > 0))
+            .field("registered", &self.slot.strong_count())
             .finish_non_exhaustive()
     }
 }

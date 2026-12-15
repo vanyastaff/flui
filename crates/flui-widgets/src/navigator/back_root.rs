@@ -64,8 +64,8 @@ struct InnerStack {
 enum BackPlace {
     #[default]
     Unplaced,
-    /// The slot holds the root weakly; this holds it alive.
-    Root(Rc<dyn BackParticipant>, BackRootRegistration),
+
+    Root(BackRootRegistration),
     Inner(InnerRegistration),
 }
 
@@ -139,7 +139,7 @@ pub(super) fn place(
 ) {
     let back = navigator.back();
     let unchanged = match (&*back.place.borrow(), back.is_root.get(), slot, &enclosing) {
-        (BackPlace::Root(_, registration), true, Some(slot), _) => registration.is_in(slot),
+        (BackPlace::Root(registration), true, Some(slot), _) => registration.is_in(slot),
         (BackPlace::Inner(registration), false, _, Some((host, page))) => {
             registration.page == *page && registration.host.same_navigator(&host.downgrade())
         }
@@ -155,8 +155,7 @@ pub(super) fn place(
     let placed = if back.is_root.get() {
         slot.map(|slot| {
             let root: Rc<dyn BackParticipant> = Rc::new(BackRoot(navigator.downgrade()));
-            let registration = slot.register_back_root(&root);
-            BackPlace::Root(root, registration)
+            BackPlace::Root(slot.register_back_root(root))
         })
     } else {
         enclosing.map(|(host, page)| {
@@ -202,7 +201,7 @@ pub(super) fn activate(navigator: &NavigatorHandle) {
 /// The descent from `navigator`: the stacks built in its top page first,
 /// then its own top page. With `act`, the first that can take the Back pops
 /// (or hears its scope refuse); without, it answers whether one could.
-pub(super) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
+pub(crate) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
     if !navigator.is_mounted() {
         return false;
     }

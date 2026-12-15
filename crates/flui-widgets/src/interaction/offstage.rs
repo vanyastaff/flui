@@ -14,7 +14,7 @@ use super::hidden_scope::HiddenScope;
 /// child's state — cheaper than rebuilding when the child is expensive.
 #[derive(Clone, Debug)]
 pub struct Offstage {
-    offstage: bool,
+    hides: bool,
     /// The child as given, wrapped into `child` with the current flag.
     content: Option<BoxedView>,
     /// `content` under a hidden scope that follows `offstage`.
@@ -24,7 +24,7 @@ pub struct Offstage {
 impl Default for Offstage {
     fn default() -> Self {
         Self {
-            offstage: true,
+            hides: true,
             content: None,
             child: Child::empty(),
         }
@@ -40,7 +40,7 @@ impl Offstage {
     /// Set whether the child is offstage (hidden, zero-size).
     #[must_use]
     pub fn offstage(mut self, offstage: bool) -> Self {
-        self.offstage = offstage;
+        self.hides = offstage;
         self.wrap();
         self
     }
@@ -57,7 +57,7 @@ impl Offstage {
     /// there, so toggling `offstage` keeps the child's state.
     fn wrap(&mut self) {
         self.child = self.content.clone().map_or_else(Child::empty, |content| {
-            Child::some(HiddenScope::new(self.offstage, content))
+            Child::some(HiddenScope::new(self.hides, content))
         });
     }
 }
@@ -70,7 +70,7 @@ impl RenderView for Offstage {
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        RenderOffstage::new(self.offstage)
+        RenderOffstage::new(self.hides)
     }
 
     fn update_render_object(
@@ -79,7 +79,7 @@ impl RenderView for Offstage {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_offstage(self.offstage);
+        impact |= render_object.set_offstage(self.hides);
         impact
     }
 

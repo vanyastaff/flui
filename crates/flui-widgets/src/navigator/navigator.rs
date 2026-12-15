@@ -932,14 +932,6 @@ impl NavigatorHandle {
         }
     }
 
-    /// The handle of `shared`.
-    fn from_shared(shared: Rc<NavigatorShared>) -> Self {
-        Self {
-            shared,
-            _owner_affine: PhantomData,
-        }
-    }
-
     /// This navigator's place in the Back descent.
     pub(super) fn back(&self) -> &super::back_root::BackStacks {
         &self.shared.back

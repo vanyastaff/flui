@@ -3615,6 +3615,32 @@ facade's `pop` and `pop_with`). `pop_until` stopping at the last page, and the
 last page beneath a popup surviving removal and pops: **Unasserted:** no test
 pins this.
 
+### A Back descends from one root to the Router that takes it
+
+**Choice:** each presentation registers one Back root with its `UrlOwnerSlot`
+(ADR-0443 §3): the navigator of the Router that owns the URL, or the home
+navigator of `WidgetsApp::new(home)`. Every other navigator places itself in
+the host list of the page it is built under (`navigator/back_root.rs`,
+`BackStacks`). A Back, from the slot, from `BackIntent` or from
+`NavigationOp::Pop`, descends from the root: of the inner navigators of its top
+page that no hidden scope covers (`interaction/hidden_scope.rs`, installed by
+`Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
+holds the focus goes first, then the rest by activation stamp, latest first.
+A stamp is drawn from the root's `IdMint` when a navigator mounts, is shown
+again, gains focus inside its subtree or receives a pointer down in it (a
+translucent `Listener` around a Router's navigator, outside the gesture arena),
+so mount order settles two navigators no one touched. The first navigator
+reached that pops or refuses takes the Back; with none, the level pops its own
+top page.
+
+**Pinned by:** `back_enters_the_focused_local_router_of_two`,
+`back_without_focus_enters_the_last_activated_local_router`,
+`back_before_any_activation_enters_the_last_mounted_local_router`,
+`back_never_enters_a_local_router_kept_offstage`,
+`back_never_enters_a_local_router_visibility_hides`,
+`a_home_app_takes_back_through_its_root_navigator` and
+`a_second_back_root_waits_until_the_first_leaves` (`tests/back_root.rs`).
+
 ### `go` reconciles by common prefix
 
 **Choice:** `RouterHandle::go(location)` derives the new stack with
