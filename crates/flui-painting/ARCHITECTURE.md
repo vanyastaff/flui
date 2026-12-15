@@ -626,13 +626,19 @@ side (the instance's edge bias), so bold text weighs the same on both routes.
 The bias fades out where the field has saturated, so the slot's padding takes
 no tint, and a segment holding a biased glyph leaves the early-Z compact path,
 whose instance carries its depth in the lane the bias takes. A run drawn with
-synthetic bold
-advances each cluster by `embolden_width` at its size: the paragraph is shaped
-again with that width added to the letter spacing of each span the run covers,
-so line breaking, carets and hit-testing see the wider run, and `liga` and
+synthetic bold advances each grapheme (or ligature) by `embolden_width` at its logical size,
+a layout quantity, so at a device scale other than 1 it differs from the
+growth the rasterizer draws at the device size by the ratio's slope (about 12%
+at 12 px and scale 2). The paragraph is shaped again with that width added to
+the letter spacing of each span's share of the run, each span by its own
+weight: fontique draws SemiBold and Regular on a Regular face from one
+instance, so Parley shapes them as one run, and the spacing that differs
+between them splits it, so paint reads each span's weight from a run of its
+own. Line breaking, carets and hit-testing see the wider run, and `liga` and
 `clig` are switched back on over spans that set no spacing of their own, since
-Parley turns the optional ligatures off under any letter spacing. A paragraph
-with no emboldened run is shaped once; one with any is shaped twice.
+Parley turns the optional ligatures off under any letter spacing; a style's own
+features still win. A paragraph with no emboldened span is shaped once; one
+with any is shaped twice.
 
 **Flutter:** Skia's paragraph module emboldens when the wanted weight is at
 least SemiBold and at least 200 above the face, and then by one width

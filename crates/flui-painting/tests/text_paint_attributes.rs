@@ -479,7 +479,7 @@ pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
 /// formed.
 pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
     use flui_painting::glyphs::Synthesis;
-    use flui_painting::typography::FontWeight;
+    use flui_painting::typography::{FontFeature, FontWeight, OpenTypeTag};
 
     let fonts = FontCollection::new();
     let size = 20.0_f32;
@@ -554,6 +554,79 @@ pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
         1,
         "the bold's advance keeps the fi ligature"
     );
+    let no_liga = TextSpan::with_children(vec![TextSpan::new("fi")]).with_style(
+        TextStyle {
+            font_weight: Some(FontWeight::W700),
+            ..base()
+        }
+        .with_font_feature(FontFeature::disable(OpenTypeTag::new(*b"liga"))),
+    );
+    let painter = laid_out(&fonts, TextPainter::new().with_text(no_liga), f64::INFINITY);
+    assert_eq!(
+        text_paragraph(&painted(&painter))
+            .runs()
+            .map(|run| run.glyphs().len())
+            .sum::<usize>(),
+        2,
+        "a style's own liga=0 outranks the ligatures the bold's advance keeps"
+    );
+
+    // The paragraph's own style (the root span's) supplies the weight and
+    // spacing of children that set none.
+    let rooted = |weight: FontWeight| {
+        width(vec![
+            TextSpan::with_children(vec![TextSpan::new("Ham"), TextSpan::new("burg")]).with_style(
+                TextStyle {
+                    font_weight: Some(weight),
+                    letter_spacing: Some(1.5),
+                    ..base()
+                },
+            ),
+        ])
+    };
+    let measured = rooted(FontWeight::W700) - rooted(FontWeight::W400);
+    let expected = 7.0 * grown(Synthesis::FULL_EMBOLDEN_WEIGHT);
+    assert!(
+        (measured - expected).abs() < 0.01,
+        "a root style's bold widens the line by {measured} px, not {expected}"
+    );
+
+    // Spans of different weights that fontique draws from one instance share
+    // a Parley run; each is widened and painted by its own weight.
+    let regular = width(vec![span("Hamburg", FontWeight::W400, None)]);
+    for (first, second, added) in [
+        (FontWeight::W600, FontWeight::W400, 3.0 * grown(200)),
+        (FontWeight::W400, FontWeight::W600, 4.0 * grown(200)),
+        (
+            FontWeight::W700,
+            FontWeight::W900,
+            3.0 * grown(Synthesis::FULL_EMBOLDEN_WEIGHT) + 4.0 * grown(500),
+        ),
+    ] {
+        let spans = || vec![span("Ham", first, None), span("burg", second, None)];
+        let measured = width(spans()) - regular;
+        assert!(
+            (measured - added).abs() < 0.01,
+            "{first:?} then {second:?} widens the line by {measured} px, not {added}"
+        );
+        let painter = laid_out(
+            &fonts,
+            TextPainter::new().with_text(TextSpan::with_children(spans())),
+            f64::INFINITY,
+        );
+        let painted_weights: Vec<u16> = text_paragraph(&painted(&painter))
+            .runs()
+            .map(|run| run.synthesis().embolden_weight)
+            .collect();
+        let expected: Vec<u16> = [first, second]
+            .into_iter()
+            .map(|weight| Synthesis::embolden_weight_for(f32::from(weight.value()), 400.0))
+            .collect();
+        assert_eq!(
+            painted_weights, expected,
+            "{first:?} then {second:?} paints each span emboldened by its own weight"
+        );
+    }
 }
 
 /// A face whose `OS/2` weight class is not a CSS weight (here 0) has no

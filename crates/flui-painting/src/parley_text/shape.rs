@@ -1195,7 +1195,12 @@ impl TextContext {
             self.shaped += 1;
         }
         let shaped = self.shape_spans_spaced(paragraph, spans, sources, &[])?;
-        let advances = bold_advances(&shaped.layout, spans, paragraph.default_style);
+        let advances = bold_advances(
+            &shaped.layout,
+            spans,
+            paragraph.default_style,
+            paragraph.font_weight_adjustment,
+        );
         if advances.is_empty() {
             return Ok(shaped);
         }
@@ -1436,13 +1441,20 @@ struct BoldAdvance {
     features: Option<Vec<FontFeature>>,
 }
 
-/// The advance each run of `layout` painted with synthetic bold adds, per
-/// span it covers. Empty, with no allocation, when no run asks for SemiBold
-/// or heavier.
+/// The advance synthetic bold adds to each span's share of each run of
+/// `layout`. Empty, with no allocation, when no span asks for SemiBold or
+/// heavier on a face that lacks it.
+///
+/// The weight is each span's own, not the run's: fontique gives SemiBold and
+/// Regular on a Regular face one font instance, so Parley shapes them as one
+/// run whose attributes are its first span's. The spans' different letter
+/// spacing splits that run on the second pass, so paint reads each span's
+/// weight from a run of its own.
 fn bold_advances(
     layout: &Layout<SpanBrush>,
     spans: &[(String, Option<TextStyle>)],
     default: Option<&TextStyle>,
+    adjustment: i32,
 ) -> Vec<BoldAdvance> {
     const LIGATURES_ON: [FontFeature; 2] = [
         FontFeature::new(Tag::new(b"liga"), 1),
@@ -1455,19 +1467,8 @@ fn bold_advances(
                 continue;
             };
             let run = glyph_run.run();
-            let requested = run.font_attrs().weight.value();
-            if requested.is_nan() || requested < crate::glyphs::Synthesis::BOLD_THRESHOLD {
-                continue;
-            }
-            let traits = display::FaceTraits::of(run.font());
-            let synthesis = display::synthesis_of(&run.synthesis(), requested, &traits);
-            let grown = synthesis.embolden_width(run.font_size());
-            if grown.is_nan() || grown <= 0.0 {
-                continue;
-            }
             let run_range = run.text_range();
-            // A run may cover several spans that shape alike; each keeps its
-            // own spacing and features.
+            let mut traits = None;
             let mut start = 0;
             for (text, style) in spans {
                 let span = start..start + text.len();
@@ -1477,6 +1478,16 @@ fn bold_advances(
                     continue;
                 }
                 let style = style.as_ref();
+                let requested = span_weight(style, default, adjustment);
+                if requested.is_nan() || requested < crate::glyphs::Synthesis::BOLD_THRESHOLD {
+                    continue;
+                }
+                let traits = *traits.get_or_insert_with(|| display::FaceTraits::of(run.font()));
+                let synthesis = display::synthesis_of(&run.synthesis(), requested, &traits);
+                let grown = synthesis.embolden_width(run.font_size());
+                if grown.is_nan() || grown <= 0.0 {
+                    continue;
+                }
                 let authored = style
                     .and_then(|style| style.letter_spacing)
                     .or_else(|| default.and_then(|style| style.letter_spacing));
@@ -1502,6 +1513,18 @@ fn bold_advances(
         }
     }
     advances
+}
+
+/// The weight a span is shaped at: its own or the paragraph default's,
+/// moved by the bold-text adjustment, as the span's properties push it;
+/// Regular (400) when neither sets one.
+fn span_weight(style: Option<&TextStyle>, default: Option<&TextStyle>, adjustment: i32) -> f32 {
+    adjusted_weight(style, default, adjustment).unwrap_or_else(|| {
+        style
+            .and_then(|style| style.font_weight)
+            .or_else(|| default.and_then(|style| style.font_weight))
+            .map_or(400.0, |weight| f32::from(weight.value()))
+    })
 }
 
 /// `text` as Parley is handed it: a CR directly before an LF becomes a
