@@ -14,6 +14,7 @@
 
 pub mod pulse;
 
+pub mod home;
 pub mod trips;
 
 mod ink;
