@@ -276,7 +276,8 @@ mod tests {
     use std::time::Duration;
 
     use flui_foundation::ValueKey;
-    use flui_foundation::geometry::{EdgeInsets, Offset};
+    use flui_foundation::geometry::{Axis, EdgeInsets, Offset, RRect, Radius, Rect, Size};
+    use flui_painting::Alignment;
     use flui_painting::styling::Color;
 
     use super::{
@@ -379,6 +380,45 @@ mod tests {
         let inset = EdgeInsets::all(8.0);
         assert_eq!((&&Field(&inset, &EdgeInsets::all(8.0))).same(), Some(true));
         assert_eq!((&&Field(&inset, &EdgeInsets::all(4.0))).same(), Some(false));
+        for side in 0..4 {
+            let mut other = inset;
+            *[
+                &mut other.top,
+                &mut other.right,
+                &mut other.bottom,
+                &mut other.left,
+            ][side] = 4.0;
+            assert_eq!(
+                (&&Field(&inset, &other)).same(),
+                Some(false),
+                "an inset that differs on side {side} alone"
+            );
+        }
+        assert_eq!((&&Field(&Some(1_u8), &Some(2))).same(), Some(false));
+        let size: Size = Size::new(1.0, 2.0);
+        assert_eq!((&&Field(&size, &Size::new(1.0, 2.0))).same(), Some(true));
+        assert_eq!((&&Field(&size, &Size::new(2.0, 2.0))).same(), Some(false));
+        assert_eq!(
+            (&&Field(&Axis::Vertical, &Axis::Vertical)).same(),
+            Some(true)
+        );
+        assert_eq!(
+            (&&Field(&Axis::Vertical, &Axis::Horizontal)).same(),
+            Some(false)
+        );
+        assert_eq!(
+            (&&Field(&Alignment::TOP_LEFT, &Alignment::TOP_LEFT)).same(),
+            Some(true)
+        );
+        assert_eq!(
+            (&&Field(&Alignment::TOP_LEFT, &Alignment::CENTER_LEFT)).same(),
+            Some(false)
+        );
+        fn is_view_value<T: ViewValue + ?Sized>() {}
+        is_view_value::<flui_foundation::geometry::Point>();
+        is_view_value::<Rect>();
+        is_view_value::<Radius>();
+        is_view_value::<RRect>();
         let at: Offset = Offset::new(1.0, 2.0);
         assert_eq!((&&Field(&at, &Offset::new(1.0, 2.0))).same(), Some(true));
         assert_eq!((&&Field(&at, &Offset::new(1.0, 3.0))).same(), Some(false));
