@@ -48,6 +48,7 @@ mod image;
 mod interaction;
 mod layout;
 mod opacity_sample;
+mod paint_subscriptions;
 mod proxy;
 mod scene3d;
 mod shimmer;

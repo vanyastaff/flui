@@ -351,6 +351,8 @@ impl RasterBackend for StandInBackend {
 
     fn reclaim(&mut self, _level: MemoryPressureLevel) {}
 
+    fn reclaim_transient(&mut self) {}
+
     fn is_device_lost(&self) -> bool {
         self.shared.lock().device.lost
     }
@@ -423,6 +425,9 @@ impl RasterBackend for StandInBackend {
     fn can_request_devices(&self) -> bool {
         true
     }
+
+    /// The headless window waits on no frame: nothing to tell.
+    fn frame_not_presented(&mut self, _slot: SlotId) {}
 
     fn take_gpu_time(&mut self, _slot: SlotId) -> Option<flui_foundation::GpuFrameTime> {
         None

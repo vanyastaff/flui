@@ -13,12 +13,11 @@ use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input::{InputPath, InputPolicy, PointerDevice};
 use flui_protocol::method::{self, Method, MethodEffect, ServedBy};
-use flui_protocol::session::{
-    AppDescription, Capabilities, Closed, Empty, HelloReply, Isolation, WindowList,
-};
+use flui_protocol::session::{AppDescription, Capabilities, Closed, Empty, HelloReply, Isolation};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::ProtocolVersion;
 use flui_protocol::wait::{FramesParams, SettledParams, WaitParams};
+use flui_protocol::window::Windows;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -354,7 +353,7 @@ impl Driver {
         let listed = std::mem::take(&mut capabilities.pointers);
         let serves = |name: &str| capabilities.methods.iter().any(|method| method == name);
         let mut paths = Vec::new();
-        if serves(method::SemanticsAct::NAME) {
+        if serves(method::ElementPerformAction::NAME) {
             paths.push(InputPath::Semantic);
         }
         if serves(method::InputInject::NAME) {
@@ -620,18 +619,19 @@ impl Driver {
             .main_window()
             .and_then(|mut window| window.placement())
             .ok();
-        let record = (options.record_layers && self.serves(method::RecordStart::NAME)).then(|| {
-            let native = self
-                .hello()
-                .capabilities
-                .as_ref()
-                .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
-            let mut params = RecordParams::input(None).keep_text(options.keep_text);
-            if native {
-                params.layers.push(RecordLayer::Native);
-            }
-            (params, native)
-        });
+        let record =
+            (options.record_layers && self.serves(method::RecordingStart::NAME)).then(|| {
+                let native = self
+                    .hello()
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
+                let mut params = RecordParams::input(None).keep_text(options.keep_text);
+                if native {
+                    params.layers.push(RecordLayer::Native);
+                }
+                (params, native)
+            });
         let layers = record
             .as_ref()
             .map_or_default(|(params, _)| params.layers.clone());
@@ -642,7 +642,7 @@ impl Driver {
             self.trace = Some(writer);
             return Ok(());
         };
-        let started = match self.agent::<method::RecordStart>(params, Duration::ZERO) {
+        let started = match self.agent::<method::RecordingStart>(params, Duration::ZERO) {
             Ok(started) => started,
             Err(error) => {
                 writer.abandon();
@@ -650,8 +650,9 @@ impl Driver {
             }
         };
         let mut first = FirstPanic::new();
-        let held =
-            first.contain(|| writer.hold_recording(started.recording, &started.header, native));
+        let held = first.contain(|| {
+            writer.hold_recording(started.window, started.recording, &started.header, native)
+        });
         match held {
             Some(Ok(())) => {
                 self.trace = Some(writer);
@@ -660,7 +661,7 @@ impl Driver {
             held => {
                 // The recording the trace cannot hold is stopped, its answer of no use now; a
                 // panic in the stop is held behind the first failure, never in its place.
-                first.contain(|| self.stop_recording(started.recording));
+                first.contain(|| self.stop_recording(started.window, started.recording));
                 writer.abandon();
                 match held {
                     Some(Err(error)) => {
@@ -679,14 +680,19 @@ impl Driver {
         }
     }
 
-    /// Stop the app's recording `number`; called with no trace held, so it is no row of one.
-    fn stop_recording(&mut self, number: u64) -> Option<flui_protocol::record::RecordSummary> {
+    /// Stop the app's recording `number` of `window`; called with no trace held, so it is no row
+    /// of one.
+    fn stop_recording(
+        &mut self,
+        window: flui_protocol::tree::WindowId,
+        number: u64,
+    ) -> Option<flui_protocol::record::RecordSummary> {
         debug_assert!(
             self.trace.is_none(),
             "a trace's own stop is no command of it"
         );
-        self.agent::<method::RecordStop>(
-            flui_protocol::record::RecordStopParams::new(number),
+        self.agent::<method::RecordingStop>(
+            flui_protocol::record::RecordStopParams::new(window, number),
             Duration::ZERO,
         )
         .ok()
@@ -759,7 +765,7 @@ impl Driver {
         // answers, are taken from the events after it.
         let stopped = writer
             .recording()
-            .and_then(|number| self.stop_recording(number));
+            .and_then(|(window, number)| self.stop_recording(window, number));
         self.drain_events(&mut writer);
         let dir = writer.dir().to_owned();
         let summary = writer.finish(stopped, report.verdict())?;
@@ -800,8 +806,8 @@ impl Driver {
     ///
     /// When the app cannot answer.
     pub fn windows(&mut self) -> Result<Vec<WindowId>> {
-        self.agent::<method::WindowsList>(Empty {}, Duration::ZERO)
-            .map(|WindowList { windows, .. }| windows)
+        self.agent::<method::WindowList>(Empty {}, Duration::ZERO)
+            .map(|Windows { windows, .. }| windows)
     }
 
     /// The app's first window.

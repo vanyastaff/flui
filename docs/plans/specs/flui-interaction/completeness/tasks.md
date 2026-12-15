@@ -57,7 +57,7 @@
 ## Ярус 5 — фокус для T19 (задачи спеки focus-keyboard, сделаны здесь)
 
 T19 были нужны модальность ввода, Back/Dismiss и правило клавиш во время перехода маршрута из спеки
-[focus-keyboard](../../focus-keyboard/tasks.md). Её задачи ниже сделаны в интеграционной ветке и слиты с ней;
+focus-keyboard (закрыта: код на `main`). Её задачи ниже сделаны в интеграционной ветке и слиты с ней;
 остальное (T2, T4 → T33, T9, T11 → T33, T12–T16) остаётся в её плане.
 
 | ID | Задача | Требования | Зависит от | Статус |
@@ -129,7 +129,7 @@ T19 были нужны модальность ввода, Back/Dismiss и пр�
 | T41a–e | iOS: ввод · DnD · haptics · `UITextInput` · XCUITest и записи | P10, P14, R8 | T12, T09 и ядро функции | todo |
 | T42a–e | Android: ввод · DnD · haptics · `InputConnection` · `adb shell input`, `uinput` и записи (ADR-0215 §8) | P11, P14, R8 | T12, T09 и ядро функции | merged; часть путей не исполнена (V4), таблица порядка IME построена (V6) |
 | T43a | Linux, нативные хосты Wayland и X11: честный `composing` IME (text-input-v3, IBus/Fcitx5, XIM; строки V6) и `Unavailable`-пути (haptics, исключение системных жестов; на X11: фазы прокрутки и удержание) | P12 | T12 | merged; таблица `availability::wayland`/`x11` держится `every_backend_states_its_availability` и `every_backend_says_whether_a_touchpad_hold_and_swipe_reach_it` |
-| T43b | Linux: записи ввода инъекцией (uinput, XTest, libei) и их проигрывание | P12, R8 | T12 | в работе (#3714): Wayland пишется через сценарный композитор (`wayland_scripted_touch_and_pinch.jsonl`, `wayland_scripted_pen.jsonl`) и Weston (`wayland_weston_mouse_wheel.jsonl`); касания, перо и жесты X11 в облачном контейнере не инъецируются (нет `/dev/uinput`, у Xvfb только core и XTest) |
+| T43b | Linux: записи ввода инъекцией (uinput, XTest, libei) и их проигрывание | P12, R8 | T12 | merged: X11 пишется через XTest (`x11_xtest_mouse_and_wheel.jsonl`, `x11_xtest_keys.jsonl`), Wayland через сценарный композитор (`wayland_scripted_touch_and_pinch.jsonl`, `wayland_scripted_pen.jsonl`, `wayland_scripted_keys.jsonl`) и Weston (`wayland_weston_mouse_wheel.jsonl`); клавиши журналирует шов доставки окна для всех хостов (ADR-0445); касания, перо и жесты X11 не инъецируются (нет `/dev/uinput`, у Xvfb только core и XTest) и стоят строками `touch`, `pen-and-stylus`, `trackpad-pinch-and-rotate`, `touchpad-swipe-is-a-gesture` в `platform-parity.toml` |
 | T43c | Linux: перо (tablet-v2, XInput 2), жесты тачпада (pointer-gestures, XInput 2.4), DnD в обе стороны (`wl_data_device`, XDND) | P12 | T12 | merged; перо и жесты: разбор (`a_tablet_frame_is_one_reading_per_change`, `a_pinch_is_one_pan_zoom_about_the_cursor`, `a_pen_takes_the_cursor_over_and_gives_it_back`, `a_touchpad_pinch_is_one_pan_zoom`), DnD: `wayland_drag` и `x11_backend_conformance`; заявки: в таблице доступности; аппаратные перо и тачпад не исполнены |
 | T44a–e | Web: ввод и синхронный `preventDefault` · HTML DnD · вибрация · IME (`EditContext`/`<textarea>`) · BiDi и записи | P13, P14, P15, R8, Q4 | T12 и ядро функции; спека web-canvas-input-ownership | merged; исполнено только в headless Chrome (V5), таблица порядка IME построена (V6) |
 

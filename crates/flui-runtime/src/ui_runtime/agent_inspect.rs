@@ -28,6 +28,8 @@ use flui_protocol::{
     inspect::NonFinite,
 };
 
+use flui_view::__runtime::LeaseId;
+
 use super::UiRuntime;
 use super::agent::{AgentError, ReplySender, send_reply};
 use super::settlement::PendingFrame;
@@ -44,26 +46,33 @@ pub(crate) const MAX_PARKED_LAYER_READS: usize = 16;
 pub(crate) struct PendingLayerRead {
     query: SnapshotQuery,
     reply: ReplySender<InspectReading>,
+    /// The lease it was asked through: its end answers the read `gone`.
+    lease: LeaseId,
 }
 
 impl PendingLayerRead {
     pub(crate) fn abandon(self) {
         send_reply(&self.reply, None, Err(AgentError::PresentationGone));
     }
+
+    /// The lease it was asked through ended before the window showed a scene.
+    pub(crate) fn lease_ended(self) {
+        send_reply(&self.reply, None, Err(AgentError::LeaseEnded));
+    }
 }
 
 /// Which of a window's trees an inspection reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectTarget {
-    /// The element tree (`inspect.widgets`, ids `v3.2`).
+    /// The element tree (`inspect.widget_tree`, ids `v3.2`).
     Widgets,
-    /// The render tree (`inspect.render`, ids `r12`).
+    /// The render tree (`inspect.render_tree`, ids `r12`).
     Render,
-    /// The layers of the next scene the window shows (`inspect.layers`, ids `l4.2:3@7`).
+    /// The layers of the next scene the window shows (`inspect.layer_tree`, ids `l4.2:3@7`).
     Layers,
 }
 
-/// The owner half of `inspect.widgets` and `inspect.render`, read at the owner's turn.
+/// The owner half of `inspect.widget_tree` and `inspect.render_tree`, read at the owner's turn.
 pub(super) fn inspect(
     state: &PresentationState,
     target: InspectTarget,
@@ -90,6 +99,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         params: &InspectParams,
+        lease: LeaseId,
         reply: ReplySender<InspectReading>,
     ) {
         let query = match query_of(params, state.id(), InspectTarget::Layers) {
@@ -119,10 +129,11 @@ impl UiRuntime {
         // The repaint is asked for before the read is parked: the wake reaches the platform, user
         // code, and one that panics has parked nothing, so the serving turn's answer is true.
         self.request_redraw_for(state);
-        state
-            .agent_layer_reads
-            .borrow_mut()
-            .push(PendingLayerRead { query, reply });
+        state.agent_layer_reads.borrow_mut().push(PendingLayerRead {
+            query,
+            reply,
+            lease,
+        });
     }
 }
 
@@ -131,6 +142,13 @@ impl UiRuntime {
 pub(crate) struct StagedLayerRead {
     read: PendingLayerRead,
     reading: Result<InspectReading, AgentError>,
+}
+
+impl StagedLayerRead {
+    /// The lease the read was asked through.
+    pub(crate) fn lease(&self) -> LeaseId {
+        self.read.lease
+    }
 }
 
 /// Runs `deliver` for every item even if one panics, and returns the first panic: a reply goes
@@ -213,6 +231,28 @@ impl PresentationState {
             .iter()
             .map(PendingFrame::staged_layer_reads)
             .sum::<usize>()
+    }
+
+    /// The layer reads asked through `lease`, parked or staged with a frame still pending, taken
+    /// off the window, to be answered `gone`.
+    pub(crate) fn take_agent_layer_reads_of(&self, lease: LeaseId) -> Vec<PendingLayerRead> {
+        let mut taken: Vec<PendingLayerRead> = {
+            let mut parked = self.agent_layer_reads.borrow_mut();
+            let (taken, kept) = std::mem::take(&mut *parked)
+                .into_iter()
+                .partition(|read: &PendingLayerRead| read.lease == lease);
+            *parked = kept;
+            taken
+        };
+        for frame in self.pending_frames.borrow_mut().iter_mut() {
+            taken.extend(
+                frame
+                    .take_layer_reads_of(lease)
+                    .into_iter()
+                    .map(|staged| staged.read),
+            );
+        }
+        taken
     }
 
     /// The window closes: every read parked, or staged with a frame still pending, is answered

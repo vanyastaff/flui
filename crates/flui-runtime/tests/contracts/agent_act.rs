@@ -1,12 +1,13 @@
 //! An agent acts on a window through its development-agent handle (ADR-0095 §3): a
-//! `semantics.act` whose target is a locator is resolved in the owner turn that runs the
+//! `element.perform_action` whose target is a locator is resolved in the owner turn that runs the
 //! action, on the tree the action starts on.
 
+use flui_protocol::session::ClientRole;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use flui_protocol::method::{SemanticsAct, SemanticsLocate};
+use flui_protocol::method::{ElementLocate, ElementPerformAction};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, error::ErrorCode, error::ErrorObject, error::HandleKind,
     error::Retry, geometry::LogicalPoint, locator::LocateParams, locator::Locator,
@@ -103,15 +104,19 @@ fn act(
     window: &AgentWindow,
     target: Target,
 ) -> Result<ActOutcome, ErrorObject> {
-    let call = window
-        .call::<SemanticsAct>(ActParams::new(target, ActionName::Invoke))
+    let call = host
+        .lease(window, ClientRole::Driver)
+        .expect("the driver's lease")
+        .call::<ElementPerformAction>(ActParams::new(target, ActionName::Invoke))
         .expect("the inbox has room");
     answer(host, call)
 }
 
 fn locate(host: &mut HeadlessHost, window: &AgentWindow, locator: Locator) -> Matches {
-    let call = window
-        .call::<SemanticsLocate>(LocateParams::new(locator))
+    let call = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
+        .call::<ElementLocate>(LocateParams::new(locator))
         .expect("the inbox has room");
     answer(host, call).expect("the committed tree resolves the locator")
 }
@@ -226,15 +231,19 @@ fn a_call_that_addresses_another_window_is_refused_where_it_is_made() {
     let element = locate(&mut host, &window, Locator::named("Go")).matches[0].element;
     let other = WindowId::from_u64(window.id().get() + 1).expect("non-zero");
 
-    let refused = window
-        .call::<SemanticsAct>(ActParams::new(
+    let refused = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
+        .call::<ElementPerformAction>(ActParams::new(
             ElementRef::new(other, element.element),
             ActionName::Invoke,
         ))
         .expect_err("another window's element");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    let refused = window
-        .call::<SemanticsLocate>(LocateParams::new(Locator::named("Go").in_window(other)))
+    let refused = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
+        .call::<ElementLocate>(LocateParams::new(Locator::named("Go").in_window(other)))
         .expect_err("another window's locator");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
     let _ = host.pump(Duration::ZERO);

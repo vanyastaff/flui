@@ -1,0 +1,324 @@
+//! A golden run's policy: whether it blesses, whether a frame it cannot
+//! verify fails it, and where the images of a failure go (ADR-0400 §6).
+//!
+//! Every holder of goldens (the engine's own `golden` target, the test kit's
+//! `Settled::golden`) reads the run's environment here, so a variable means
+//! the same in each:
+//!
+//! - `FLUI_BLESS` set: a frame becomes its reference, on the named adapter
+//!   only; a frame that differs writes nothing when it is unset;
+//! - `FLUI_REQUIRE_GOLDENS` set: a frame drawn on another adapter, or no
+//!   renderer at all, fails instead of skipping;
+//! - `FLUI_READBACK_DUMP_DIR`: where a frame that differs writes its actual,
+//!   expected and diff images, and a frame that cannot be verified its
+//!   actual;
+//! - `LP_NUM_THREADS`: the rasteriser thread count, part of the adapter's
+//!   identity (lavapipe draws the same bytes only with one thread).
+
+use std::path::PathBuf;
+
+use super::golden::{AdapterIdentity, GoldenFrame, GoldenOutcome, GoldenStore};
+
+/// The variable that makes a run bless.
+const BLESS: &str = "FLUI_BLESS";
+/// The variable that makes a frame a run cannot verify fail it.
+const REQUIRE: &str = "FLUI_REQUIRE_GOLDENS";
+/// The variable naming where a failure's images go.
+const DUMP_DIR: &str = "FLUI_READBACK_DUMP_DIR";
+/// The variable that fixes lavapipe's rasteriser thread count.
+const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
+
+/// What one hold of a frame came to, when it did not fail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Held {
+    /// The frame is within the tolerance of its reference.
+    Matches,
+    /// The frame was written as its reference.
+    Blessed(PathBuf),
+    /// A bless found the reference equal to the frame and left it.
+    Unchanged,
+    /// The run could not verify the frame (another adapter, or no renderer)
+    /// and does not require goldens: the report says why, and where the
+    /// candidate was written.
+    Skipped(String),
+}
+
+/// A hold that fails its test: the frame differs, or the run requires what
+/// it could not verify, with the images written for a reader named.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct HoldFailure(String);
+
+/// The policy of one golden run, read from its environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoldenRun {
+    bless: bool,
+    require: bool,
+    failures: PathBuf,
+    rasterizer_threads: Option<u32>,
+}
+
+impl GoldenRun {
+    /// The run's policy from its environment; a failure's images go to
+    /// `FLUI_READBACK_DUMP_DIR`, or to `default_failures` when it is unset.
+    #[must_use]
+    pub fn from_env(default_failures: impl Into<PathBuf>) -> Self {
+        Self::from_vars(|name| std::env::var_os(name), default_failures)
+    }
+
+    /// The policy `var` gives, as [`Self::from_env`] reads it from the environment.
+    fn from_vars(
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+        default_failures: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            bless: var(BLESS).is_some(),
+            require: var(REQUIRE).is_some(),
+            failures: var(DUMP_DIR).map_or_else(|| default_failures.into(), PathBuf::from),
+            rasterizer_threads: var(RASTERIZER_THREADS)
+                .and_then(|value| value.to_str()?.parse::<u32>().ok()),
+        }
+    }
+
+    /// The adapter of a renderer that reports `name`, `driver_info` and
+    /// `backend`, with the rasteriser thread count the run fixed.
+    #[must_use]
+    pub fn adapter(&self, name: &str, driver_info: &str, backend: &str) -> AdapterIdentity {
+        AdapterIdentity::new(name, driver_info, backend).rasterizer_threads(self.rasterizer_threads)
+    }
+
+    /// What a run with no renderer does with a frame it was to hold: skip,
+    /// or fail when it requires goldens or blesses.
+    ///
+    /// # Errors
+    ///
+    /// When the run requires goldens or blesses.
+    pub fn without_renderer(&self, name: &str, reason: &str) -> Result<Held, HoldFailure> {
+        let report = format!("{name}: no renderer draws the frame: {reason}");
+        if self.require || self.bless {
+            return Err(HoldFailure(format!(
+                "{report}\nThe run requires goldens ({REQUIRE} or {BLESS} is set)."
+            )));
+        }
+        Ok(Held::Skipped(report))
+    }
+
+    /// Holds `frame`, drawn on `adapter`, against its reference in `store`,
+    /// or blesses it when the run blesses.
+    ///
+    /// # Errors
+    ///
+    /// When the frame differs from its reference (its actual, expected and
+    /// diff images written), when the run cannot verify it and requires
+    /// goldens or blesses, and when the store cannot be read or written.
+    pub fn hold(
+        &self,
+        store: &GoldenStore,
+        adapter: &AdapterIdentity,
+        frame: &GoldenFrame<'_>,
+    ) -> Result<Held, HoldFailure> {
+        let name = frame.name();
+        let outcome = if self.bless {
+            store.bless(adapter, frame)
+        } else {
+            store.compare(adapter, frame)
+        }
+        .map_err(|error| HoldFailure(format!("{name}: {error}")))?;
+        match outcome {
+            GoldenOutcome::Matches { .. } => Ok(Held::Matches),
+            GoldenOutcome::Unchanged => Ok(Held::Unchanged),
+            GoldenOutcome::Blessed { path } => Ok(Held::Blessed(path)),
+            GoldenOutcome::Differs(mismatch) => {
+                let written = mismatch
+                    .write_images(&self.failures)
+                    .map_or_else(|error| error.to_string(), |paths| format!("{paths:#?}"));
+                Err(HoldFailure(format!(
+                    "{mismatch}\nimages: {written}\nIf the new frame is right, bless it on the \
+                     named adapter with {BLESS}=1 (docs/testing.md, \"Engine goldens\")."
+                )))
+            }
+            GoldenOutcome::CannotVerify { named, run } => {
+                let written = frame
+                    .write_actual(&self.failures)
+                    .map_or_else(|error| error.to_string(), |path| path.display().to_string());
+                let report = format!(
+                    "{name}: drawn on an adapter other than the one {} names, so it cannot be \
+                     verified.\nnamed:\n{named}\nthis run:\n{run}\ncandidate: {written}",
+                    store.record_path().display()
+                );
+                if self.bless {
+                    return Err(HoldFailure(format!(
+                        "{report}\nA bless writes nothing off the named adapter."
+                    )));
+                }
+                if self.require {
+                    return Err(HoldFailure(report));
+                }
+                Ok(Held::Skipped(report))
+            }
+        }
+    }
+}
+
+impl HoldFailure {
+    /// A failure that reads `message`, for a holder that fails before the store is reached (a
+    /// frame its renderer could not draw).
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use super::{BLESS, DUMP_DIR, GoldenRun, Held, RASTERIZER_THREADS, REQUIRE};
+    use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
+
+    const NAMED: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
+
+    fn adapter(name: &str) -> AdapterIdentity {
+        AdapterIdentity::new(name, "Mesa 26.2.4", "vulkan").rasterizer_threads(Some(1))
+    }
+
+    fn store_in(dir: &Path) -> GoldenStore {
+        std::fs::write(
+            dir.join("goldens.toml"),
+            format!(
+                "[adapter]\nname = {NAMED:?}\ndriver_info = \"Mesa 26.2.4\"\nbackend = \
+                 \"vulkan\"\nrasterizer_threads = 1\n\n[tolerance]\nmax_channel_diff = 0\n"
+            ),
+        )
+        .expect("the scratch record is written");
+        GoldenStore::open(dir).expect("the scratch record opens")
+    }
+
+    /// A run whose environment sets `set`, its failures under `dir/failures`.
+    fn run(set: &[&str], dir: &Path) -> GoldenRun {
+        GoldenRun::from_vars(
+            |name| set.contains(&name).then(|| OsString::from("1")),
+            dir.join("failures"),
+        )
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    fn frame(rgba: &[u8; 4]) -> GoldenFrame<'_> {
+        GoldenFrame::try_new("dot", 1, 1, rgba).expect("a valid frame")
+    }
+
+    #[test]
+    fn the_environment_names_the_policy() {
+        let dir = Path::new("/scratch");
+        let plain = run(&[], dir);
+        assert!(!plain.bless && !plain.require);
+        assert_eq!(plain.failures, dir.join("failures"));
+        assert!(run(&[BLESS], dir).bless && !run(&[BLESS], dir).require);
+        assert!(run(&[REQUIRE], dir).require && !run(&[REQUIRE], dir).bless);
+        let set = |value: &'static str| {
+            GoldenRun::from_vars(
+                move |name| match name {
+                    DUMP_DIR => Some(OsString::from("/dump")),
+                    RASTERIZER_THREADS => Some(OsString::from(value)),
+                    _ => None,
+                },
+                dir,
+            )
+        };
+        assert_eq!(set("1").failures, Path::new("/dump"));
+        assert_eq!(
+            set("1").adapter(NAMED, "Mesa 26.2.4", "vulkan"),
+            adapter(NAMED),
+            "the thread count the run fixed is part of the adapter"
+        );
+        assert_ne!(
+            set("x").adapter(NAMED, "Mesa 26.2.4", "vulkan"),
+            adapter(NAMED),
+            "a thread count that does not parse fixes none"
+        );
+    }
+
+    #[test]
+    fn a_frame_held_on_the_named_adapter_matches_blesses_or_fails_with_its_images() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let store = store_in(dir.path());
+        let named = adapter(NAMED);
+
+        let missing = run(&[], dir.path())
+            .hold(&store, &named, &frame(&RED))
+            .expect_err("a frame with no reference fails");
+        assert!(missing.to_string().contains("no reference"), "{missing}");
+
+        let blessed = run(&[BLESS], dir.path()).hold(&store, &named, &frame(&RED));
+        assert!(matches!(blessed, Ok(Held::Blessed(_))), "{blessed:?}");
+        assert_eq!(
+            run(&[BLESS], dir.path()).hold(&store, &named, &frame(&RED)),
+            Ok(Held::Unchanged)
+        );
+        assert_eq!(
+            run(&[], dir.path()).hold(&store, &named, &frame(&RED)),
+            Ok(Held::Matches)
+        );
+
+        let differs = run(&[], dir.path())
+            .hold(&store, &named, &frame(&BLUE))
+            .expect_err("a frame that differs fails");
+        assert!(differs.to_string().contains("differs"), "{differs}");
+        for image in ["dot.actual.png", "dot.expected.png", "dot.diff.png"] {
+            assert!(
+                dir.path().join("failures").join(image).is_file(),
+                "{image} is written for the reader"
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_off_the_named_adapter_skips_unless_the_run_requires_or_blesses() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let store = store_in(dir.path());
+        let other = adapter("llvmpipe (LLVM 21.1.0, 128 bits)");
+
+        let skipped = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
+        assert!(
+            matches!(&skipped, Ok(Held::Skipped(report))
+                if report.contains("128 bits") && report.contains(NAMED)
+                    && report.contains("goldens.toml")),
+            "a run that requires nothing skips and names both adapters: {skipped:?}"
+        );
+        assert!(dir.path().join("failures/dot.actual.png").is_file());
+
+        for policy in [REQUIRE, BLESS] {
+            let failed = run(&[policy], dir.path()).hold(&store, &other, &frame(&RED));
+            assert!(failed.is_err(), "{policy}: {failed:?}");
+        }
+        assert!(
+            !dir.path().join("dot.png").exists(),
+            "a bless off the named adapter writes no reference"
+        );
+    }
+
+    #[test]
+    fn a_run_without_a_renderer_skips_unless_it_requires_or_blesses() {
+        let dir = Path::new("/scratch");
+        let skipped = run(&[], dir).without_renderer("dot", "no adapter");
+        assert!(
+            matches!(&skipped, Ok(Held::Skipped(report))
+                if report.starts_with("dot:") && report.contains("no adapter")),
+            "{skipped:?}"
+        );
+        assert!(
+            run(&[REQUIRE], dir)
+                .without_renderer("dot", "no adapter")
+                .is_err()
+        );
+        assert!(
+            run(&[BLESS], dir)
+                .without_renderer("dot", "no adapter")
+                .is_err()
+        );
+    }
+}

@@ -21,7 +21,7 @@ mod path;
 pub(crate) mod url_owner;
 
 pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlRefused, OpenedUrl};
-pub use path::{RouteParseError, RoutePath};
+pub use path::{RouteParseError, RoutePath, RoutePathRef, RouteSegment};
 
 /// What a [`NavigationIntent`] asks the URL owner to do.
 #[non_exhaustive]
@@ -79,13 +79,6 @@ pub trait UrlOwner: 'static {
     /// the middle of another edit or its UI runtime is building; and
     /// [`NavigationRefused::NoUrlOwner`] when the owner has unmounted.
     fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
-
-    /// Whether a [`NavigationOp::Pop`] would handle a system Back request
-    /// rather than leaving it to the platform (`NothingToPop`).
-    #[must_use]
-    fn handles_back(&self) -> bool {
-        false
-    }
 
     /// The owner's current route path, if it publishes one to the platform
     /// shell (for example, `window.history` on the web).

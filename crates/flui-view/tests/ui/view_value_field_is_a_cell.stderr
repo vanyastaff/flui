@@ -1,0 +1,19 @@
+error[E0277]: `RefCell<Vec<String>>` is not a `ViewValue`: two of its values are not known to build the same view
+  --> tests/ui/view_value_field_is_a_cell.rs:11:12
+   |
+11 |     notes: Rc<RefCell<Vec<String>>>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^ compared by value here
+   |
+   = help: the trait `ViewValue` is not implemented for `RefCell<Vec<String>>`
+   = note: derive `ViewValue` for a type whose fields compare by value; a cell, a lock or a closure never does (ADR-0448)
+   = help: the following other types implement trait `ViewValue`:
+             &T
+             ()
+             (A,)
+             (A, B)
+             (A, B, C)
+             (A, B, C, D)
+             Arc<T>
+             Box<T>
+           and $N others
+   = note: required for `Rc<RefCell<Vec<String>>>` to implement `ViewValue`

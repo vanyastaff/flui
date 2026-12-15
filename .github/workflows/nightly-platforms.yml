@@ -12,9 +12,10 @@ name: Nightly platforms
 #             need the input desktop on the runner's; AppKit), the GPU
 #             readback suites on Direct3D 12, which a runner
 #             without a GPU answers with WARP (ADR-0244 §1), and on Metal, the
-#             reader of an image's code ranges (Mach-O, PE), and
-#             the counter and acceptance scenarios on the desktop.
-#   linux   — the counter and acceptance scenarios on the native X11 host
+#             reader of an image's code ranges (Mach-O, PE).
+#   desktop-scenarios — on the same two, beside them: the counter and
+#             acceptance scenarios on the desktop.
+#   linux  — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
 #   ios     — the counter scenario on a booted iOS Simulator.
 #   android — the counter scenario on an Android emulator (x86_64, KVM).
@@ -127,12 +128,9 @@ jobs:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
     if: ${{ !inputs.time-reloads }}
     runs-on: ${{ matrix.os }}
-    # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
       contents: read
-      actions: read
-    # The suites take about 70 minutes on Windows, and each scenario builds a project of its own
-    # from cold, about 16 minutes there.
+    # The suites take about 100 minutes on Windows.
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -154,7 +152,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -233,15 +231,48 @@ jobs:
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+
+  # The desktop scenarios, beside the suites rather than after them: on Windows the suites take
+  # about 100 minutes (the GPU readbacks 45 of them, one test thread on WARP) and the scenarios
+  # 80, which together outgrew the 180-minute job.
+  desktop-scenarios:
+    name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
+    if: ${{ !inputs.time-reloads }}
+    runs-on: ${{ matrix.os }}
+    # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
+    permissions:
+      contents: read
+      actions: read
+    # Each scenario builds a project of its own from cold, about 16 minutes on Windows.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9
 
       # The scenario's app builds offline from the workspace's lockfile.
       - name: cargo fetch
-        if: ${{ !cancelled() }}
         run: cargo fetch --locked
 
       - name: Counter and acceptance scenarios on the desktop
-        if: ${{ !cancelled() }}
         # The step takes 40 to 65 min, most of it building the scenarios' apps: a
         # scenario that stops answering fails the step at 100 min instead of holding the job.
         timeout-minutes: 100
@@ -282,7 +313,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -335,7 +366,7 @@ jobs:
           targets: aarch64-apple-ios-sim
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -385,7 +416,7 @@ jobs:
           targets: x86_64-linux-android
 
       - name: Install cargo-nextest and cargo-ndk
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9,cargo-ndk
 
@@ -441,7 +472,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -458,7 +489,7 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, linux, ios, android]
+    needs: [desktop, desktop-scenarios, linux, ios, android]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     permissions:

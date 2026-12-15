@@ -3,13 +3,14 @@
 //! tree, and the actionability facts join the tree's with the render
 //! hit-test's, run outside every semantics borrow.
 
+use super::LeasedWindow;
 use flui_protocol::method;
 use flui_protocol::{
     act::Actionability, act::ActionabilityParams, error::ErrorCode, error::ErrorObject,
     error::HandleKind, geometry::LogicalPoint, locator::LocateParams, locator::Locator,
     locator::Matches, tree::ElementRef, tree::WindowId, wire::ActionName, wire::Role,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use flui_view::dev_agent::AgentAnswer;
 use std::sync::atomic::AtomicU32;
 
 use super::agent_semantics::{act_params, answer, counter, find, frame, read};
@@ -23,9 +24,9 @@ fn window_of(ui_runtime: &UiRuntime) -> WindowId {
         .expect("a presentation id packs a non-zero generation")
 }
 
-fn locate(ui_runtime: &UiRuntime, window: &AgentWindow, locator: Locator) -> Matches {
+fn locate(ui_runtime: &UiRuntime, window: &LeasedWindow, locator: Locator) -> Matches {
     let reply = window
-        .call::<method::SemanticsLocate>(LocateParams::new(locator))
+        .call::<method::ElementLocate>(LocateParams::new(locator))
         .expect("the inbox has room");
     answer(ui_runtime, reply).expect("the committed tree resolves a locator")
 }
@@ -39,7 +40,7 @@ fn locate(ui_runtime: &UiRuntime, window: &AgentWindow, locator: Locator) -> Mat
 )]
 fn actionability(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     params: ActionabilityParams,
 ) -> Result<Actionability, ErrorObject> {
     let reply = window
@@ -49,11 +50,11 @@ fn actionability(
 }
 
 /// A mounted counter, its agent and a sink, after the first frame.
-fn shown(hide_at: Option<u32>) -> (UiRuntime, Arc<AtomicU32>, AgentWindow, ScriptedSink) {
+fn shown(hide_at: Option<u32>) -> (UiRuntime, Arc<AtomicU32>, LeasedWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     let presses = counter(&ui_runtime, hide_at);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -77,7 +78,7 @@ fn a_locator_lists_the_element_a_read_reports_and_an_unknown_name_lists_none() {
         ElementRef::new(window_of(&ui_runtime), button)
     );
     assert_eq!(only.node.name.as_deref(), Some("Increment"));
-    assert_eq!(found.truncated, 0);
+    assert_eq!(found.omitted, 0);
 
     let none = locate(&ui_runtime, &window, Locator::named("Decrement"));
     assert!(none.matches.is_empty(), "no match is a list, not a fault");
@@ -90,7 +91,7 @@ fn a_located_element_acts_through_the_owner_and_its_handle_goes_gone_with_it() {
     let button = found.matches[0].element.element;
 
     let tap = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     answer(&ui_runtime, tap).expect("the handler runs");
     frame(&ui_runtime, &mut sink);
@@ -100,7 +101,7 @@ fn a_located_element_acts_through_the_owner_and_its_handle_goes_gone_with_it() {
     // The press replaced the button by a text: the handle the locator issued
     // is gone, and not one that was never issued.
     let again = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let failed = answer(&ui_runtime, again).expect_err("the button left the tree");
     assert_eq!(
@@ -207,11 +208,11 @@ fn locating_before_the_first_semantics_frame_is_busy() {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
 
     let reply = window
-        .call::<method::SemanticsLocate>(LocateParams::new(Locator::named("Increment")))
+        .call::<method::ElementLocate>(LocateParams::new(Locator::named("Increment")))
         .expect("the inbox has room");
     let failed = answer(&ui_runtime, reply).expect_err("no tree is committed yet");
     assert!(
@@ -259,7 +260,7 @@ fn a_development_window_locates_and_reads_facts_until_its_presentation_closes() 
     let (ui_runtime, _presses, window, _sink) = shown(None);
 
     let mut located = window
-        .call::<method::SemanticsLocate>(LocateParams::new(Locator::named("Increment")))
+        .call::<method::ElementLocate>(LocateParams::new(Locator::named("Increment")))
         .expect("the window is open");
     let _report = ui_runtime.drain_commands();
     let found = located
@@ -358,7 +359,7 @@ fn a_render_object_that_panics_in_the_hit_test_answers_platform_before_the_owner
         })
         .expect("the stack attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);

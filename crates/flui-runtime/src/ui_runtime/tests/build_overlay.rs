@@ -1,4 +1,4 @@
-//! The build banner a development tool reports (`build.report`) is a node of its own after the
+//! The build banner a development tool reports (`overlay.show_build_status`) is a node of its own after the
 //! frame node and the performance overlay: published when it changes, on a frame the pipeline
 //! paints nothing in, kept while it holds still, and never between the application and its
 //! input.
@@ -6,17 +6,17 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use super::LeasedWindow;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_interaction::events::{PointerKind, make_down_event, make_move_event, make_up_event};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{Chunk, Entry, Layer, SceneNodeId, SceneVersion};
 use flui_painting::{DrawOp, FontCollection};
-use flui_protocol::build::{
-    BuildReportParams, BuildState, Diagnostic, MAX_DIAGNOSTICS, SourceLocation,
-};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::method;
-use flui_view::dev_agent::AgentWindow;
+use flui_protocol::overlay::{
+    BuildState, BuildStatusParams, Diagnostic, MAX_DIAGNOSTICS, SourceLocation,
+};
 use flui_widgets::Listener;
 
 use super::*;
@@ -33,7 +33,7 @@ struct ContactLog {
 
 /// A UI runtime whose root is a `Listener` over the whole surface, logging its contacts, and the
 /// agent's window onto it, held for the test: a window vended afresh asks for a frame of its own.
-fn ui_runtime_at(device_pixel_ratio: f64) -> (UiRuntime, Rc<ContactLog>, AgentWindow) {
+fn ui_runtime_at(device_pixel_ratio: f64) -> (UiRuntime, Rc<ContactLog>, LeasedWindow) {
     let ui_runtime = UiRuntime::try_new(
         test_window(),
         device_pixel_ratio,
@@ -60,7 +60,7 @@ fn ui_runtime_at(device_pixel_ratio: f64) -> (UiRuntime, Rc<ContactLog>, AgentWi
         })
         .expect("attach succeeds");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     (ui_runtime, log, window)
 }
@@ -77,11 +77,11 @@ fn draw(ui_runtime: &UiRuntime) -> Option<flui_layer::Scene> {
 /// a refusal's code.
 fn report(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     state: BuildState,
 ) -> Result<(), ErrorCode> {
     let mut answer = window
-        .call::<method::BuildReport>(BuildReportParams::new(window.id(), state))
+        .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(window.id(), state))
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     answer
@@ -110,7 +110,7 @@ fn failed(count: usize, omitted: u32) -> BuildState {
 /// [`report`], and whether serving it asked the primary presentation for a frame.
 fn report_asking(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     state: BuildState,
 ) -> (Result<(), ErrorCode>, bool) {
     let owes_frame = || {

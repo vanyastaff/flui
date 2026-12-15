@@ -92,7 +92,7 @@ pub(crate) struct Credentials {
     pub(crate) token: String,
     /// The `flui run` process that owns the session.
     pub(crate) pid: u32,
-    /// Where that `flui run` serves `run.reload`, on this host, admitting the same token
+    /// Where that `flui run` serves `app.reload`, on this host, admitting the same token
     /// ([`supervisor`], ADR-0401); absent when the run does not rebuild the app on saves
     /// (`--no-hot-reload`, `--release`), and in the credentials the
     /// environment names.
@@ -330,7 +330,7 @@ impl Session {
         self.file.as_deref()
     }
 
-    /// Names `address` as where the run serves `run.reload` and `app.process`
+    /// Names `address` as where the run serves `app.reload` and `app.process`
     /// ([`supervisor::RunEndpoint`]), rewriting the session file, so `flui mcp` finds it with the
     /// app, and keeps `processes`, which that endpoint reads, for the run to record the app's
     /// processes in. Called once the endpoint is bound: the file never names one nobody serves.

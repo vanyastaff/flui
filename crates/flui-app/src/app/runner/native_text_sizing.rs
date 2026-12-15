@@ -120,7 +120,7 @@ impl NativeTextSizing {
         if !self.live.get() || !current() {
             return;
         }
-        let now = web_time::Instant::now();
+        let now = crate::app::runner::run_now();
         let (deadline, capsule) = {
             let state = self.state.borrow();
             (state.deadline, state.capsule.clone())
@@ -288,7 +288,7 @@ impl NativeTextSizing {
     }
 
     fn schedule_check(&self, delay: Duration, parked: bool) {
-        let deadline = web_time::Instant::now() + delay;
+        let deadline = crate::app::runner::run_now() + delay;
         let changed = {
             let mut state = self.state.borrow_mut();
             let next = Some(state.deadline.map_or(deadline, |old| old.min(deadline)));
@@ -346,7 +346,7 @@ impl NativeTextSizing {
             let _ = frontier.settle(outcome, effects);
             return None;
         };
-        if deadline.is_some_and(|deadline| deadline > web_time::Instant::now()) {
+        if deadline.is_some_and(|deadline| deadline > crate::app::runner::run_now()) {
             let outcome = if parked {
                 TextSizingSettlement::Parked
             } else {

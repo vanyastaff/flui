@@ -11,15 +11,15 @@ use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Perf
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
 use flui_protocol::method::{
-    Addressed, AuditA11y, InputInject, InputRelease, WaitUntil, WindowMethod,
+    Addressed, AuditAccessibility, InputInject, InputReleaseActions, WaitUntil, WindowMethod,
 };
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
-use flui_protocol::session::WindowParams;
+use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{
     Condition, SettleScope, UnsettledCause, WaitEnd, WaitOutcome, WaitParams,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::{BoxedView, IntoView, ViewExt as _};
 
 use super::clock::{Advanced, VirtualClock};
@@ -51,8 +51,8 @@ const RELEASE_TURNS: usize = 16;
 /// What a [`Headless`] connection attaches to its window: the development agent it is handed.
 #[derive(Debug)]
 pub struct Observed {
-    /// The window's one input lease, through which every call goes; `None` once the test ended.
-    lease: Option<InputLease>,
+    /// The window's driver lease, through which every call goes; `None` once the test ended.
+    lease: Option<WindowLease>,
     /// The window the lease drives: a clone keeps its semantics collected while it lives.
     _window: AgentWindow,
     /// Kept alive so the window keeps its agent: dropping it detaches.
@@ -78,7 +78,7 @@ pub struct Unobserved {
 /// (ADR-0400 §1).
 ///
 /// The connection owns a private [`HeadlessHost`] and, on [`Observed`], the window's development
-/// agent: every call goes to the agent through the window's one input lease, so a scenario's
+/// agent: every call goes to the agent through the window's one driver lease, so a scenario's
 /// finders, input and conditions are evaluated in the application, as on a device.
 ///
 /// - A read is one owner turn with no frame (`HeadlessHost::owner_turn`): it applies the
@@ -177,9 +177,15 @@ impl Headless<Observed> {
         let agent_window = windows
             .try_recv()
             .expect("BUG: a host with an attached agent hands it its window");
-        let lease = agent_window
-            .input_lease()
-            .expect("BUG: a fresh window has an input lease to hand out");
+        let mut asked = agent_window
+            .lease(ClientRole::Driver)
+            .expect("BUG: a fresh window admits a driver lease");
+        // The owner delivers the lease at its next turn.
+        host.owner_turn();
+        let lease = asked
+            .try_take()
+            .expect("BUG: the owner's turn delivers a lease it admits")
+            .expect("BUG: a fresh window admits a driver lease");
         // The window collects semantics from the frame after its agent took it.
         let _ = host.pump(FRAME);
         Self {
@@ -202,7 +208,7 @@ impl Headless<Observed> {
     fn unanswered(&mut self, may_have_run: bool) -> CallError {
         let released = match (&self.attached.lease, self.host.as_mut()) {
             (Some(lease), Some(host)) => lease
-                .call::<InputRelease>(WindowParams::new(self.window))
+                .call::<InputReleaseActions>(WindowParams::new(self.window))
                 .ok()
                 .and_then(|mut release| {
                     host.owner_turn();
@@ -402,7 +408,7 @@ impl<S> Headless<S> {
     fn teardown(
         &mut self,
         mut first: FirstPanic,
-        lease: Option<InputLease>,
+        lease: Option<WindowLease>,
         checks: &EndChecks,
         unpassed: &mut Vec<UnpassedCheck>,
     ) -> FirstPanic {
@@ -531,7 +537,7 @@ fn naming<'a>(mut check: Check, causes: impl Iterator<Item = &'a UnsettledCause>
     check
 }
 
-/// `audit.a11y` of the window's settled frame by `rules`: each finding fails the audit, and a
+/// `audit.accessibility` of the window's settled frame by `rules`: each finding fails the audit, and a
 /// rule that cannot run is cannot-verify, never a pass.
 fn audit(
     connection: &mut Headless<Observed>,
@@ -540,7 +546,7 @@ fn audit(
 ) {
     let mut params = flui_protocol::audit::AuditParams::new(connection.window);
     params.rules = rules.to_vec();
-    match connection.call::<AuditA11y>(params) {
+    match connection.call::<AuditAccessibility>(params) {
         Ok(report) => {
             if !report.findings.is_empty() {
                 let mut check = Check::new(
@@ -681,7 +687,7 @@ impl Ends for Headless<Unobserved> {
     /// dispatched to the window at its instant, a frame at the end of each tick. It ends as an
     /// act on the agent's path ends, with an owner turn that drains what its frames queued.
     ///
-    /// The host has no input lease, so each sequence starts with nothing held: one that ends
+    /// The host has no driver lease, so each sequence starts with nothing held: one that ends
     /// holding a key or a pointer is refused, as is one whose pointer goes down before a move of
     /// its own and one the agent refuses; the refusal is the error object the agent answers it
     /// with, and nothing of the sequence is played.

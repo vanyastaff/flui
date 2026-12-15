@@ -121,9 +121,9 @@ An older reader still reads every new code as `platform` (ADR-0095 versioning ru
 
 ### The method table
 
-The names, groups and tiers below are ADR-0403's. The code keeps the names it had
-until the changes `docs/gaps.md` lists for ADR-0403 land; a type or a test this spec cites as
-evidence is spelled as the code spells it.
+The names, groups and tiers below are ADR-0403's, built in protocol 0.43. The names of `flui mcp`'s
+seven hand-written tools and the reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type or a
+test this spec cites as evidence is spelled as the code spells it.
 
 ```rust
 // flui-protocol::method
@@ -232,8 +232,9 @@ pub struct WaitOutcome { pub end: WaitEnd, pub frames: u64, pub observation: Obs
 pub struct InspectNode { pub id: InspectId, pub type_name: String, pub properties: Vec<Property>,
                          pub rect: Option<Rect>, pub links: Links, pub children: Vec<InspectNode>,
                          pub omitted_children: u32 }
-pub struct CaptureMeta { pub source: CaptureSource, pub size: (u32, u32), pub scale: f64,
-                         pub frame: Option<u64>, pub region: Option<Rect>, pub blob: BlobRef }
+pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
+                        pub scale: f64, pub frame: Option<u64>,
+                        pub region: Option<LogicalRect>, pub blob: BlobRef }
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing
@@ -281,8 +282,9 @@ host input path, the same entry native events take (`OwnerHost` dispatch in `flu
 therefore see it exactly as native input. Ticks map to frame boundaries: one tick's events are
 dispatched together; a `pause` spans frames by the clock. Devices are registered with the platform
 input vocabulary's device ids under a driver-owned device class, so a recording marks them. The
-agent tracks every contact and key it pressed and releases or cancels them when the connection
-closes or `input.release_actions` is called (F2, R14).
+agent tracks every contact and key it pressed, under the lease it was asked through, and releases
+or cancels them when that lease ends (the connection closes or the window does, ADR-0421) or
+`input.release_actions` is called (F2, R14).
 
 ### Input journal
 
@@ -1055,7 +1057,8 @@ fixture, with an identifier on every interactive widget.
 - Accepted work stays deliverable (F3). An action enqueued before its deadline stays queued; the
   reply says `may_have_run`. The driver never resends an `Acts` method on timeout; front ends
   surface the effect.
-- Injected contacts and keys are owned by the connection and released on close (F2, R14). OS
+- Injected contacts and keys are held by the window's runtime under the caller's lease and released
+  when the lease ends (F2, R14, ADR-0421). OS
   lanes release what they pressed on drop and on error, as desktop-mcp's `input_held` recovery does.
 - The endpoint never runs user code. User code runs only inside owner jobs, after the job's answer
   slot is committed.
@@ -1136,9 +1139,10 @@ fixture, with an identifier on every interactive widget.
 - **ADR-0403.** The groups and names of the method table and of its events, the wire
   conventions, three reads of the application's state, and the name of an MCP tool. It
   supersedes ADR-0238 §1, §9 and §10 for names only.
-- **Owed.** A record for what a front end does with state a call leaves on its connection, what
-  `flui mcp` lists and hints, the revisions it serves and how events reach a client. It is
-  written with the CLI and MCP task.
+- **ADR-0421.** What a call leaves in a window is held by the window's runtime under the caller's
+  lease, which ends by a command of the owner's inbox; what `flui mcp`
+  lists and hints, the revisions it serves and how events reach a client. It supersedes ADR-0238
+  §5 and §9, ADR-0288 §4 and §8, and the clauses its §12 names.
 
 ## Risks and open questions
 

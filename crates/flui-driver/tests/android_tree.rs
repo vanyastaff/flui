@@ -4,7 +4,7 @@
 //! bounds off the display, an accessibility service running), what a dump cannot show, and the
 //! lane reading and refusing through a scripted device.
 //!
-//! Every dump here is literal XML, written by hand from what `accesskit_android` 0.9.1
+//! Every dump here is literal XML, written by hand from what `accesskit_android` 0.10.0
 //! (`NodeWrapper::populate_node_info`, `NodeWrapper::class_name`) hands Android and what AOSP's
 //! `AccessibilityNodeInfoDumper` writes, never generated from the app's tree or the lane's tables:
 //! the class from the node's AccessKit role, the label (a static text's value) as the content
@@ -260,7 +260,7 @@ fn find<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
     })
 }
 
-/// Every arm of `accesskit_android` 0.9.1's `NodeWrapper::class_name`, written out from its
+/// Every arm of `accesskit_android` 0.10.0's `NodeWrapper::class_name`, written out from its
 /// source: the AccessKit roles of each arm and the class it names.
 #[test]
 fn each_accesskit_role_takes_the_class_accesskit_android_names() {
@@ -1174,13 +1174,13 @@ fn an_activation_is_refused_before_the_apps_tree_is_read() {
     let tree = serde_json::to_value(controls()).expect("a tree serializes");
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
-            method::SemanticsRead::NAME,
+            method::WindowSnapshot::NAME,
         ],
         Box::new(move |name, _| match name {
             "window.placement" => Reply::Result(placement.clone()),
-            "semantics.read" => {
+            "window.snapshot" => {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Reply::Result(tree.clone())
             }
@@ -1326,13 +1326,13 @@ fn a_tree_that_moves_while_the_os_tree_is_read_is_read_again() {
         let tree = serde_json::to_value(controls()).expect("a tree serializes");
         let agent = ScriptedAgent::start(
             &[
-                method::WindowsList::NAME,
+                method::WindowList::NAME,
                 method::WindowPlacement::NAME,
-                method::SemanticsRead::NAME,
+                method::WindowSnapshot::NAME,
             ],
             Box::new(move |name, _| match name {
                 "window.placement" => Reply::Result(placement.clone()),
-                "semantics.read" => {
+                "window.snapshot" => {
                     let read = counted.fetch_add(1, Ordering::SeqCst);
                     let revision = revisions[read.min(revisions.len() - 1)];
                     let mut tree = tree.clone();
@@ -1543,13 +1543,13 @@ fn a_moving_tree_busy_names_the_lanes_last_answer() {
     let tree = serde_json::to_value(controls()).expect("a tree serializes");
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
-            method::SemanticsRead::NAME,
+            method::WindowSnapshot::NAME,
         ],
         Box::new(move |name, _| match name {
             "window.placement" => Reply::Result(placement.clone()),
-            "semantics.read" => {
+            "window.snapshot" => {
                 let read = counted.fetch_add(1, Ordering::SeqCst);
                 let mut tree = tree.clone();
                 tree["revision"] = serde_json::json!(read + 1);
@@ -1609,13 +1609,13 @@ fn a_lane_that_matches_nothing_answers_its_not_found_at_once() {
     let tree = serde_json::to_value(controls()).expect("a tree serializes");
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::WindowPlacement::NAME,
-            method::SemanticsRead::NAME,
+            method::WindowSnapshot::NAME,
         ],
         Box::new(move |name, _| match name {
             "window.placement" => Reply::Result(placement.clone()),
-            "semantics.read" => {
+            "window.snapshot" => {
                 // A tree that moves on every read.
                 let read = counted.fetch_add(1, Ordering::SeqCst);
                 let mut tree = tree.clone();

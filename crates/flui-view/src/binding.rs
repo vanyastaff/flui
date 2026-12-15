@@ -323,6 +323,18 @@ impl WidgetsBinding {
         f(&mut self.inner.write().build_owner)
     }
 
+    /// Gives back the memory [`BuildOwner::reclaim`] frees for `level`.
+    /// Returns `false` when code the binding is running (a build, a
+    /// `with_build_owner_mut` closure) holds the tree: its queue is in use,
+    /// and the next notice reclaims it.
+    pub fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) -> bool {
+        let Ok(mut inner) = self.inner.try_write() else {
+            return false;
+        };
+        inner.build_owner.reclaim(level);
+        true
+    }
+
     /// Drain this presentation's recovered panics — every lifecycle-hook
     /// panic a per-child containment seam caught and recovered from since the
     /// last drain.
@@ -1061,6 +1073,13 @@ impl WidgetsBinding {
     pub fn set_window_handle(&self, handle: crate::WindowHandle) {
         self.inner.write().build_owner.set_window_handle(handle);
     }
+
+    /// Give the elements of this binding the capability to open windows, so
+    /// `LifecycleContext::windows` answers. Call before the root is attached.
+    #[doc(hidden)]
+    pub fn set_windows(&self, windows: crate::Windows) {
+        self.inner.write().build_owner.set_windows(windows);
+    }
 }
 
 impl std::fmt::Debug for WidgetsBinding {
@@ -1439,4 +1458,31 @@ mod tests {
     // ========================================================================
     // did_change_app_lifecycle_state dispatch
     // ========================================================================
+
+    #[test]
+    fn reclaim_frees_the_build_owners_queue_room_unless_the_tree_is_held() {
+        use flui_foundation::memory::MemoryPressureLevel;
+
+        let binding = WidgetsBinding::new();
+        binding.with_build_owner_mut(|owner| {
+            for raw in 1..=1_000 {
+                owner.schedule_build_for(ElementId::new(raw), 0, crate::RebuildReason::StateChange);
+            }
+            owner.dirty_elements.drain_entries().for_each(drop);
+            owner.dirty_reasons.clear();
+        });
+        let grown = binding.with_build_owner(BuildOwner::dirty_queue_room_bytes);
+        assert!(grown > 0);
+        let held = binding.with_build_owner(|_| binding.reclaim(MemoryPressureLevel::Critical));
+        assert!(!held, "a held tree is left for the next notice");
+        assert_eq!(
+            binding.with_build_owner(BuildOwner::dirty_queue_room_bytes),
+            grown
+        );
+        assert!(binding.reclaim(MemoryPressureLevel::Critical));
+        assert_eq!(
+            binding.with_build_owner(BuildOwner::dirty_queue_room_bytes),
+            0
+        );
+    }
 }

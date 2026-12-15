@@ -858,7 +858,7 @@ fn give_device_up(host: &mut RasterHost, slots: &ScriptedSlots) {
     host.service(address());
     let placed = host.placed.as_ref().expect("placed");
     assert!(matches!(
-        placed.sender.device_health(),
+        placed.sender.device().health,
         DeviceHealth::GivenUp { .. }
     ));
     assert!(placed.sender.take_device_failure().is_some());
@@ -903,7 +903,7 @@ fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
     assert_eq!(rebuilds(&calls), rebuilt_before, "nothing rebuilt in place");
     assert_eq!(hold(&host), SurfaceState::Attached);
     assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy
     );
 }
@@ -946,7 +946,7 @@ fn a_device_retry_replaces_only_a_given_up_device() {
         "the windows' next surfaces are made on the probe's instance"
     );
     assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy
     );
     assert_eq!(
@@ -1620,7 +1620,7 @@ fn what_the_full_queue_refused_is_sent_again() {
     fill_the_lifecycle_queue(&mut host);
     let _ = host.set_surface(address(), true);
     assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy,
         "the device retry reached the executor"
     );
@@ -1729,17 +1729,20 @@ pub(in crate::app::runner) fn owe_a_surface(
         .expect("the host is idle")
 }
 
-/// Attach `at`'s window to `shared`, as the loop does when it opens one.
+/// Attach `at`'s window to `shared`, as the loop does when it opens one; the
+/// window answers what its host was told.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(in crate::app::runner) fn attach_a_window(
     shared: &SharedRasterHost,
     at: PresentationAddress,
     window: std::ffi::c_ulong,
-) {
+) -> Arc<FakeWindow> {
+    let window = Arc::new(FakeWindow::new(window));
+    let target: Arc<dyn flui_platform::SurfaceTarget> = Arc::clone(&window) as _;
     shared
         .try_with(|host| {
             host.attach_target(
-                Arc::new(FakeWindow::new(window)),
+                target,
                 None,
                 at,
                 &crate::app::AppConfig::default(),
@@ -1749,6 +1752,7 @@ pub(in crate::app::runner) fn attach_a_window(
         })
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
+    window
 }
 
 /// What the loop would wake for if every window's frames ran.
@@ -1889,7 +1893,7 @@ fn an_owner_replaced_device_is_never_given_up_to_the_application() {
     );
     host.service(address());
     assert!(matches!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::GivenUp { .. }
     ));
     assert_eq!(
@@ -3432,5 +3436,65 @@ fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
     assert!(
         tick > framed_at.checked_sub(interval).expect("a recent instant"),
         "the tick follows the frame on the executor's clock: {tick:?}, framed at {framed_at:?}"
+    );
+}
+
+/// An inline executor's idle release is the owner's turn's work, not a frame's: the host
+/// reads it from the executor once a frame drew, the next frame moves it, and neither a
+/// window's deadline nor the loop's wake for frames counts it.
+///
+/// Fails if the host reads no release from its executor, so the loop never gives the turn
+/// that releases, or if a window's frame deadline counts it, so every wake of a resting
+/// application runs a frame.
+#[test]
+fn an_inline_executors_idle_release_is_the_owners_turns_and_no_frames() {
+    let (mut host, slots) = host();
+    assert_eq!(host.idle_release_at(), None, "nothing drew");
+    let mut scene = TestScene::new(AT);
+    let framed_at = web_time::Instant::now();
+    let publication = scene.publication();
+    let id = publication.scene.id();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    scene.acknowledge(id);
+    let release = host
+        .idle_release_at()
+        .expect("a frame drawn owes the idle release");
+    assert!(
+        release > framed_at,
+        "the release follows the frame on the executor's clock: {release:?}, framed at {framed_at:?}"
+    );
+    assert_eq!(host.window_deadline(address()), None, "no frame serves it");
+    assert_eq!(host.wake_deadline(|_| true), None);
+
+    // A turn before the release is not the executor's: nothing is asked of the backend.
+    let calls = slots.calls().len();
+    host.release_idle(framed_at);
+    assert_eq!(slots.calls().len(), calls, "nothing is due");
+    assert_eq!(host.idle_release_at(), Some(release));
+
+    scene.apply_empty_patch();
+    let publication = scene.publication();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    let moved = host
+        .idle_release_at()
+        .expect("the next frame owes the release again");
+    assert!(moved > release, "the next frame moves the release");
+
+    host.release_idle_now();
+    assert_eq!(
+        host.idle_release_at(),
+        None,
+        "a release taken is owed no more"
+    );
+    assert_eq!(
+        slots.calls().last(),
+        Some(&SlotCall::ReclaimTransient),
+        "the backend gave its transient pools back"
     );
 }

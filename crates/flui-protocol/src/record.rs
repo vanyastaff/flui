@@ -1,15 +1,15 @@
-//! `record.start` and `record.stop` (ADR-0288 §11): a driver records what a window's UI runtime
-//! applies, and is sent each line as an event on the connection that started it.
+//! `recording.start` and `recording.stop` (ADR-0288 §11): a driver records what a window's UI runtime
+//! applies, and is sent each line as an event in the stream of the lease that started it (ADR-0421 §1).
 //!
 //! A recording covers the UI runtime that hosts the window it was started on, every window that
 //! runtime hosts: its gesture decisions and preference revisions are the runtime's, and a replay
 //! needs them in order with the input. Its layers are the input recording (ADR-0215 §1) and,
 //! where the backend journals it, the native one (§4). [`Recording::header`] is the input
-//! recording's first line and each `record` event's row one line after it, so a driver writes a
+//! recording's first line and each `recording.row` event's row one line after it, so a driver writes a
 //! file a replay reads with no other call. Each native stream is a native recording of its own,
-//! sent as `record_native` events: its header first, then its rows. A recording ends with its
-//! input `end` row: at `record.stop`, when the window it was started on closes, or when its
-//! runtime goes. The connection that started it going ends it too, with no row sent.
+//! sent as `recording.native_line` events: its header first, then its rows. A recording ends with its
+//! input `end` row: at `recording.stop`, when the window it was started on closes, or when its
+//! runtime goes. The lease that holds it ending ends it too, with no row sent: its reader went with its holder.
 
 use crate::input_recording::{Header, Row};
 use crate::native_recording;
@@ -36,7 +36,7 @@ vocabulary! {
     }
 }
 
-/// `record.start`: record the UI runtime of a window.
+/// `recording.start`: record the UI runtime of a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -78,14 +78,16 @@ impl RecordParams {
     }
 }
 
-/// A recording a connection started: its number, which `record.stop` and its `record` events
-/// name, and its first line.
+/// A recording a window's lease holds: the window and its number there, which `recording.stop`
+/// and its `recording.row` events name, and its first line.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Recording {
-    /// The recording's number on this connection.
+    /// The window it was started on, whose lease holds it.
+    pub window: WindowId,
+    /// The recording's number in its window.
     pub recording: u64,
     /// What the recording starts from: its windows, their scales and gesture values, and the
     /// preferences in effect.
@@ -93,28 +95,34 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// Recording number `recording`, starting from `header`.
+    /// Recording number `recording` of `window`, starting from `header`.
     #[must_use]
-    pub fn new(recording: u64, header: Header) -> Self {
-        Self { recording, header }
+    pub fn new(window: WindowId, recording: u64, header: Header) -> Self {
+        Self {
+            window,
+            recording,
+            header,
+        }
     }
 }
 
-/// `record.stop`: end a recording.
+/// `recording.stop`: end a recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct RecordStopParams {
-    /// The recording's number on this connection.
+    /// The window it was started on, as its start named it.
+    pub window: WindowId,
+    /// The recording's number in that window.
     pub recording: u64,
 }
 
 impl RecordStopParams {
-    /// Stop recording number `recording`.
+    /// Stop recording number `recording` of `window`.
     #[must_use]
-    pub const fn new(recording: u64) -> Self {
-        Self { recording }
+    pub const fn new(window: WindowId, recording: u64) -> Self {
+        Self { window, recording }
     }
 }
 
@@ -191,7 +199,7 @@ pub enum RecordRow {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct RecordEvent {
-    /// The recording's number on this connection.
+    /// The recording's number in its window.
     pub recording: u64,
     /// The window it was started on.
     pub window: WindowId,
@@ -211,14 +219,14 @@ impl RecordEvent {
     }
 }
 
-/// `record_native`: one line of a native stream of a recording that holds the native layer,
+/// `recording.native_line`: one line of a native stream of a recording that holds the native layer,
 /// sent unasked to the connection that started it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct RecordNativeEvent {
-    /// The recording's number on this connection.
+    /// The recording's number in its window.
     pub recording: u64,
     /// The window it was started on.
     pub window: WindowId,

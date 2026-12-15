@@ -19,6 +19,7 @@ use flui_app::{
 use flui_foundation::Leaf;
 use flui_foundation::PresentationAddress;
 use flui_foundation::geometry::Size;
+use flui_foundation::{ManualClock, MonotonicClock};
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
@@ -62,6 +63,8 @@ struct Observed {
     closed_from_build: Rc<RefCell<Vec<bool>>>,
     /// Opens the load's gate: the future completes once this is set.
     gate: Rc<Gate>,
+    /// The handle of the root's window, once the root is mounted.
+    window: Rc<RefCell<Option<flui_view::WindowHandle>>>,
     /// The presentation's close guard, once the root is mounted.
     guard: Rc<RefCell<Option<CloseGuard>>>,
     /// The device rebuild each frame dropped on a lost device reported.
@@ -225,6 +228,7 @@ impl ViewState<ObservedRoot> for ObservedRootState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.observed.rebuild.replace(Some(ctx.rebuild_handle()));
         self.observed.guard.replace(ctx.close_guard());
+        self.observed.window.replace(ctx.window());
     }
 
     fn build(&self, _view: &ObservedRoot, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -283,9 +287,11 @@ fn observed_app(
         }));
     config = configure(config);
     let root = ObservedRoot { observed };
-    let application = Application::new().config(config).on_ready(move |handle| {
-        ready.replace(Some(handle.clone()));
-    });
+    let application = Application::new()
+        .config(config)
+        .on_ready(move |handle, _| {
+            ready.replace(Some(handle.clone()));
+        });
     (application, root)
 }
 
@@ -297,6 +303,8 @@ struct Started {
     renderer: StandInRenderer,
     /// What the platform reports, as the operating system does.
     events: flui_native::testing::HeadlessHostEvents,
+    /// The run's clock: a test moves it to a deadline instead of sleeping.
+    clock: ManualClock,
 }
 
 fn start(observed: &Observed) -> Started {
@@ -320,7 +328,8 @@ fn start_configured(
     let (application, root) = observed_app(observed.clone(), Rc::clone(&ready), configure);
     let platform = flui_native::testing::HeadlessPlatform::new();
     let events = platform.host_events();
-    let run = HeadlessRun::start_on(application, root, platform);
+    let clock = ManualClock::new();
+    let run = HeadlessRun::start_on_clock(application, root, platform, clock.clone());
     run.run_owner_turn();
     let handle = ready.take().expect("on_ready ran during start");
     let windows = run.open_windows();
@@ -338,6 +347,7 @@ fn start_configured(
         window,
         renderer,
         events,
+        clock,
     }
 }
 
@@ -521,7 +531,7 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
     observed.fail_paint.store(true, Ordering::SeqCst);
     observed.schedule_rebuild();
     started.run.run_owner_turn();
-    let failed_at = Instant::now();
+    let failed_at = started.clock.now();
     let presented = started.renderer.frames_presented();
 
     let deadline = started
@@ -877,17 +887,107 @@ pub(crate) fn a_quit_the_window_stays_open_for_is_cancelled() {
     }
 }
 
-/// Sleep until `deadline` and run the turn a native loop runs when its wake
-/// deadline is due: it asks every window for a frame.
+/// Move the run's clock to `deadline` and run the turn a native loop runs
+/// when its wake deadline is due: it asks every window for a frame.
 fn wake_at(started: &Started, deadline: Instant) {
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    pass_to(&started.clock, deadline);
     flui_platform::PlatformWindow::request_redraw(&started.window);
-    started.run.run_owner_turn();
+    started.run.run_owner_turn_at(started.clock.now());
+}
+
+/// Move `clock` forward to `deadline`, as a loop's wait for it would.
+fn pass_to(clock: &ManualClock, deadline: Instant) {
+    clock.advance(deadline.saturating_duration_since(clock.now()));
 }
 
 /// The device rebuilds the dropped frames of `observed` reported, in order.
 fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
     observed.device_reports.lock().clone()
+}
+
+/// A close the application asks for through its window's handle is the
+/// owner's close (ADR-0446): refused by the handler or by a hold, it
+/// disposes nothing and is recorded for `CloseReason::Owner`. A quit asked
+/// after it still asks the window as the program's close and waits on that
+/// record; keeping the window open for its owner neither cancels nor carries
+/// out the quit, which goes ahead once its own record is carried out.
+///
+/// Red-check: ask the handle's close as `CloseReason::Program` in the
+/// window queue; the record reads `Program`, and staying open for it
+/// abandons the quit.
+pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
+    for veto in [Veto::Handler, Veto::Hold] {
+        let observed = Observed::default();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let counted = Rc::clone(&asked);
+        let handler = matches!(veto, Veto::Handler).then(|| {
+            CloseRequestHandler::new(move |request| {
+                counted.borrow_mut().push(request.reason());
+                CloseResponse::KeepOpen
+            })
+        });
+        let started = start_with(&observed, handler);
+        let hold = matches!(veto, Veto::Hold).then(|| observed.guard().hold());
+        let pending_reason = || observed.pending().map(|pending| pending.reason());
+
+        observed
+            .window
+            .borrow()
+            .as_ref()
+            .expect("the root mounted with its window's handle")
+            .request_close()
+            .expect("the window is open");
+        started.run.run_owner_turn();
+        started.run.run_owner_turn();
+        assert_nothing_disposed(&observed, &started, &format!("{veto:?}"));
+        assert_eq!(
+            pending_reason(),
+            Some(CloseReason::Owner),
+            "{veto:?}: recorded as the owner's close"
+        );
+
+        ask_quit(&started, QuitFrom::Application);
+        started.run.run_owner_turn();
+        started.run.run_owner_turn();
+        assert_nothing_disposed(&observed, &started, &format!("{veto:?} quit"));
+        if matches!(veto, Veto::Handler) {
+            assert_eq!(
+                *asked.borrow(),
+                [CloseReason::Owner, CloseReason::Program],
+                "the quit asked the window for itself"
+            );
+        }
+
+        observed
+            .pending()
+            .expect("the owner's close waits")
+            .stay_open()
+            .expect("the record is the current one");
+        for _ in 0..3 {
+            started.run.run_owner_turn();
+        }
+        assert_nothing_disposed(&observed, &started, &format!("{veto:?} kept open"));
+        assert_eq!(
+            pending_reason(),
+            Some(CloseReason::Program),
+            "{veto:?}: the quit's own record still waits"
+        );
+
+        match hold {
+            Some(hold) => drop(hold),
+            None => observed
+                .pending()
+                .expect("the quit's close waits")
+                .discard_and_close()
+                .expect("the record is the current one"),
+        }
+        turn_until_stopped(&started.run, 4);
+        assert!(
+            !started.run.is_running(),
+            "{veto:?}: the deferred quit went ahead"
+        );
+        join_ok(started.run);
+    }
 }
 
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,
@@ -901,7 +1001,7 @@ pub(crate) fn a_lost_device_waits_out_its_rebuild_backoff() {
     started.renderer.fail_recoveries(u32::MAX);
     observed.schedule_rebuild();
     started.run.run_owner_turn();
-    let lost_at = Instant::now();
+    let lost_at = started.clock.now();
 
     assert_eq!(started.renderer.recovery_attempts(), 1, "one rebuild ran");
     assert_eq!(
@@ -953,17 +1053,19 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
     observed.schedule_rebuild();
     started.run.run_owner_turn();
 
-    // The loop as a desktop runs it: each turn sleeps until the deadline the
+    // The loop as a desktop runs it: each turn waits for the deadline the
     // previous one asked to wake at.
-    let given_up_by = Instant::now() + Duration::from_secs(30);
+    let given_up_by = started.clock.now() + Duration::from_secs(30);
+    let mut turns = 0_u32;
     let given_up = |observed: &Observed| {
         device_reports(observed)
             .iter()
             .any(|recovery| recovery.is_abandoned())
     };
     while !given_up(&observed) {
+        turns += 1;
         assert!(
-            Instant::now() < given_up_by,
+            started.clock.now() < given_up_by && turns <= 256,
             "the rebuild was never given up"
         );
         let deadline = started
@@ -980,7 +1082,7 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
     );
 
     // Past the ceiling's interval, the given-up device is left alone.
-    wake_at(&started, Instant::now() + Duration::from_millis(1_100));
+    wake_at(&started, started.clock.now() + Duration::from_millis(1_100));
     observed.schedule_rebuild();
     started.run.run_owner_turn();
     assert_eq!(started.renderer.recovery_attempts(), attempts);
@@ -1024,7 +1126,7 @@ pub(crate) fn two_windows_draw_on_one_device() {
     let ready_slot = Rc::clone(&ready);
     let opened = secondary.clone();
     let (application, root) = observed_app(main.clone(), Rc::clone(&ready), |config| config);
-    let application = application.on_ready(move |handle| {
+    let application = application.on_ready(move |handle, _| {
         ready_slot.replace(Some(handle.clone()));
         drop(
             open_window(
@@ -1035,7 +1137,13 @@ pub(crate) fn two_windows_draw_on_one_device() {
             .expect("an isolated window opens on the headless platform"),
         );
     });
-    let run = HeadlessRun::start(application, root);
+    let clock = ManualClock::new();
+    let run = HeadlessRun::start_on_clock(
+        application,
+        root,
+        flui_native::testing::HeadlessPlatform::new(),
+        clock.clone(),
+    );
     run.run_owner_turn();
     run.run_owner_turn();
     let windows = run.open_windows();
@@ -1078,7 +1186,7 @@ pub(crate) fn two_windows_draw_on_one_device() {
         "both windows count the same rebuilds"
     );
 
-    // The loop as a desktop runs it: each turn sleeps until the deadline the
+    // The loop as a desktop runs it: each turn waits for the deadline the
     // previous one asked to wake at. The next rebuild, at its deadline,
     // brings the device back for both windows, and both draw again.
     renderers[1].fail_recoveries(0);
@@ -1099,11 +1207,11 @@ pub(crate) fn two_windows_draw_on_one_device() {
         let deadline = run
             .wake_deadline()
             .expect("the loop wakes for the rebuild and the dropped frames");
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        pass_to(&clock, deadline);
         for window in &windows {
             flui_platform::PlatformWindow::request_redraw(window);
         }
-        run.run_owner_turn();
+        run.run_owner_turn_at(clock.now());
     }
     assert_eq!(
         renderers[0].recovery_attempts(),
@@ -1142,8 +1250,8 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
         let Some(deadline) = started.run.wake_deadline() else {
             break;
         };
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-        started.run.run_owner_turn();
+        pass_to(&started.clock, deadline);
+        started.run.run_owner_turn_at(started.clock.now());
     }
     assert_eq!(
         observed.frame_panics.load(Ordering::SeqCst),
@@ -1646,6 +1754,10 @@ fn runner_close() {
             (
                 "a_quit_the_window_stays_open_for_is_cancelled",
                 a_quit_the_window_stays_open_for_is_cancelled,
+            ),
+            (
+                "a_handle_close_is_the_owners_and_holds_no_quit",
+                a_handle_close_is_the_owners_and_holds_no_quit,
             ),
             (
                 "a_lost_device_waits_out_its_rebuild_backoff",

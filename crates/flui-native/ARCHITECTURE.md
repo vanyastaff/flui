@@ -1457,7 +1457,7 @@ trait depends on `flui-platform` instead.
   `eventfd` every other producer writes: the owner signal and a redraw asked
   for on another thread. A turn dispatches what the compositor sent (the
   dispatch of a window's objects only records), then lets each window settle
-  with no lock of the loop held (acknowledge a configure and commit it, publish
+  with no lock of the loop held (take up a configure, publish
   the snapshot, ask about a close, deliver a frame that is due), then drives
   the owner turn and asks the exit policy when the last window closed. A wake
   deadline that came due is offered to the windows as frame requests once and
@@ -1496,11 +1496,20 @@ trait depends on `flui-platform` instead.
   list and the display source's snapshot
   (`wayland_scripted::an_output_removed_under_a_window_leaves_it_on_the_others`).
   The window (`window::linux::wayland`) sizes its surface
-  through `wp_viewport`, so a buffer of any size is valid during a resize and
-  each configure takes effect with a commit; each time the window carries out
-  what it read, it acknowledges only the newest configure, whose size it
-  takes, so a burst costs one acknowledgement per read of the socket, not one
-  per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
+  through `wp_viewport`, so a buffer of any size is valid during a resize. A
+  configure that only sizes the window is acknowledged when the frame laid out
+  at its size starts, and that frame's present commits it; the first, one that
+  changes the states and one of a window that draws nothing are acknowledged
+  and committed at once. While one waits, no frame starts until the frame
+  under way presented or the renderer or the app runner said no frame is on
+  its way to a present (`SurfaceTarget::frames_settled_notify`), for 100 ms
+  at most. With a viewport, one no frame takes up within 100 ms is committed
+  without one; without a viewport it waits for its frame (`frame::ConfigureCommit`,
+  `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`,
+  `wayland_scripted::a_frame_that_presents_nothing_holds_no_configure_back`).
+  Of a burst the window takes up only the newest configure, whose size it
+  takes, so a burst costs one acknowledgement per read of the socket or per
+  frame, not one per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
   200 sent before the loop turns, at most four acknowledged, in order); its
   capabilities follow the
   compositor's `wm_capabilities` where it sends them (version 5); one that
@@ -4030,7 +4039,7 @@ quit handler from it and the runner runs the teardown.
 
 **Trade-off.** Two `objc2` generations are in the tree: this backend uses
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
-`accesskit_ios` 0.2 still pull 0.5.2/0.2.2. The duplicate resolves when
+`accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
 covered — the simulator slice is, by a manual run — and no CI job boots a
 simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
@@ -4104,7 +4113,7 @@ selector encoding at run time, so a selector declared with the wrong return type
 instead of being accepted silently.
 
 **Trade-off.** A second `objc2` generation is still in the lock via
-`accesskit_macos` 0.27 and `accesskit_ios` 0.2 (both on 0.5); resolved when
+`accesskit_macos` 0.27 and `accesskit_ios` 0.3 (both on 0.5); resolved when
 those move, not by anything here.
 
 **Replacement coverage.** The four bundled macOS probes drive the `msg_send!`
@@ -5433,8 +5442,10 @@ choice `current_platform` starts (`CurrentHost::backend`).
 A recording journals one stream, which its header names: a registry's (the
 default, the only one with a clock), a loop's application delivery (`app`:
 system notices, session-end phases and reopens, reported by `AppDelivery`
-before it delivers them), a window's delivery (`window`: the input method's
-events, reported by `WindowDelivery::dispatch_input`), a platform's reads of
+before it delivers them), a window's delivery (`window`: each key event and
+each input method event, in the order the window hands them to its handler,
+reported by `WindowDelivery` as it delivers them, so every host's keys are
+journalled at one seam and an input the window drops is not, ADR-0445), a platform's reads of
 the system (`platform`: what each `Platform::preferences` and
 `Platform::display_snapshot` read returned, an observation or a failure,
 reported by `HostPlatform` after the host's source answers) or a window's
@@ -5456,8 +5467,11 @@ replay issues one id of its own for each label across all its streams
 (`DisplayKey::Injected`). A snapshot's revision is written as a fact; a replay
 publishes the snapshot through `WindowState::successor`, so the replaying
 window earns its own revisions and the successor's rules hold as they did live.
-The recorder redacts input method text and window titles by default (ADR-0215
-§5) and marks each row that lost it, and it replaces a display's name and gives
+The recorder redacts what a key typed, input method text and window titles by
+default (ADR-0215 §5) and marks each row that lost it (a character's text, a
+dead key's accent, and the code and location that spell them and a `Process` or
+`Unidentified` key; any other named key, the
+modifiers and the time stay), and it replaces a display's name and gives
 its persistent key a pseudonym counted within the recording, a row that stays
 replayable. `NativeRecording::replay_into` replays every row, in order, into
 a `ReplayTarget`, which takes the kinds of row it reproduces: a registry's rows
@@ -5475,9 +5489,11 @@ message; a headless source fails a read only as its own kind of source does,
 so a failure of another kind is refused
 (`app_recordings_replay_on_the_headless_host`,
 `window_recordings_replay_on_the_headless_host`,
+`key_recordings_replay_on_the_headless_host`,
 `platform_recordings_replay_on_the_headless_host`,
 `window_state_recordings_replay_on_the_headless_host`,
-`captured_streams_replay_to_what_the_session_delivered`).
+`captured_streams_replay_to_what_the_session_delivered`,
+`a_capture_that_keeps_text_journals_each_key_as_delivered`).
 
 The `window` stream also holds what the window's close and its text store host
 did. `WindowDelivery` journals a `close_request` row when its handler (the
@@ -5997,14 +6013,13 @@ named `…Api<N>` above the floor (`VibratorApi26`, `VibratorApi33`): `jni` look
 a binding when the binding is first used, so one binding holding a newer member would fail as a
 whole on an older device, where each type fails alone, with an error, as the hand-written
 call of its member did. `haptics::android`, `clipboard::android`, `preferences::android`,
-`display::android`, `window::android`, `input::android`, `text::android`, `http::android` and
-`owner/android/`'s `launch`, `java_host`, `java_view` and `result_bridge` call the SDK through
-them. What those files still write by hand (`jni_str!`, `jni_sig!`) goes to FLUI's own Java
-classes (`FluiView`, `FluiHost`, `FluiActivity`), which are not in `android.jar`; `drag::android`
-calls only `FluiView` and the class of a `String` array. `accessibility::android` still writes
-the SDK calls of its window-state event (`AccessibilityEvent`, `View.getParent`,
-`ViewParent.requestSendAccessibilityEvent`) by hand: it runs on jni 0.21, the version
-`accesskit_android` is built on, and the generated bindings are jni 0.22. `flui-system` generates
+`display::android`, `window::android`, `input::android`, `text::android`, `http::android`,
+`accessibility::android` and `owner/android/`'s `launch`, `java_host`, `java_view` and
+`result_bridge` call the SDK through them. What those files still write by hand (`jni_str!`,
+`jni_sig!`) goes to FLUI's own Java classes (`FluiView`, `FluiHost`, `FluiActivity`), which are
+not in `android.jar`; `drag::android` calls only `FluiView` and the class of a `String` array.
+`accesskit_android` is built on the same jni 0.22, so TalkBack's node provider hands the adapter
+the native method's own environment. `flui-system` generates
 its own set (`crates/flui-system/src/android_sdk/`) with the same script
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 

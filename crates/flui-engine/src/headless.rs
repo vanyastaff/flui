@@ -456,6 +456,27 @@ impl HeadlessRenderer {
     }
 }
 
+/// The engine's own frames for a golden of the test kit (ADR-0400 §6): the
+/// renderer an application presents through, reading back what it drew.
+#[cfg(feature = "testing")]
+impl flui_layer::testing::Rasterize for HeadlessRenderer {
+    fn adapter(&self) -> flui_layer::testing::RasterAdapter<'_> {
+        flui_layer::testing::RasterAdapter::new(
+            &self.adapter.name,
+            &self.adapter.driver_info,
+            self.adapter.backend.to_str(),
+        )
+    }
+
+    fn rasterize(
+        &self,
+        tree: &LayerTree,
+        size: (u32, u32),
+    ) -> std::result::Result<Vec<u8>, flui_layer::testing::RasterizeError> {
+        Ok(self.render_layer_tree(tree, size)?)
+    }
+}
+
 /// The retained capture's stand-in for a swapchain image.
 #[cfg(test)]
 fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {

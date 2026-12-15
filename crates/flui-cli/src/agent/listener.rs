@@ -1,6 +1,6 @@
 //! The endpoints this command serves itself, private to the current user: the relay that
 //! carries a page's agent ([`super::browser::relay`]) and `flui run`'s run endpoint
-//! (`run.reload`, ADR-0401). Both poll their clients through [`PolledStream`], which reads and
+//! (`app.reload`, ADR-0401). Both poll their clients through [`PolledStream`], which reads and
 //! writes a Windows named pipe as a Unix socket reads and writes.
 
 use std::io;

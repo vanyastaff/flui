@@ -1,7 +1,7 @@
 //! Wait conditions over the published tree (ADR-0238 §7, R18), through the public API: what
 //! holds, what does not, and what the evaluation saw while deciding.
 
-use flui_protocol::{events::EventFilter, events::EventKind};
+use flui_protocol::{events::EventFilter, events::EventName};
 use flui_protocol::{
     locator::Locator, locator::StateFilter, locator::TextMatch, wait::Condition, wait::Expectation,
     wire::Role,
@@ -17,7 +17,7 @@ const IDLE: WaitFacts = WaitFacts {
 };
 
 /// `IDLE` after the window emitted an event of each of `kinds`.
-fn emitted(kinds: &[EventKind]) -> WaitFacts {
+fn emitted(kinds: &[EventName]) -> WaitFacts {
     let mut events = EventSet::EMPTY;
     for kind in kinds {
         events.insert(*kind);
@@ -283,19 +283,19 @@ fn a_condition_holds_or_not_against_the_published_tree() {
         ),
         (
             "an event that was emitted",
-            Condition::Event(EventFilter::new(EventKind::Frame)),
-            emitted(&[EventKind::Input, EventKind::Frame]),
+            Condition::Event(EventFilter::new(EventName::WindowFrame)),
+            emitted(&[EventName::InputEntryAdded, EventName::WindowFrame]),
             true,
         ),
         (
             "an event of another kind",
-            Condition::Event(EventFilter::new(EventKind::Window)),
-            emitted(&[EventKind::Input, EventKind::Frame]),
+            Condition::Event(EventFilter::new(EventName::WindowClosed)),
+            emitted(&[EventName::InputEntryAdded, EventName::WindowFrame]),
             false,
         ),
         (
             "an event nobody emitted",
-            Condition::Event(EventFilter::new(EventKind::Frame)),
+            Condition::Event(EventFilter::new(EventName::WindowFrame)),
             WaitFacts {
                 frames: 9,
                 settled: true,
@@ -306,22 +306,22 @@ fn a_condition_holds_or_not_against_the_published_tree() {
         (
             "an event of another window",
             Condition::Event(on_window(placement().window.get() + 1)),
-            emitted(&[EventKind::Frame]),
+            emitted(&[EventName::WindowFrame]),
             false,
         ),
         (
             "an event of this window",
             Condition::Event(on_window(placement().window.get())),
-            emitted(&[EventKind::Frame]),
+            emitted(&[EventName::WindowFrame]),
             true,
         ),
         (
             "all of an event and a tree part",
             Condition::All(vec![
-                Condition::Event(EventFilter::new(EventKind::Semantics)),
+                Condition::Event(EventFilter::new(EventName::WindowSnapshotChanged)),
                 Condition::Appears(button("Save")),
             ]),
-            emitted(&[EventKind::Semantics]),
+            emitted(&[EventName::WindowSnapshotChanged]),
             true,
         ),
     ];
@@ -398,7 +398,7 @@ fn a_composite_reports_what_it_needs_from_the_runtime() {
 
 /// A filter for frames of window `window`.
 fn on_window(window: u64) -> EventFilter {
-    let mut filter = EventFilter::new(EventKind::Frame);
+    let mut filter = EventFilter::new(EventName::WindowFrame);
     filter.window = Some(flui_protocol::tree::WindowId::from_u64(window).expect("a window number"));
     filter
 }
@@ -408,4 +408,36 @@ fn states(set: impl FnOnce(&mut StateFilter)) -> StateFilter {
     let mut state = StateFilter::default();
     set(&mut state);
     state
+}
+
+/// Every name of the vocabulary has a bit of its own, so a set holds each name inserted and no
+/// other.
+#[test]
+fn an_event_set_holds_each_name_inserted_and_only_those() {
+    for (place, inserted) in EventName::ALL.iter().enumerate() {
+        let mut one = EventSet::EMPTY;
+        one.insert(*inserted);
+        for known in EventName::ALL {
+            assert_eq!(
+                one.contains(*known),
+                known == inserted,
+                "{inserted:?} alone, {known:?}"
+            );
+        }
+        let mut all_but = EventSet::EMPTY;
+        for (other_place, other) in EventName::ALL.iter().enumerate() {
+            if other_place != place {
+                all_but.insert(*other);
+            }
+        }
+        assert!(
+            !all_but.contains(*inserted),
+            "{inserted:?} missing from the rest"
+        );
+    }
+    let mut every = EventSet::EMPTY;
+    for known in EventName::ALL {
+        every.insert(*known);
+    }
+    assert!(EventName::ALL.iter().all(|known| every.contains(*known)));
 }

@@ -1,6 +1,6 @@
 //! A sequence lowered into the host input a host with no agent delivers (ADR-0400 §2): each
 //! planned input as a platform row at its instant, a frame row at the end of each tick, the
-//! agent's pointers, and a refusal of what only an input lease could let go of later.
+//! agent's pointers, and a refusal of what only a driver lease could let go of later.
 
 use std::time::Duration;
 
@@ -163,7 +163,7 @@ fn a_two_frame_drag_moves_a_step_a_frame_between_its_press_and_release() {
 }
 
 /// A sequence that ends holding a key or a pointer's press is refused, naming what it holds: a
-/// host with no agent has no input lease to keep it for a later release. One that lets go of
+/// host with no agent has no driver lease to keep it for a later release. One that lets go of
 /// what it pressed lowers.
 ///
 /// Fails if a lowering plays a held key or contact and leaves nothing to release it.

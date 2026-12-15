@@ -7,7 +7,7 @@
   rule stands and its reader confirms it.
 - **Related:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   (the ladder the gates are admitted under); [ADR-0078](ADR-0078-rules-live-in-types-and-lints.md)
-  §4 (the conditions a gate meets); `docs/plans/specs/naming/requirements.md` N1 and N11 (one
+  §4 (the conditions a gate meets); [the naming spec's](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/naming/requirements.md) N1 and N11 (one
   spelling of a context, one form of a builder method); `docs/extending.md` "A widget's
   constructor and names" (the author-facing statement)
 

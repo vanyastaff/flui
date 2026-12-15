@@ -139,6 +139,9 @@ pub use lifecycle::{
     HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
 };
 pub use window_handle::{WindowClosed, WindowHandle, WindowSubscription};
+// Opening windows beyond the first, owned by the code that opens them
+mod windows;
+pub use windows::{NewWindow, OpenChanged, OpenError, OpenState, OpenWindow, Windows};
 // Holding a presentation's close while work finishes
 mod close_guard;
 pub use close_guard::{CloseChanged, CloseGuard, CloseHold, CloseReason, PendingClose, StaleClose};
@@ -183,7 +186,7 @@ pub use view::{
     ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
     IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderView, RenderViewState, StatefulRenderView, StatefulView,
-    StatelessView, View, ViewExt, ViewState,
+    StatelessView, View, ViewExt, ViewState, ViewValue,
 };
 
 // ============================================================================
@@ -200,7 +203,7 @@ pub use view::{
 /// ```
 pub mod prelude {
     // The view traits with their derives, which share the traits' names.
-    pub use crate::{InheritedData, StatefulView, StatelessView};
+    pub use crate::{InheritedData, StatefulView, StatelessView, ViewValue};
 
     pub use crate::{BuildContext, BuildContextExt, LifecycleContext, LifecycleContextExt};
     // Signal writes (`set`/`update`/`set_if_changed`). Reads need no import:

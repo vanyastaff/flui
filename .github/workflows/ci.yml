@@ -105,7 +105,7 @@ jobs:
           components: rustfmt
 
       - name: Install CI tools (typos, taplo, zizmor)
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           # Pin versions — unpinned tools surface unrelated breakage on
           # release day. Bump deliberately.
@@ -694,7 +694,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'workspace-1' || matrix.part == 'native') }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -885,18 +885,20 @@ jobs:
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
-      # The engine's goldens on the canonical adapter of ADR-0400 §6: lavapipe
+      # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
-      # exactly against `crates/flui-engine/tests/goldens/`. A frame that
+      # exactly against `crates/flui-engine/tests/goldens/` (the engine's render
+      # domains) and `tests/goldens/` (frames a `Tester` holds through the
+      # facade's `golden` feature). A frame that
       # differs writes its actual, expected and diff images, and a frame drawn
       # on an adapter other than the one `goldens.toml` names fails
       # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
       # re-bless commits when the image moves the rasteriser (docs/testing.md,
       # "Engine goldens"). It runs after a failed readback step too. CI never
       # sets `FLUI_BLESS`.
-      - name: Engine goldens on lavapipe
+      - name: Goldens on lavapipe
         if: ${{ !cancelled() && matrix.part == 'gpu' }}
         env:
           FLUI_REQUIRE_GOLDENS: "1"
@@ -907,18 +909,27 @@ jobs:
         run: |
           cargo nextest run -p flui-engine --features testing --test golden \
             --locked --no-fail-fast --test-threads 1
+          cargo nextest run -p flui --features golden --test golden \
+            --locked --no-fail-fast --test-threads 1
 
       - name: GPU readbacks on GL
         if: needs.plan.outputs.lane == 'full' && matrix.part == 'gpu'
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: gl
+          # llvmpipe rasterizes on the calling thread. With its worker
+          # threads, since wgpu 31, the backdrop copy of the "affine cropped
+          # radial" row of `layer_effects_capture_as_specified` reads the pixels
+          # of a texture drawn after the copy's source (#3991): 0 of 5 local runs
+          # pass with 2 workers, 5 of 5 with none. Vulkan on lavapipe draws the
+          # row right with workers.
+          LP_NUM_THREADS: "0"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
       # The frames the readback steps kept and the golden images of a frame
       # that differed or could not be verified, per step.
@@ -1035,7 +1046,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -1106,7 +1117,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -1165,7 +1176,7 @@ jobs:
 
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
 
@@ -1246,7 +1257,7 @@ jobs:
       # the first publication every change to the contract is a break.
       - name: Install cargo-semver-checks
         if: github.event_name == 'pull_request' || github.event_name == 'push'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-semver-checks@0.51
 
@@ -1424,7 +1435,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-deny@0.20
 
@@ -1656,7 +1667,7 @@ jobs:
 
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-hack@0.6.45
 
@@ -1796,7 +1807,7 @@ jobs:
 
       - name: Install wasm-bindgen-cli (matching the lockfile)
         id: test_runner
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: wasm-bindgen-cli@${{ steps.wasm_bindgen_version.outputs.version }}
 
@@ -2049,7 +2060,7 @@ jobs:
       # XWIN_CACHE_DIR is where it keeps them, for every later step.
       - name: Install cargo-xwin
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-xwin@${{ env.CARGO_XWIN_VERSION }}
 

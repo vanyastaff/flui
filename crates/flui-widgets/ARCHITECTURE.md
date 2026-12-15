@@ -32,8 +32,9 @@ app author needs from their owning crates. The widgets `flui-view` defines besid
 state (`LayoutBuilder`, `SliverList`, `SliverGrid`, `FutureBuilder`, `StreamBuilder` and its
 snapshot vocabulary) are catalog items, re-exported at the root. The doc-hidden seams are
 `__private` (the catalogs' `node`, form-field core, flight seat), `__derive` (what
-`#[derive(Routable)]` expands to calls of, and the `RoutePath`/`RouteParseError` it names) and
-the `testing`-only `__test_access`.
+`#[derive(Routable)]` expands to calls of, the `RoutePath`, `RoutePathRef` and
+`RouteParseError` it names, and the `ParseFailure` and `NestSite` that `Routable`'s hidden methods
+name) and the `testing`-only `__test_access`.
 
 ### Module layers
 
@@ -53,7 +54,7 @@ that owns each name. The layers, bottom to top:
 7. `controls`
 8. `text`, `scroll`, `navigator`
 9. `popup_menu`
-10. `router`, `context_menu`
+10. `router`, `context_menu`, `menu_anchor`
 11. `swipe`, `reorderable`
 12. `icon`, `app`, `form`
 13. `__test_access`
@@ -87,7 +88,9 @@ they serve.
 
 `context_menu` shares that layer: `ContextMenuArea` mounts the
 `GestureAlternatives` of `interaction` and shows its menu as a `PopupRoute`
-of `navigator`.
+of `navigator`. So does `menu_anchor`: `MenuAnchor` opens the same menu
+(`popup_menu`) from the handle its builder gets, as a `PopupRoute` of
+`navigator`.
 
 `swipe` sits in a layer of its own above them: `Dismissible` and
 `SwipeActions` drag their content with `AnchoredDrag` (`scroll`), and a swipe
@@ -1538,6 +1541,46 @@ scope's own move does not change for the scopes above. Each scope's move is a pr
 sequence of its own through its own chain, never a remainder of the move below it (ADR-0209
 §3). **Tests:** `collapsing_header_reveals_focused_row_from_tab_and_assistive_request`,
 `a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own`.
+
+### A lazy list is one Tab stop, and its focused row stays built
+
+**Choice:** `ListView::focusable`, `GridView::focusable` and `FocusableSliver` put the rows'
+host under one list node (`scroll/list_focus.rs`), a `Focus` registered as a traversal entry
+(ADR-0026), so Tab stops at the list once and enters on the row it remembers, or on the first
+visible one. The list node's keys move focus between rows: the arrows along the scroll axis,
+Page Up/Down by a page, Home/End to the ends, and over a grid the cross-axis arrows along a row
+of tiles. A target row that is built takes focus at once; one that is not is remembered, the
+list scrolls to its offset, and the row's `ListItemFocus` marker focuses it when it mounts. The
+marker pins its row (`KeepAliveHandle::pin`, ADR-0265) while the row holds focus or is the
+remembered row, so a row the pointer scrolls away stays built, focused and announced; the bound
+on built rows is the band, the cache and one pinned row. A list with nothing in it is one
+focusable node named by its `empty_label`, or by its `semantics_label` when it has none.
+
+**Why:** a Tab stop per row makes a 10 000-row list 10 000 stops, and a focused row disposed when
+it leaves the band loses focus and its announcement, as Flutter's list does; growing the band to
+reach the row builds every row between the viewport and it (ADR-0265). **Tests:**
+`list_keyboard_navigation`, `focused_row_is_pinned_while_scrolled_away`,
+`sliver_keyboard_navigation`, `grid_keyboard_navigation`, and for the pin itself
+`a_pinned_row_stays_announced_until_its_pin_is_released`.
+
+### The focus ring is two bands inside the control, shown only for visible focus
+
+**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) sets
+its `RenderInteractive`'s ring while its node has visible focus (a key, traversal or assistive
+technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
+bands around any child under a `Focus`. The ring is painted after the child and inside the
+control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
+default 2 px black and 3 px white (`FocusRingStyle::BUILT_IN`), so one
+band contrasts with any fill and, alone, covers the area WCAG 2.4.13 asks of a focus indicator (a 2 px band along the edge) on a control of at least 24 by 24 px. The style is inherited from `DefaultFocusRingStyle`; Material's
+`Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
+`InkWell` draws it around buttons, tabs and list rows, while a checkbox, switch or radio draws
+the M3 halo from the well's `FocusVisible` state instead.
+
+**Why:** a ring outside the box is clipped by a scroll viewport or covered by the next sibling,
+and a single-colour indicator vanishes on a fill of its own colour. **Tests:**
+`focus_indicator_follows_input_modality`, `theme_installs_the_focus_ring_style`, and
+`focus_indicator_is_painted` (the facade's GPU readback: every band on all four sides, and the pixels whose focused and unfocused
+colours differ by 3:1 cover at least a 2 px band along the edge).
 
 ## Text and editing
 
@@ -3510,8 +3553,10 @@ page gives the focus back to the element that opened it
 
 ### The `Router` is derived from the route type, and reached from the build context
 
-**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable` —
-`to_path`, `from_path`, and a provided `back_stack` — and keeps its stack
+**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable`
+(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`, a
+location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
+writes and a hand-written impl leaves at their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
 is a `PageRoute<()>` named with the value's path, on a `Navigator` the router
 builds, so transitions, heroes and `PopScope` are unchanged. The router's build
@@ -3614,6 +3659,39 @@ there, all with the stack unchanged. A top page that handles the pop itself
 facade's `pop` and `pop_with`). `pop_until` stopping at the last page, and the
 last page beneath a popup surviving removal and pops: **Unasserted:** no test
 pins this.
+
+### A Back descends from one root to the Router that takes it
+
+**Choice:** a navigator built under no page registers as its presentation's
+Back root with the `UrlOwnerSlot` (ADR-0443 §3): the navigator of the Router
+that owns the URL, or the home navigator of `WidgetsApp::new(home)`. Every
+other navigator places itself in the host list of the page it is built under
+(`navigator/back_root.rs`, `BackStacks`), and both are decided again in
+`did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
+`NavigationOp::Pop`, goes to the slot's root and descends from it: of the
+inner navigators of its top page that no hidden scope covers
+(`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
+by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
+holds the focus goes first, then the rest by activation stamp, latest first.
+A stamp is drawn from the root's `IdMint` when a navigator takes a new place,
+is shown again, gains focus inside its subtree or receives a pointer down in
+it (a translucent `Listener` around a Router's navigator, outside the gesture
+arena), so mount order settles two navigators no one touched. The first
+navigator reached that pops or refuses takes the Back; with none, the level
+pops its own top page. The focus test needs the node a Router places around its
+navigator: a bare `Navigator` in a page, which no application builds
+(ADR-0330 §4), is ordered by its stamp alone.
+
+**Pinned by:** `back_enters_the_focused_local_router_of_two`,
+`back_without_focus_enters_the_last_activated_local_router`,
+`back_before_any_activation_enters_the_last_mounted_local_router`,
+`back_never_enters_a_local_router_kept_offstage`,
+`back_never_enters_a_local_router_visibility_hides`,
+`back_never_enters_a_local_router_in_an_unselected_tab`,
+`selecting_a_tab_activates_its_local_router`,
+`a_home_app_takes_back_through_its_root_navigator`,
+`a_home_navigator_moved_by_the_app_builder_stays_the_back_root` and
+`a_second_back_root_waits_until_the_first_leaves` (`tests/back_root.rs`).
 
 ### `go` reconciles by common prefix
 

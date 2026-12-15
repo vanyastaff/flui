@@ -1,4 +1,4 @@
-//! `element.scroll_until` answered in the application (ADR-0400 §2; Flutter's
+//! `element.scroll_until_visible` answered in the application (ADR-0400 §2; Flutter's
 //! `scrollUntilVisible`): the agent scrolls the scrollable a viewport at a time, at frame
 //! boundaries, until the locator resolves to an element under it that shows, or the content stops
 //! moving.
@@ -24,7 +24,7 @@ use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
 use flui_protocol::{
     act::ActOutcome, act::ActionabilityParams, act::Effect, act::EffectKind, act::JournalSpan,
-    input::Direction, input::InputPath, input::ScrollUntilParams, locator::LocateParams,
+    input::Direction, input::InputPath, input::ScrollUntilVisibleParams, locator::LocateParams,
     locator::Locator, locator::Match, locator::Pick, locator::Target, locator::resolve_strict,
     snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::Node, tree::ReadQuery, tree::Rect,
 };
@@ -36,7 +36,7 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReadingOwed, ReplySender, record_issued_outcome,
 };
 use super::agent_gesture::{
-    Aimed, Checks, Forms, Readiness, answer, deadline_of, readiness, takes_semantic_path, unleased,
+    Aimed, Checks, Forms, Readiness, answer, deadline_of, readiness, takes_semantic_path,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting, InjectionId, widen};
@@ -76,7 +76,7 @@ impl Content {
     }
 }
 
-/// `element.scroll_until`, held while it scrolls.
+/// `element.scroll_until_visible`, held while it scrolls.
 pub(super) struct ScrollSearch {
     scrollable: Aimed,
     until: Locator,
@@ -183,9 +183,7 @@ impl ScrollSearch {
             Ok(script) => script,
             Err(error) => return answer(reply, Err(error)),
         };
-        let Some(lease) = ctx.lease else {
-            return answer(reply, Err(unleased()));
-        };
+        let lease = ctx.lease;
         let (step_reply, stepping) = flui_view::__runtime::reply_pair::<ActOutcome>();
         // A step's answer reports no element handle: the search's own answer does.
         let step_reply = ReplySender::new(
@@ -226,7 +224,7 @@ impl ScrollSearch {
         let mut params = LocateParams::new(every);
         params.max_matches = Some(MAX_MATCHES);
         let matches = agent::locate(ctx.state, ctx.window, &params)?;
-        if matches.truncated > 0 {
+        if matches.omitted > 0 {
             // A match left out may be the one under the scrollable, or a second one there.
             return Err(AgentError::InvalidArgument {
                 reason: "the locator matches more elements in the window than a scroll looks \
@@ -277,6 +275,7 @@ impl ScrollSearch {
         ctx.runtime.park_act_read(
             ctx.state,
             owed,
+            ctx.lease,
             Some(ctx.deadline),
             reply.clone(),
             ctx.caught,
@@ -300,7 +299,7 @@ fn content_of(ctx: &AttemptContext<'_>, scrollable: ElementRef) -> Result<Conten
     if tree.truncated {
         // Neither whether a match is under it nor whether it moved can be told from a part.
         return Err(AgentError::NotSupported {
-            capability: method::ElementScrollUntil::NAME,
+            capability: method::ElementScrollUntilVisible::NAME,
             reason: "the scrollable holds more descendants than a scroll reads (4096)",
         });
     }
@@ -317,14 +316,14 @@ fn names_no_scrollable() -> AgentError {
     }
 }
 
-impl Serve for method::ElementScrollUntil {
+impl Serve for method::ElementScrollUntilVisible {
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
 
     fn serve(
         ctx: &mut ServeContext<'_, ActOutcome>,
-        params: ScrollUntilParams,
+        params: ScrollUntilVisibleParams,
     ) -> Answer<ActOutcome> {
         if matches!(params.target, Target::Point { .. }) {
             return Answer::Now(Err(names_no_scrollable()));
@@ -332,9 +331,7 @@ impl Serve for method::ElementScrollUntil {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
             return Answer::Now(Err(error));
         }
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
+        let lease = ctx.lease;
         let scrollable = match Aimed::try_new(&params.target, ctx.window) {
             Ok(scrollable) => scrollable,
             Err(error) => return Answer::Now(Err(error)),
@@ -357,7 +354,7 @@ impl Serve for method::ElementScrollUntil {
             observed: None,
         };
         let deadline = deadline_of(ctx.state.clock().now(), &params.options);
-        let held = HeldAct::new(deadline, Some(lease), Holding::Scroll(search), ctx.park());
+        let held = HeldAct::new(deadline, lease, Holding::Scroll(search), ctx.park());
         ctx.runtime
             .hold_act(ctx.state, held, &ctx.if_panics, &mut ctx.caught);
         Answer::Later

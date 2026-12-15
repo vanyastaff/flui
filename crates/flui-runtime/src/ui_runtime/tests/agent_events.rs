@@ -1,41 +1,72 @@
-//! An agent's event streams (ADR-0238 §2, R19): what a window emits to its subscribers and to the
-//! waits parked on it, the bound on each subscriber's queue, the cap on subscriptions, and the end
-//! of every stream when the window closes.
+//! An agent's event streams (ADR-0238 §2, ADR-0421 §1): what a window emits to the streams of
+//! the leases whose subscriptions select it and to the waits parked on it, the bound on each
+//! stream, the caps on subscriptions, and the end of every stream when the window closes.
 
 use flui_foundation::ManualClock;
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::Retry, events::Event, events::EventFilter,
-    events::EventKind, tree::WindowId, wait::Condition, wait::WaitEnd, wait::WaitOutcome,
-    wait::WaitParams, wire::ActionName,
+    events::EventName, events::SubscribeParams, events::Subscription, session::ClientRole,
+    tree::WindowId, wait::Condition, wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
+    wire::ActionName,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentWindow};
+use flui_view::__runtime::LeaseLines;
+use flui_view::dev_agent::WindowLease;
 
-use super::agent_semantics::{act_params, counter, find, frame, read};
+use super::agent_semantics::{act_params, answer, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
-
-static_assertions::assert_impl_all!(AgentAnswer<AgentEvents>: Send);
-static_assertions::assert_impl_all!(AgentEvents: Send);
+use crate::ui_runtime::agent_events::MAX_SUBSCRIPTIONS;
+use crate::ui_runtime::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
 
 fn window_id(ui_runtime: &UiRuntime) -> WindowId {
     WindowId::from_u64(ui_runtime.presentation_id().as_u64())
         .expect("a presentation id packs a non-zero generation")
 }
 
-/// A counter on a manual clock, one frame in, and the agent that listens to it.
-fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
+/// A counter on a manual clock, one frame in, and the driver lease that acts on it.
+fn shown() -> (UiRuntime, LeasedWindow, ScriptedSink) {
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
     (ui_runtime, window, sink)
 }
 
+/// An observer's lease on `window`, a subscriber of its own.
+fn observer(ui_runtime: &UiRuntime, window: &LeasedWindow) -> WindowLease {
+    let asked = window
+        .agent()
+        .lease(ClientRole::Observer)
+        .expect("the inbox has room");
+    answer(ui_runtime, asked).expect("the window admits an observer's lease")
+}
+
+/// Subscribes `lease` to `kinds` of its window.
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the protocol's error object is the answer under test"
+    )
+)]
+fn subscribe_through(
+    ui_runtime: &UiRuntime,
+    lease: &WindowLease,
+    kinds: &[EventName],
+) -> Result<Subscription, ErrorObject> {
+    let filters: Vec<EventFilter> = kinds.iter().copied().map(EventFilter::new).collect();
+    let reply = lease
+        .call::<method::EventsSubscribe>(SubscribeParams::new(filters))
+        .expect("the inbox has room");
+    answer(ui_runtime, reply)
+}
+
+/// A new observer's lease on `window`, subscribed to `kinds`: its stream is the subscriber's.
 #[cfg_attr(
     target_pointer_width = "64",
     expect(
@@ -45,92 +76,93 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
 )]
 fn subscribe(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
-    kinds: &[EventKind],
-) -> Result<AgentEvents, ErrorObject> {
-    let filters: Vec<EventFilter> = kinds.iter().copied().map(EventFilter::new).collect();
-    let mut reply = window.subscribe(filters).expect("the inbox has room");
-    let _report = ui_runtime.drain_commands();
-    reply.try_take().expect("the owner answered at the drain")
+    window: &LeasedWindow,
+    kinds: &[EventName],
+) -> Result<WindowLease, ErrorObject> {
+    let lease = observer(ui_runtime, window);
+    subscribe_through(ui_runtime, &lease, kinds)?;
+    Ok(lease)
 }
 
 /// Taps the counter's button, so the next frame publishes a new tree.
-fn tap(ui_runtime: &UiRuntime, window: &AgentWindow) {
+fn tap(ui_runtime: &UiRuntime, window: &LeasedWindow) {
     let button = find(&read(ui_runtime, window), "Increment").id;
     let tap = window
-        .call::<method::SemanticsAct>(act_params(window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let _report = ui_runtime.drain_commands();
     drop(tap);
 }
 
-fn drain(stream: &mut AgentEvents) -> Vec<Event> {
-    std::iter::from_fn(|| stream.try_next()).collect()
+fn drain(stream: &WindowLease) -> Vec<Event> {
+    std::iter::from_fn(|| stream.stream().try_next()).collect()
 }
 
-fn kinds(events: &[Event]) -> Vec<EventKind> {
-    events.iter().map(Event::kind).collect()
+fn names(events: &[Event]) -> Vec<EventName> {
+    events.iter().map(Event::name).collect()
 }
 
 #[test]
 fn a_subscriber_hears_a_frame_then_the_tree_it_published() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut stream = subscribe(
+    let stream = subscribe(
         &ui_runtime,
         &window,
-        &[EventKind::Frame, EventKind::Semantics],
+        &[EventName::WindowFrame, EventName::WindowSnapshotChanged],
     )
     .expect("the window admits it");
     assert!(
-        drain(&mut stream).is_empty(),
+        drain(&stream).is_empty(),
         "what happened before the subscription is not replayed"
     );
 
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
-    let events = drain(&mut stream);
-    assert_eq!(kinds(&events), [EventKind::Frame, EventKind::Semantics]);
-    let Event::Frame(frame_event) = &events[0] else {
+    let events = drain(&stream);
+    assert_eq!(
+        names(&events),
+        [EventName::WindowFrame, EventName::WindowSnapshotChanged]
+    );
+    let Event::WindowFrame(frame_event) = &events[0] else {
         panic!("a frame event first: {events:?}");
     };
     assert_eq!(frame_event.window, window_id(&ui_runtime));
     assert!(frame_event.presented);
-    let Event::Semantics(published) = &events[1] else {
+    let Event::WindowSnapshotChanged(published) = &events[1] else {
         panic!("a semantics event second: {events:?}");
     };
     assert_eq!(published.window, window_id(&ui_runtime));
 
     frame(&ui_runtime, &mut sink);
     assert!(
-        drain(&mut stream).is_empty(),
+        drain(&stream).is_empty(),
         "a window with nothing to draw presents no frame, so it emits none"
     );
 }
 
+/// A subscription selects the kinds it names of its own window; one that names another window
+/// is refused, since that window's events reach a lease on it.
 #[test]
-fn a_filter_selects_the_kinds_and_the_window_it_names() {
+fn a_filter_selects_the_kinds_of_its_own_window_and_names_no_other() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut trees =
-        subscribe(&ui_runtime, &window, &[EventKind::Semantics]).expect("the window admits it");
-    let mut other = {
-        let mut filter = EventFilter::new(EventKind::Frame);
-        filter.window = Some(
-            WindowId::from_u64(window_id(&ui_runtime).get() + 1).expect("another window number"),
-        );
-        let mut reply = window.subscribe(vec![filter]).expect("the inbox has room");
-        let _report = ui_runtime.drain_commands();
-        reply
-            .try_take()
-            .expect("the owner answered")
-            .expect("the window admits it")
+    let trees = subscribe(&ui_runtime, &window, &[EventName::WindowSnapshotChanged])
+        .expect("the window admits it");
+    let other = observer(&ui_runtime, &window);
+    let mut filter = EventFilter::new(EventName::WindowFrame);
+    filter.window =
+        Some(WindowId::from_u64(window_id(&ui_runtime).get() + 1).expect("another window number"));
+    let refused = match other.call::<method::EventsSubscribe>(SubscribeParams::new(vec![filter])) {
+        Err(refused) => refused,
+        Ok(reply) => answer(&ui_runtime, reply).expect_err("another window's events are not here"),
     };
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
 
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
-    assert_eq!(kinds(&drain(&mut trees)), [EventKind::Semantics]);
+    assert_eq!(names(&drain(&trees)), [EventName::WindowSnapshotChanged]);
     assert!(
-        drain(&mut other).is_empty(),
-        "another window's frames do not reach this window's stream"
+        drain(&other).is_empty(),
+        "the refused subscription selects nothing on this window"
     );
 }
 
@@ -141,62 +173,134 @@ fn a_subscription_names_at_least_one_event() {
     assert_eq!(error.code, ErrorCode::InvalidArgument);
 }
 
+/// A frame and its tree reach a subscription under the names of ADR-0403 §5; the close is held
+/// by `a_closing_window_ends_every_stream_after_a_last_window_event`.
 #[test]
-fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
+fn each_emitted_event_arrives_under_its_name() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut stream =
-        subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("the window admits it");
-    for _ in 0..300 {
-        tap(&ui_runtime, &window);
-        frame(&ui_runtime, &mut sink);
-    }
-
-    let queued = drain(&mut stream);
-    assert_eq!(queued.len(), 256, "the queue holds 256 events");
-    assert!(queued.iter().all(|event| event.kind() == EventKind::Frame));
-
+    let stream = subscribe(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowFrame, EventName::WindowSnapshotChanged],
+    )
+    .expect("the window admits it");
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
-    let next = drain(&mut stream);
+    let events = drain(&stream);
     assert_eq!(
-        kinds(&next),
-        [EventKind::Gap, EventKind::Frame],
-        "the next event that fits comes after the gap"
+        names(&events),
+        [EventName::WindowFrame, EventName::WindowSnapshotChanged]
     );
-    let Event::Gap(gap) = &next[0] else {
-        panic!("a gap first: {next:?}");
-    };
-    assert_eq!(gap.missed, 44, "300 frames, 256 of them queued");
-    let Event::Frame(last) = &next[1] else {
-        panic!("a frame second: {next:?}");
-    };
-    assert_eq!(
-        last.frame,
-        301 + 1,
-        "the first frame, 300 more, and this one"
-    );
+    let spelled: Vec<&str> = events.iter().map(|event| event.name().name()).collect();
+    assert_eq!(spelled, ["window.frame", "window.snapshot_changed"]);
+}
+
+/// `window.opened` and `window.announcement_added` are in the vocabulary and nothing emits them
+/// yet: a subscription that names them is admitted and hears nothing.
+#[test]
+fn a_filter_for_an_event_nothing_emits_is_accepted_and_selects_nothing() {
+    let (ui_runtime, window, mut sink) = shown();
+    let stream = subscribe(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowOpened, EventName::WindowAnnouncementAdded],
+    )
+    .expect("a filter for an event nothing emits is admitted");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    assert_eq!(names(&drain(&stream)), [] as [EventName; 0]);
 }
 
 #[test]
-fn a_window_admits_a_bounded_number_of_subscriptions_and_a_dropped_stream_frees_its_place() {
+fn a_reader_that_falls_behind_is_told_how_many_events_it_missed() {
     let (ui_runtime, window, _sink) = shown();
-    let mut streams: Vec<_> = (0..64)
-        .map(|_| subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("within the cap"))
-        .collect();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let state = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is open");
+    let emit = |number: u64| {
+        state.emit_agent_event(Event::WindowFrame(flui_protocol::events::FrameEvent::new(
+            window.id(),
+            number,
+            true,
+        )));
+    };
+    let capacity = LeaseLines::CAPACITY as u64;
+    for number in 1..=capacity + 44 {
+        emit(number);
+    }
 
-    let error =
-        subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect_err("the 65th is past the cap");
-    assert!(
-        error.message.contains("event subscriptions"),
-        "busy because the cap is reached: {}",
-        error.message
+    let queued = drain(&stream);
+    assert_eq!(
+        queued.len(),
+        LeaseLines::CAPACITY,
+        "the stream holds its capacity"
     );
-    assert_eq!(error.code, ErrorCode::Busy);
-    assert_eq!(error.retry, Retry::Soon);
+    assert!(
+        queued
+            .iter()
+            .all(|event| event.name() == EventName::WindowFrame)
+    );
 
-    drop(streams.pop());
-    let again = subscribe(&ui_runtime, &window, &[EventKind::Frame]);
-    assert!(again.is_ok(), "a dropped stream frees its place: {again:?}");
+    emit(capacity + 45);
+    let next = drain(&stream);
+    assert_eq!(
+        names(&next),
+        [EventName::EventsGap, EventName::WindowFrame],
+        "the next event that fits comes after the gap"
+    );
+    let Event::EventsGap(gap) = &next[0] else {
+        panic!("a gap first: {next:?}");
+    };
+    assert_eq!(gap.missed, 44, "44 frames past the capacity");
+    let Event::WindowFrame(last) = &next[1] else {
+        panic!("a frame second: {next:?}");
+    };
+    assert_eq!(last.frame, capacity + 45);
+}
+
+/// A lease holds at most `MAX_LEASE_SUBSCRIPTIONS` subscriptions and a window
+/// `MAX_SUBSCRIPTIONS` over its leases; past either the next is refused `busy`, and an ended
+/// subscription frees its place.
+#[test]
+fn a_lease_and_a_window_admit_a_bounded_number_of_subscriptions() {
+    let (ui_runtime, window, _sink) = shown();
+    let leases: Vec<WindowLease> = (0..MAX_SUBSCRIPTIONS / MAX_LEASE_SUBSCRIPTIONS)
+        .map(|_| observer(&ui_runtime, &window))
+        .collect();
+    let mut held = Vec::new();
+    for lease in &leases {
+        for _ in 0..MAX_LEASE_SUBSCRIPTIONS {
+            held.push(
+                subscribe_through(&ui_runtime, lease, &[EventName::WindowFrame])
+                    .expect("within the caps"),
+            );
+        }
+    }
+    let past_lease = subscribe_through(&ui_runtime, &leases[0], &[EventName::WindowFrame])
+        .expect_err("past the lease's cap");
+    let past_window = subscribe_through(&ui_runtime, &window, &[EventName::WindowFrame])
+        .expect_err("past the window's cap, though this lease holds none");
+    for error in [past_lease, past_window] {
+        assert!(
+            error.message.contains("event subscriptions"),
+            "busy because a cap is reached: {}",
+            error.message
+        );
+        assert_eq!((error.code, error.retry), (ErrorCode::Busy, Retry::Soon));
+    }
+
+    let ended = leases[0]
+        .call::<method::EventsUnsubscribe>(held[0])
+        .expect("the inbox has room");
+    answer(&ui_runtime, ended).expect("the lease's own subscription ends");
+    let again = subscribe_through(&ui_runtime, &window, &[EventName::WindowFrame]);
+    assert!(
+        again.is_ok(),
+        "an ended subscription frees its place: {again:?}"
+    );
 }
 
 #[test]
@@ -204,26 +308,24 @@ fn a_closing_window_ends_every_stream_after_a_last_window_event() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
-    let mut reply = window
-        .subscribe(vec![EventFilter::new(EventKind::Window)])
-        .expect("the inbox has room");
-    let _report = ui_runtime.drain_commands();
-    let mut stream = reply
-        .try_take()
-        .expect("the owner answered at the drain")
-        .expect("the window admits it");
-    assert!(!stream.is_finished());
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowClosed]).expect("the window admits it");
+    assert!(!stream.stream().is_finished());
 
     assert!(ui_runtime.close_presentation_entered(second));
-    let events = drain(&mut stream);
-    assert_eq!(kinds(&events), [EventKind::Window]);
-    let Event::Window(closed) = &events[0] else {
+    let events = drain(&stream);
+    assert_eq!(names(&events), [EventName::WindowClosed]);
+    let Event::WindowClosed(closed) = &events[0] else {
         panic!("a window event: {events:?}");
     };
-    assert!(!closed.opened);
-    assert!(stream.is_finished(), "nothing follows the close");
+    assert_eq!(
+        closed.window,
+        window.id(),
+        "the event names the closed window"
+    );
+    assert!(stream.stream().is_finished(), "nothing follows the close");
 }
 
 #[test]
@@ -238,8 +340,10 @@ fn a_wait_on_an_event_is_satisfied_by_the_next_one_the_window_emits() {
         let _report = ui_runtime.drain_commands();
         reply
     };
-    let mut on_tree = wait(Condition::Event(EventFilter::new(EventKind::Semantics)));
-    let mut on_close = wait(Condition::Event(EventFilter::new(EventKind::Window)));
+    let mut on_tree = wait(Condition::Event(EventFilter::new(
+        EventName::WindowSnapshotChanged,
+    )));
+    let mut on_close = wait(Condition::Event(EventFilter::new(EventName::WindowClosed)));
     assert!(
         on_tree.try_take().is_none(),
         "the tree the first frame published came before the wait"
@@ -269,16 +373,20 @@ fn a_reader_that_fell_behind_still_sees_the_window_close() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
-    let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame, EventKind::Window]);
+    let stream = subscribe_to(
+        &ui_runtime,
+        &window,
+        &[EventName::WindowFrame, EventName::WindowClosed],
+    );
     let state = ui_runtime
         .presentations
         .get(second)
         .expect("the second presentation is open");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
-    for number in 1..=300 {
-        state.emit_agent_event(Event::Frame(flui_protocol::events::FrameEvent::new(
+    for number in 1..=LeaseLines::CAPACITY as u64 + 44 {
+        state.emit_agent_event(Event::WindowFrame(flui_protocol::events::FrameEvent::new(
             second_window,
             number,
             true,
@@ -286,13 +394,13 @@ fn a_reader_that_fell_behind_still_sees_the_window_close() {
     }
 
     assert!(ui_runtime.close_presentation_entered(second));
-    let events = drain(&mut stream);
+    let events = drain(&stream);
     let tail = &events[events.len() - 2..];
     assert!(
-        matches!(tail, [Event::Gap(_), Event::Window(closed)] if !closed.opened),
+        matches!(tail, [Event::EventsGap(_), Event::WindowClosed(_)]),
         "the gap, then the close: {tail:?}"
     );
-    assert!(stream.is_finished());
+    assert!(stream.stream().is_finished());
 }
 
 #[test]
@@ -300,13 +408,13 @@ fn a_window_that_has_published_no_tree_reports_none() {
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
-    let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Semantics]);
+    let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowSnapshotChanged]);
 
     frame(&ui_runtime, &mut ScriptedSink::always_presents());
     assert!(
-        drain(&mut stream).is_empty(),
+        drain(&stream).is_empty(),
         "an owner with no root has published nothing"
     );
 }
@@ -314,7 +422,7 @@ fn a_window_that_has_published_no_tree_reports_none() {
 #[test]
 fn a_subscription_to_semantics_keeps_the_window_collecting_them() {
     let (ui_runtime, window, mut sink) = shown();
-    let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Semantics]);
+    let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowSnapshotChanged]);
     drop(window);
     let collecting = || {
         ui_runtime
@@ -326,19 +434,22 @@ fn a_subscription_to_semantics_keeps_the_window_collecting_them() {
     };
 
     frame(&ui_runtime, &mut sink);
-    assert!(collecting(), "the stream holds the window collecting");
+    assert!(collecting(), "the subscription holds the window collecting");
     drop(stream);
-    // The hub forgets a dropped stream when it next publishes, and the window stops collecting
-    // at the frame after.
-    ui_runtime.publish_agent_events();
+    // The lease's end is served at the next drain, and the window stops collecting at the
+    // frame after.
+    let _report = ui_runtime.drain_commands();
     frame(&ui_runtime, &mut sink);
-    assert!(!collecting(), "a dropped stream no longer holds it");
+    assert!(
+        !collecting(),
+        "an ended lease's subscription no longer holds it"
+    );
 }
 
 #[test]
 fn a_frame_that_unwound_in_a_callback_is_still_reported() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+    let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
     tap(&ui_runtime, &window);
     ui_runtime
         .scheduler()
@@ -348,15 +459,15 @@ fn a_frame_that_unwound_in_a_callback_is_still_reported() {
         frame(&ui_runtime, &mut sink);
     }));
     assert!(unwound.is_err(), "the task's panic leaves the frame");
-    let events = drain(&mut stream);
+    let events = drain(&stream);
     assert_eq!(
-        kinds(&events),
-        [EventKind::Frame],
+        names(&events),
+        [EventName::WindowFrame],
         "the frame was presented"
     );
 }
 
-fn subscribe_to(ui_runtime: &UiRuntime, window: &AgentWindow, kinds: &[EventKind]) -> AgentEvents {
+fn subscribe_to(ui_runtime: &UiRuntime, window: &LeasedWindow, kinds: &[EventName]) -> WindowLease {
     subscribe(ui_runtime, window, kinds).expect("the window admits it")
 }
 
@@ -400,10 +511,12 @@ fn a_subscription_is_answered_before_the_platform_wake_runs() {
     }))
     .expect("a runtime");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut reply = window
-        .subscribe(vec![EventFilter::new(EventKind::Semantics)])
+        .call::<method::EventsSubscribe>(SubscribeParams::new(vec![EventFilter::new(
+            EventName::WindowSnapshotChanged,
+        )]))
         .expect("the inbox has room");
     panic_on_wake.store(true, Ordering::Release);
 
@@ -432,7 +545,7 @@ fn a_wake_that_panics_while_a_frame_is_reported_does_not_replace_the_frames_fail
     .expect("a runtime");
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -484,20 +597,20 @@ fn frames_drawn_before_the_first_window_is_vended_are_not_replayed() {
     );
 
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
-    let mut stream =
-        subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("the window admits it");
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
     // Vending the window asks for a frame, which builds the tree it reads; the tap then has the
     // next frame present the new count.
     frame(&ui_runtime, &mut sink);
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
 
-    let heard: Vec<(u64, bool)> = drain(&mut stream)
+    let heard: Vec<(u64, bool)> = drain(&stream)
         .iter()
         .map(|event| match event {
-            Event::Frame(frame) => (frame.frame, frame.presented),
+            Event::WindowFrame(frame) => (frame.frame, frame.presented),
             other => panic!("only frame events were asked for: {other:?}"),
         })
         .collect();
@@ -511,25 +624,15 @@ fn frames_drawn_before_the_first_window_is_vended_are_not_replayed() {
 
 #[test]
 fn a_runtime_that_vended_no_window_drops_agent_commands_unanswered() {
-    use flui_protocol::record::RecordParams;
-
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let presentation_id = ui_runtime.presentation_id();
     let sender = ui_runtime.command_sender();
-    let (reply, mut subscribed) = flui_view::__runtime::reply_pair();
+    let (reply, mut leased) = flui_view::__runtime::reply_pair();
     sender
-        .send(UiCommand::AgentSubscribe {
+        .send(UiCommand::AgentLeaseOpen {
             presentation_id,
-            filters: vec![EventFilter::new(EventKind::Frame)],
-            reply,
-        })
-        .expect("the inbox has room");
-    let (reply, mut recording) = flui_view::__runtime::reply_pair();
-    sender
-        .send(UiCommand::AgentRecord {
-            presentation_id,
-            params: RecordParams::input(None),
+            role: ClientRole::Observer,
             reply,
         })
         .expect("the inbox has room");
@@ -537,24 +640,17 @@ fn a_runtime_that_vended_no_window_drops_agent_commands_unanswered() {
     let report = ui_runtime.drain_commands();
     assert_eq!(
         (report.invoked, report.dropped_stale),
-        (0, 2),
-        "no agent side serves them: each is dropped as stale"
+        (0, 1),
+        "no agent side serves it: it is dropped as stale"
     );
-    let codes = [
-        subscribed
-            .try_take()
-            .expect("a dropped reply answers at once")
-            .expect_err("the subscription was never served")
-            .code,
-        recording
-            .try_take()
-            .expect("a dropped reply answers at once")
-            .expect_err("the recording was never started")
-            .code,
-    ];
+    let code = leased
+        .try_take()
+        .expect("a dropped reply answers at once")
+        .expect_err("the lease was never opened")
+        .code;
     assert_eq!(
-        codes,
-        [ErrorCode::ShuttingDown, ErrorCode::ShuttingDown],
+        code,
+        ErrorCode::ShuttingDown,
         "a dropped reply reads as an owner that went without answering"
     );
 }
@@ -567,14 +663,14 @@ fn a_window_vended_again_after_collection_stopped_reports_the_rebuilt_tree() {
     frame(&ui_runtime, &mut sink);
 
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
-    let mut trees =
-        subscribe(&ui_runtime, &window, &[EventKind::Semantics]).expect("the window admits it");
+    let trees = subscribe(&ui_runtime, &window, &[EventName::WindowSnapshotChanged])
+        .expect("the window admits it");
     frame(&ui_runtime, &mut sink);
     assert_eq!(
-        kinds(&drain(&mut trees)),
-        [EventKind::Semantics],
+        names(&drain(&trees)),
+        [EventName::WindowSnapshotChanged],
         "the tree collection rebuilt is a new one to the subscriber, whatever its revision"
     );
 }
@@ -596,15 +692,15 @@ impl Drop for PanicsWhenDropped {
     }
 }
 
-/// A dropped stream's last copy of its queue holds the reader's waker, whose destructor is the
-/// reader's code: the window destroys it contained, with its subscribers released, so the frame
-/// that retires the stream presents and the window still takes and serves subscriptions.
+/// A lease's stream holds its reader's waker, whose destructor is the reader's code: the owner
+/// destroys the stream's last copy contained as the lease ends, so the frame that ends it presents
+/// and the window still takes and serves subscriptions.
 #[test]
 fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
     let (ui_runtime, window, mut sink) = shown();
-    let mut stream = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed");
+    let stream = subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("subscribed");
     let waker = std::task::Waker::from(std::sync::Arc::new(PanicsWhenDropped));
-    stream.register(&waker);
+    stream.stream().register(&waker);
     drop(waker);
     drop(stream);
 
@@ -613,11 +709,12 @@ fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
     }));
     assert!(framed.is_ok(), "the waker's panic stays out of the frame");
 
-    let mut next = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed again");
+    let next =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("subscribed again");
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut sink);
     assert!(
-        kinds(&drain(&mut next)).contains(&EventKind::Frame),
+        names(&drain(&next)).contains(&EventName::WindowFrame),
         "the window still reports its frames"
     );
 }
@@ -628,13 +725,13 @@ const READER_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 /// Reads `stream` on a thread of its own, as an agent does, and hands back what the read
 /// returned with the time it took. The owner thread keeps the runtime, which is not `Send`.
 fn read_on_thread(
-    mut stream: AgentEvents,
+    stream: WindowLease,
     timeout: std::time::Duration,
 ) -> std::sync::mpsc::Receiver<(Option<Event>, std::time::Duration)> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let event = stream.recv_timeout(timeout);
+        let event = stream.stream().recv_timeout(timeout);
         let _ = sender.send((event, started.elapsed()));
     });
     receiver
@@ -669,7 +766,7 @@ fn a_parked_read_gets_the_event_the_owner_publishes_next() {
     for timeout in [Duration::from_secs(30), Duration::MAX] {
         let (event, elapsed) = on_owner_thread(&format!("the read of {timeout:?}"), move || {
             let (ui_runtime, window, mut sink) = shown();
-            let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+            let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
             let answer = read_on_thread(stream, timeout);
             std::thread::sleep(Duration::from_millis(200));
 
@@ -679,7 +776,7 @@ fn a_parked_read_gets_the_event_the_owner_publishes_next() {
             answer.recv().expect("the reader answers")
         });
         assert!(
-            matches!(event, Some(Event::Frame(_))),
+            matches!(event, Some(Event::WindowFrame(_))),
             "the read of {timeout:?} got {event:?}"
         );
         assert!(
@@ -700,14 +797,14 @@ fn a_parked_read_sees_the_window_close() {
                 let mut ui_runtime = UiRuntime::for_test();
                 let second = ui_runtime.install_second_presentation_for_test();
                 let window = ui_runtime
-                    .dev_agent_window(second)
+                    .leased_window(second)
                     .expect("the ui_runtime hosts the second presentation");
-                let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Window]);
+                let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowClosed]);
                 let (sender, answer) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
-                    let last = stream.recv_timeout(timeout);
-                    let end = stream.recv_timeout(timeout);
+                    let last = stream.stream().recv_timeout(timeout);
+                    let end = stream.stream().recv_timeout(timeout);
                     let _ = sender.send((last, end, started.elapsed()));
                 });
                 std::thread::sleep(Duration::from_millis(200));
@@ -717,7 +814,7 @@ fn a_parked_read_sees_the_window_close() {
                 answer.recv().expect("the reader answers")
             });
         assert!(
-            matches!(last, Some(Event::Window(_))),
+            matches!(last, Some(Event::WindowClosed(_))),
             "the read of {timeout:?} got {last:?} first"
         );
         assert!(end.is_none(), "the stream ended: {end:?}");
@@ -734,7 +831,7 @@ fn a_parked_read_sees_the_window_close() {
 fn a_read_with_nothing_queued_returns_none_at_its_deadline() {
     use std::time::Duration;
     let (ui_runtime, window, _sink) = shown();
-    let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+    let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
     let answer = read_on_thread(stream, Duration::from_millis(50));
 
     let answered = answer.recv_timeout(READER_BOUND);

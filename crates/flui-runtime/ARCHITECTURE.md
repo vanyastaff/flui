@@ -1079,16 +1079,17 @@ Runtime and scheduling topology, including background execution
 ### Agents read the committed tree through the owner inbox
 
 **Rule.** `UiRuntime::dev_agent_window` vends a `flui_view::dev_agent::AgentWindow`
-(`Clone + Send + Sync`) for one presentation. `AgentWindow::call::<M>` takes any window method of
-the protocol's one method table (`flui_protocol::method::WindowMethod`, the rows marked `Agent(window)`),
-enqueues it as one `UiCommand::Agent` on the UI runtime's bounded inbox and returns an
-`AgentAnswer` the owner fills at its next drain, a frame boundary. The owner opens the call by its
-method's type (`serve_window_call`, generated from the same table) and serves it through that
-method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.rs`, `agent_perf.rs`),
-which answers now or parks the reply and answers later.
+(`Clone + Send + Sync`) for one presentation. Every call goes through a `WindowLease`, which
+`AgentWindow::lease(role)` asks the owner for (ADR-0421 §1): `WindowLease::call::<M>` takes any
+window method of the protocol's one method table (`flui_protocol::method::WindowMethod`, the rows
+marked `Agent(window)`), enqueues it as one `UiCommand::Agent` on the UI runtime's bounded inbox
+and returns an `AgentAnswer` the owner fills at its next drain, a frame boundary. The owner opens
+the call by its method's type (`serve_lease_call`, generated from the same table) and serves it
+through that method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.rs`,
+`agent_perf.rs`), which answers now or parks the reply and answers later.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
-`ErrorObject` with its handle. A row whose effect is `Annotates` (`build.report`) takes another
+`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another
 route: the dispatch sends it to its `Annotate` impl through `run_annotation`, whose handler is
 handed the presentation's `BuildBanner` and its parameters and nothing else (no `ServeContext`,
 runtime or presentation), under the same lookup, containment and error conversion, and the frame
@@ -1111,10 +1112,41 @@ reported per render slot, so it is bounded by the slots the presentation has use
 many elements came and went. Element handles are render identities, scoped to the one
 presentation; a server that spans windows keeps its own table over them (ADR-0095 §3).
 
-**Locate and actionability.** `semantics.locate` and `element.actionability` are served like
-`semantics.read`. A locate resolves the locator over the committed tree
+**Leases.** A lease is one client's standing in one window (`agent_lease.rs`, ADR-0421 §1, §2),
+and the window's `Leases` table on the owner thread is the one record of what each client holds:
+a `Lease<DriverHolds>` in the driver's seat and up to `MAX_WINDOW_OBSERVERS` (7)
+`Lease<ObserverHolds>`, at most `MAX_RUNTIME_OBSERVERS` (32) observers' leases over the runtime,
+and at most `MAX_RUNTIME_LEASES` (256) leases of any role, the 257th open refused `busy`. A
+lease holds its perf span, its recordings (at most 4, and observers at most 6 of a runtime's 8,
+so a driver's start finds a place) and its subscriptions (at most 16); the driver's also holds
+the clock rate it set, and its synthetic input, held acts and queued injections are kept by
+`AgentInput` and `HeldActs` under its `LeaseId`. `Leases::overlay` names the lease whose build
+status the window draws. A role a method needs is the protocol's (`ClientRole::may_call`), read
+when the call is served. A lease is admitted by delivery: `AgentSide::open_lease` puts it in the
+table and hands it to the asker, and one whose asker went is taken out in the same turn with no
+end queued; the driver's seat is read from the table in the order the inbox gives, so a second
+driver is refused `not_driver` until the first one's end is served. A lease is admitted only
+with an `EndPlace` kept (`UiCommandSender::keep_end_place`), one of `MAX_RUNTIME_LEASES` places
+beside the inbox's capacity, and the inbox is a channel of both, so a lease's end always has
+room and a command's send allocates nothing. Ending a lease (`WindowLease::end` or its drop,
+which never unwinds) sends `UiCommand::AgentLeaseEnd` with that place, which follows every call
+the lease sent; the drain gives the place back when it takes the end. `AgentSide::end_lease`
+takes the lease out of the table first, then releases each item contained (`FirstPanic`): the
+clock's own rate, the overlay it set, its input, its parked requests answered `gone`, its span,
+its recordings and subscriptions, then the end of its stream; a release that redraws marks frame
+demand. A close, and the runtime's drop as it withdraws each window, end every lease through
+`AgentSide::end_leases_of` before the jobs parked on it are answered `gone`: each recording's
+`end` row and the `window.closed` event its subscriptions select are pushed past the stream's
+bound first, and a recording's end runs no tap of the application, so a reader sees the last
+line before its stream finishes. Each lease's stream (`LeaseLines`) holds 1024 lines: one that
+falls behind has the overflow counted and the next line that fits is preceded by
+`events.gap { missed }`. Pinned by
+`a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait`
+(`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
+**Locate and actionability.** `element.locate` and `element.actionability` are served like
+`window.snapshot`. A locate resolves the locator over the committed tree
 (`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A
-`semantics.act` whose target is a locator resolves it in the same owner turn that runs the
+`element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
 no match is `not_found` (retry when it appears), and a strict pick that matches several is
 `ambiguous` with the outlines of up to 10 candidates. An actionability job runs three steps, none inside another's borrow: the semantics owner
@@ -1138,7 +1170,7 @@ outright before `stable` (`ActionabilityRead::compared`). Pinned by
 (`a_last_attempt_on_a_turn_without_a_frame_names_the_check_that_failed`,
 `stability_answered_while_idle_does_not_pass_an_act_once_work_is_pending`).
 
-**Act and read.** `semantics.act` with a `snapshot` takes the committed tree
+**Act and read.** `element.perform_action` with a `snapshot` takes the committed tree
 as the before-snapshot (`SemanticsOwner::snapshot_wire`), serves the action as one without it, parks
 the reply on the presentation (`agent_reads`, at most 256) and requests a redraw. The reply
 completes in `drive_frame`, right after the frame the effect landed in (before the commit anchor), by diffing
@@ -1157,9 +1189,9 @@ Pinned by
 `tests/contracts/agent_gestures.rs`
 (`an_act_whose_window_stops_drawing_after_its_input_played_is_answered_by_its_deadline`).
 
-**Injected input.** `input.inject` and `input.release` reach the owner through an input lease
-(`AgentWindow::input_lease`; the call carries its `LeaseId`) and are refused `invalid_argument`
-without one (ADR-0288 §9). The sequence is planned once with `flui_protocol::input::plan`, the
+**Injected input.** `input.inject` and `input.release_actions` reach the owner through the
+window's driver lease (the call carries its `LeaseId`) and are refused `not_driver` through an
+observer's (ADR-0421 §1). The sequence is planned once with `flui_protocol::input::plan`, the
 one planner the driver's OS lane plays too, whose bounds and refusals are the protocol's, and
 lowered by `input_lowering` into the events a window takes (`input_lowering::lower`, which refuses
 the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
@@ -1173,13 +1205,13 @@ inside another and a pinch that takes the cumulative scale out of the positive f
 fail where they play, at their tick. The scroll or trackpad gesture under way has one owner, the
 agent's device in the window (`AgentDevice`, ADR-0410): a trackpad gesture begun, or the scroll
 gesture a wheel opens with a phase and has not closed with `Ended`, `Cancelled` or
-`MomentumEnded`. The window's leases share that device and `host_input` keeps one for its
-sequence, since a window keys a device's scroll and pan-zoom by the device and every lowered
-pointer is of `DeviceId::AGENT`. The device carries one gesture at a time: a scroll or any
-trackpad step of one source while another source's gesture is under way, through whichever
-lease, fails at its tick (`invalid_argument`), and a pointer's cancel by any lease, which
-withdraws the device's streams in the window, takes the gesture back ahead of itself
-(`AgentDevice::take_back`). A release takes it back when a source of its lease began it and
+`MomentumEnded`. The window's driver lease plays through that device and `host_input` keeps one
+for its sequence, since a window keys a device's scroll and pan-zoom by the device and every
+lowered pointer is of `DeviceId::AGENT`. The device carries one gesture at a time: a scroll or any
+trackpad step of one source while another source's gesture is under way fails at its tick
+(`invalid_argument`), and a pointer's cancel, which withdraws the device's streams in the window,
+takes the gesture back ahead of itself (`AgentDevice::take_back`). A release takes it back when a
+source of its lease began it and
 counts it in `Released::gestures`. The gesture is the device's side of it: a window that ends
 its own record first (a latch idle past its time, focus lost, a pause) leaves it under way.
 The other player of the held input beside the agent,
@@ -1205,19 +1237,17 @@ inputs of one tick and a release follows a move by a frame at least. An input go
 `handle_input_from`, the path the platform's input takes (`handle_input_on`), marked as the
 agent's; each event is contained so one handler's panic does not keep the rest out, and the wake
 for the next tick and the parking of the answer run inside the same containment, after the
-input, so the first panic continues once all went in. What a lease holds (contacts down, keys
-pressed) is kept per lease, and the scroll or trackpad gesture under way by the window's one
-`AgentDevice`. A release cancels the lease's contacts and lifts its keys, the latest to go down
-first, and ahead of them takes the device's gesture back, each stream the window was told of
-cancelled, in two cases: a source of this lease began it, which the release counts in
+input, so the first panic continues once all went in. What the driver lease holds (contacts down,
+keys pressed) is kept under its `LeaseId`, and the scroll or trackpad gesture under way by the
+window's one `AgentDevice`. A release cancels the lease's contacts and lifts its keys, the latest
+to go down first, and ahead of them takes the device's gesture back, each stream the window was
+told of cancelled, in two cases: a source of this lease began it, which the release counts in
 `Released::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
 `pointers: 0, gestures: 1`), or the release cancels a contact, since that cancel withdraws the
-gesture in the window, and then a gesture another lease began is taken back and counted by
-neither. A lease the agent drops is recorded on
-the port (`DevAgentPort::release`, which wakes the owner) and released by the drain, which counts
-the dropped leases before it reads its commands and releases them after: a call asked through a
-lease was enqueued before the lease was dropped, so it is taken first, and work still queued
-through the lease is answered `LeaseReleased` (`gone`). The last tick parks the reply as an act's
+gesture in the window, and then a gesture `host_input` began is taken back and counted by neither.
+A lease's end is served in the order the inbox gives (above): a call asked through the lease was
+enqueued before its end, so it is taken first, and work still queued through the lease when it
+ends is answered `LeaseEnded` (`gone`). The last tick parks the reply as an act's
 reading (`ReadingOwed`), so it is answered once a frame has passed since that input, with
 `observed`, the window's journal entries its ticks made. A failure part of the way answers
 `InputPartial`, the failure's code with a `partial` effect counting the ticks that went out in
@@ -1230,7 +1260,7 @@ answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `ag
 `input_lowering.rs`.
 
 **Gestures.** The agent answers every `element.*` gesture on the synthetic and semantic paths
-(ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until`), and refuses the `os`
+(ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until_visible`), and refuses the `os`
 path, which the driver composes with its lane; every gesture asks `takes_semantic_path` before it
 is held, `scroll_into_view` (a semantics action alone) included, so a path a call requires and the
 gesture has no form on is refused `not_supported`. A gesture is a held act (`agent_held.rs`): the
@@ -1268,7 +1298,7 @@ then has its play time past the deadline (`Script::plays_within`, the bound the 
 ADR-0288 §4), and still running then, because its window stopped drawing, stops where it is and
 answers `timeout` with the ticks played. An act's input is a gesture whole: when it stops before its
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
-as `input.release` lets go (the contacts it put down cancelled, its keys up, the latest first), a
+as `input.release_actions` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
 and what the lease held before it started stays held, button by button (`Held::let_go_since`),
 but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
@@ -1281,7 +1311,7 @@ it leaves held, stopped or not, stays with its lease. Pinned by `tests/contracts
 (`an_act_stopped_mid_play_lets_go_of_what_it_pressed`).
 An attempt resolves a locator again in the application (none holds on, several under a strict
 pick answer `ambiguous`, counting every match and naming the first ten, by
-`flui_protocol::locator::resolve_strict`, the rule `scroll_until` and the driver follow too),
+`flui_protocol::locator::resolve_strict`, the rule `scroll_until_visible` and the driver follow too),
 reads the element's actionability as `element.actionability` does (the
 same `actionability`, its stability included), and performs once every check passes, or only
 attached under `force`: the sequence `flui_protocol::input::gestures` composes from that frame's
@@ -1309,17 +1339,17 @@ so nothing it would send goes out after its answer; an act nobody awaits is drop
 lease an act injects through being let go answers it `gone`, as does the presentation closing; a
 panic in app code an attempt reaches (a hit-test, a semantics handler) answers the act once, with
 the step that failed, before it continues
-(`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until` turns the wheel at the scrollable's visible centre a viewport at a time,
+(`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until_visible` turns the wheel at the scrollable's visible centre a viewport at a time,
 each step an injection whose answer the next attempt waits for, until the locator resolves under
 the scrollable to an element that shows, or the scrollable's descendants and their bounds are
 unchanged after a step (`ScrollEnded`, `not_found`), so a scrollable that does not move ends the
 search; a call that names no direction scrolls down, then right when the first step down moves
 nothing. At its deadline a step not played yet is withdrawn and the window is looked at once more,
 so no scroll goes out after the answer; a read of more than 4096 descendants or matches is
-refused, never taken for the whole. The conversation routes the window methods whose effect stays
-the connection's through its input lease (`LEASED` in `agent/dispatch.rs`: synthetic input and a
-perf span) and counts a gesture's act timeout and the time its input plays in the reply's deadline
-(`Addressed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
+refused, never taken for the whole. The conversation asks every window it calls through one
+lease in its role, opened on the window's first call (`Leases` in `agent/dispatch.rs`), and
+counts a gesture's act timeout and the time its input plays in the reply's deadline
+(`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
 
 **Input journal.** Once `dev_agent_window` has made the presentation's agent slot, every input
@@ -1328,7 +1358,7 @@ agent's alike, the agent's marked `injected`, on the presentation the input is r
 on the active one). `journal_and_route` notes the entries just before `route_platform_input`,
 after the input survived the lifecycle and press-commit drops, so held pointer input is journaled
 once, when it is taken, and a handler that panics does not keep its input out. Each entry takes
-the next sequence number, from 1, and is emitted as an `input` event at once. The journal keeps
+the next sequence number, from 1, and is emitted as an `input.entry_added` event at once. The journal keeps
 the last 4096 entries; `input.journal` reads the ones after `since` and counts in `dropped` those
 it no longer holds. Input that is not a step a driver plays (enter, leave, a revision, a device
 change, drag-and-drop, capabilities, an input method turning on or off) is routed without an
@@ -1349,21 +1379,22 @@ owner checkout for a sampling report. The journal keeps the last `ENTRIES_HELD`;
 reads them as `input.journal` reads its own. Pinned by `agent_log.rs`'s tests and
 `tests/contracts/agent_log.rs`.
 
-**Recordings.** `AgentWindow::record` sends `UiCommand::AgentRecord`; the drain starts the
-recording as a tap of the runtime's (`agent_record.rs`), beside the application's own, so it
-covers every presentation of the runtime, and answers with the header `recording_start` gives,
-in the recording format (`start_to_wire`, in the hidden `__runtime` seam with `flui-testing`).
-The tap converts each row and queues it on
-a queue the reader shares, bounded at 1024 rows: a row with no room is counted, the next that
-fits is preceded by a `gap` row, and the tap's `end` row goes in past the bound, counting the
-queue's losses with the tap's. The reader's stop and its drop are flags on that queue, recorded
-before the owner is woken, like a released lease; the drain sweeps them after the leases'
-release, finishing a stopped recording (`InputTapHandle::finish`, so the rows admitted before it
-go out first) and removing an abandoned one with no row. A recording also ends with its `end`
-row when its presentation is removed (`close_presentation_after_failure`) and when the runtime
-drops, each under the close's containment. A tap removed before its `end` row ends the queue
-without one, so a reader never waits on a recording nothing fills. At most 8 per runtime
-(`TooManyRecordings`, `busy`). Pinned by `tests/contracts/agent_service.rs`.
+**Recordings.** A recording is a hold of the lease `recording.start` was asked through
+(ADR-0421 §1). The owner starts it as a tap of the runtime's (`agent_record.rs`), beside the
+application's own, so it covers every presentation of the runtime, and answers with the window
+it was started on, its number there and the header `recording_start` gives, in the recording
+format (`start_to_wire`, in the hidden `__runtime` seam with `flui-testing`). The tap converts
+each row and writes it to the lease's stream as a `recording.row` event: a row with no room is
+counted, the next that fits is preceded by a `gap` row, and the `end` row goes in past the bound,
+counting the stream's losses with the tap's.
+`recording.stop` names the window and the number, finishes the tap
+(`InputTapHandle::finish`, so the rows admitted before it go out first) and answers the summary
+counted as the rows were written. A recording also ends with its `end` row when its window
+closes, before the lease ends, and with none when its lease ends, since its reader went. A tap
+removed before its `end` row ends without one, so a reader never waits on a recording nothing
+fills. At most 8 per runtime, 6 of them held by observers' leases and 4 by one lease
+(`TooManyRecordings`, `busy`). Pinned by `observers_hold_six_of_a_runtimes_recordings_and_a_driver_finds_a_place` (`src/ui_runtime/tests/lease_table.rs`) and
+`tests/contracts/agent_service.rs`.
 
 A recording of the `native` layer also joins the `NativeLines` the host attached
 (`UiRuntime::attach_native_journal`), the fan-out its backend journal sends its lines to (a
@@ -1373,9 +1404,9 @@ a waker: the queues it filled are woken after it lets go. It keeps each stream's
 lines in both forms, so a recording that joins later begins each stream with them, after a
 `gap` for what the bound let go, and `wants()` tells the journal which forms of an ordinary row
 the live recordings want, so a form nobody wants is not made. Native lines share the
-recording's queue but take at most 768 of its places: past that a line is counted against its
+lease's stream but take at most 768 of its places: past that a line is counted against its
 stream, and that stream's next line, or the recording's end, is preceded by a `gap` line, so a
-flooding backend never costs the input a row. The rows reach the connection as `record_native`
+flooding backend never costs the input a row. The rows reach the connection as `recording.native_line`
 events, counted apart as `native_lost_rows`.
 
 **Waits.** `wait.until`, `wait.settled` (`Condition::Settled`) and `wait.frames`
@@ -1443,29 +1474,30 @@ instant counts from one again. Image loads are not among the runtime's causes: t
 below the layer that loads images. A running ticker carries its window but no owner or site: the
 registry that knows it runs does not expose where its controller was made.
 
-**Events.** `AgentWindow::subscribe` (`UiCommand::AgentSubscribe`) registers a subscriber on the
-presentation (`agent_events`, an `EventHub`) and answers with an `EventStream`; dropping the
-stream ends the subscription (the hub sees that it holds the queue's last `Arc`). After each
-frame `drive_frame` ran, the presentation emits what the frame left: a `frame` event per frame
-presented or dropped since the last report, and a `semantics` event when the tree's revision
-changed. Closing emits a last `window { opened: false }` and ends every stream. Each emission
-also notes the event's kind on the waits parked on the window, which is what a `Condition::Event`
-reads, so a wait and a subscription see one stream. A window with nothing to draw presents no
-frame and emits nothing. Each subscriber's queue holds 256 events: one that falls behind has the
-overflow counted, and the next event that fits is preceded by `gap { missed }`; a stream that
-ends owing a gap queues it past the bound, so a stream never ends shorter than it says. A
-presentation admits 64 live subscriptions and refuses the next with `TooManySubscriptions`
-(`busy`, retry `soon`); a subscription with no filter is `invalid_argument`. Only events after
-the registration are delivered, never a replay. `input` comes from the input journal (above);
-`announcement` is accepted as a filter and not emitted yet (it comes from the announcement fan-out);
-`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `reload` is
-no window's: a window's subscriber never selects it, and the agent service streams it from one
-bounded log of the application's events, which `Service::code_reloaded` feeds and each
-subscription that selects `reload` naming no window reads from where it subscribed, with a
-`gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
+**Events.** A subscription is a hold of the lease `events.subscribe` was asked through
+(`agent_events.rs`, ADR-0421 §1): its filters sit in the lease's `ObserverHolds`, and the events
+they select go to the lease's one stream, beside its recordings' rows; `events.unsubscribe` or the
+lease's end ends it. After each frame `drive_frame` ran, the presentation emits what the frame
+left: a `window.frame` event per frame presented or dropped since the last report, and a
+`window.snapshot_changed` event when the tree's revision changed. Closing pushes a last
+`window.closed` to each lease whose subscriptions select it, past the stream's bound, before the
+lease ends. Each emission also notes the event's name on the waits parked on the window, which is
+what a `Condition::Event` reads, so a wait and a subscription see one stream. A window with nothing
+to draw presents no frame and emits nothing. A subscription names its lease's window and selects
+that window's events only; one naming another window, or `app.reloaded`, is `invalid_argument`, as
+is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManySubscriptions`,
+`busy`, retry `soon`). Only events after the registration are delivered, never a replay.
+`input.entry_added` comes from the input journal (above); `window.opened` and
+`window.announcement_added` are accepted as filters and not emitted yet (the second comes from the
+announcement fan-out); `time_us` of a `window.frame` is not filled yet. Pinned by
+`src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
+window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
+and the agent service streams it from one bounded log of the application's events, which
+`Service::code_reloaded` feeds and each such cursor reads from where it subscribed, with an
+`events.gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
 `tests/contracts/agent_service.rs`).
 
-**Inspect.** `inspect.widgets` and `inspect.render` answer at the owner with the typed
+**Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
 widgets, `inspect_render` for render objects. The snapshot becomes the protocol's owned
 `InspectNode` tree in `agent_inspect.rs` (the protocol crate has no foundation edge), with an
@@ -1474,7 +1506,7 @@ caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`); a `root
 `NodeRef` (`p3/v3.2`), which must name this presentation: a reference to another or a closed
 window is `UnknownPresentation` (`unknown_handle`, kind window) and is never looked up here, and
 a handle of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
-(`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layers` is read from
+(`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no
 copy, so the read parks on the presentation (at most 16, then `TreeBusy` with the reason),
 the root render object is marked for paint and a frame is requested. The frame reads the scene before
@@ -1487,7 +1519,7 @@ object or view that panics while the tree is read (`kind`, `inspect`) answers
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
-**Audit.** `audit.a11y` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
+**Audit.** `audit.accessibility` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed` and `target_size` are `flui-semantics`' `SemanticsOwner::audit_unnamed` and
 `audit_target_size` over the committed tree, `text_contrast` is `flui-rendering`'s
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
@@ -1506,9 +1538,9 @@ answered this way, not with an error. A report carries at most `AuditReport::MAX
 findings and counts the rest in `truncated`, so it stays one bounded reply. The elements findings name
 are recorded as issued. Pinned by `src/ui_runtime/tests/agent_audit.rs`.
 
-**Performance spans.** `perf.start` and `perf.stop` (`agent_perf.rs`) keep spans on the
-presentation's agent slot, one per caller: the input lease the call was asked through (`LeaseId`,
-one connection's over the wire); a call through no lease is `invalid_argument`. After each frame
+**Performance spans.** `perf.start` and `perf.stop` (`agent_perf.rs`) keep a span as a
+hold of the lease the call was asked through, one per lease (ADR-0421 §1); a second start on a
+lease whose span runs is `invalid_argument`. After each frame
 `AgentSide::after_frame` takes, for each running span, the snapshots the frame clock recorded
 since the span's cursor; `perf.stop` takes the last ones and answers. Only presented frames count;
 a frame's time is its segment (build to the end of paint), without the submit, whose instant holds
@@ -1527,9 +1559,9 @@ counts it. A frame the span took unshown waits among its last 16 such frames
 its settlement, so its showing can come first: the latency runs to the showing and its
 submit-to-showing phase is 0.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
-the `worst` frames asked for, refuses a second start by the same caller `invalid_argument` and a
-ninth span `busy`; `perf.stop` by a caller with no span is `invalid_argument` and touches no other
-span. A caller's span goes when the drain releases its lease (`DevAgentSlot::take_released`), and
+the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
+`perf.stop` through a lease with no span is `invalid_argument` and touches no other
+span. A span goes when its lease ends, and
 a closed window drops its spans with its slot. With no span running a frame pays one borrow per
 presentation. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
 
@@ -1697,7 +1729,7 @@ banner (the text context lent, the lineage out of content versions) publishes no
 banner is tried again on the next frame the presentation draws, which nothing asks for on its
 behalf; the context is free at scene assembly, so a real frame meets neither case.
 
-The banner (`build_overlay`) is the presentation's `BuildBanner`, which `build.report` alone
+The banner (`build_overlay`) is the presentation's `BuildBanner`, which `overlay.show_build_status` alone
 writes: a chip in the top-right corner while a build runs, and while one failed a panel along the
 bottom with the error count ("see the terminal" when the failure carries no diagnostic) and one
 line per diagnostic cut to the panel's width, laid out from the surface's logical size and kept

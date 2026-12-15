@@ -44,12 +44,15 @@ use crate::window_system::WindowSystem;
 /// what its primary window plays.
 ///
 /// A desktop's window system asks before a window closes, for the user and
-/// for the program; Android's, iOS's and the browser's never do, so nothing
-/// there is refusable but the session's end. The session's end is refusable
-/// only where the platform holds the session for a block (Windows, macOS);
-/// one that only delays it (logind) or only tells cannot be refused, so a
-/// guard's holds never refuse it there, and a browser's page only tells,
-/// whatever was reported ([`WindowSystem::session_end_support`]).
+/// for the program; Android's, iOS's and the browser's never do, so neither
+/// is refusable there. A close through a window's handle
+/// ([`CloseReason::Owner`]) never passes the window system: the framework
+/// starts it, so every host lets a window refuse it. The session's end is
+/// refusable only where the platform holds the session for a block
+/// (Windows, macOS); one that only delays it (logind) or only tells cannot
+/// be refused, so a guard's holds never refuse it there, and a browser's
+/// page only tells, whatever was reported
+/// ([`WindowSystem::session_end_support`]).
 #[must_use]
 pub fn close_vetoes(windows: WindowSystem, support: Option<SessionEndSupport>) -> Vec<CloseReason> {
     let windows_ask = match windows {
@@ -58,9 +61,15 @@ pub fn close_vetoes(windows: WindowSystem, support: Option<SessionEndSupport>) -
         }
         WindowSystem::Browser => false,
     };
-    let mut vetoes = Vec::with_capacity(3);
+    let mut vetoes = Vec::with_capacity(4);
     if windows_ask {
-        vetoes.extend([CloseReason::User, CloseReason::Program]);
+        vetoes.push(CloseReason::User);
+    }
+    // The framework starts an owner's close itself, so a window refuses it
+    // on every window system.
+    vetoes.push(CloseReason::Owner);
+    if windows_ask {
+        vetoes.push(CloseReason::Program);
     }
     if windows.session_end_support(support) == Some(SessionEndSupport::Hold) {
         vetoes.push(CloseReason::SessionEnd);

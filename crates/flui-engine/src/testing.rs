@@ -159,10 +159,14 @@ pub enum SlotCall {
     /// `render_immediate`, with its font reset policy; answered from the same script
     /// as `render`.
     Immediate(SlotId, FontReset),
+    /// `frame_not_presented`: a frame of the slot settled without a present.
+    NotPresented(SlotId),
     /// `detach`.
     Detach(SlotId),
     /// `reclaim`.
     Reclaim(MemoryPressureLevel),
+    /// `reclaim_transient`.
+    ReclaimTransient,
     /// `install_requested_device` of an answered request: one device
     /// rebuild.
     RebuildDevice,
@@ -178,7 +182,8 @@ pub enum SlotCall {
 pub struct AppliedTextures {
     /// The slot the updates were for.
     pub slot: SlotId,
-    /// The textures that received a frame, in the order given.
+    /// The textures that received a frame, in the order given, then those
+    /// that received a surface.
     pub frames: Vec<TextureId>,
     /// The textures retired, in the order given.
     pub retired: Vec<TextureId>,
@@ -483,7 +488,8 @@ impl ScriptedSlots {
         self.script.lock().detaches.push_back(answer);
     }
 
-    /// Answer the next unanswered reclaim with `answer`: a
+    /// Answer the next unanswered reclaim, of either kind (`reclaim` or
+    /// `reclaim_transient`), with `answer`: a
     /// [`ScriptedAnswer::Panic`] panics, any other answer frees nothing.
     pub fn script_reclaim(&self, answer: ScriptedAnswer) {
         self.script.lock().reclaims.push_back(answer);
@@ -555,9 +561,12 @@ impl ScriptedSlots {
             SlotCall::Textures(_) => script.texture_answers.pop_front(),
             SlotCall::Resize(..) => script.resizes.pop_front(),
             SlotCall::Restore(_) => script.restores.pop_front(),
-            SlotCall::Release(_) | SlotCall::DisplayColor(..) | SlotCall::FrameLatency(..) => None,
+            SlotCall::Release(_)
+            | SlotCall::DisplayColor(..)
+            | SlotCall::FrameLatency(..)
+            | SlotCall::NotPresented(_) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
-            SlotCall::Reclaim(_) => script.reclaims.pop_front(),
+            SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
             SlotCall::RebuildDevice | SlotCall::AdoptDevice => script.rebuilds.pop_front(),
         }
     }
@@ -611,7 +620,12 @@ impl RasterBackend for ScriptedSlots {
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         let applied = AppliedTextures {
             slot,
-            frames: updates.frames.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            frames: updates
+                .frames
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(updates.surfaces.iter().map(|(id, _)| *id))
+                .collect::<Vec<_>>(),
             retired: updates.retired.clone(),
         };
         self.script.lock().textures.push(applied);
@@ -623,7 +637,8 @@ impl RasterBackend for ScriptedSlots {
             script.kept.retain(|(kept_slot, id, _)| {
                 *kept_slot != slot
                     || !(updates.retired.contains(id)
-                        || updates.frames.iter().any(|(newer, _)| newer == id))
+                        || updates.frames.iter().any(|(newer, _)| newer == id)
+                        || updates.surfaces.iter().any(|(newer, _)| newer == id))
             });
             script.kept.extend(
                 updates
@@ -722,6 +737,16 @@ impl RasterBackend for ScriptedSlots {
         );
     }
 
+    fn reclaim_transient(&mut self) {
+        assert!(
+            !matches!(
+                self.answer(SlotCall::ReclaimTransient),
+                Some(ScriptedAnswer::Panic)
+            ),
+            "scripted transient reclaim panic"
+        );
+    }
+
     fn is_device_lost(&self) -> bool {
         self.script.lock().device_lost
     }
@@ -797,6 +822,10 @@ impl RasterBackend for ScriptedSlots {
         let mut script = self.script.lock();
         script.device_lost = false;
         std::mem::take(&mut script.rebuild_refusals)
+    }
+
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        let _none = self.answer(SlotCall::NotPresented(slot));
     }
 
     fn can_request_devices(&self) -> bool {
@@ -1001,12 +1030,18 @@ impl flui_platform::DisplayConnection for FakeDisplay {}
 
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
-/// presents to. It records whether the host asked to keep it past its close
-/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)).
+/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
+/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)), the frame each
+/// pass named when it told the window a present follows
+/// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)), and how
+/// often it was told no frame is on its way to a present
+/// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
+    frames_settled: std::sync::atomic::AtomicUsize,
+    announced: flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
 }
 
 impl FakeWindow {
@@ -1016,7 +1051,17 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
+            frames_settled: std::sync::atomic::AtomicUsize::new(0),
+            announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
         }
+    }
+
+    /// How many times the window was told no frame of it is on its way to a
+    /// present.
+    #[must_use]
+    pub fn frames_settled(&self) -> usize {
+        self.frames_settled
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many times the host asked to keep this window past its close.
@@ -1024,6 +1069,14 @@ impl FakeWindow {
     pub fn kept_past_close(&self) -> usize {
         self.kept_past_close
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The presents a renderer announced to this window, in order: the frame
+    /// each named (`None` for a scene lent outside the frames), one for each
+    /// pass that reached its present.
+    #[must_use]
+    pub fn announced_presents(&self) -> Vec<Option<flui_foundation::FrameStamp>> {
+        self.announced.lock().clone()
     }
 }
 
@@ -1053,23 +1106,173 @@ impl raw_window_handle::HasDisplayHandle for FakeWindow {
 impl flui_platform::SurfaceTarget for FakeWindow {
     fn pre_present_notify(
         &self,
-        _frame: Option<flui_foundation::FrameStamp>,
+        frame: Option<flui_foundation::FrameStamp>,
         _statistics: flui_platform::SwapChainStatistics,
     ) {
+        self.announced.lock().push(frame);
     }
 
     fn keep_past_close(&self) {
         self.kept_past_close
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
+
+    fn frames_settled_notify(&self) {
+        self.frames_settled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
-/// What a test's window slot acquires instead of a surface texture.
+/// What one acquisition of a test's window slot answers instead of its
+/// surface, which on wgpu's no-op backend hands out no texture.
 #[cfg(test)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScriptedAcquire {
+    /// The surface hands out a texture that matches its configuration.
+    Success,
+    /// The surface hands out a texture and reports it suboptimal.
+    Suboptimal,
     /// The surface hands out no texture in time.
     Timeout,
-    /// The surface is lost, and stays lost after a reconfigure.
+    /// The window is occluded: the surface hands out no texture, and nothing
+    /// is wrong with it.
+    Occluded,
+    /// The surface is outdated.
+    Outdated,
+    /// wgpu's validation refuses the acquisition.
+    Validation,
+    /// The surface is lost.
     Lost,
+}
+
+/// What the acquisitions of a test's window slot answer, one answer each:
+/// the first ones in order, then one answer for every acquisition after
+/// them, a reconfigure changing none.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct AcquireScript {
+    first: VecDeque<ScriptedAcquire>,
+    rest: ScriptedAcquire,
+}
+
+#[cfg(test)]
+impl AcquireScript {
+    /// `first`, in order, then `rest` for every later acquisition.
+    pub(crate) fn new(
+        first: impl IntoIterator<Item = ScriptedAcquire>,
+        rest: ScriptedAcquire,
+    ) -> Self {
+        Self {
+            first: first.into_iter().collect::<VecDeque<ScriptedAcquire>>(),
+            rest,
+        }
+    }
+
+    /// The next acquisition's answer.
+    pub(crate) fn answer(&mut self) -> ScriptedAcquire {
+        self.first.pop_front().unwrap_or(self.rest)
+    }
+}
+
+/// Every acquisition answers the same.
+#[cfg(test)]
+impl From<ScriptedAcquire> for AcquireScript {
+    fn from(every: ScriptedAcquire) -> Self {
+        Self::new([], every)
+    }
+}
+
+/// The texture a scripted acquisition hands a window slot in place of its
+/// surface's: an offscreen one of the size, format, usage and view formats
+/// of `config`, the slot's surface configuration. No surface shows it.
+#[cfg(test)]
+pub(crate) fn scripted_surface_texture(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scripted surface texture"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: config.usage,
+        view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// The calls wgpu refused on a device, as the text of each error: the
+/// device's uncaptured-error handler, replaced by one that keeps them.
+/// wgpu validates every call over its no-op backend, which executes none, so
+/// a test of a frame on that backend reads here whether the frame's passes,
+/// pipelines and bindings fit the textures they were given.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RefusedCalls(Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>);
+
+#[cfg(test)]
+impl RefusedCalls {
+    /// Keep what wgpu refuses on `device` from here on.
+    pub(crate) fn of(device: &wgpu::Device) -> Self {
+        let refused = Self::default();
+        let kept = Arc::clone(&refused.0);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            kept.lock().push(error.to_string());
+        }));
+        refused
+    }
+
+    /// What was refused since the last call, in order.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+/// A surface whose acquisitions answer from a script, in order, and which
+/// logs each call the acquire path makes on it: how the escalation of
+/// [`acquire_surface_texture_with`](crate::surface::present::acquire_surface_texture_with)
+/// is read without a GPU surface.
+#[cfg(test)]
+pub(crate) struct ScriptedSurface {
+    outcomes: std::vec::IntoIter<crate::surface::present::SurfaceAcquireOutcome<u8>>,
+    /// The calls made on the surface since a test last cleared them.
+    pub(crate) calls: Vec<&'static str>,
+}
+
+#[cfg(test)]
+impl ScriptedSurface {
+    /// A surface whose acquisitions answer `outcomes`, in order.
+    pub(crate) fn new(outcomes: Vec<crate::surface::present::SurfaceAcquireOutcome<u8>>) -> Self {
+        Self {
+            outcomes: outcomes.into_iter(),
+            calls: Vec::new(),
+        }
+    }
+
+    /// Whether every scripted answer was asked for.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.outcomes.as_slice().is_empty()
+    }
+}
+
+#[cfg(test)]
+impl crate::surface::present::SurfaceAcquireBackend for ScriptedSurface {
+    type Frame = u8;
+
+    fn acquire(&mut self) -> crate::surface::present::SurfaceAcquireOutcome<Self::Frame> {
+        self.calls.push("acquire");
+        self.outcomes
+            .next()
+            .expect("BUG: the case scripts every acquisition it makes")
+    }
+
+    fn reconfigure(&mut self) {
+        self.calls.push("reconfigure");
+    }
 }

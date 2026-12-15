@@ -95,6 +95,8 @@ mod recovered_panics;
 mod reload;
 #[path = "render_update_borrow.rs"]
 mod render_update_borrow;
+#[path = "route_path.rs"]
+mod route_path;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
 #[path = "seam_record.rs"]
@@ -115,6 +117,8 @@ mod trybuild_ui;
 mod unmount_hook;
 #[path = "window_handle.rs"]
 mod window_handle;
+#[path = "windows.rs"]
+mod windows;
 #[path = "writer_source.rs"]
 mod writer_source;
 
@@ -400,6 +404,10 @@ fn close_guard_matrix() {
             (
                 "lifecycle_tests::a_window_close_outranks_a_recorded_quit",
                 lifecycle_tests::a_window_close_outranks_a_recorded_quit as fn(),
+            ),
+            (
+                "lifecycle_tests::an_owners_close_is_a_record_apart_from_a_quit",
+                lifecycle_tests::an_owners_close_is_a_record_apart_from_a_quit as fn(),
             ),
             (
                 "lifecycle_tests::an_older_resolution_leaves_a_newer_record",

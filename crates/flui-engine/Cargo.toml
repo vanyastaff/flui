@@ -44,8 +44,10 @@ webgl2 = ["wgpu/webgl"]
 # (`SurfaceBlitter`, `TexturePool`, `PathCache`). Off by default and not
 # part of the public API; the same name and meaning as in flui-layer and
 # flui-rendering. It turns on wgpu's no-op backend, which only
-# `testing::noop_surface_factory` asks for: surfaces without a GPU or a window.
-testing = ["wgpu/noop"]
+# `testing::noop_surface_factory` asks for: surfaces without a GPU or a window,
+# and `HeadlessRenderer` implements `flui_layer::testing::Rasterize`, the seam
+# a golden of the test kit draws through (ADR-0400 §6).
+testing = ["wgpu/noop", "flui-layer/testing"]
 
 # CPU decode of BC7, ETC2 and ASTC 4x4 KTX2 blocks, for an adapter without the
 # matching block compression (flui-painting, ADR-0431).
@@ -153,6 +155,8 @@ flui-objects = { workspace = true }
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-rendering = { workspace = true, features = ["testing"] }
 flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels"] }
+# `SurfaceMemory::Unbacked`, an external surface whose planes a test supplies.
+flui-layer = { workspace = true, features = ["testing"] }
 pollster = { workspace = true }
 criterion = { workspace = true }
 # PNG encoding for GPU readback frame dumps (`wgpu::readback_dump` test

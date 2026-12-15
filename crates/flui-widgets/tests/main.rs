@@ -11,6 +11,12 @@
     reason = "scenario functions are rows of the contract tables, so clippy no longer sees them as test functions"
 )]
 
+/// Counts what each test thread asks of the heap, so a contract can hold an
+/// allocation bar (`routable_derive::a_nested_location_allocates_only_its_values`).
+#[global_allocator]
+static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
+    flui_foundation::testing::heap::CountingAllocator;
+
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -63,6 +69,8 @@ mod animated_rest;
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+#[path = "back_root.rs"]
+mod back_root;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -187,6 +195,8 @@ mod listener;
 mod localizations;
 #[path = "media_query_fields.rs"]
 mod media_query_fields;
+#[path = "menu_anchor.rs"]
+mod menu_anchor;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]

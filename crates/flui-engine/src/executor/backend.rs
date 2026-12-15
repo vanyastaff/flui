@@ -128,6 +128,14 @@ pub trait RasterBackend {
     /// Give back memory the next frames can rebuild.
     fn reclaim(&mut self, level: MemoryPressureLevel);
 
+    /// Give back the transient pools (spare layer targets, vertex and uniform
+    /// buffers, scratch, a 3D scene's attachments) and keep what a 2D frame
+    /// would have to rebuild: recordings, glyphs, pipelines, image textures.
+    /// The next frame refills the pools and re-records nothing. The executor
+    /// asks it once no slot has drawn for a while, so a window that stays shown
+    /// and draws nothing does not hold the pools until a memory-pressure notice.
+    fn reclaim_transient(&mut self);
+
     /// Whether the device is lost: every frame fails
     /// [`Error::DeviceLost`] until a requested device is installed
     /// ([`install_requested_device`](Self::install_requested_device)).
@@ -181,6 +189,14 @@ pub trait RasterBackend {
     /// request is a future the owner spawns) is given up at the first due
     /// attempt instead of walking the backoff.
     fn can_request_devices(&self) -> bool;
+
+    /// A frame of `slot` the owner sent settles without a present (nothing to
+    /// draw, occluded, hidden, stale or refused): the backend tells a window
+    /// slot's surface target
+    /// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify))
+    /// before the settlement wakes the window. A tick of the slot's tracks is
+    /// not such a frame: the owner's frame may still be on its way.
+    fn frame_not_presented(&mut self, slot: SlotId);
 
     /// The oldest GPU time of `slot`'s frames that was read back and not
     /// taken yet; `None` once none is left, or for a backend that times
@@ -265,6 +281,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).reclaim(level);
     }
 
+    fn reclaim_transient(&mut self) {
+        (**self).reclaim_transient();
+    }
+
     fn is_device_lost(&self) -> bool {
         (**self).is_device_lost()
     }
@@ -286,6 +306,9 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn can_request_devices(&self) -> bool {
         (**self).can_request_devices()
+    }
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        (**self).frame_not_presented(slot);
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {

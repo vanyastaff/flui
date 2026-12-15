@@ -270,8 +270,8 @@ pub enum FragmentOp { /* … */ PushTransform(PaintTransform), /* … */ }
 an application and an official package can state `Transform::motion`.
 
 `TransformLayer::new` is removed, not deprecated, and no seam that carries a transform scope
-takes a bare matrix: `LayerStateStack::push_transform`
-(`crates/flui-engine/src/layers/state_stack.rs:79`) and `LayerBuilder::push_transform`
+takes a bare matrix: `LayerDispatcher::push_transform`
+(`crates/flui-engine/src/layers/dispatcher/state_stack.rs`) and `LayerBuilder::push_transform`
 (`crates/flui-layer/src/compositor/builder.rs:109`) take a `&TransformLayer` and a
 `TransformLayer`, and the scene's link holds the motion (§3). Every site that builds a
 transform layer, tests, benches and `packages/flui-hot-reload/examples/scene_render/effects.rs`
@@ -585,7 +585,7 @@ snaps in the moving frame. Three rules hold on every row:
 | Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
 | Oval, circle, arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
 
-Decision 17 of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
+"Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.
 
 ### §5 A width is made whole where it is authored, and the engine fits edges
@@ -817,8 +817,8 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   and the key), §4 and the pixels of §7. Until `Carried` exists a moving matrix that is not a
   translation makes the grid `Off`. It moves every readback that sampled an antialiased
   axis-aligned edge and states for each why the old expectation was the defect. It rewrites
-  `crates/flui-engine/ARCHITECTURE.md:1169-1194` (decision 17, which names
-  `is_translate_scale` at `:1176`) and `:1393-1401` (the open item); `docs/gaps.md:1059-1065`
+  `crates/flui-engine/ARCHITECTURE.md` ("Rounding to the device grid", which named
+  `is_translate_scale`) and its open item; `docs/gaps.md:1059-1065`
   (the seam's entry closes) and `:752` (it names `snap_device_edges` as existing);
   `crates/flui-objects/ARCHITECTURE.md:1210-1212` (it links the entry that closes);
   `crates/flui-native/platform-parity.toml:490-494` and `docs/platform-parity.md` from it, with

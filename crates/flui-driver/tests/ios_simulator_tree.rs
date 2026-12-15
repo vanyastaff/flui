@@ -7,16 +7,17 @@
 //! (`ScriptedSimulatorScreen`).
 //!
 //! The screens are written out by hand as the Mac's accessibility API would serve them, from
-//! what `accesskit_ios` 0.2.2 hands UIKit (`NodeWrapper`, `PlatformNode` and
+//! what `accesskit_ios` 0.3.0 hands UIKit (`NodeWrapper`, `PlatformNode` and
 //! `filter_for_is_accessibility_element`) and what the bridge's vocabulary names
 //! (`FBSimulatorBridgeProtocol/BridgeAXTranslatorRole.swift` in `idb`), never computed with the
 //! lane's own table: a role typed out per element, the label as `AXDescription`, a static text's
 //! as its `AXValue` (AppKit's static text carries its text there), a toggled state's "1" or "0"
 //! as the value, the hint as `AXHelp`, the author's identifier as `AXIdentifier`, a node with an
-//! action, a value or a toggled state an element whose descendants fold into its label, a
-//! container absent, and FLUI's two announcers served last as static text with no area. Frames
-//! are in the Mac's points: the window's device pixels divided by its scale, from the screen's
-//! origin.
+//! action other than focus, a value or a toggled state an element whose descendants fold into its
+//! label, an editable text input as the adapter's own traits give it (the traits UIKit adds are
+//! unmeasured), a container absent, and FLUI's two announcers served last as static text with
+//! no area. Frames are in the Mac's points: the window's device pixels divided by its scale,
+//! from the screen's origin.
 
 use std::time::Duration;
 
@@ -227,7 +228,8 @@ fn controls_screen(identifiers: bool) -> HostScreen {
             "likes",
         ),
         tag(subscribe, "subscribe"),
-        // A text field carries no trait, so the bridge serves a generic element; an empty value
+        // The adapter gives a text field no trait of its own and the traits UIKit adds to its
+        // stand-in are unmeasured, so the bridge is taken to serve a generic element; an empty value
         // reads as none.
         tag(
             element("AXGenericElement", None, (258.0, 312.0, 200.0, 30.0)),
@@ -245,11 +247,11 @@ fn controls_screen(identifiers: bool) -> HostScreen {
     HostScreen::new(SCREEN, elements)
 }
 
-/// Every arm of `accesskit_ios` 0.2.2's `NodeWrapper::traits` that sets a role's trait, written
+/// Every arm of `accesskit_ios` 0.3.0's `NodeWrapper::traits` that sets a role's trait, written
 /// out from its source: the AccessKit roles of each arm and the trait it sets.
 #[test]
 fn each_accesskit_role_takes_the_trait_accesskit_ios_sets() {
-    assert_eq!(ADAPTER_CHECKED_AGAINST, "0.2.2");
+    assert_eq!(ADAPTER_CHECKED_AGAINST, "0.3.0");
     let arms: &[(&[&str], RoleTrait)] = &[
         (
             &[
@@ -2939,8 +2941,9 @@ enum Named {
 }
 
 /// The roles page's rows in vocabulary order: the role's name, the `AXRole` and `AXSubrole` the
-/// bridge serves for the trait `accesskit_ios` 0.2.2 gives its AccessKit role (a button's trait
-/// for the button-like roles, none for most, which the bridge serves as a generic element), and
+/// bridge serves for the trait `accesskit_ios` 0.3.0 gives its AccessKit role (a button's trait
+/// for the button-like roles, none for most, which the bridge serves as a generic element; an
+/// editable text input adds the traits UIKit gives its stand-in, unmeasured), and
 /// where its label goes.
 const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("button", "AXButton", None, Named::Label),

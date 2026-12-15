@@ -45,6 +45,7 @@ pub(super) struct ContextFaults {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) worker_thread_refused: bool,
     panic_in_next_cleanup: bool,
+    panic_in_next_detach: bool,
     rebuilds_failing: u32,
     #[cfg(not(target_arch = "wasm32"))]
     request_hold: Option<std::sync::mpsc::Receiver<()>>,
@@ -69,6 +70,7 @@ impl ContextFaults {
             #[cfg(not(target_arch = "wasm32"))]
             worker_thread_refused: false,
             panic_in_next_cleanup: false,
+            panic_in_next_detach: false,
             rebuilds_failing: 0,
             #[cfg(not(target_arch = "wasm32"))]
             request_hold: None,
@@ -97,6 +99,10 @@ impl ContextFaults {
 
     pub(super) fn take_cleanup_panic(&mut self) -> bool {
         std::mem::take(&mut self.panic_in_next_cleanup)
+    }
+
+    pub(super) fn take_detach_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_next_detach)
     }
 
     pub(super) fn take_slot_warmup_panic(&mut self) -> bool {
@@ -242,6 +248,13 @@ impl GpuContext {
         self.faults.panic_in_next_cleanup = true;
     }
 
+    /// The next detach panics once the slot's target is released, where
+    /// dropping the slot's kept textures or its recordings can unwind.
+    #[cfg(feature = "testing")]
+    pub(crate) fn panic_in_next_detach(&mut self) {
+        self.faults.panic_in_next_detach = true;
+    }
+
     pub(crate) fn lose_device(&self) {
         self.domain.mark_lost();
     }
@@ -308,10 +321,13 @@ fn context_faults_counts_off_panics_errors_and_rebuilds() {
     faults.panic_in_next_setup = true;
     faults.panic_in_next_cleanup = true;
     faults.panic_in_slot_warmup = true;
+    faults.panic_in_next_detach = true;
     assert!(faults.take_setup_panic());
     assert!(!faults.take_setup_panic());
     assert!(faults.take_cleanup_panic());
     assert!(!faults.take_cleanup_panic());
     assert!(faults.take_slot_warmup_panic());
     assert!(!faults.take_slot_warmup_panic());
+    assert!(faults.take_detach_panic());
+    assert!(!faults.take_detach_panic());
 }

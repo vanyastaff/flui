@@ -369,7 +369,7 @@ impl Client {
     }
 
     fn windows(&mut self) -> Vec<String> {
-        let reply = self.call("windows.list", json!({}));
+        let reply = self.call("window.list", json!({}));
         serde_json::from_value(reply["result"]["windows"].clone()).expect("a window list")
     }
 
@@ -384,7 +384,7 @@ impl Client {
     fn read_until<T>(&mut self, window: &str, found: impl Fn(&Tree) -> Option<T>) -> T {
         let deadline = Instant::now() + RECV;
         loop {
-            let reply = self.call("semantics.read", json!({ "window": window }));
+            let reply = self.call("window.snapshot", json!({ "window": window }));
             if reply.get("error").is_some() {
                 assert_eq!(
                     reply["error"]["retry"], "soon",
@@ -426,7 +426,7 @@ impl Client {
 
     fn tap(&mut self, element: &str) -> Value {
         self.call(
-            "semantics.act",
+            "element.perform_action",
             json!({ "target": { "element": element }, "action": "invoke" }),
         )
     }
@@ -590,9 +590,9 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
         assert_eq!(welcome["hello"]["app"]["pid"], 7, "{welcome}");
         let methods = welcome["hello"]["capabilities"]["methods"].clone();
         for method in [
-            "windows.list",
-            "semantics.read",
-            "semantics.act",
+            "window.list",
+            "window.snapshot",
+            "element.perform_action",
             "wait.until",
         ] {
             assert!(
@@ -617,7 +617,7 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
             ActionName::Invoke,
         );
         let reply = client.call(
-            "semantics.act",
+            "element.perform_action",
             serde_json::to_value(by_locator).expect("serializes"),
         );
         assert_eq!(
@@ -631,7 +631,7 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
             ActionName::Invoke,
         );
         let reply = client.call(
-            "semantics.act",
+            "element.perform_action",
             serde_json::to_value(missing).expect("serializes"),
         );
         assert_eq!(reply["error"]["code"], "not_found", "{reply}");
@@ -653,7 +653,7 @@ fn motion_round_trips() {
         let mut client = Client::hello(&at);
         let window = client.only_window();
         let paused = client.call(
-            "motion.set",
+            "clock.set",
             json!({ "window": window, "request": { "rate": 0.0 } }),
         );
         assert_eq!(paused["result"]["rate"], 0.0, "{paused}");
@@ -661,7 +661,7 @@ fn motion_round_trips() {
             .as_f64()
             .expect("animation time");
         let stepped = client.call(
-            "motion.set",
+            "clock.set",
             json!({ "window": window, "request": { "step_ms": 100 } }),
         );
         assert_eq!(stepped["result"]["rate"], 0.0, "{stepped}");
@@ -669,17 +669,17 @@ fn motion_round_trips() {
             (stepped["result"]["time_ms"].as_f64().expect("time") - start - 100.0).abs() < 1e-9
         );
         let refused = client.call(
-            "motion.set",
+            "clock.set",
             json!({ "window": window, "request": { "rate": -1.0, "step_ms": 500 } }),
         );
         assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
-        let observed = client.call("motion.set", json!({ "window": window, "request": {} }));
+        let observed = client.call("clock.set", json!({ "window": window, "request": {} }));
         assert_eq!(
             observed["result"], stepped["result"],
             "a refused combined request changes neither field"
         );
         owner.ask(Command::CloseWindow);
-        let closed = client.call("motion.set", json!({ "window": window, "request": {} }));
+        let closed = client.call("clock.set", json!({ "window": window, "request": {} }));
         assert_eq!(closed["error"]["code"], "gone", "{closed}");
     });
 }
@@ -695,7 +695,7 @@ fn a_connection_without_the_right_hello_is_refused() {
     let at = address.address;
     owner.drive(move |_| {
         let mut no_hello = Client::connect(&at);
-        no_hello.send(&json!({ "id": 1, "method": "windows.list" }));
+        no_hello.send(&json!({ "id": 1, "method": "window.list" }));
         assert!(no_hello.closed_unread(), "a request before the hello");
 
         let mut wrong = Client::connect(&at);
@@ -793,7 +793,7 @@ fn a_client_leaving_mid_request_does_not_stall_the_next() {
         let window = leaving.only_window();
         owner.ask(Command::Pause);
         leaving
-            .send(&json!({ "id": 7, "method": "semantics.read", "params": { "window": window } }));
+            .send(&json!({ "id": 7, "method": "window.snapshot", "params": { "window": window } }));
         drop(leaving);
         owner.ask(Command::Resume);
 
@@ -822,7 +822,7 @@ fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
         assert_eq!(act["error"]["code"], "timeout", "{act}");
         assert_eq!(act["error"]["effect"]["kind"], "may_have_run", "{act}");
         assert_eq!(act["error"]["retry"], "never", "{act}");
-        let read = client.call("semantics.read", json!({ "window": window }));
+        let read = client.call("window.snapshot", json!({ "window": window }));
         assert_eq!(read["error"]["code"], "timeout", "{read}");
         assert_eq!(read["error"]["retry"], "soon", "{read}");
         assert_eq!(presses.load(Ordering::SeqCst), 0, "nothing ran unpumped");
@@ -855,7 +855,7 @@ fn a_full_queue_answers_busy_and_keeps_what_it_took() {
         // the second; the third has no room.
         for id in 1..=3 {
             client.send(
-                &json!({ "id": id, "method": "semantics.read", "params": { "window": window } }),
+                &json!({ "id": id, "method": "window.snapshot", "params": { "window": window } }),
             );
         }
         let busy = client.reply("a third request");
@@ -912,19 +912,19 @@ fn malformed_unknown_and_unserved_requests() {
 
         let unknown = client.call("no.such", json!({}));
         assert_eq!(unknown["error"]["code"], "invalid_argument", "{unknown}");
-        let driver_side = client.call("session.launch", json!({}));
+        let driver_side = client.call("app.launch", json!({}));
         assert_eq!(
             driver_side["error"]["code"], "not_supported",
             "{driver_side}"
         );
         assert_eq!(
-            driver_side["error"]["capability"], "session.launch",
+            driver_side["error"]["capability"], "app.launch",
             "{driver_side}"
         );
         // A capture is a renderer host's to take; this app's windows do not answer it.
-        let not_yet = client.call("capture.rendered", json!({}));
+        let not_yet = client.call("window.rendered_screenshot", json!({}));
         assert_eq!(not_yet["error"]["code"], "not_supported", "{not_yet}");
-        let malformed = client.call("semantics.read", json!({ "window": 3 }));
+        let malformed = client.call("window.snapshot", json!({ "window": 3 }));
         assert_eq!(
             malformed["error"]["code"], "invalid_argument",
             "{malformed}"
@@ -954,7 +954,7 @@ fn a_closed_window_answers_gone_and_leaves_the_list() {
         client.button(&window);
 
         owner.ask(Command::CloseWindow);
-        let reply = client.call("semantics.read", json!({ "window": window }));
+        let reply = client.call("window.snapshot", json!({ "window": window }));
         assert_eq!(reply["error"]["code"], "gone", "{reply}");
         assert_eq!(reply["error"]["kind"], "window", "{reply}");
         assert_eq!(reply["error"]["handle"], json!(window), "{reply}");
@@ -962,16 +962,19 @@ fn a_closed_window_answers_gone_and_leaves_the_list() {
             client.windows().is_empty(),
             "the list drops a closed window"
         );
-        let again = client.call("semantics.read", json!({ "window": window }));
+        let again = client.call("window.snapshot", json!({ "window": window }));
         assert_eq!(
             again["error"]["code"], "gone",
             "and still knows it: {again}"
         );
-        let never = client.call("semantics.read", json!({ "window": "w999" }));
+        let never = client.call("window.snapshot", json!({ "window": "w999" }));
         assert_eq!(never["error"]["code"], "unknown_handle", "{never}");
     });
 }
 
+/// A subscription streams its window's events until it ends; a client follows a window opened
+/// later by subscribing there through that window's lease, and one subscription selects one
+/// window's events, not two windows'.
 fn events_stream_after_a_subscription_until_it_ends() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -981,16 +984,21 @@ fn events_stream_after_a_subscription_until_it_ends() {
         let mut client = Client::hello(&at);
         let window = client.only_window();
         let button = client.button(&window);
+        // A filter that names no window is resolved to the app's only window.
         let subscribed = client.call(
             "events.subscribe",
-            json!({ "events": [{ "kind": "semantics" }] }),
+            json!({ "events": [{ "event": "window.snapshot_changed" }] }),
         );
-        let subscription = subscribed["result"]["subscription"].clone();
-        assert!(subscription.is_u64(), "{subscribed}");
+        let subscription = subscribed["result"].clone();
+        assert!(subscription["subscription"].is_u64(), "{subscribed}");
+        assert_eq!(subscription["window"], json!(window), "{subscribed}");
         client.tap(&button);
-        client.next_event(|event| event["event"] == "semantics", "a semantics event");
+        client.next_event(
+            |event| event["event"] == "window.snapshot_changed",
+            "a window.snapshot_changed event",
+        );
 
-        // A window opened after the subscription is streamed too.
+        // A window opened after the subscription is followed by a subscription of its own.
         owner.ask(Command::OpenWindow);
         let deadline = Instant::now() + RECV;
         let second = loop {
@@ -1000,30 +1008,51 @@ fn events_stream_after_a_subscription_until_it_ends() {
             assert!(Instant::now() < deadline, "the second window never listed");
             std::thread::sleep(Duration::from_millis(5));
         };
+        let both = client.call(
+            "events.subscribe",
+            json!({ "events": [
+                { "event": "window.snapshot_changed", "window": window },
+                { "event": "window.snapshot_changed", "window": second },
+            ] }),
+        );
+        assert_eq!(both["error"]["code"], "invalid_argument", "{both}");
+        let followed = client.call(
+            "events.subscribe",
+            json!({ "events": [{ "event": "window.snapshot_changed", "window": second }] }),
+        );
+        let later = followed["result"].clone();
+        assert!(later["subscription"].is_u64(), "{followed}");
+        assert_eq!(later["window"], json!(second), "{followed}");
         let button = client.button(&second);
         client.events.clear();
         client.tap(&button);
         client.next_event(
-            |event| event["event"] == "semantics" && event["params"]["window"] == second.as_str(),
+            |event| {
+                event["event"] == "window.snapshot_changed"
+                    && event["params"]["window"] == second.as_str()
+            },
             "a semantics event of the window opened later",
         );
 
-        let ended = client.call(
+        // A window's subscription is ended through its window: its number alone names none of
+        // the connection's subscriptions to the app's events.
+        let unnamed = client.call(
             "events.unsubscribe",
-            json!({ "subscription": subscription }),
+            json!({ "subscription": subscription["subscription"] }),
         );
-        assert_eq!(ended["result"], json!({}), "{ended}");
-        let again = client.call(
-            "events.unsubscribe",
-            json!({ "subscription": subscription }),
-        );
-        assert_eq!(again["error"]["code"], "unknown_handle", "{again}");
+        assert_eq!(unnamed["error"]["code"], "unknown_handle", "{unnamed}");
+        for subscription in [subscription, later] {
+            let ended = client.call("events.unsubscribe", subscription.clone());
+            assert_eq!(ended["result"], json!({}), "{ended}");
+            let again = client.call("events.unsubscribe", subscription);
+            assert_eq!(again["error"]["code"], "unknown_handle", "{again}");
+        }
     });
 }
 
 /// What the loop did with a version of the code reaches, over the endpoint, a client subscribed
-/// to `reload` as the `reload` event, naming no window; a subscription to a window's events, or
-/// to `reload` naming a window, receives none.
+/// to `app.reloaded` alone, which holds nothing in a window; a subscription that mixes it with a
+/// window's events, or names a window for it, is refused, and its client receives none.
 fn a_reload_reaches_its_subscriber_and_no_other() {
     use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
     use flui_view::dev_agent::DevAgentHook;
@@ -1043,21 +1072,35 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
             let mut other = Client::hello(&at);
             let answer = observer.call(
                 "events.subscribe",
-                json!({ "events": [{ "kind": "reload" }] }),
+                json!({ "events": [{ "event": "app.reloaded" }] }),
             );
             assert!(answer["result"]["subscription"].is_u64(), "{answer}");
-            let answer = other.call(
-                "events.subscribe",
-                json!({ "events": [{ "kind": "window" }, { "kind": "reload", "window": "w1" }] }),
+            assert!(
+                answer["result"].get("window").is_none(),
+                "a subscription to the app's events names no window: {answer}"
             );
-            assert!(answer["result"]["subscription"].is_u64(), "{answer}");
+            for mixed in [
+                json!({ "events": [{ "event": "window.closed" }, { "event": "app.reloaded" }] }),
+                json!({ "events": [{ "event": "app.reloaded", "window": "w1" }] }),
+            ] {
+                let answer = other.call("events.subscribe", mixed);
+                assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
+                assert_eq!(
+                    answer["error"]["message"],
+                    "a subscription selects the app's events or one window's, not both",
+                    "{answer}"
+                );
+            }
             subscribed.send(()).expect("the owner waits");
             told.recv().expect("the owner reports");
-            observer.next_event(|event| event["event"] == "reload", "a reload event");
+            observer.next_event(
+                |event| event["event"] == "app.reloaded",
+                "an app.reloaded event",
+            );
             assert_eq!(
                 observer.events,
                 [json!({
-                    "event": "reload",
+                    "event": "app.reloaded",
                     "params": {
                         "version": { "layout": 1, "revision": 2 },
                         "outcome": { "kind": "reassembled" }
@@ -1066,13 +1109,13 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
             );
             // Each call is answered at a poll that drained what the reload queued first.
             for _ in 0..2 {
-                let listed = other.call("windows.list", json!({}));
+                let listed = other.call("window.list", json!({}));
                 assert!(listed.get("result").is_some(), "{listed}");
             }
             assert_eq!(
                 other.events,
                 Vec::<Value>::new(),
-                "no reload for another kind"
+                "no reload for a client whose subscriptions were refused"
             );
         });
         ready.recv().expect("the client subscribes");
@@ -1089,60 +1132,78 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
     drop(host);
 }
 
-fn a_window_too_busy_for_a_subscription_is_asked_again() {
+/// A window keeps `MAX_SUBSCRIPTIONS` (64) subscriptions over its leases and a lease
+/// `MAX_LEASE_SUBSCRIPTIONS` (16). Past either the caller is refused `busy`, retry `soon`, and
+/// nothing asks again in the background: the caller's retry, once a subscription ends, takes the
+/// place.
+fn a_window_at_its_subscription_bound_admits_the_retry_after_one_ends() {
     let address = Address::new();
-    // One past the cap a window keeps (`MAX_SUBSCRIPTIONS`, 64).
+    // Four leases of 16 fill the window, and a fifth connection asks past them.
     let launch = address.launch().with_limits(Limits {
-        subscriptions: 65,
+        max_connections: 5,
         ..Limits::default()
     });
     let (agent, _, _) = driver_agent(launch);
     let mut owner = Owner::new(agent);
     let at = address.address;
-    owner.drive(move |owner| {
-        let mut client = Client::hello(&at);
-        client.only_window();
-        let semantics = json!({ "events": [{ "kind": "semantics" }] });
-        let first = client.call("events.subscribe", semantics.clone());
-        let first = first["result"]["subscription"].clone();
-        for _ in 1..64 {
-            let subscribed = client.call("events.subscribe", semantics.clone());
-            assert!(
-                subscribed["result"]["subscription"].is_u64(),
-                "{subscribed}"
-            );
-        }
-        // With no window open, the last subscription reaches none yet.
-        owner.ask(Command::CloseWindow);
-        let deadline = Instant::now() + RECV;
-        while !client.windows().is_empty() {
-            assert!(Instant::now() < deadline, "the window never closed");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let frames = client.call(
-            "events.subscribe",
-            json!({ "events": [{ "kind": "frame" }] }),
-        );
-        assert!(frames["result"]["subscription"].is_u64(), "{frames}");
-
-        // The window opened next holds the 64 subscriptions made first, and
-        // refuses the last as busy.
-        owner.ask(Command::OpenWindow);
-        let second = loop {
-            if let Some(second) = client.windows().pop() {
-                break second;
+    owner.drive(move |_| {
+        let mut driver = Client::hello(&at);
+        let window = driver.only_window();
+        let button = driver.button(&window);
+        let mut observers: Vec<Client> = (0..3)
+            .map(|_| Client::hello_as(&at, Some("observer")))
+            .collect();
+        let semantics = json!({ "events": [{ "event": "window.snapshot_changed" }] });
+        let mut first = None;
+        for client in std::iter::once(&mut driver).chain(observers.iter_mut()) {
+            for _ in 0..16 {
+                let subscribed = client.call("events.subscribe", semantics.clone());
+                assert!(
+                    subscribed["result"]["subscription"].is_u64(),
+                    "{subscribed}"
+                );
+                first.get_or_insert_with(|| subscribed["result"].clone());
             }
-            assert!(Instant::now() < deadline, "the second window never listed");
-            std::thread::sleep(Duration::from_millis(5));
+        }
+        let busy = |reply: &Value| {
+            assert_eq!(reply["error"]["code"], "busy", "{reply}");
+            assert_eq!(reply["error"]["retry"], "soon", "{reply}");
         };
-        let button = client.button(&second);
-        // Ending one frees a place, and the refused subscription takes it.
-        let ended = client.call("events.unsubscribe", json!({ "subscription": first }));
+        // The lease's own bound, then the window's.
+        busy(&driver.call("events.subscribe", semantics));
+        let mut late = Client::hello_as(&at, Some("observer"));
+        let frames = json!({ "events": [{ "event": "window.frame" }] });
+        busy(&late.call("events.subscribe", frames.clone()));
+
+        // Ending one frees a place, which the refused subscription does not take by itself.
+        let first = first.expect("the driver subscribed");
+        let ended = driver.call("events.unsubscribe", first);
         assert_eq!(ended["result"], json!({}), "{ended}");
-        client.events.clear();
-        client.tap(&button);
-        client.next_event(
-            |event| event["event"] == "frame" && event["params"]["window"] == second.as_str(),
+        driver.events.clear();
+        driver.tap(&button);
+        driver.next_event(
+            |event| event["event"] == "window.snapshot_changed",
+            "the tap's semantics event",
+        );
+        // Each call is answered at a poll that drained what the tap's frame queued first.
+        for _ in 0..2 {
+            let listed = late.call("window.list", json!({}));
+            assert!(listed.get("result").is_some(), "{listed}");
+        }
+        assert_eq!(
+            late.events,
+            Vec::<Value>::new(),
+            "a refused subscription is not asked again"
+        );
+
+        // The caller's retry takes the place.
+        let taken = late.call("events.subscribe", frames);
+        assert!(taken["result"]["subscription"].is_u64(), "{taken}");
+        driver.tap(&button);
+        late.next_event(
+            |event| {
+                event["event"] == "window.frame" && event["params"]["window"] == window.as_str()
+            },
             "a frame event of the window that was busy",
         );
     });
@@ -1296,7 +1357,7 @@ fn a_client_that_stops_reading_does_not_hold_up_detach() {
         while refused_since.is_none_or(|since| since.elapsed() < Duration::from_millis(300)) {
             assert!(Instant::now() < cap, "the agent never stopped reading");
             if pending.is_empty() {
-                pending = format!("{{\"id\":{id},\"method\":\"windows.list\"}}\n").into_bytes();
+                pending = format!("{{\"id\":{id},\"method\":\"window.list\"}}\n").into_bytes();
                 id += 1;
             }
             match (&client.stream).write(&pending) {
@@ -1541,8 +1602,8 @@ fn the_driver_agent_contains_every_failure() {
             a_reload_reaches_its_subscriber_and_no_other,
         ),
         (
-            "a_window_too_busy_for_a_subscription_is_asked_again",
-            a_window_too_busy_for_a_subscription_is_asked_again,
+            "a_window_at_its_subscription_bound_admits_the_retry_after_one_ends",
+            a_window_at_its_subscription_bound_admits_the_retry_after_one_ends,
         ),
         (
             "a_wait_without_a_timeout_is_answered_by_the_window",

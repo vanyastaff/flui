@@ -114,6 +114,7 @@ mod agent_held;
 mod agent_input;
 mod agent_inspect;
 mod agent_journal;
+mod agent_lease;
 mod agent_log;
 mod agent_perf;
 mod agent_record;
@@ -298,9 +299,6 @@ pub struct UiRuntime {
     input_taps: crate::InputTaps,
     /// The arena observers a recording keeps, and what they reported.
     decision_recorder: recording::DecisionRecorder,
-    /// The recordings agents asked of this runtime (`record.start`), each a tap beside the
-    /// application's.
-    agent_recordings: agent_record::AgentRecordings,
     /// The development agent's owner side, once [`Self::dev_agent_window`] vended a window here:
     /// until then nothing of the agent's exists to serve (ADR-0402).
     agent_side: Cell<Option<&'static dyn agent_side::AgentSide>>,
@@ -511,12 +509,6 @@ impl Drop for UiRuntime {
         // too; the first failure stays the one resumed (ADR-0281 §3).
         for presentation in presentations {
             first.contain(|| drop(presentation));
-        }
-        // The agents' recordings end with their `end` rows: the runtime they
-        // record goes. Delivering the rows still queued reaches the
-        // application's taps too, each call contained by the registry.
-        if let Some(agent) = self.agent_side.get() {
-            first.absorb(agent.end_all_recordings(self));
         }
         // The ui_runtime is the only strong owner of its owner-local post-frame
         // callbacks and async tasks: retire them here, on the owner thread,

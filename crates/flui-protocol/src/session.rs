@@ -1,12 +1,12 @@
 //! The session around the calls: the `hello` that opens a connection, launching or attaching
 //! to an app, what the target can do, and its windows (ADR-0238 §2, §5).
 
-use crate::capture::CaptureSource;
 use crate::geometry::{LogicalInsets, LogicalPoint, LogicalSize};
 use crate::input::{InputPath, InputPolicy, PointerDevice};
 use crate::method::MethodEffect;
 use crate::tree::WindowId;
 use crate::version::ProtocolVersion;
+use crate::window::CaptureSource;
 
 /// Parameters of a method that takes none: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -267,7 +267,7 @@ pub struct Capabilities {
     pub isolation: Option<Isolation>,
     /// The methods it answers, by wire name.
     pub methods: Vec<String>,
-    /// The layers `record.start` records; none when it does not record.
+    /// The layers `recording.start` records; none when it does not record.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
@@ -275,7 +275,7 @@ pub struct Capabilities {
     pub record: Vec<crate::record::RecordLayer>,
 }
 
-/// `session.launch`: start an app with the agent attached.
+/// `app.launch`: start an app with the agent attached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -342,7 +342,7 @@ pub struct AttachParams {
     pub input: InputPolicy,
 }
 
-/// What `session.launch` and `session.attach` answer.
+/// What `app.launch` and `session.attach` answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 // The schema keeps the definition name it published as `SessionInfo`: renaming a definition is a
@@ -390,24 +390,6 @@ pub struct Closed {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub exit: Option<i32>,
-}
-
-/// What `windows.list` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[non_exhaustive]
-pub struct WindowList {
-    /// The app's windows with content, in the order they opened.
-    pub windows: Vec<WindowId>,
-}
-
-impl WindowList {
-    /// `windows`.
-    #[must_use]
-    pub fn new(windows: Vec<WindowId>) -> Self {
-        Self { windows }
-    }
 }
 
 vocabulary! {

@@ -4,7 +4,7 @@
 //! The app's own endpoint serves its log journal (`window.log`), so an abort, a panic outside
 //! the UI runtime or a signal ends the journal with the process, and a client sees only a broken
 //! connection. `flui run --agent` keeps the process's exit status and the tail of its standard
-//! error, and serves them at the run endpoint its session file names, beside `run.reload`
+//! error, and serves them at the run endpoint its session file names, beside `app.reload`
 //! (ADR-0401), where they outlive the process.
 //!
 //! The state describes the app's current process, or the last one once it ended: a process the

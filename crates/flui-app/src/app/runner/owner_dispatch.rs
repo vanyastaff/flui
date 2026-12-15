@@ -598,6 +598,14 @@ pub(super) fn close_this_window(dispatcher: PresentationDispatcher) {
     if let Err(error) = close_presentation(dispatcher, dispatcher.address.presentation_id) {
         tracing::warn!(?dispatcher, ?error, "close_this_window: dispatch refused");
     }
+    // A window opened through `Windows` ends its record (ADR-0446); the table
+    // ignores every other window.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    super::window_host::window_closed(dispatcher.address);
 }
 
 /// Route every input event of `window` to its UI runtime: the one input wiring
@@ -1197,6 +1205,7 @@ const WATCHDOG_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
 /// [`WATCHDOG_FLUSH`] from now.
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 fn watchdog_flush(flush: &flui_view::__runtime::FlushHost) -> flui_view::__runtime::FlushReport {
+    // wall clock: bounds the exit watchdog's flush.
     flush.flush_within(std::time::Instant::now() + WATCHDOG_FLUSH)
 }
 
@@ -1251,6 +1260,7 @@ pub(super) fn end_session_teardown(tear_down: bool) {
     // Each step has its own containment, as at the loop's exit: a failed
     // service shutdown still closes execution admission and the pools before
     // the platform may end the process.
+    // wall clock: bounds the services' shutdown as the session ends.
     let now = std::time::Instant::now();
     first_panic.contain(|| {
         APP_RUNTIME.with(|slot| {
@@ -1345,6 +1355,7 @@ pub(super) fn teardown_platform_ui_runtime_logged(log: &mut dyn FnMut(TeardownSt
     // here, after the application code above (ADR-0258 §7). The flush
     // registry is written first, whether or not a failure is held: the
     // services and the pools after it may abandon the IO pool's writes.
+    // wall clock: bounds the exit's flush and shutdowns (ADR-0258 §7).
     let exit = ExitDeadline::start(std::time::Instant::now());
     end_application_work(&mut first_panic, exit.services(), log);
 

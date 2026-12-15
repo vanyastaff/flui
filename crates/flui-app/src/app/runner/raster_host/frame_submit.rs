@@ -84,9 +84,8 @@ impl RasterHost {
         // Damage already full has nothing to add; the union is held to the
         // threshold the patch's damage was.
         if !matches!(damage, DamageRegion::Full(_)) && !updates.is_empty() {
-            let textures = updates.frames.iter().map(|(id, _)| *id);
             let users = publication.scene.texture_damage(
-                textures.chain(updates.retired.iter().copied()),
+                updates.changed(),
                 key.size,
                 &mut placed.texture_damage,
             );
@@ -324,7 +323,7 @@ impl RasterHost {
             slot,
             failure,
             FirstPanic::new(),
-            placed.sender.painter_epoch(),
+            placed.sender.device().painter_epoch,
         ) == SlotTurn::Panicked;
         if panicked {
             for held in &mut slot.pending {
@@ -513,6 +512,23 @@ impl RasterHost {
             .as_ref()
             .and_then(|placed| placed.slots.get(&address))
             .is_some_and(|slot| !slot.pending.is_empty())
+    }
+
+    /// The surface target of `address`'s window while no frame of it waits on
+    /// a raster thread: every frame it delivered has presented or never will,
+    /// which its host is told (`SurfaceTarget::frames_settled_notify`).
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(dead_code, reason = "only the desktop loop turns a raster thread")
+    )]
+    pub(crate) fn settled_target(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<std::sync::Arc<dyn flui_platform::SurfaceTarget>> {
+        let slot = self.placed.as_ref()?.slots.get(&address)?;
+        slot.pending
+            .is_empty()
+            .then(|| std::sync::Arc::clone(&slot.surface_target))
     }
 
     /// What a settled frame of `version`, drawn on `surface`, became, with

@@ -1,0 +1,14 @@
+{"flui_native_recording":4,"backend":"x11","stream":"window","devices":[]}
+{"row":"key","event":{"state":"down","key":{"character":"a"},"code":"KeyA","location":"standard","t":645432071}}
+{"row":"key","event":{"state":"up","key":{"character":"a"},"code":"KeyA","location":"standard","t":686022127}}
+{"row":"key","event":{"state":"down","key":{"named":"Shift"},"code":"ShiftLeft","location":"left","t":726560230}}
+{"row":"key","event":{"state":"down","key":{"character":"A"},"code":"KeyA","location":"standard","modifiers":["shift"],"t":767191097}}
+{"row":"key","event":{"state":"up","key":{"character":"A"},"code":"KeyA","location":"standard","modifiers":["shift"],"t":807787600}}
+{"row":"key","event":{"state":"up","key":{"named":"Shift"},"code":"ShiftLeft","location":"left","modifiers":["shift"],"t":848330531}}
+{"row":"key","event":{"state":"down","key":{"named":"Escape"},"code":"Escape","location":"standard","t":888798139}}
+{"row":"key","event":{"state":"up","key":{"named":"Escape"},"code":"Escape","location":"standard","t":929271277}}
+{"row":"key","event":{"state":"down","key":{"named":"F10"},"code":"F10","location":"standard","t":969804311}}
+{"row":"key","event":{"state":"up","key":{"named":"F10"},"code":"F10","location":"standard","t":1010322119}}
+{"row":"key","event":{"state":"down","key":{"named":"ContextMenu"},"code":"ContextMenu","location":"standard","t":1050903936}}
+{"row":"key","event":{"state":"up","key":{"named":"ContextMenu"},"code":"ContextMenu","location":"standard","t":1091400753}}
+{"row":"closed","cause":"no_request"}

@@ -41,6 +41,9 @@ pub use channel::{NotificationCallback, Notifier, NotifierCallback, RecoveryCall
 mod subscription;
 pub use subscription::Subscription;
 
+mod hosted;
+pub use hosted::Hosted;
+
 /// A listener callback function.
 // Stored callbacks own their captures for the subscription's lifetime.
 pub type ListenerCallback = Rc<dyn Fn() + 'static>;

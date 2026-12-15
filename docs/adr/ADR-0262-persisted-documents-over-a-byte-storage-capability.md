@@ -230,7 +230,7 @@ an owner-operation failure: it reaches the application through the status, not t
 ### §5. A document holds the close while its edits are not stored
 
 Through the close guard of ADR-0259: `hold()` while a write is in flight (`Saving`), which refuses
-the user's and the program's close and lets a session end through, since the registry writes the
+the user's, an owner's and the program's close and lets a session end through, since the registry writes the
 published bytes then; `require_decision()` while the document is `Failed`, read-only or not loaded
 with edits, which refuses every close the platform lets the application refuse. An `Unavailable`
 document holds nothing. Where the platform cannot wait (the web, Android, iOS), what changed after
@@ -297,7 +297,7 @@ suite, over `flui_platform::testing::MemoryStorage`:
   `a_reload_whose_replaced_value_panics_in_drop_is_told`,
   `a_set_whose_replaced_value_and_frame_hook_both_panic_is_contained`,
   `a_refused_value_whose_drop_panics_behind_a_frame_hook_is_contained`.
-- §5: `a_saving_document_holds_user_close_only` (a write in flight refuses the user's and the
+- §5: `a_saving_document_holds_user_close_only` (a write in flight refuses the user's, an owner's and the
   program's close, records it and carries it out once the write is stored; a session end goes
   through; a failed write refuses even a session end).
 

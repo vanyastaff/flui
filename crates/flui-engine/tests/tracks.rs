@@ -14,8 +14,8 @@ use std::{
 use flui_engine::{
     Error, RasterExecutor, RasterSender,
     executor::{
-        FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure,
-        SlotId, SlotPhase, SlotTarget, SlotVisibility,
+        FrameOutcome, FrameStatus, PresentOutcome, RasterCommand, SendOutcome, SlotChange,
+        SlotConfig, SlotFailure, SlotId, SlotPhase, SlotTarget, SlotVisibility,
     },
     testing::{ScriptedAnswer, ScriptedSlots},
 };
@@ -301,13 +301,17 @@ fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
 enum Ending {
     Hidden,
     Resized,
+    NotShown,
     Refused,
+    SurfaceLost,
     Panicked,
 }
 
 /// A tick that cannot draw ends the slot's ticks: a hidden or resized slot draws nothing more
-/// until the owner's next frame, and a render that fails or panics leaves its failure in the
-/// slot's record and wakes the owner. The owner's next frame is drawn in full at its own tick.
+/// until the owner's next frame, a tick the backend answers "not shown" ends them with nothing
+/// held, and a render that fails or panics leaves its failure in the slot's record and wakes the
+/// owner; a refusal that lost the surface mints the slot's next generation, and only a panic lets
+/// the painter go. The owner's next frame is drawn in full at its own tick.
 ///
 /// Red-check: with the generation check out of `tick` the resized slot keeps drawing the scene
 /// sized for the surface it no longer has.
@@ -316,7 +320,9 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
     for ending in [
         Ending::Hidden,
         Ending::Resized,
+        Ending::NotShown,
         Ending::Refused,
+        Ending::SurfaceLost,
         Ending::Panicked,
     ] {
         let mut rig = rig();
@@ -325,6 +331,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
         assert_eq!(rig.executor.step().ticks, 1, "{ending:?}");
         let drawn = rig.backend.renders().len();
         let wakes = rig.wakes.load(Ordering::SeqCst);
+        let painter = rig.sender.device().painter_epoch;
         match ending {
             Ending::Hidden => {
                 let _receipt = rig
@@ -348,6 +355,12 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 };
                 rig.generation = generation;
             }
+            Ending::NotShown => rig
+                .backend
+                .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown)),
+            Ending::SurfaceLost => rig
+                .backend
+                .script_render(ScriptedAnswer::Fail(Error::SurfaceLost)),
             Ending::Refused => rig
                 .backend
                 .script_render(ScriptedAnswer::Fail(Error::GpuBackpressure)),
@@ -356,9 +369,42 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
         rig.clock.advance(INTERVAL);
         let ended = rig.executor.step();
         assert_eq!((ended.ticks, ended.next_tick), (0, None), "{ending:?}");
+        assert!(
+            !rig.backend
+                .calls()
+                .iter()
+                .any(|call| matches!(call, flui_engine::testing::SlotCall::NotPresented(_))),
+            "{ending:?}: a tick tells the window nothing, since the owner's frame may be on its way"
+        );
         let failure = rig.sender.take_failure(rig.slot);
         let woken = rig.wakes.load(Ordering::SeqCst) - wakes;
         match ending {
+            Ending::NotShown => {
+                assert!(failure.is_none(), "{failure:?}");
+                assert_eq!(
+                    rig.backend.renders().len(),
+                    drawn + 1,
+                    "the backend was asked"
+                );
+                assert_eq!(woken, 0, "nothing is held for the owner");
+            }
+            Ending::SurfaceLost => {
+                assert!(
+                    matches!(failure, Some(SlotFailure::Refused(Error::SurfaceLost))),
+                    "{failure:?}"
+                );
+                assert_eq!(woken, 1, "the owner is woken for the failure");
+                let required = rig
+                    .sender
+                    .slot_status(rig.slot)
+                    .expect("the owner holds the slot")
+                    .required_generation;
+                assert_ne!(
+                    required, rig.generation,
+                    "a lost surface mints a generation"
+                );
+                rig.generation = required;
+            }
             Ending::Hidden | Ending::Resized => {
                 assert!(failure.is_none(), "{ending:?}: {failure:?}");
                 assert_eq!(rig.backend.renders().len(), drawn, "{ending:?}");
@@ -379,6 +425,11 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
             }
         }
         assert_eq!(rig.sender.take_track_settled(rig.slot), None, "{ending:?}");
+        assert_eq!(
+            rig.sender.device().painter_epoch != painter,
+            matches!(ending, Ending::Panicked),
+            "{ending:?}: a tick that panicked, and no other, let the painter go"
+        );
         rig.clock.advance(INTERVAL * 3);
         assert_eq!(rig.executor.step().ticks, 0, "{ending:?}: the ticks ended");
 
@@ -471,4 +522,29 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
         gaps.push(sampled.len());
     }
     panic!("no attempt of {ATTEMPTS} drew 9 or 10 frames one refresh apart: {gaps:?}");
+}
+
+/// A tick the executor draws with no frame from the owner holds the idle
+/// release off as a frame does: the release is owed from the last tick drawn,
+/// not from the owner's last frame.
+///
+/// Red-check: with `ticked.drawn` left out of the turn's draws the deadline
+/// stays at the frame's time while the ticks keep drawing.
+#[test]
+fn a_tick_drawn_holds_the_idle_release_off() {
+    use flui_foundation::MonotonicClock;
+
+    let mut rig = rig();
+    let framed = rig.clock.now();
+    let _ = rig.send_spring();
+    let idle = rig.executor.step();
+    let deadline = idle
+        .idle_release_at
+        .expect("a frame drawn owes the release");
+    let after = deadline.saturating_duration_since(framed);
+
+    rig.clock.advance(INTERVAL * 2);
+    let ticked = rig.executor.step();
+    assert_eq!(ticked.ticks, 1);
+    assert_eq!(ticked.idle_release_at, Some(rig.clock.now() + after));
 }

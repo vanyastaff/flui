@@ -6,7 +6,8 @@
   images belong to each UI runtime's image cache, which the runtime trims itself
   ([ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md)).
 - **Amended:** 2026-12-14. Under decision 9 each UI runtime also asks every presentation's render
-  pipeline to give back the room its dirty queues grew (`PipelineOwner::reclaim`).
+  pipeline to give back the room its dirty queues grew (`PipelineOwner::reclaim`), and every
+  presentation's build owner the room its dirty queue grew (`WidgetsBinding::reclaim`).
 - **Superseded-by:** [ADR-0254](ADR-0254-window-contract.md), in part: the window-scoped getters
   and per-fact callbacks that sit beside the snapshot (decision 1 keeps `PlatformWindow` as the
   one window trait, but it no longer carries them); decision 3's refusal inside `apply` (it moves

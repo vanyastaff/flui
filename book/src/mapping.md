@@ -33,7 +33,8 @@ struct in `crates/`.
   the test did not move with `pump_for`. An ambiguous `Find` fails with its candidates instead
   of tapping the first.
 - **`Router` is the primary navigation API.** Routes are values: a `#[derive(Routable)]` enum
-  with one `#[route("…")]` pattern per variant, and a `Router<R>` that keeps the stack of route
+  with one `#[route("…")]` pattern per variant, or one `#[nest("…")]` prefix over a child route
+  type held in a `Nested<C>` field, and a `Router<R>` that keeps the stack of route
   values, which a page pushes and pops through the `RouterHandle<R>` that `Router::of(ctx)`
   resolves in `build`, as `GoRouter.of(context)` does; the callback that navigates moves the
   handle, since it runs with no place in the tree

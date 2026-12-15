@@ -552,7 +552,7 @@ pub struct PresentationState {
     /// passed. Answered by `UiRuntime::complete_agent_reads` after a frame,
     /// and as failed when the presentation closes first. Owner thread only.
     pub(crate) agent_reads: RefCell<Vec<crate::ui_runtime::PendingActRead>>,
-    /// The synthetic input an agent injects: what each input lease holds, and the injections
+    /// The synthetic input an agent injects: what each driver lease holds, and the injections
     /// and releases queued. Advanced at each frame boundary; its queued work is answered `gone`
     /// when the presentation closes. Owner thread only.
     pub(crate) agent_input: RefCell<crate::ui_runtime::AgentInput>,
@@ -653,7 +653,7 @@ pub struct PresentationState {
     /// clock's frame history, which is kept either way.
     performance_overlay: Cell<bool>,
     /// The build a development tool reported last, drawn over the scene
-    /// (`build.report`): the one state of the presentation an annotating
+    /// (`overlay.show_build_status`): the one state of the presentation an annotating
     /// agent method reaches. Owner thread only.
     pub(crate) build_banner: crate::build_overlay::BuildBanner,
     /// This presentation's own wake-only redraw mark (ADR-0043 §3's pump
@@ -999,7 +999,7 @@ impl PresentationState {
             || self.has_pending_layout_builder_work()
             || self.renderer.root_pipeline_owner().with_mut(|owner| {
                 // Cross-thread dirty requests (`RenderInvalidationHandle` producers —
-                // background asset loaders, the frames-reenable redirty) sit in a channel
+                // background asset loaders, a deferred first frame lifted) sit in a channel
                 // until drained; `run_frame` itself always drains before its
                 // first phase, so an UNGATED call here would eventually see
                 // them regardless. This gate runs BEFORE `run_frame` now, so

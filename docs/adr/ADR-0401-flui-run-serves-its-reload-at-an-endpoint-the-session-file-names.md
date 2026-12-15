@@ -63,8 +63,8 @@ replaced the process after it handed the running app a build the app did not app
 (protocol 0.42): no outcome in time, settings a restart left, a failed restart, the agent's
 connection gone, or an outcome the tool does not know. No agent serves the method, and
 `flui-driver` refuses it `not_supported`, naming the run endpoint. The supervisor also serves
-`app.process` (protocol 0.43), effect `read_only`, tier `session` (`control` once ADR-0403 is
-built): the process the run started last, as a `ProcessState { running, code?, signal?, stderr,
+`app.process` (protocol 0.47), effect `read_only`, tier `control`: the process the run started
+last, as a `ProcessState { running, code?, signal?, stderr,
 dropped }` whose `stderr` holds the
 last 100 lines of the process's standard error, each cut at 1 KiB (a line over 64 KiB counts as
 one line per 64 KiB piece), with `dropped` counting the
@@ -148,7 +148,7 @@ the same connection.
   `protocol-0.42.json` (`ProcessFallback`),
   with `a_reload_report_spells_its_reason_and_reads_a_newer_one`,
   `a_reload_report_names_why_it_replaced_the_process`,
-  and `what_ends_the_app_is_destructive_and_reads_never_act`.
+  and `only_these_rows_change_the_app`.
 - `flui-cli`'s `a_reload_reaches_the_loop_and_its_client_reads_the_report`,
   `a_reload_the_run_drops_is_answered_shutting_down`,
   `the_endpoint_refuses_what_it_may_not_run_before_the_loop_sees_it`,

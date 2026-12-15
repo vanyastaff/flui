@@ -122,10 +122,13 @@ impl Application {
     /// Without it, opened files are logged and dropped. A panic in it ends
     /// the run, as one in the
     /// platform handler's other methods does (ADR-0258 §4), once the URLs
-    /// that came with the files are opened.
+    /// that came with the files are opened. The callback also gets the
+    /// loop's [`Windows`](flui_view::Windows), which opens a window for a
+    /// document (ADR-0446): `None` on Android, iOS and the Web, which have
+    /// one window.
     pub fn on_open_files(
         mut self,
-        callback: impl Fn(&[flui_platform::OpenedFile]) + 'static,
+        callback: impl Fn(&[flui_platform::OpenedFile], Option<flui_view::Windows>) + 'static,
     ) -> Self {
         self.opening.on_open_files = Some(std::rc::Rc::new(callback));
         self

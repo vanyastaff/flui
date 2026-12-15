@@ -29,10 +29,9 @@ pub struct Limits {
     /// How many requests one conversation holds: waiting, running, and answered but not yet
     /// transmitted. One beyond it is answered `busy`. At least one is always held.
     pub queue: usize,
-    /// How many event subscriptions one conversation holds.
+    /// How many subscriptions to the app's events one conversation holds; a window bounds the
+    /// subscriptions to its own.
     pub subscriptions: usize,
-    /// How many recordings one conversation holds, ended ones it has not stopped included.
-    pub recordings: usize,
 }
 
 impl Default for Limits {
@@ -43,7 +42,6 @@ impl Default for Limits {
             max_connections: 4,
             queue: 32,
             subscriptions: 16,
-            recordings: 4,
         }
     }
 }
@@ -237,14 +235,14 @@ impl Service {
         registry::wake_all(self.shared.registry.insert(window));
     }
 
-    /// Stream `event`, what the application's process did with a version of the code
-    /// (ADR-0393 §5), to every subscription that selects `reload` and was made before now, and
-    /// wake the conversations. It names no window. A stopped service lets it go.
+    /// Stream `event`, what the application's process did with a version of the code (ADR-0393 §5),
+    /// to every subscription that selects `app.reloaded` and was made before now, and wake the
+    /// conversations. It names no window. A stopped service lets it go.
     pub fn code_reloaded(&self, event: ReloadEvent) {
         if self.shared.is_stopped() {
             return;
         }
-        self.shared.process_events.push(Event::Reload(event));
+        self.shared.process_events.push(Event::AppReloaded(event));
         registry::wake_all(self.shared.registry.watchers());
     }
 

@@ -180,7 +180,7 @@ pub(crate) fn a_stopping_realm_ticks_no_presentation() {
 
 pub(crate) fn step_during_a_tick_applies_next_frame() {
     use flui_foundation::Listenable as _;
-    use flui_protocol::{method, motion::MotionParams, motion::MotionRequest};
+    use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -199,7 +199,7 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
             .expect("secondary root");
         let _ = runtime.pump(&mut clock, &mut sink);
         let target = if address_primary { primary } else { secondary };
-        let window = runtime.dev_agent_window(target).expect("addressed agent");
+        let window = runtime.leased_window(target).expect("addressed agent");
         let primary_owner =
             AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
         let secondary_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(
@@ -225,9 +225,9 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
             move || {
                 if armed.replace(false) {
                     let answer = window
-                        .call::<method::MotionSet>(MotionParams::new(
+                        .call::<method::ClockSet>(ClockParams::new(
                             window.id(),
-                            MotionRequest::new().rate(0.0).step_ms(100),
+                            ClockRequest::new().rate(0.0).step_ms(100),
                         ))
                         .expect("admitted during traversal");
                     *reply.borrow_mut() = Some(answer);

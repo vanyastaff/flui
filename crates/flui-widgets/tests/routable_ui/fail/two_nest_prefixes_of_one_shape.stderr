@@ -1,0 +1,5 @@
+error: the prefix `/org/:team` has the same shape as the prefix of `Org`, `/org/:org`: every location below it would be handed to the child of whichever is tried first; tell them apart by a literal segment
+ --> tests/routable_ui/fail/two_nest_prefixes_of_one_shape.rs:9:12
+  |
+9 |     #[nest("/org/:team")]
+  |            ^^^^^^^^^^^^

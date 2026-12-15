@@ -106,9 +106,8 @@ impl PresentationState {
 
     pub(crate) fn apply_motion(
         &self,
-        request: flui_protocol::motion::MotionRequest,
-    ) -> Result<(flui_protocol::motion::MotionState, bool), flui_animation::InvalidPlaybackRate>
-    {
+        request: flui_protocol::clock::ClockRequest,
+    ) -> Result<(flui_protocol::clock::ClockState, bool), flui_animation::InvalidPlaybackRate> {
         let rate = request
             .rate
             .map(flui_animation::PlaybackRate::try_new)
@@ -124,12 +123,29 @@ impl PresentationState {
         }
         let demand = clock.now() != old_time || (clock.rate() != old_rate && !clock.is_paused());
         Ok((
-            flui_protocol::motion::MotionState::new(
+            flui_protocol::clock::ClockState::new(
                 clock.rate().get(),
                 clock.now().as_duration().as_secs_f64() * 1000.0,
             ),
             demand,
         ))
+    }
+
+    /// The motion clock's rate other than its own, while a lease set one.
+    pub(crate) fn leased_motion_rate(&self) -> Option<flui_animation::PlaybackRate> {
+        let rate = self.motion_clock.borrow().rate();
+        (rate != flui_animation::PlaybackRate::NORMAL).then_some(rate)
+    }
+
+    /// Puts the motion clock back at its own rate, as the end of the lease that set another
+    /// does: whether it ran at another.
+    pub(crate) fn restore_own_motion_rate(&self) -> bool {
+        let mut clock = self.motion_clock.borrow_mut();
+        let other = clock.rate() != flui_animation::PlaybackRate::NORMAL;
+        if other {
+            clock.set_rate(flui_animation::PlaybackRate::NORMAL);
+        }
+        other
     }
 
     /// This presentation's own physical-time produce-gate state machine

@@ -86,18 +86,19 @@ dev-dependency are **Unasserted:** no test pins this.
 
 ### An attribute that would do nothing is a compile error
 
-A derive registers its helper attribute (`view`, `inspect`, `route`, `query`)
+A derive registers its helper attribute (`view`, `inspect`, `route`, `nest`, `query`)
 for the whole item, so rustc accepts it anywhere inside. A derive reads the
 attributes of three places: the type, its variants and their fields. Reading
 its input into a typed description, before it looks up a runtime path, it
 refuses there each attribute it could not act on:
 
 - one in a place that takes none: `#[view(...)]` on an enum's variant or field
-  or a union's field, `#[inspect(...)]` on a type or a variant, `#[route]` on
-  the type or a field, `#[query]` on the type or a variant;
+  or a union's field, `#[inspect(...)]` on a type or a variant, `#[route]` or `#[nest]` on
+  the type or a field, `#[query]` on the type, a variant or a field of a `#[nest]`
+  variant;
 - one repeated where a single one takes effect: `#[view(inspect)]` twice, `key`
   or `site` twice on a field or on two fields, one `inspect` key twice on a
-  field, a second `#[route]` on a variant or `#[query]` on a field, `rename`
+  field, a second `#[route]` or `#[nest]` on a variant or `#[query]` on a field, `rename`
   twice;
 - a list without an entry: `#[view()]`, `#[inspect()]`, `#[query()]`.
 
@@ -224,18 +225,23 @@ that make the field a key. A view with a key therefore derives like any other
 written by hand is for a view that mounts its own element or overrides
 `can_update`, or writes a `should_skip_rebuild` of its own.
 
-### A derived view compares itself when its type is `PartialEq`
+### A derived view compares itself, whole or field by field
 
-Both view derives write `View::should_skip_rebuild` as a method lookup over
-`flui_view::__equal::Pair`: `ByPartialEq` answers for a type that is `PartialEq`,
-`Uncompared` answers `false` for any other, and the compiler picks at the derive's
-type, so `View` carries no `PartialEq` bound
-([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)).
-The import of the two traits carries `#[allow(unused_imports)]`, since each type uses one of
-them. A type with parameters compares only when its own bounds make it `PartialEq`.
-`#[view(always_rebuild)]` on the type writes no method, for a view whose `PartialEq` does not
+Both view derives write `View::should_skip_rebuild` as method lookups the compiler resolves at
+the derive's type, so `View` carries no `PartialEq` bound. `flui_view::__equal::Pair` answers
+first: `ByPartialEq` gives `Some` for a type that is `PartialEq`
+([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)),
+`Uncompared` gives `None` for any other. On `None` a struct's fields are compared one by one
+through `__equal::Field`: `ByViewValue` for a field that is `ViewValue`, `Opaque` (`None`, take
+the rebuild) for any other, a `Copy + PartialEq` type included, since `&Cell<T>` is one
+([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)).
+An enum or union view without `PartialEq` takes the rebuild. `#[derive(ViewValue)]` writes the
+trait for a struct or enum whose every field is `ViewValue`, and refuses a union.
+`#[view(always_rebuild)]` on the type writes no method, for a view whose comparison does not
 see everything its `build` reads
-(`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`,
+(`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`,
+`a_derived_view_without_partial_eq_compares_field_by_field`,
+`a_field_nothing_can_compare_takes_the_rebuild`,
 `a_view_marked_always_rebuild_is_taken_though_it_compares_equal` in `flui-view`).
 
 ### Inspect derive: the field type is the mapping
@@ -253,29 +259,69 @@ pinned by `inspect_unmapped_field` and `inspect_unsupported_shape` in
 `crates/flui-sdk/tests/compiler_guards.rs`; behaviour by `the_derive_describes_every_shape_with_its_attributes`
 in `flui-foundation`.
 
-### Routable derive: specificity order, compile-time pattern validation, hidden helpers
+### Routable derive: specificity order, nested prefixes, compile-time checks, hidden helpers
 
-**Oracle:** The shape follows Dioxus's `#[derive(Routable)]` with `#[route("…")]`
-per variant.
+**Oracle:** The shape follows Dioxus 0.7's `#[derive(Routable)]`, with `#[route("…")]` per
+variant and `#[nest("…")]` for a child route type below a prefix.
 
-**Choice:** `#[derive(Routable)]` (ADR-0330 §1) checks every pattern while
-expanding: a leading `/`, no empty segment, trailing `/`, `?`, `#` or `%`;
-each `:param` names one field and each field one parameter; no two patterns of
-the same shape; no two fields of a variant that read one query key. A tuple
-variant, a generic enum, a struct and a missing, doubled
-or over-long `#[route]` are errors with the span on the literal or item at
-fault. `from_path` tries patterns by specificity, not declaration order:
-shorter first, then segment by segment with a literal above a parameter, so
-`/s/new` wins over `/s/:slug`. It decodes the path's segments once, matches a
-slice pattern with literal equality per candidate, and parses fields with
-`FromStr`; the first field that fails in a candidate whose literals matched is
-the `Param` error when nothing matches in full, otherwise `NoMatch`. The
-generated code calls only `flui_widgets::__derive` (`segments`, `Matcher`,
-`assert_segment`, and the `RoutePath` and `RouteParseError` it names), a
-`#[doc(hidden)]` module with no semver promise, so `RouteParseError` stays
-`#[non_exhaustive]`; `assert_segment` is
-spanned at each field type, so a missing `FromStr` or `Display` is reported on
-the field. **Tests:** the parser, ordering and shape rules in
-`src/derive/routable/pattern.rs`; `crates/flui-widgets/tests/routable_ui.rs`
-(trybuild pass and fail cases) and `crates/flui-widgets/tests/routable_derive.rs`
-(the proptest round trip).
+**Choice:** `#[derive(Routable)]` (ADR-0330 §1, ADR-0443 §1) reads each variant as a `#[route]`
+pattern or a `#[nest]` prefix and checks both while expanding: a leading `/`, no empty segment,
+no `?`, `#` or `%`, no trailing `/` (a prefix may be `/` alone); each `:param` names one field
+and each field one parameter; no two patterns, and no two prefixes, of the same shape; no two
+fields of a variant that read one query key. A `#[nest]` variant holds exactly one `Nested<C>`
+field, the only field type that marks a child, beside a named field per prefix parameter; it
+takes no `#[query]` on any field, the child's included, and no entry after the prefix, `returns`
+among them, and a `Nested<_>` field in a `#[route]` variant is refused. A tuple variant is a
+`#[nest]` variant whose `Nested<C>` field stands alone. A generic enum, a struct and a missing,
+doubled or over-long attribute are errors with the span on the literal or item at fault.
+
+The child field is found by the last segment of its type's spelling, `Nested<…>`: a macro sees
+no types, so an application's own type named `Nested` is read as a child field, and in a
+`#[route]` variant refused as one (`routable_ui/fail/a_type_of_its_own_named_nested.rs`).
+
+`from_path` tries the `#[route]` patterns by specificity, not declaration order: shorter first,
+then segment by segment with a literal above a parameter, so `/s/new` wins over `/s/:slug`. Then
+it tries the prefixes, more segments first and a literal above a parameter, and hands the rest
+of the location to the child. It reads at most as many segments as the longest pattern or
+prefix into `Segments<N>`, an array on the stack of `RouteSegment`s, each the segment as the
+location's canonical text spells it. A candidate matches a slice pattern of the segment count,
+compares each literal with `RouteSegment::decodes_to`, which decodes escapes byte by byte as it
+compares, and decodes a segment only to parse it into its field with `FromStr`. A child reads its
+part of the location in place through `Routable::__from_ref` and a `RoutePathRef`, and answers
+`ParseFailure`, which names no location, so a parse three levels deep allocates only what its
+values hold, escaped and non-ASCII literals included; a `#[query]` field reads the query pairs
+decoded, one copy per escaped key or value it passes
+(`a_nested_location_allocates_only_its_values`). A child that matches nothing lets the next
+candidate try; the first field that fails in a candidate whose literals matched, a child's
+included, is the `Param` error when nothing matches in full, otherwise `NoMatch`, and both name
+the whole location.
+
+Each `#[nest]` variant gets a marker type, an empty enum, and `impl Nest<Marker>`, whose
+`Child` is the child type. The trait is keyed by the variant, not the child, so one child type
+under two prefixes gives two impls, where an impl keyed by the child would be written twice
+(E0119). The expansion spells the child type in that impl and in `From<C>`; the parse, the print
+and the values it builds reach it through the impl (`__derive::nested`, `child_path`,
+`Matcher::nested`), so a child that is not `Routable` is reported once, on the field, by the
+bound of `Nest::Child`. `__nest_site` maps a value to its variant's `NestSite`, for code that
+holds a value and no marker. `From<C>` is generated for a variant with no prefix parameter when
+no other `#[nest]` variant holds a child of the same name: a macro sees spellings, so
+`SettingsRoute` and `crate::SettingsRoute` are one name (the last path segment with its
+arguments) and neither variant gets `From`. One type under two names (an alias, or
+`Page<a::T>` beside `Page<T>`) is a case it cannot see through: the two variants get two `From`
+impls of it, and rustc reports the second at its field (E0119), where the author spells both the
+same way (`routable_ui/fail/one_child_type_spelled_two_ways.rs`); an application's own
+`impl From<C>` for the route type conflicts with the generated one the same way.
+
+The generated code calls only `flui_widgets::__derive` (`Segments`, `Matcher`, `ParseFailure`,
+`Nest`, `NestSite`, `nested`, `child_path`, `assert_segment`, `assert_query_defaulted`, and the
+`RoutePath`, `RoutePathRef` and `RouteParseError` it names), a `#[doc(hidden)]`
+module with no semver promise, so `RouteParseError` stays `#[non_exhaustive]`; `assert_segment`
+is spanned at each field type, so a missing `FromStr` or `Display` is reported on the field.
+
+**Tests:** the parser, ordering and shape rules in `src/derive/routable/pattern.rs`; the
+refusals and the `From` rule in `src/derive/routable.rs`
+(`every_refusal_of_a_nest_variant_is_reported_once`,
+`from_is_generated_for_a_child_type_one_variant_nests_without_parameters`);
+`crates/flui-widgets/tests/routable_ui.rs` (trybuild pass and fail cases) and
+`crates/flui-widgets/tests/routable_derive.rs` (the proptest round trips, nested parsing, its
+allocations, and one child type under two nests).

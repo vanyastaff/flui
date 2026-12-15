@@ -113,6 +113,7 @@ mod interaction;
 mod layout;
 mod localization;
 mod magnifier;
+mod menu_anchor;
 mod motion;
 // The route stack beneath `Navigator` (ADR-0019, ADR-0330 §4): the pages,
 // routes and heroes an application names are re-exported below, and the stack,
@@ -241,6 +242,7 @@ pub use form::{
     FormFieldSetter, FormFieldState, FormFieldValidator, FormHandle, FormHandleAlreadyAttached,
     FormState, RawTextFormField, RawTextFormFieldState,
 };
+pub use menu_anchor::{MenuAnchor, MenuAnchorState, MenuHandle};
 pub use motion::particles;
 pub use navigator::{
     FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, PageError, PageHandle,
@@ -250,7 +252,7 @@ pub use navigator::{
     RouteTransitionsBuilder,
 };
 pub use observe::{GeometryObserver, GeometryObserverState, ObservedGeometry};
-pub use popup_menu::PlainSelectionMenu;
+pub use popup_menu::{MenuStyle, PlainSelectionMenu};
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
@@ -270,9 +272,9 @@ pub use reorderable::{
     Reorder, ReorderCause, ReorderHandles, ReorderIntent, ReorderPreview, ReorderableGrid,
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
-pub use router::{Routable, Router, RouterError, RouterHandle, RouterState};
-// The helpers `#[derive(Routable)]` expands to calls of: no semver guarantee,
-// and no other caller.
+pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterState};
+// What `#[derive(Routable)]` expands to calls of, and the types the hidden
+// `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
 pub use scroll::ScrollPositionScope;
@@ -391,7 +393,7 @@ pub mod prelude {
         IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics,
         IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
         LayoutId, LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
-        MergeSemantics, MouseRegion, NextFocusAction, NextFocusIntent, Offstage, Opacity,
+        MergeSemantics, MouseRegion, Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity,
         OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
         PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
         PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,

@@ -465,10 +465,11 @@ impl UiRuntime {
             // The caches providers keep for this runtime, its decoded images
             // among them (`ProviderContext::runtime_cache`).
             self.owner_jobs.locals().reclaim(*level, &mut first);
-            // Each presentation's render pipeline: the room its dirty queues
-            // grew. A pipeline checked out by a frame keeps it until the next
-            // notice.
+            // Each presentation's build owner and render pipeline: the room
+            // their dirty queues grew. One a frame holds keeps it until the
+            // next notice.
             for presentation in self.presentations.iter() {
+                let _ = presentation.widgets().reclaim(*level);
                 let _ = presentation.pipeline().reclaim(*level);
             }
         }
@@ -824,13 +825,18 @@ impl UiRuntime {
                 });
             }
             for presentation in restored {
-                // Re-dirtying a pipeline root runs contained for each presentation.
+                // The window system still shows the last frame a restored presentation drew
+                // (the retained scene, ADR-0304), so restoring repaints nothing: only work the
+                // presentation gathered while it was suspended (tree work, a post-frame
+                // callback) asks for a frame. A host whose surface lost that frame asks for it
+                // itself (`FrameRequest::content_lost`, a restored Android surface, a resize).
+                // The read borrows the pipeline and the platform wake is user code: both run
+                // contained for each presentation.
                 self.contain_lifecycle_step(&mut first_panic, || {
-                    crate::renderer_binding::redirty_pipeline_root(
-                        presentation.renderer().root_pipeline_owner(),
-                    );
-                    self.request_redraw_for(presentation);
-                    self.wake_frame();
+                    if presentation.has_frame_work() {
+                        self.request_redraw_for(presentation);
+                        self.wake_frame();
+                    }
                 });
             }
             for (presentation, _, step) in changed {

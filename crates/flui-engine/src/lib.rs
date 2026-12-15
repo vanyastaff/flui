@@ -5,15 +5,17 @@
         reason = "test code catches a panic to assert on it (ADR-0303 §5)"
     )
 )]
-// No hand-written production `unsafe` in this crate but two: surfaces come from wgpu's safe
+// No hand-written production `unsafe` in this crate but three: surfaces come from wgpu's safe
 // `create_surface` over an owned `WindowTarget` (ADR-0063), and every GPU
 // handle is a wgpu value type. The exceptions are the read of DXGI frame
 // statistics (`surface::present::dxgi_frame_statistics`), whose swap chain wgpu hands
-// out only through its hal escape, and the creation of the pipeline cache
+// out only through its hal escape, the creation of the pipeline cache
 // from stored data (`pipelines::store::create_cache`), which wgpu offers only as
 // an `unsafe fn`, and whose contract only the storage's writer can keep, so
-// `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own;
-// each carries its own `expect`. `deny` rather than `forbid` because
+// `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own,
+// and the import of a producer's memory as a texture
+// (`resources::external_textures::import`, ADR-0444), which wgpu offers only
+// through its hal; each carries its own `expect`. `deny` rather than `forbid` because
 // wgsl_bindgen's generated wrappers (`*/generated.rs`) declare an
 // `unsafe fn from_raw` this crate never calls and `allow` it locally.
 // `surface::target` uses test-only raw-handle borrows for synthetic window
@@ -196,33 +198,3 @@ pub use headless::HeadlessRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
-
-/// Common entry points and protocol types for driving the GPU engine.
-///
-/// # Examples
-///
-/// ```
-/// use flui_engine::prelude::*;
-///
-/// let config = SlotConfig::new()
-///     .visibility(SlotVisibility::Shown)
-///     .frame_latency(FrameLatency::Balanced);
-/// assert!(config.visibility.is_shown());
-/// ```
-pub mod prelude {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub use crate::ExecutorHandle;
-    pub use crate::device::{
-        DeviceHealth, DeviceProbe, DeviceRetryStats, GpuBackend, GpuDevice, GpuInit,
-    };
-    pub use crate::executor::{
-        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, PainterEpoch, PresentOutcome,
-        RasterBackend, RasterCommand, RasterExecutor, RasterPlacement, RasterSendError,
-        RasterSender, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotSize, SlotStatus,
-        SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
-    };
-    pub use crate::surface::{
-        FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory, SurfaceState,
-    };
-    pub use crate::{Error, GpuContext, HeadlessRenderer, Recoverability};
-}

@@ -1,6 +1,6 @@
 //! The process restart: `flui run` of a desktop application rebuilds it beside the running
 //! build on each change and replaces that build only with one that succeeded and changed,
-//! showing each rebuild over the app's windows (`build.report`, ADR-0395).
+//! showing each rebuild over the app's windows (`overlay.show_build_status`, ADR-0395).
 //!
 //! The run starts the executable its build wrote, as `cargo run` would after the same build,
 //! from a copy staged under its content in a directory of the run's own
@@ -13,7 +13,7 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use flui_protocol::build::{BuildState, Diagnostics};
+use flui_protocol::overlay::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadTier, Reloaded};
 
 use super::launch::{self, BuiltExecutable};

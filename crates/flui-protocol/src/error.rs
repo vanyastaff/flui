@@ -123,7 +123,7 @@ vocabulary! {
         Process => "process",
         /// An event subscription.
         Subscription => "subscription",
-        /// A recording (`record.start`).
+        /// A recording (`recording.start`).
         Recording => "recording",
     }
 }

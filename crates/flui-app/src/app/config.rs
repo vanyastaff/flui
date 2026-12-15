@@ -279,6 +279,26 @@ impl AppConfig {
         }
     }
 
+    /// [`Self::install_frame_failure_handler`], with each report handed to
+    /// `watch` before the application's handler hears it.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn install_frame_failure_handler_beside(
+        &self,
+        runtime: &flui_runtime::ui_runtime::UiRuntime,
+        watch: impl Fn(&flui_runtime::frame_failure::FrameFailureReport) + 'static,
+    ) {
+        match &self.frame_failure_handler {
+            Some(factory) => factory.install_beside(runtime, watch),
+            None => runtime.set_frame_failure_handler(Some(
+                flui_runtime::frame_failure::FrameFailureHandler::new(watch),
+            )),
+        }
+    }
+
     /// Install a tap from [`Self::input_tap`] on a runtime just built, before
     /// its first input.
     pub(crate) fn install_input_tap(&self, runtime: &flui_runtime::ui_runtime::UiRuntime) {
