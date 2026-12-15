@@ -11,7 +11,7 @@
   focus, and the execution state follows `onStart`/`onStop`;
   [ADR-0449](ADR-0449-a-restored-presentation-repaints-nothing-unless-its-tree-changed.md) for
   §4's sentence "Restoring a presentation re-dirties its own root and wakes a frame" only: a
-  restored presentation wakes a frame only when it has retained frame work
+  restored presentation wakes a frame only when it has frame work
 - **Related:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) (Android's three signals),
   [ADR-0123](ADR-0123-exceptional-presentation-close.md) (terminal close)
 - **Sources:** Flutter 3.50.0, `flutter/flutter@ab2912035e`

@@ -827,16 +827,17 @@ impl UiRuntime {
             for presentation in restored {
                 // The window system still shows the last frame a restored presentation drew
                 // (the retained scene, ADR-0304), so restoring repaints nothing: only work the
-                // presentation gathered while it was suspended asks for a frame. A host whose
-                // surface lost that frame asks for it itself (`FrameRequest::content_lost`, a
-                // restored Android surface, a resize).
-                if presentation.has_retained_frame_work() {
-                    // The platform wake is user code: it runs contained for each presentation.
-                    self.contain_lifecycle_step(&mut first_panic, || {
+                // presentation gathered while it was suspended (tree work, a post-frame
+                // callback) asks for a frame. A host whose surface lost that frame asks for it
+                // itself (`FrameRequest::content_lost`, a restored Android surface, a resize).
+                // The read borrows the pipeline and the platform wake is user code: both run
+                // contained for each presentation.
+                self.contain_lifecycle_step(&mut first_panic, || {
+                    if presentation.has_frame_work() {
                         self.request_redraw_for(presentation);
                         self.wake_frame();
-                    });
-                }
+                    }
+                });
             }
             for (presentation, _, step) in changed {
                 // Every path to Detached (an accepted close, the window

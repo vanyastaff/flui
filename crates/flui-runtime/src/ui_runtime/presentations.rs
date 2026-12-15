@@ -745,11 +745,12 @@ impl UiRuntime {
             presentation.clear_not_shown_streak();
         }
         presentation.sync_haptics_visibility();
-        // An unseen presentation asks for no frame, so the tree work it gathered meanwhile may
-        // never have reached its clock's demand: either is what the shown window draws now.
+        // An unseen presentation asks for no frame, so the tree work and the post-frame
+        // callbacks it gathered meanwhile may never have reached its clock's demand: any of
+        // them is what the shown window draws now.
         if !hidden
             && (!presentation.clock().demand_mask().is_empty()
-                || (shown_again && presentation.has_retained_frame_work()))
+                || (shown_again && presentation.has_frame_work()))
         {
             self.wake_frame();
         }

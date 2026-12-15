@@ -15,7 +15,7 @@
 - **Superseded-by:**
   [ADR-0449](ADR-0449-a-restored-presentation-repaints-nothing-unless-its-tree-changed.md) for
   §2's re-dirty sentence and the "No retained scene" divergence: a restored presentation asks for
-  a frame only when it has retained frame work, since the scene is retained (ADR-0304).
+  a frame only when it has frame work, since the scene is retained (ADR-0304).
 - **Superseded-by:** [ADR-0368](ADR-0368-a-frame-polls-its-tasks-runs-its-pipeline-then-its-post-frame-callbacks.md) for §1 the `should_schedule_frame()` alias only: the lifecycle alone writes `frames_enabled`, with no public setter or alias.
 
 ## Context

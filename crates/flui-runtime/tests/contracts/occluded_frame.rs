@@ -2,6 +2,7 @@
 //! flags and a sink that settles frames after they were handed over, as a
 //! threaded raster side does (ADR-0357).
 
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -61,6 +62,14 @@ struct Covering {
 
 impl Covering {
     fn open(surface: OccludedSurface, sink: &mut Queues) -> Self {
+        Self::open_with(surface, sink, &flui_widgets::SizedBox::square(10.0))
+    }
+
+    /// [`Self::open`] with `root` mounted.
+    fn open_with<V>(surface: OccludedSurface, sink: &mut Queues, root: &V) -> Self
+    where
+        V: flui_view::View + Clone + 'static,
+    {
         let clock = ManualClock::new();
         let window = flui_native::headless_platform()
             .open_window(
@@ -90,9 +99,7 @@ impl Covering {
             ),
         )
         .expect("manual-clock runtime");
-        runtime
-            .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
-            .expect("mounted root");
+        runtime.attach_root_widget(root).expect("mounted root");
         let _ = runtime.pump(&mut clock.clone(), sink);
         assert_eq!(sink.epochs.len(), 1, "the first frame is submitted");
         Self {
@@ -569,5 +576,75 @@ fn a_window_shown_again_draws_what_changed_while_unseen() {
             2,
             "{surface:?}: the frame draws what changed"
         );
+    }
+}
+
+/// A covered window asked for a frame by a post-frame handle (`schedule_frame`, for a callback
+/// that waits for it) keeps the request until it is shown, and the window shown again with its
+/// tree clean draws that frame: the callback runs once. Fails when the return reads only tree
+/// work and leaves the request to unrelated input.
+#[test]
+fn a_window_shown_again_draws_the_frame_a_post_frame_handle_asked_for_while_unseen() {
+    for surface in [OccludedSurface::Discarded, OccludedSurface::Kept] {
+        let mut sink = Queues::holding(2);
+        let completion = Rc::new(RefCell::new(None));
+        let mut covering = Covering::open_with(
+            surface,
+            &mut sink,
+            &CompletionLane {
+                handle: Rc::clone(&completion),
+            },
+        );
+        covering.settle(sink.last(), SubmitVerdict::Presented);
+        covering.cover();
+        let ran = Rc::new(Cell::new(0_u32));
+        let counted = Rc::clone(&ran);
+        {
+            let lane = completion.borrow();
+            let handle: &flui_scheduler::PostFrameHandle = lane
+                .as_ref()
+                .expect("BUG: the mounted lane hands out its handle");
+            handle
+                .schedule(move |_| counted.set(counted.get() + 1))
+                .expect("a live presentation admits a post-frame callback");
+            handle
+                .schedule_frame()
+                .expect("a live presentation takes a frame request");
+        }
+        covering.runtime.mark_rendered();
+        covering.uncover();
+        assert!(
+            covering.runtime.needs_redraw(),
+            "{surface:?}: the return asks for the frame the handle asked for"
+        );
+        covering.serve_after(Duration::from_millis(16), &mut sink);
+        assert_eq!(ran.get(), 1, "{surface:?}: the callback runs once");
+    }
+}
+
+/// A root that hands out its presentation's post-frame handle.
+#[derive(Clone, flui_view::StatefulView)]
+struct CompletionLane {
+    handle: Rc<RefCell<Option<flui_scheduler::PostFrameHandle>>>,
+}
+
+impl flui_view::StatefulView for CompletionLane {
+    type State = ();
+
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+        *self.handle.borrow_mut() = Some(
+            ctx.post_frame_handle()
+                .expect("presentation completion lane"),
+        );
+    }
+}
+
+impl flui_view::ViewState<CompletionLane> for () {
+    fn build(
+        &self,
+        _: &CompletionLane,
+        _: &dyn flui_view::BuildContext,
+    ) -> impl flui_view::IntoView {
+        flui_widgets::SizedBox::square(10.0)
     }
 }

@@ -121,8 +121,8 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
 
 /// The most times the idle application's threads may go to sleep and wake in
 /// one second of [`an_idle_window_draws_no_frame_and_sleeps`]'s quiet span:
-/// its owner thread and every worker blocked on nothing due. Flutter 3.50 on
-/// GTK sleeps about once a second idle; an idle loop that polls on a 1 ms
+/// its owner thread and every worker blocked on nothing due. gui-bench's idle
+/// preset measured Flutter 3.50 on GTK at 0.7 a second; a loop that polls on a 1 ms
 /// timeout sleeps a thousand times.
 const IDLE_WAKEUPS_PER_SECOND: u64 = 25;
 

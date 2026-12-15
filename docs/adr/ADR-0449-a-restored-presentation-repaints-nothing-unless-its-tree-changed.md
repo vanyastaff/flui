@@ -25,7 +25,7 @@ screen laid out, painted and presented the whole tree, unchanged, with full dama
 | Fact | Evidence |
 |:--|:--|
 | An idle FLUI window under fakeland presented a full frame about every 3 s; Flutter presented none | gui-bench idle preset, WSL2 CPU run of 2026-12-15 |
-| Under FLUI's scripted Wayland compositor a still window drew frames 1 → 2 on `enter` and 2 → 3 on unsuspend; activation, keyboard and pointer enter and scale events drew none | `an_idle_window_draws_no_frame_and_sleeps` before the change |
+| Under FLUI's scripted Wayland compositor a still window drew frames 1 → 2 on `enter` and 2 → 3 on unsuspend; activation, keyboard and pointer enter drew none (a hand run also played preferred and fractional scale: none) | `an_idle_window_draws_no_frame_and_sleeps` before the change |
 | The re-dirty came from `reconcile_lifecycle_after_failure` → `redirty_pipeline_root` | `crates/flui-runtime/src/ui_runtime/presentation_lifecycle.rs` |
 | The rule rested on "FLUI keeps no retained scene" (ADR-0035 §2), which ADR-0304 made false: the raster side keeps the last scene and the window system keeps the last buffer | ADR-0304 |
 | A host whose surface lost its content already asks for a frame itself: `FrameRequest::content_lost` on X11, the restored Android surface, a resize | `flui-native` hosts |
@@ -45,7 +45,7 @@ Does showing a window again repaint it?
 ## Considered options
 
 1. **Keep the re-dirty** on every restore.
-2. **Restore asks for a frame only when the presentation has retained frame work**; lost content
+2. **Restore asks for a frame only when the presentation has frame work**; lost content
    is the host's request.
 3. **Re-present the retained scene** on every restore, without build, layout or paint.
 
@@ -54,16 +54,19 @@ Does showing a window again repaint it?
 Chosen option: 2, because it is the only one that draws nothing for an unchanged window and
 still draws what changed while it was hidden.
 
-When a presentation leaves `PresentationLifecycle::Suspended`, the UI runtime asks for a redraw
-and wakes a frame only if `has_retained_frame_work()` holds for that presentation; it marks
-nothing dirty. The wake runs inside the lifecycle's panic containment, one presentation at a time.
-A host whose surface lost its last frame asks for the frame through its own request
-(`FrameRequest::content_lost`, a surface restore, a resize). The scheduler's re-enable
-`request_frame` of ADR-0035 §2 stays: with nothing dirty that pass is `FramePaintOutcome::Idle`
-and presents nothing.
+When a presentation leaves `PresentationLifecycle::Suspended`, or its window is shown again, the
+UI runtime asks for a redraw and wakes a frame only if `PresentationState::has_frame_work()`
+holds: demand its clock keeps, a redraw mark, tree work, a frame a post-frame handle asked for
+(`PostFrameHandle::schedule_frame`, which a hidden presentation keeps until it is shown), a
+texture frame, or content a host reported lost. It marks nothing dirty. The read and the wake run
+inside the lifecycle's panic containment, one presentation at a time. A host whose surface lost
+its last frame asks for the frame through its own request (`FrameRequest::content_lost`, a
+surface restore, a resize). The scheduler's re-enable `request_frame` of ADR-0035 §2 stays: with
+nothing dirty that pass is `FramePaintOutcome::Idle` and presents nothing.
 
-`RenderingBinding::redirty_root_for_represent` keeps one caller, `allow_first_frame`, whose
-withheld frames were never shown.
+Re-dirtying the root (`redirty_pipeline_root`) is left to lifting a deferred first frame
+(`RenderingBinding::allow_first_frame`, `UiRuntime::allow_first_frame`), whose withheld frames
+were never shown.
 
 ### Consequences
 
@@ -79,7 +82,9 @@ withheld frames were never shown.
 
 - `a_window_shown_again_with_nothing_changed_draws_no_frame` and
   `a_window_shown_again_draws_what_changed_while_unseen`
-  (`crates/flui-runtime/tests/contracts/occluded_frame.rs`) pin both halves headless.
+  (`crates/flui-runtime/tests/contracts/occluded_frame.rs`) pin both halves headless, and
+  `a_window_shown_again_draws_the_frame_a_post_frame_handle_asked_for_while_unseen` pins a
+  frame request kept while hidden.
 - `an_idle_window_draws_no_frame_and_sleeps` (`crates/flui-app/tests/native_linux.rs`) runs a
   real Wayland host under the scripted compositor through enter, activation, focus, pointer
   enter, suspend and unsuspend, and holds one frame and a bound on wakeups over a quiet span.
@@ -93,7 +98,7 @@ withheld frames were never shown.
   on a compositor that sends `enter` and `suspended` often makes an idle window draw forever.
 - Bad, because it rests on a premise ADR-0304 removed.
 
-### 2. Retained frame work decides
+### 2. Frame work decides
 
 - Good, because the frame demand has one owner, the presentation's dirty state.
 - Good, because lost content is reported where it is known.
