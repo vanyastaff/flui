@@ -324,6 +324,14 @@ fn parley_oracle_contract() {
                 parley_oracle::rasterizing_a_key_twice_draws_the_same_bitmap,
             ),
             (
+                "embolden_weight_is_the_weight_the_face_lacks",
+                parley_oracle::embolden_weight_is_the_weight_the_face_lacks,
+            ),
+            (
+                "synthetic_bold_grows_a_glyph_by_the_weight_it_adds",
+                parley_oracle::synthetic_bold_grows_a_glyph_by_the_weight_it_adds,
+            ),
+            (
                 "registered_fonts_release_the_source_and_keep_rasterizing",
                 parley_oracle::registered_fonts_release_the_source_and_keep_rasterizing,
             ),
@@ -1097,6 +1105,14 @@ fn text_paint_attributes_contract() {
             (
                 "blur_sigma_converts_and_bounds_a_blur_radius",
                 tpa::blur_sigma_converts_and_bounds_a_blur_radius,
+            ),
+            (
+                "synthetic_bold_adds_the_weight_the_face_lacks",
+                tpa::synthetic_bold_adds_the_weight_the_face_lacks,
+            ),
+            (
+                "a_face_with_no_css_weight_class_is_not_emboldened",
+                tpa::a_face_with_no_css_weight_class_is_not_emboldened,
             ),
             (
                 "a_text_shadow_extent_covers_its_blur",

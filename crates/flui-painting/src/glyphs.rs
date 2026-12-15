@@ -25,7 +25,6 @@ mod registry;
 pub use crate::error::RegisterFaceError;
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
 pub use rasterizer::FontRasterizer;
-pub(crate) use rasterizer::fake_bold_width;
 pub use registry::{FontBytes, FontRegistry, RunKey};
 
 use crate::styling::Color;
@@ -235,7 +234,8 @@ fn glyph_byte_len(width: u32, height: u32, content: GlyphContent) -> Option<usiz
 /// - `None`: this rasterizer cannot draw the key (an unknown face or
 ///   variation, a size that is not finite and positive, synthesis outside
 ///   the rasterizer's bounds such as a skew steeper than
-///   `Synthesis::MAX_SKEW_DEGREES`). The atlas does not place the glyph and
+///   `Synthesis::MAX_SKEW_DEGREES` or more weight than
+///   `Synthesis::MAX_EMBOLDEN_WEIGHT`). The atlas does not place the glyph and
 ///   asks again on its next use.
 pub trait GlyphRasterizer {
     /// Identifies one bitmap.
