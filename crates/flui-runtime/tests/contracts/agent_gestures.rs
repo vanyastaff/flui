@@ -14,6 +14,7 @@ use flui_foundation::testing::CountingWaker;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
+use flui_protocol::session::ClientRole;
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::Actionability, act::ActionabilityCheck,
     act::ActionabilityParams, act::EffectKind, error::ErrorCode, error::ErrorObject,
@@ -28,7 +29,7 @@ use flui_protocol::{
 use flui_runtime::agent::Limits;
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::Signal;
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
     AnimatedPadding, Column, ListView, Listener, Padding, Positioned, RawButton, ScrollView,
@@ -173,7 +174,7 @@ fn shown() -> (
     HeadlessHost,
     HeadlessDevAgent,
     AgentWindow,
-    InputLease,
+    WindowLease,
     Presses,
 ) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
@@ -190,8 +191,8 @@ fn shown() -> (
         .pop()
         .expect("the host handed the agent its window");
     let _ = host.pump(Duration::from_millis(16));
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     (host, agent, window, lease, presses)
 }
@@ -222,7 +223,9 @@ fn timeout(mut options: GestureOptions, timeout_ms: u64) -> GestureOptions {
 
 /// The one element `name` names now.
 fn element(host: &mut HeadlessHost, window: &AgentWindow, name: &str) -> ElementRef {
-    let mut found = window
+    let mut found = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::ElementLocate>(LocateParams::new(Locator::named(name)))
         .expect("the inbox has room");
     let matches = answered(host, &mut found, 2).0.expect("located");
@@ -233,7 +236,9 @@ fn element(host: &mut HeadlessHost, window: &AgentWindow, name: &str) -> Element
 /// The bounds `name` has on the frame last committed.
 fn bounds(host: &mut HeadlessHost, window: &AgentWindow, name: &str) -> LogicalRect {
     let element = element(host, window, name);
-    let mut facts = window
+    let mut facts = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::ElementActionability>(ActionabilityParams::new(element))
         .expect("the inbox has room");
     answered(host, &mut facts, 2)
@@ -244,7 +249,9 @@ fn bounds(host: &mut HeadlessHost, window: &AgentWindow, name: &str) -> LogicalR
 }
 
 fn journal(host: &mut HeadlessHost, window: &AgentWindow) -> Journal {
-    let mut read = window
+    let mut read = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::InputJournal>(JournalParams::new(window.id()))
         .expect("the inbox has room");
     answered(host, &mut read, 2).0.expect("the journal is read")
@@ -267,23 +274,23 @@ fn kinds_made(
         .collect()
 }
 
-fn press(host: &mut HeadlessHost, window: &AgentWindow, name: &str) {
-    let mut pressed = window
+fn press(host: &mut HeadlessHost, lease: &WindowLease, name: &str) {
+    let mut pressed = lease
         .call::<method::ElementPerformAction>(ActParams::new(named(name), ActionName::Invoke))
         .expect("the inbox has room");
     answered(host, &mut pressed, 2).0.expect("pressed");
 }
 
-type Ask = fn(&InputLease) -> AgentAnswer<ActOutcome>;
+type Ask = fn(&WindowLease) -> AgentAnswer<ActOutcome>;
 
 fn ask<M: Method<Output = ActOutcome> + flui_protocol::method::WindowMethod>(
-    lease: &InputLease,
+    lease: &WindowLease,
     params: M::Params,
 ) -> AgentAnswer<ActOutcome> {
     lease.call::<M>(params).expect("the inbox has room")
 }
 
-/// Each gesture the agent answers, asked through an input lease, is answered by the agent with
+/// Each gesture the agent answers, asked through a driver lease, is answered by the agent with
 /// what it ran: the input it injected (the kinds of the journal's entries it made), or the
 /// semantics action that does the same. A gesture the agent refused `not_supported` fails here.
 #[test]
@@ -455,7 +462,7 @@ fn swipe_up() -> SwipeParams {
 fn an_act_held_for_stability_lands_at_the_bounds_of_the_frame_it_passed_on() {
     let (mut host, _agent, window, lease, _presses) = shown();
     let asked_at = bounds(&mut host, &window, "Target").center();
-    press(&mut host, &window, "Move");
+    press(&mut host, &lease, "Move");
     // Under way: it has started to slide.
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
@@ -488,7 +495,7 @@ fn an_act_held_for_stability_lands_at_the_bounds_of_the_frame_it_passed_on() {
 /// What `element` shows in `rig`'s window, read at one drain.
 fn facts_in(rig: &mut crate::agent_rig::Rig, element: ElementRef) -> Actionability {
     let mut facts = rig
-        .window
+        .lease
         .call::<method::ElementActionability>(ActionabilityParams::new(element))
         .expect("the inbox has room");
     rig.runtime.pump_background();
@@ -545,7 +552,7 @@ impl ViewState<Jumping> for JumpingState {
 fn stability_answered_while_idle_does_not_pass_an_act_once_work_is_pending() {
     let mut rig = crate::agent_rig::Rig::showing(&Jumping);
     let mut located = rig
-        .window
+        .lease
         .call::<method::ElementLocate>(LocateParams::new(Locator::named("Target")))
         .expect("the inbox has room");
     rig.runtime.pump_background();
@@ -562,7 +569,7 @@ fn stability_answered_while_idle_does_not_pass_an_act_once_work_is_pending() {
     // One drain: the handler moves it, then the tap is attempted with that work pending and no
     // frame since the idle read.
     let mut moved = rig
-        .window
+        .lease
         .call::<method::ElementPerformAction>(ActParams::new(named("Jump"), ActionName::Invoke))
         .expect("the inbox has room");
     let mut tap = rig
@@ -703,7 +710,7 @@ fn a_last_attempt_on_a_turn_without_a_frame_names_the_check_that_failed() {
         .call::<method::ElementTap>(tap)
         .expect("the inbox has room");
     let mut located = rig
-        .window
+        .lease
         .call::<method::ElementLocate>(LocateParams::new(Locator::named("Covered")))
         .expect("the inbox has room");
     for _ in 0..8 {
@@ -719,11 +726,11 @@ fn a_last_attempt_on_a_turn_without_a_frame_names_the_check_that_failed() {
     // The turn past the deadline drains a press that leaves a rebuild pending and a second reader
     // of the element, then attempts the act once more, before any frame.
     let mut busy = rig
-        .window
+        .lease
         .call::<method::ElementPerformAction>(ActParams::new(named("Busy"), ActionName::Invoke))
         .expect("the inbox has room");
     let mut polled = rig
-        .window
+        .lease
         .call::<method::ElementActionability>(ActionabilityParams::new(covered))
         .expect("the inbox has room");
     rig.clock.advance(Duration::from_millis(200));
@@ -768,7 +775,7 @@ fn an_act_past_its_timeout_never_injects() {
         "{refused:?}"
     );
     let sent = journal(&mut host, &window).entries.len();
-    press(&mut host, &window, "Enable");
+    press(&mut host, &lease, "Enable");
     for _ in 0..10 {
         let _ = host.pump(Duration::from_millis(16));
     }
@@ -900,7 +907,9 @@ fn scroll_until_finds_a_far_element_and_ends_where_the_content_stops() {
             .unwrap_or_else(|error| panic!("{sought} shows after some steps: {error:?}"));
         let found = outcome.element.expect("the element found");
         assert_eq!(found, element(&mut host, &window, sought));
-        let mut facts = window
+        let mut facts = host
+            .lease(&window, ClientRole::Observer)
+            .expect("an observer's lease")
             .call::<method::ElementActionability>(ActionabilityParams::new(found))
             .expect("the inbox has room");
         assert!(
@@ -1235,7 +1244,9 @@ fn input_whose_window_stops_drawing_is_answered_within_its_play_time() {
     let mut pressed = false;
     for _ in 0..30 {
         let _ = host.pump(Duration::from_millis(16));
-        let mut read = window
+        let mut read = host
+            .lease(&window, ClientRole::Observer)
+            .expect("an observer's lease")
             .call::<method::InputJournal>(JournalParams::new(window.id()))
             .expect("the inbox has room");
         let _ = host.pump(Duration::ZERO);
@@ -1814,7 +1825,9 @@ fn the_stability_check_remembers_every_element_read_between_two_frames() {
     // A strict locate lists every match.
     let mut locate = LocateParams::new(Locator::default().name_matching(TextMatch::prefix("Row ")));
     locate.max_matches = Some(200);
-    let mut found = window
+    let mut found = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::ElementLocate>(locate)
         .expect("the inbox has room");
     let rows: Vec<ElementRef> = answered(&mut host, &mut found, 2)
@@ -1825,13 +1838,16 @@ fn the_stability_check_remembers_every_element_read_between_two_frames() {
         .map(|found| found.element)
         .collect::<Vec<ElementRef>>();
     assert_eq!(rows.len(), 150, "every row is published");
+    let observer = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease");
     let read = |host: &mut HeadlessHost| -> Vec<bool> {
         let mut stable = Vec::with_capacity(rows.len());
         for batch in rows.chunks(50) {
             let mut asked: Vec<AgentAnswer<Actionability>> = batch
                 .iter()
                 .map(|row| {
-                    window
+                    observer
                         .call::<method::ElementActionability>(ActionabilityParams::new(*row))
                         .expect("the inbox has room")
                 })
@@ -1864,7 +1880,7 @@ fn the_stability_check_remembers_every_element_read_between_two_frames() {
 /// is ready at once and names no element.
 #[test]
 fn a_gesture_answers_why_it_did_not_run() {
-    type Setup = fn(&mut HeadlessHost, &AgentWindow, &InputLease) -> AgentAnswer<ActOutcome>;
+    type Setup = fn(&mut HeadlessHost, &AgentWindow, &WindowLease) -> AgentAnswer<ActOutcome>;
     let rows: [(&str, Setup, Result<(), ErrorCode>); 10] = [
         (
             "a pinch inside the scale slop",
@@ -2185,8 +2201,8 @@ fn scroll_until_refuses_a_read_that_leaves_some_out() {
     ];
     for (case, crowd, sought, code) in rows {
         let (mut host, _agent, window) = serving(&crowd, 400);
-        let lease = window
-            .input_lease()
+        let lease = host
+            .lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut asked = ask::<method::ElementScrollUntilVisible>(
             &lease,
@@ -2211,7 +2227,7 @@ fn scroll_until_refuses_a_read_that_leaves_some_out() {
 /// that picks the first of them acts on it.
 #[test]
 fn a_strict_locator_counts_every_match_it_refuses() {
-    type Make = fn(&InputLease) -> AgentAnswer<ActOutcome>;
+    type Make = fn(&WindowLease) -> AgentAnswer<ActOutcome>;
     let rows: [(&str, Make, Option<usize>); 3] = [
         (
             "a tap on 25 twins",
@@ -2246,8 +2262,8 @@ fn a_strict_locator_counts_every_match_it_refuses() {
             },
             2_000,
         );
-        let lease = window
-            .input_lease()
+        let lease = host
+            .lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut asked = make(&lease);
         let answer = answered(&mut host, &mut asked, 60).0;
@@ -2409,9 +2425,9 @@ fn point_in(window: &AgentWindow) -> Target {
 /// the semantics action and injects only the text.
 #[test]
 fn a_gesture_answers_by_its_target_and_path_rules() {
-    type Make = fn(&AgentWindow, &InputLease) -> AgentAnswer<ActOutcome>;
+    type Make = fn(&AgentWindow, &WindowLease) -> AgentAnswer<ActOutcome>;
     type Expected = Result<InputPath, (ErrorCode, &'static str)>;
-    let rows: [(&str, Make, Expected); 10] = [
+    let rows: [(&str, Make, Expected); 9] = [
         (
             "a tap on a point preferring the semantic path falls back to synthetic input",
             |window, lease| {
@@ -2503,18 +2519,6 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
             Ok(InputPath::Synthetic),
         ),
         (
-            "a tap asked with no lease, on a target that never passes",
-            |window, _| {
-                window
-                    .call::<method::ElementTap>(TapParams::new(named("Gated")))
-                    .expect("the inbox has room")
-            },
-            Err((
-                ErrorCode::InvalidArgument,
-                "a gesture's synthetic input is asked through an input lease",
-            )),
-        ),
-        (
             "a tap on the os path",
             |_, lease| {
                 let mut tap = TapParams::new(named("Go"));
@@ -2543,7 +2547,7 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
                     );
                     assert!(outcome.element.is_some(), "{case}: {outcome:?}");
                     let go = element(&mut host, &window, "Go");
-                    let mut read = window
+                    let mut read = lease
                         .call::<method::WindowSnapshot>(
                             flui_protocol::tree::ReadParams::new(window.id())
                                 .query(flui_protocol::tree::ReadQuery::new().root(go.element)),
@@ -2579,7 +2583,7 @@ fn asks_for_a_frame(host: &mut HeadlessHost) -> bool {
 
 /// A gated tap, held until `timeout_ms` passes, through `lease`; on the semantic path when
 /// `semantic`.
-fn gated(lease: &InputLease, timeout_ms: u64, semantic: bool) -> AgentAnswer<ActOutcome> {
+fn gated(lease: &WindowLease, timeout_ms: u64, semantic: bool) -> AgentAnswer<ActOutcome> {
     let mut tap = TapParams::new(named("Gated"));
     tap.options = timeout(tap.options, timeout_ms);
     if semantic {
@@ -2589,12 +2593,12 @@ fn gated(lease: &InputLease, timeout_ms: u64, semantic: bool) -> AgentAnswer<Act
 }
 
 /// The window's held acts are each their own: an act nobody awaits any more injects nothing and
-/// holds back none behind it; a lease let go ends the acts that inject through it and no other,
-/// and not an act on the semantic path, which injects through none; while an act is held the
-/// window asks for frames, and once the last is answered it stops asking.
+/// holds back none behind it; a lease let go ends every act asked through it, one on the semantic
+/// path included, and no other; while an act is held the window asks for frames, and once the
+/// last is answered it stops asking.
 #[test]
 fn each_held_act_ends_on_its_own() {
-    let (mut host, _agent, window, lease, presses) = shown();
+    let (mut host, _agent, _window, lease, presses) = shown();
     // Given up on: injects nothing when its target turns ready, and holds back no act behind it.
     let mut before = ask::<method::ElementTap>(&lease, TapParams::new(named("Go")));
     let abandoned = gated(&lease, 60_000, false);
@@ -2609,7 +2613,7 @@ fn each_held_act_ends_on_its_own() {
     answered(&mut host, &mut before, 30)
         .0
         .expect("the act before the one given up on is performed");
-    press(&mut host, &window, "Enable");
+    press(&mut host, &lease, "Enable");
     for _ in 0..10 {
         let _ = host.pump(Duration::from_millis(16));
     }
@@ -2619,10 +2623,10 @@ fn each_held_act_ends_on_its_own() {
         "an act nobody awaits injects nothing"
     );
 
+    // Through the window's driver leases in turn: the end of one answers every act it held, the
+    // semantic one with the synthetic, and the next holds acts of its own.
     let (mut host, _agent, window, first, _presses) = shown();
-    let second = window.input_lease().expect("leased again");
     let mut through_first = gated(&first, 60_000, false);
-    let mut through_second = gated(&second, 60_000, false);
     let mut semantic = gated(&first, 300, true);
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
@@ -2642,17 +2646,22 @@ fn each_held_act_ends_on_its_own() {
         .0
         .expect_err("its lease went");
     assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
+    let semantic_gone = answered(&mut host, &mut semantic, 4)
+        .0
+        .expect_err("the semantic act goes with the lease it was asked through");
+    assert_eq!(semantic_gone.code, ErrorCode::Gone, "{semantic_gone:?}");
+
+    let second = host
+        .lease(&window, ClientRole::Driver)
+        .expect("the seat the first lease left");
+    let mut through_second = gated(&second, 60_000, false);
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
     }
     assert!(
         through_second.try_take().is_none(),
-        "the act through the other lease holds on"
+        "the act through the next lease holds on"
     );
-    let timed_out = answered(&mut host, &mut semantic, 40)
-        .0
-        .expect_err("the semantic act holds to its timeout, not to the lease");
-    assert_eq!(timed_out.code, ErrorCode::NotActionable, "{timed_out:?}");
     drop(through_second);
     drop(second);
     for _ in 0..3 {
@@ -2698,7 +2707,7 @@ fn a_turn_without_a_frame_answers_the_acts_due_and_keeps_the_rest() {
 }
 
 /// Keys for "a" pressed in `lease`'s window, held to `timeout_ms`.
-fn keys_held_to(lease: &InputLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
+fn keys_held_to(lease: &WindowLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
     let mut keys: PressKeysParams = serde_json::from_value(json!({
         "window": lease.window(),
         "keys": ["a"],
@@ -2780,7 +2789,11 @@ fn a_frames_wait_gives_up_at_its_own_timeout() {
         "timeout_ms": 200,
     }))
     .expect("frames params read");
-    let mut waited = window
+    // The lease is held while the wait runs: its end would answer the wait `gone`.
+    let observer = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease");
+    let mut waited = observer
         .call::<method::WaitFrames>(frames)
         .expect("the inbox has room");
     let Some(answer) = host.run_until_answered(
@@ -2830,7 +2843,9 @@ fn target_size_with_no_minimum_is_not_checked() {
     let _ = host.pump(Duration::from_millis(16));
     let mut params = flui_protocol::audit::AuditParams::new(window.id());
     params.rules = vec![flui_protocol::audit::AuditRule::TargetSize];
-    let mut audited = window
+    let mut audited = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::AuditAccessibility>(params)
         .expect("the inbox has room");
     let report = answered(&mut host, &mut audited, 2).0.expect("audited");
@@ -2986,8 +3001,8 @@ impl ViewState<Hideable> for HideableState {
 #[test]
 fn scroll_until_goes_on_once_its_scrollable_is_back() {
     let (mut host, _agent, window) = serving(&Hideable, 400);
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut until = ScrollUntilVisibleParams::new(named("Items"), Locator::named("Item 40"));
     until.options = timeout(until.options, 10_000);
@@ -3002,7 +3017,7 @@ fn scroll_until_goes_on_once_its_scrollable_is_back() {
         }
     }
     assert!(stepped, "two steps went out");
-    press(&mut host, &window, "Hide");
+    press(&mut host, &lease, "Hide");
     for _ in 0..8 {
         let _ = host.pump(Duration::from_millis(16));
     }
@@ -3010,7 +3025,7 @@ fn scroll_until_goes_on_once_its_scrollable_is_back() {
         until.try_take().is_none(),
         "held while the scrollable is gone"
     );
-    press(&mut host, &window, "Hide");
+    press(&mut host, &lease, "Hide");
     let found = answered(&mut host, &mut until, 300)
         .0
         .expect("found once the scrollable is back");
@@ -3134,8 +3149,8 @@ fn scroll_until_reads_exactly_up_to_its_bounds() {
     ];
     for (case, crowd, sought, expected) in rows {
         let (mut host, _agent, window) = serving(&crowd, 400);
-        let lease = window
-            .input_lease()
+        let lease = host
+            .lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut asked = ask::<method::ElementScrollUntilVisible>(
             &lease,
@@ -3154,7 +3169,7 @@ fn scroll_until_reads_exactly_up_to_its_bounds() {
 /// rebuild; and "Drop", whose press lets go of the lease it is handed.
 #[derive(Clone, StatefulView)]
 struct Holder {
-    lease: std::rc::Rc<std::cell::RefCell<Option<InputLease>>>,
+    lease: std::rc::Rc<std::cell::RefCell<Option<WindowLease>>>,
 }
 
 struct HolderState {
@@ -3192,7 +3207,7 @@ impl ViewState<Holder> for HolderState {
 /// [`Holder`] shown by a [`crate::agent_rig::Rig`], and the cell its "Drop" empties.
 fn holder() -> (
     crate::agent_rig::Rig,
-    std::rc::Rc<std::cell::RefCell<Option<InputLease>>>,
+    std::rc::Rc<std::cell::RefCell<Option<WindowLease>>>,
 ) {
     let cell = std::rc::Rc::new(std::cell::RefCell::new(None));
     let rig = crate::agent_rig::Rig::showing(&Holder {
@@ -3202,47 +3217,12 @@ fn holder() -> (
 }
 
 /// A gated tap held to `timeout_ms` through `lease`.
-fn gated_through(lease: &InputLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
+fn gated_through(lease: &WindowLease, timeout_ms: u64) -> AgentAnswer<ActOutcome> {
     let mut tap = TapParams::new(named("Gated"));
     tap.options = timeout(tap.options, timeout_ms);
     lease
         .call::<method::ElementTap>(tap)
         .expect("the inbox has room")
-}
-
-/// A lease let go while a drain runs (by a handler that drain reaches) is released by the next
-/// drain, behind the calls it already took: the act held through it holds on until then.
-#[test]
-fn a_lease_let_go_during_a_drain_is_released_by_the_next() {
-    let (mut rig, cell) = holder();
-    let lease = rig.window.input_lease().expect("leased");
-    // A lease let go before the drain, which the drain counts, and one let go during it.
-    let counted = rig.window.input_lease().expect("leased");
-    let mut held = gated_through(&lease, 60_000);
-    *cell.borrow_mut() = Some(lease);
-    rig.runtime.pump_background();
-    assert!(held.try_take().is_none(), "held while disabled");
-    drop(counted);
-    let mut dropped = rig
-        .window
-        .call::<method::ElementPerformAction>(ActParams::new(named("Drop"), ActionName::Invoke))
-        .expect("the inbox has room");
-    rig.runtime.pump_background();
-    dropped
-        .try_take()
-        .expect("pressed at the drain")
-        .expect("pressed");
-    assert!(cell.borrow().is_none(), "the handler let go of the lease");
-    assert!(
-        held.try_take().is_none(),
-        "the lease the drain saw let go after it began waits for the next drain"
-    );
-    rig.runtime.pump_background();
-    let gone = held
-        .try_take()
-        .expect("released by the next drain")
-        .expect_err("its lease went");
-    assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
 }
 
 /// A window keeps the readings its actions owe for at most 256 of them: the 257th lets the
@@ -3252,7 +3232,7 @@ fn the_oldest_owed_reading_is_answered_when_a_newer_one_displaces_it() {
     let (mut rig, _cell) = holder();
     let act = || ActParams::new(named("Busy 0"), ActionName::Invoke).snapshot(Snapshot::Delta);
     let mut first = rig
-        .window
+        .lease
         .call::<method::ElementPerformAction>(act())
         .expect("the inbox has room");
     rig.runtime.pump_background();
@@ -3260,7 +3240,7 @@ fn the_oldest_owed_reading_is_answered_when_a_newer_one_displaces_it() {
     for batch in 0..8 {
         for _ in 0..32 {
             rest.push(
-                rig.window
+                rig.lease
                     .call::<method::ElementPerformAction>(act())
                     .expect("the inbox has room"),
             );
@@ -3300,7 +3280,7 @@ fn every_windows_acts_are_attempted_and_wake_the_owner() {
         .runtime
         .dev_agent_window(second)
         .expect("the runtime hosts its second presentation");
-    let other_lease = other.input_lease().expect("leased");
+    let other_lease = rig.lease_on(&other, ClientRole::Driver).expect("leased");
     for _ in 0..4 {
         rig.frame();
     }
@@ -3370,8 +3350,8 @@ impl ViewState<Leaving> for LeavingState {
 #[test]
 fn a_window_asks_for_no_frame_once_its_last_act_is_answered() {
     let (mut host, _agent, window) = serving(&Leaving, 400);
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let leaving = element(&mut host, &window, "Leaving");
     let mut tap = TapParams::new(Target::Element(leaving));
@@ -3381,7 +3361,7 @@ fn a_window_asks_for_no_frame_once_its_last_act_is_answered() {
         let _ = host.pump(Duration::from_millis(16));
     }
     assert!(tap.try_take().is_none(), "held while disabled");
-    let _flipped = window
+    let _flipped = lease
         .call::<method::ElementPerformAction>(ActParams::new(named("Flip"), ActionName::Invoke))
         .expect("the inbox has room");
     // Read right after the frame that answered it, before another frame could clear a request.
@@ -3460,7 +3440,7 @@ fn the_stability_check_forgets_the_element_read_longest_ago() {
         LocateParams::new(Locator::default().name_matching(TextMatch::prefix("Row ")));
     located.max_matches = Some(300);
     let mut located = rig
-        .window
+        .lease
         .call::<method::ElementLocate>(located)
         .expect("the inbox has room");
     rig.runtime.pump_background();
@@ -3477,7 +3457,7 @@ fn the_stability_check_forgets_the_element_read_longest_ago() {
         let mut asked: Vec<AgentAnswer<Actionability>> = batch
             .iter()
             .map(|row| {
-                rig.window
+                rig.lease
                     .call::<method::ElementActionability>(ActionabilityParams::new(*row))
                     .expect("the inbox has room")
             })
@@ -3496,7 +3476,7 @@ fn the_stability_check_forgets_the_element_read_longest_ago() {
     };
     // Work stays pending through the reads below, so none of them compares within the frame.
     let mut busy = rig
-        .window
+        .lease
         .call::<method::ElementPerformAction>(ActParams::new(named("Busy 0"), ActionName::Invoke))
         .expect("the inbox has room");
     let _ = read(&mut rig, &rows[..1]);

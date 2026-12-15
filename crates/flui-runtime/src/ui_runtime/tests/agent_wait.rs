@@ -12,7 +12,8 @@ use flui_protocol::{
     wait::WaitOutcome, wait::WaitParams, wire::ActionName,
 };
 
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{act_params, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
@@ -26,12 +27,12 @@ fn window_id(ui_runtime: &UiRuntime) -> WindowId {
 }
 
 /// A counter on a manual clock, one frame in, and the agent that waits on it.
-fn shown() -> (UiRuntime, ManualClock, AgentWindow, ScriptedSink) {
+fn shown() -> (UiRuntime, ManualClock, LeasedWindow, ScriptedSink) {
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -40,7 +41,7 @@ fn shown() -> (UiRuntime, ManualClock, AgentWindow, ScriptedSink) {
 
 fn wait(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     condition: Condition,
     timeout_ms: Option<u64>,
 ) -> AgentAnswer<WaitOutcome> {
@@ -170,7 +171,7 @@ fn a_timeout_names_why_the_window_had_not_settled() {
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     // No frame has run: the attach asked for one.
     let mut reply = wait(
@@ -304,7 +305,7 @@ fn a_window_that_closes_first_answers_its_waits_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let mut reply = window
         .call::<method::WaitUntil>(WaitParams::new(window.id(), Condition::Frames(5)))

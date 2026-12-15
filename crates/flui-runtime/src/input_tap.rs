@@ -152,9 +152,9 @@ struct Offering {
 /// One registration: its tap and its own account of the rows it lost.
 struct Registration {
     generation: NonZeroU64,
-    /// The number of the first row it is offered: the rows admitted before it
-    /// was installed belong to the recordings already running.
-    first_row: u64,
+    /// The number of the first row it has not been offered: the rows admitted before it
+    /// was installed belong to the recordings already running, and a row is offered once.
+    unoffered: Cell<u64>,
     tap: Box<dyn InputTap>,
     /// Lost rows not yet delivered as a `Gap`.
     pending_gap: Cell<u64>,
@@ -163,7 +163,7 @@ struct Registration {
 
 impl Registration {
     fn wants(&self, row: u64) -> bool {
-        row >= self.first_row
+        row >= self.unoffered.get()
     }
 
     fn lose(&self, rows: u64) {
@@ -216,7 +216,7 @@ impl InputTaps {
             .borrow_mut()
             .push(Rc::new(Registration {
                 generation,
-                first_row: self.state.next_row.get(),
+                unoffered: Cell::new(self.state.next_row.get()),
                 tap,
                 pending_gap: Cell::new(0),
                 lost_total: Cell::new(0),
@@ -225,6 +225,17 @@ impl InputTaps {
             state: Rc::downgrade(&self.state),
             generation,
         })
+    }
+
+    /// Whether [`install`](Self::install) admits a tap: a registration generation is left.
+    pub(crate) fn admits_install(&self) -> bool {
+        !self.state.generations.is_exhausted()
+    }
+
+    /// Spend every registration generation, so the next install is refused.
+    #[cfg(test)]
+    pub(crate) fn exhaust_registrations(&self) {
+        self.state.generations.reserve_through(u64::MAX);
     }
 
     /// Whether any tap is registered, so the runtime records.
@@ -363,6 +374,35 @@ impl TapState {
             registration.lose(1);
             self.deliver_pending_gap(registration);
         }
+        registration.unoffered.set(
+            registration
+                .unoffered
+                .get()
+                .max(admitted.number.saturating_add(1)),
+        );
+    }
+
+    /// Offer `registration` alone the queued rows it wants, in the order they were admitted,
+    /// outside a pass: no other tap runs, and the others are offered the rows at the next pass.
+    /// Inside a tap call it offers nothing, as a pass does.
+    fn deliver_alone(&self, registration: &Registration) {
+        if self.delivering.replace(true) {
+            return;
+        }
+        let batch = std::mem::take(&mut *self.queue.borrow_mut());
+        for admitted in &batch {
+            if registration.wants(admitted.number) {
+                self.offer(registration, admitted);
+            }
+        }
+        self.offering.set(None);
+        // Rows the tap admitted meanwhile follow the batch.
+        {
+            let mut queue = self.queue.borrow_mut();
+            let later = std::mem::replace(&mut *queue, batch);
+            queue.extend(later);
+        }
+        self.delivering.set(false);
     }
 
     /// Deliver `registration`'s pending lost-row count as a `Gap`; it stays
@@ -538,6 +578,31 @@ impl InputTapHandle {
         // Inside a tap call this delivers nothing: the running pass owns the
         // rows, and the ones it has not offered this registration are lost.
         state.deliver();
+        self.finish_delivered(&state)
+    }
+
+    /// [`Self::finish`] that runs no tap but this one: the queued rows it wants are offered to it
+    /// alone, then its pending gap and its `End` row, and it is unregistered; the other taps are
+    /// offered the rows at the next pass. For a tap the runtime owns, finished where no code of
+    /// the application may run (a presentation's close, before its siblings are withdrawn).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finish`].
+    pub(crate) fn finish_alone(self) -> Result<(), RecordingIncomplete> {
+        let Some(state) = self.state.upgrade() else {
+            return Err(RecordingIncomplete { lost_rows: 0 });
+        };
+        if let Some(registration) = state.registration(self.generation) {
+            state.deliver_alone(&registration);
+            state.retire(registration);
+        }
+        self.finish_delivered(&state)
+    }
+
+    /// The rest of a finish, once the rows it was to be offered were: its pending gap and `End`
+    /// row, then its removal.
+    fn finish_delivered(self, state: &TapState) -> Result<(), RecordingIncomplete> {
         // Only its handle unregisters a registration, so this one is here.
         let Some(registration) = state.registration(self.generation) else {
             return Err(RecordingIncomplete { lost_rows: 0 });

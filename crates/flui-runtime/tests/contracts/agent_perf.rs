@@ -160,9 +160,10 @@ fn perf_spans_are_each_connections_own_over_the_wire() {
     }
 }
 
-/// A window keeps a bounded number of spans, one per connection: once one more is refused
-/// `busy`, a connection that goes without `perf.stop` takes its span with it, and the refused
-/// connection's next start begins.
+/// A span is a hold of its connection's lease on the window, one per lease (ADR-0421 §1), so
+/// the window's observers' leases bound them: once one more observer is refused `busy`, the
+/// driver's seat still finds a place, a connection that goes without `perf.stop` takes its span
+/// with its lease, and the refused connection's next start begins.
 #[test]
 fn a_perf_span_ends_with_its_connection() {
     let limits = Limits {
@@ -188,9 +189,9 @@ fn a_perf_span_ends_with_its_connection() {
             refused = Some(client);
         }
     }
-    // The first connection started no span yet: its start is refused too, for the same bound.
-    let full = measuring[0].start(&mut host, &waker);
-    assert_eq!(full["error"]["code"], json!("busy"), "{full}");
+    // The driver's lease is its own seat: the observers' bound leaves it a place.
+    let driving = measuring[0].start(&mut host, &waker);
+    assert!(driving.get("result").is_some(), "{driving}");
 
     // A measuring connection goes without stopping its span. The owner's next drain releases
     // its lease after the calls queued with it, and the span with the lease.

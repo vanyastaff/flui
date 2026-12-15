@@ -8,7 +8,7 @@
   a session is polled. Unchanged: the build rule, the launch, the endpoints and their
   credentials, owner-inbox execution and `may_have_run` on a timed-out act.
 - **Amends:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3, the seam: an
-  `AgentAnswer`, an `AgentEvents` and an `AgentRecording` tell a waker when they can be read; and
+  `AgentAnswer` and a lease's `LeaseStream` tell a waker when they can be read; and
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §3, the error codes: `not_driver` (§8).
 - **Superseded-by:** [ADR-0390](ADR-0390-a-page-journals-its-native-layer-as-a-native-host-does.md)
   for §11's sentence "A page records the input layer only" and the capture's "debug build of a
@@ -103,7 +103,7 @@ lingering after a refusal, the queue cap, timeouts, subscriptions and the dispat
 session's. Dropping a session ends the conversation and lets go of the requests it holds.
 
 §3. **Completion, not blocking.** `AgentAnswer::register(&Waker)` and
-`AgentEvents::register(&Waker)` keep one waker each (the last registered, woken once). A reply
+`LeaseStream::register(&Waker)` keep one waker each (the last registered, woken once). A reply
 wakes it after its answer is in the channel, and when its last clone drops unsent (the owner
 went); an event queue wakes it after the event is queued, once the hub's borrow is released. A
 waker is cloned, woken and dropped with no lock held. Its panic is contained and traced, never
@@ -223,16 +223,15 @@ pause or move, on the frame clock, and a move is spread over the frames of its s
 is `DeviceId::AGENT`, reserved but not contactless: its pointers touch down and lift as a
 finger's do, each with an id of its own. Its keys go where the platform's do, to the active
 window, whichever window the call names. What a sequence leaves held (a contact down, a key
-pressed) belongs to the lease it was asked through: an `InputLease` from
-`AgentWindow::input_lease`, `Send`, not `Clone`, released when it is dropped. The window takes
-`input.inject` and `input.release` through a lease only, and answers them `invalid_argument`
-through `AgentWindow::call`. A release cancels the contacts held down and lifts the keys held,
-the latest first, and says how many of each. A dropped lease is recorded on the window's port
-and released at the owner's next drain, counted before the drain reads its commands: every call
-asked through it was enqueued before it was dropped, so the call is taken first, and the work
-still queued through the lease is answered `gone`. A `Session` holds one lease per window it
-injected into, taken on first use and dropped with the conversation, so a driver that goes
-leaves nothing pressed, and two connections never release each other's input. The answer, `ran`
+pressed) belongs to the lease it was asked through: a `WindowLease` from
+`AgentWindow::lease(ClientRole)`, `Send`, not `Clone`, which holds the input as one of its holds
+(ADR-0421 §1) and releases it when it ends. Every call to the window goes through a lease. A
+release cancels the contacts held down and lifts the keys held, the latest first, and says how
+many of each. A lease's end is a command of the owner's inbox that follows every call the lease
+sent (ADR-0421 §2): the owner releases the lease's holds, and the work still queued through it
+is answered `gone`. A `Session` holds one lease per window it called, taken on first use and
+ended with the conversation, so a driver that goes leaves nothing pressed. Only the window's one
+driver lease holds input, so no other connection's lease releases it. The answer, `ran`
 by the `synthetic` path, comes once a frame has passed since the last tick, with the snapshot it
 asks for; a sequence that fails part of the way answers the failure with a `partial` effect
 counting the ticks that went out. The reply's deadline adds the sequence's span
@@ -258,8 +257,8 @@ no physical contact, or one the platform did not name) is `other`. `input.inject
 §11. **A connection records what the runtime applies.** `record.start` names a window and the
 layers to record (`RecordLayer`, `#[non_exhaustive]`: `input`, and `native` where the backend
 journals; the hello's `capabilities.record` lists the ones the app records) and answers
-`{recording, header}`: the recording's number on the connection and its first line, in the input
-recording's format (ADR-0215). The window's `AgentWindow::record` starts it at the owner's next
+`{recording, header}`: the recording's number on its lease and its first line, in the input
+recording's format (ADR-0215). A recording is a hold of the lease that started it (ADR-0421 §1), started at the owner's next
 drain as a tap beside the application's own (ADR-0215 §1), so it covers every window of that UI
 runtime: the gesture decisions and preference revisions are the runtime's, and a replay needs
 them in order with the input. The header names the runtime's windows, their scales and gesture
@@ -274,9 +273,9 @@ with its `end` row, which counts every row lost: when `record.stop` asks, at the
 drain and after the rows admitted before it; when the window it was started on closes; and when
 the runtime goes. `record.stop` answers `{rows, lost_rows, complete}` once the `end` row is
 written, and a recording that ended by itself is held, with what it came to, until `record.stop`
-names it. The connection going removes the tap with no row. A runtime holds at most 8 recordings
-and a connection 4 (`Limits::recordings`); one past either is answered `busy`. The recording's
-number is the connection's: `record.stop` from another connection is answered `unknown_handle`,
+names it. The lease ending removes the tap with no row. A runtime holds at most 8 recordings
+and a lease 4; one past either is answered `busy`. The recording's
+number is its lease's: `record.stop` through another lease is answered `unknown_handle`,
 kind `recording`.
 
 The `native` layer is the backend's own journal (ADR-0215 §4) beside the input, so it is recorded
@@ -398,7 +397,7 @@ with `input` (`native` alone is `invalid_argument`):
   `a_pause_holds_the_injection_for_its_duration`,
   `held_input_stays_down_until_the_lease_releases_it`,
   `dropping_the_lease_lets_go_what_it_holds_and_answers_its_queued_work`,
-  `a_lease_releases_only_its_own_input`, `input_the_window_cannot_play_as_asked_is_refused_whole`,
+  `an_observers_lease_lets_go_of_no_input`, `input_the_window_cannot_play_as_asked_is_refused_whole`,
   `an_injection_that_fails_part_of_the_way_says_how_far_it_got` and
   `a_closing_window_answers_its_queued_input_gone`; `agent_service.rs`'s
   `input_a_connection_holds_is_let_go_when_it_goes` drops a session holding a contact down and
@@ -418,7 +417,7 @@ with `input` (`native` alone is `invalid_argument`):
   `a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own`. Each fails with its
   rule removed: the stop never taken at the drain, the `end` row not awaited before the answer,
   the window's close or the runtime's drop leaving the recording open, an unbounded queue, and no
-  limit per connection. The native layer has
+  limit per lease. The native layer has
   `a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines`,
   `a_native_stream_that_floods_a_recording_loses_its_own_rows_not_the_input` and
   `a_native_recording_is_refused_without_the_input_or_a_journal`, which fail with no prefix for a
