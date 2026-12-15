@@ -15,3 +15,4 @@ pub(crate) mod lerp;
 pub(crate) mod motion_value;
 pub(crate) mod routable;
 pub(crate) mod view;
+pub(crate) mod view_value;

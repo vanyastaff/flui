@@ -273,10 +273,12 @@ and the readers of "Before a merge" look for a change that breaks one:
   `wasm-bindgen-test`, and of flui-native's `web_browser`, which it names, and fails a target that
   passes no assertion, except a lib target beside a `wasm32` target; its discovery and its count
   are shell no pull request runs, so a change to them keeps both rules (ADR-0383 §5).
-- A derived view that is `PartialEq` compares everything its `build` reads: its derive skips
-  the rebuild of an equal view, so a `PartialEq` that leaves a field out, or a field that is a
-  cell the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), shows stale content. Such a view is
-  marked `#[view(always_rebuild)]` or reads the value through a signal (ADR-0412).
+- A derived view skips the rebuild of an equal view, by its `PartialEq` where it has one
+  (ADR-0412) and else field by field through `ViewValue` (ADR-0448), so its `build` reads
+  nothing but its fields, its state and what the framework tracks. A `PartialEq` that leaves a
+  field out, or one over a cell the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), and a
+  `ViewValue` written by hand over such a cell, show stale content; such a view is marked
+  `#[view(always_rebuild)]` or reads the value through a signal.
 - No process-global state: a `static` or `thread_local!` outside tests is immutable data, a
   private ID counter, or granted by ADR-0097 (or ADR-0419 §3, for `OWNER_VALUES`); one an ADR is to remove is debt with its bullet in
   `docs/gaps.md`.
