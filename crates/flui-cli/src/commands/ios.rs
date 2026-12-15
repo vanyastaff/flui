@@ -176,7 +176,6 @@ fn architecture_triple(
         .map(|supported| {
             supported
                 .as_array()
-                .filter(|values| !values.is_empty())
                 .and_then(|values| {
                     values
                         .iter()
