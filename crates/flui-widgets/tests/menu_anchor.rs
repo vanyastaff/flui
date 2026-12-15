@@ -120,7 +120,7 @@ impl Scene {
             })
             .collect::<Vec<_>>();
         let (csv, pdf) = (Rc::clone(&log), Rc::clone(&log));
-        let shown = self.shown.clone();
+        let shown = self.shown;
         let page = Actions::new(Column::new((
             Padding::new(EdgeInsets::new(BUTTON.1, 0.0, 0.0, BUTTON.0)).child(Shown {
                 shown,

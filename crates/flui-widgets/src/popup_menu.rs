@@ -511,16 +511,15 @@ impl StatefulView for MenuRow {
 impl ViewState<MenuRow> for MenuRowState {
     fn build(&self, view: &MenuRow, ctx: &dyn BuildContext) -> impl IntoView {
         let style = &view.style;
-        let height = match style.item_height {
-            Some(height) => BoxConstraints::new(0.0, f64::INFINITY, height, height),
-            None => {
-                let side = if view.min_target.is_finite() {
-                    view.min_target.max(0.0)
-                } else {
-                    0.0
-                };
-                BoxConstraints::new(0.0, f64::INFINITY, side, f64::INFINITY)
-            }
+        let height = if let Some(height) = style.item_height {
+            BoxConstraints::new(0.0, f64::INFINITY, height, height)
+        } else {
+            let side = if view.min_target.is_finite() {
+                view.min_target.max(0.0)
+            } else {
+                0.0
+            };
+            BoxConstraints::new(0.0, f64::INFINITY, side, f64::INFINITY)
         };
         let label = Padding::new(style.item_padding).child(
             Align::new(AlignmentDirectional::CENTER_START.resolve(view.direction)).child(
