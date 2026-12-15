@@ -1001,3 +1001,6 @@ fn holds_for(method: &str, params: &Value) -> Duration {
     }
     flui_protocol::for_each_window_method!(window_methods)
 }
+
+#[cfg(test)]
+mod tests;
