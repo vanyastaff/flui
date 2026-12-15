@@ -77,15 +77,28 @@ by_partial_eq!(
     flui_foundation::geometry::Axis,
     flui_foundation::geometry::RRect,
     flui_painting::Alignment,
+    flui_foundation::TextDirection,
+    flui_painting::AlignmentDirectional,
+    flui_painting::BoxFit,
+    flui_painting::BoxShape,
+    flui_painting::paint::Image,
     flui_painting::styling::Color,
+    flui_painting::styling::BorderStyle,
+    flui_painting::styling::DecorationImage,
+    flui_painting::styling::Gradient,
+    flui_painting::typography::FontFamilyName,
+    flui_painting::typography::FontStyle,
+    flui_painting::typography::FontWeight,
+    flui_painting::typography::TextAlign,
+    flui_painting::typography::TextDecoration,
+    flui_painting::typography::TextStyle,
 );
 
-/// The geometry values a view holds most, in every coordinate space they take.
+/// The values a view holds most that take a coordinate space, in every space they take.
 macro_rules! by_partial_eq_in_space {
-    ($($ty:ident),* $(,)?) => {
+    ($($($segment:ident)::+),* $(,)?) => {
         $(
-            impl<T: flui_foundation::geometry::CoordinateSpace> ViewValue
-                for flui_foundation::geometry::$ty<T>
+            impl<T: flui_foundation::geometry::CoordinateSpace> ViewValue for $($segment)::+<T>
             where
                 Self: PartialEq,
             {
@@ -98,7 +111,28 @@ macro_rules! by_partial_eq_in_space {
     };
 }
 
-by_partial_eq_in_space!(Offset, Point, Rect, Size, Radius);
+by_partial_eq_in_space!(
+    flui_foundation::geometry::Offset,
+    flui_foundation::geometry::Point,
+    flui_foundation::geometry::Rect,
+    flui_foundation::geometry::Size,
+    flui_foundation::geometry::Radius,
+    flui_painting::styling::Border,
+    flui_painting::styling::BorderSide,
+    flui_painting::styling::BoxDecoration,
+    flui_painting::styling::BoxShadow,
+    flui_painting::styling::Shadow,
+);
+
+impl<T: ViewValue> ViewValue for flui_foundation::geometry::Corners<T> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self.top_left.same(&other.top_left)
+            && self.top_right.same(&other.top_right)
+            && self.bottom_right.same(&other.bottom_right)
+            && self.bottom_left.same(&other.bottom_left)
+    }
+}
 
 impl<T: ViewValue> ViewValue for flui_foundation::geometry::Edges<T> {
     #[inline]
@@ -276,9 +310,11 @@ mod tests {
     use std::time::Duration;
 
     use flui_foundation::ValueKey;
-    use flui_foundation::geometry::{Axis, EdgeInsets, Offset, RRect, Radius, Rect, Size};
+    use flui_foundation::geometry::{Axis, Corners, EdgeInsets, Offset, RRect, Radius, Rect, Size};
     use flui_painting::Alignment;
+    use flui_painting::styling::BoxDecoration;
     use flui_painting::styling::Color;
+    use flui_painting::typography::{FontWeight, TextStyle};
 
     use super::{
         ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair, Uncompared as _, ViewValue,
@@ -426,7 +462,68 @@ mod tests {
             Some(false),
             "two signals holding equal values are two slots"
         );
+        let style = TextStyle::new().with_font_size(14.0);
+        assert_eq!(
+            (&&Field(&style, &TextStyle::new().with_font_size(14.0))).same(),
+            Some(true),
+            "a text style"
+        );
+        assert_eq!(
+            (&&Field(&style, &TextStyle::new().with_font_size(16.0))).same(),
+            Some(false)
+        );
+        assert_eq!(
+            (&&Field(&FontWeight::BOLD, &FontWeight::NORMAL)).same(),
+            Some(false)
+        );
+        let fill: BoxDecoration = BoxDecoration::with_color(Color::RED);
+        assert_eq!(
+            (&&Field(&fill, &BoxDecoration::with_color(Color::RED))).same(),
+            Some(true),
+            "a box decoration"
+        );
+        assert_eq!(
+            (&&Field(&fill, &BoxDecoration::with_color(Color::BLUE))).same(),
+            Some(false)
+        );
+        let round = Corners {
+            top_left: Radius::circular(4.0),
+            top_right: Radius::circular(4.0),
+            bottom_right: Radius::circular(4.0),
+            bottom_left: Radius::circular(4.0),
+        };
+        assert_eq!((&&Field(&round, &round.clone())).same(), Some(true));
+        for corner in 0..4 {
+            let mut other = round;
+            *[
+                &mut other.top_left,
+                &mut other.top_right,
+                &mut other.bottom_right,
+                &mut other.bottom_left,
+            ][corner] = Radius::circular(2.0);
+            assert_eq!(
+                (&&Field(&round, &other)).same(),
+                Some(false),
+                "a border radius that differs at corner {corner} alone"
+            );
+        }
         fn is_view_value<T: ViewValue + ?Sized>() {}
+        is_view_value::<flui_foundation::TextDirection>();
+        is_view_value::<flui_painting::AlignmentDirectional>();
+        is_view_value::<flui_painting::BoxFit>();
+        is_view_value::<flui_painting::BoxShape>();
+        is_view_value::<flui_painting::paint::Image>();
+        is_view_value::<flui_painting::styling::Border>();
+        is_view_value::<flui_painting::styling::BorderSide>();
+        is_view_value::<flui_painting::styling::BorderStyle>();
+        is_view_value::<flui_painting::styling::BoxShadow>();
+        is_view_value::<flui_painting::styling::DecorationImage>();
+        is_view_value::<flui_painting::styling::Gradient>();
+        is_view_value::<flui_painting::styling::Shadow>();
+        is_view_value::<flui_painting::typography::FontFamilyName>();
+        is_view_value::<flui_painting::typography::FontStyle>();
+        is_view_value::<flui_painting::typography::TextAlign>();
+        is_view_value::<flui_painting::typography::TextDecoration>();
         is_view_value::<flui_foundation::geometry::Point>();
         is_view_value::<Rect>();
         is_view_value::<Radius>();
