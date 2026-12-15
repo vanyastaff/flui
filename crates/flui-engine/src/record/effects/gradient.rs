@@ -95,7 +95,7 @@ pub(crate) const fn pack_gradient_flags(
     tile_bits | (space_bits << 2)
 }
 
-/// Linear gradient instance data for GPU instancing (96 bytes).
+/// Linear gradient instance data for GPU instancing (112 bytes).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct LinearGradientInstance {
@@ -103,7 +103,7 @@ pub(crate) struct LinearGradientInstance {
     pub bounds: [f32; 4],
     /// Local parameter coefficients `[a, b, c, 0]`: `t = a*x + b*y + c`.
     pub linear_parameter: [f32; 4],
-    /// Corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
     /// Number of validated gradient stops.
     pub stop_count: u32,
@@ -117,9 +117,11 @@ pub(crate) struct LinearGradientInstance {
     pub transform: [f32; 4],
     /// Local-to-device translation and Early-Z depth `[tx, ty, z, 0]`.
     pub transform_translate: [f32; 4],
+    /// Vertical corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    pub corner_radii_y: [f32; 4],
 }
 
-static_assertions::const_assert_eq!(std::mem::size_of::<LinearGradientInstance>(), 96);
+static_assertions::const_assert_eq!(std::mem::size_of::<LinearGradientInstance>(), 112);
 
 impl LinearGradientInstance {
     /// Create a new linear gradient instance.
@@ -139,7 +141,16 @@ impl LinearGradientInstance {
             flags: 0,
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 4],
+            corner_radii_y: corner_radii,
         }
+    }
+
+    /// Set the vertical semi-axes for elliptical corners.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_corner_radii_y(mut self, corner_radii_y: [f32; 4]) -> Self {
+        self.corner_radii_y = corner_radii_y;
+        self
     }
 
     pub(crate) fn with_transform(mut self, matrix: glam::DMat4, origin: [f64; 2]) -> Self {
@@ -189,7 +200,7 @@ impl LinearGradientInstance {
     }
 }
 
-/// Radial gradient instance data for GPU instancing (112 bytes).
+/// Radial gradient instance data for GPU instancing (128 bytes).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct RadialGradientInstance {
@@ -201,7 +212,7 @@ pub(crate) struct RadialGradientInstance {
     pub radius: f32,
     /// Tile mode: Clamp=0, Repeat=1, Mirror=2, Decal=3.
     pub tile_mode: f32,
-    /// Corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
     /// Number of validated gradient stops.
     pub stop_count: u32,
@@ -217,9 +228,11 @@ pub(crate) struct RadialGradientInstance {
     pub transform_translate: [f32; 4],
     /// Normalized focal center, initial radius and inverse coordinate scale.
     pub focal: [f32; 4],
+    /// Vertical corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    pub corner_radii_y: [f32; 4],
 }
 
-static_assertions::const_assert_eq!(std::mem::size_of::<RadialGradientInstance>(), 112);
+static_assertions::const_assert_eq!(std::mem::size_of::<RadialGradientInstance>(), 128);
 
 impl RadialGradientInstance {
     /// Create a new radial gradient instance.
@@ -243,7 +256,16 @@ impl RadialGradientInstance {
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 4],
             focal: [center.x, center.y, 0.0, 1.0],
+            corner_radii_y: corner_radii,
         }
+    }
+
+    /// Set the vertical semi-axes for elliptical corners.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_corner_radii_y(mut self, corner_radii_y: [f32; 4]) -> Self {
+        self.corner_radii_y = corner_radii_y;
+        self
     }
 
     pub(crate) fn with_circles(mut self, focal: [f32; 4], tile: f32) -> Self {
@@ -299,7 +321,7 @@ impl RadialGradientInstance {
     }
 }
 
-/// Sweep (angular/conic) gradient instance data for GPU instancing (96 bytes).
+/// Sweep (angular/conic) gradient instance data for GPU instancing (112 bytes).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct SweepGradientInstance {
@@ -309,7 +331,7 @@ pub(crate) struct SweepGradientInstance {
     pub center: [f32; 2],
     /// Start and end angles in radians `[start_angle, end_angle]`.
     pub angles: [f32; 2],
-    /// Corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
     /// Number of validated gradient stops.
     pub stop_count: u32,
@@ -323,9 +345,11 @@ pub(crate) struct SweepGradientInstance {
     pub transform: [f32; 4],
     /// Local-to-device translation, padded for the vertex attribute.
     pub transform_translate: [f32; 4],
+    /// Vertical corner radii `[top-left, top-right, bottom-right, bottom-left]`.
+    pub corner_radii_y: [f32; 4],
 }
 
-static_assertions::const_assert_eq!(std::mem::size_of::<SweepGradientInstance>(), 96);
+static_assertions::const_assert_eq!(std::mem::size_of::<SweepGradientInstance>(), 112);
 
 impl SweepGradientInstance {
     /// Create a new sweep gradient instance.
@@ -348,7 +372,16 @@ impl SweepGradientInstance {
             flags: 0,
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 4],
+            corner_radii_y: corner_radii,
         }
+    }
+
+    /// Set the vertical semi-axes for elliptical corners.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_corner_radii_y(mut self, corner_radii_y: [f32; 4]) -> Self {
+        self.corner_radii_y = corner_radii_y;
+        self
     }
 
     pub(crate) fn with_transform(mut self, matrix: glam::DMat4, origin: [f64; 2]) -> Self {

@@ -5,15 +5,16 @@ struct VertexInput {
     @location(0) position: vec2<f32>,
 }
 
-// Instance input (112 bytes per radial gradient)
+// Instance input (128 bytes per radial gradient)
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,
     @location(3) geometry: vec4<f32>,
     @location(4) corner_radii: vec4<f32>,
-    @location(5) stops_and_clip: vec4<u32>, // [stop_count, stop_offset, clip_id, 0]
+    @location(5) stops_and_clip: vec4<u32>, // [stop_count, stop_offset, clip_id, flags]
     @location(6) transform: vec4<f32>,
     @location(7) transform_translate: vec4<f32>,
     @location(8) focal: vec4<f32>,
+    @location(9) corner_radii_y: vec4<f32>,
 }
 
 // Vertex output
@@ -23,13 +24,14 @@ struct VertexOutput {
     @location(1) @interpolate(flat) center: vec2<f32>,
     @location(2) @interpolate(flat) radius: f32,
     @location(3) rect_size: vec2<f32>,
-    @location(4) corner_radii: vec4<f32>,
+    @location(4) @interpolate(flat) corner_radii: vec4<f32>,
     @location(5) @interpolate(flat) stop_count: u32,
     @location(6) @interpolate(flat) stop_offset: u32,
     @location(7) world_pos: vec2<f32>,
     @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
     @location(9) @interpolate(flat) focal: vec4<f32>,
     @location(10) @interpolate(flat) tile: f32,
+    @location(11) @interpolate(flat) corner_radii_y: vec4<f32>,
 }
 
 // Uniforms
@@ -55,7 +57,14 @@ fn vertexStage(
 ) -> VertexOutput {
     var out: VertexOutput;
 
-    let local_pos = vertex.position * instance.bounds.zw;
+    let is_mesh = (instance.stops_and_clip.x & 0x80000000u) != 0u;
+    let fringe_device = 1.5;
+    let col0_len = max(length(instance.transform.xy), 1e-6);
+    let col1_len = max(length(instance.transform.zw), 1e-6);
+    let size_safe = max(instance.bounds.zw, vec2<f32>(1e-6));
+    let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
+    let quad_pos = select(vertex.position * (1.0 + 2.0 * expand) - expand, vertex.position, is_mesh);
+    let local_pos = quad_pos * instance.bounds.zw;
     let local_absolute = local_pos + instance.bounds.xy;
     let world_pos = mat2x2<f32>(instance.transform.xy, instance.transform.zw) * local_absolute + instance.transform_translate.xy;
 
@@ -70,6 +79,7 @@ fn vertexStage(
     out.tile = instance.geometry.w;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
+    out.corner_radii_y = instance.corner_radii_y;
     out.stop_count = instance.stops_and_clip.x;
     out.stop_offset = instance.stops_and_clip.y;
     out.world_pos = world_pos;
@@ -130,7 +140,7 @@ fn radialParameter(p: vec2<f32>, center: vec2<f32>, radius: f32, focal: vec4<f32
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // Check if inside rounded corners
     let centered_pos = in.local_pos - in.rect_size * 0.5;
-    let dist = sdRoundedBox(centered_pos, in.rect_size * 0.5, in.corner_radii);
+    let field = ellipticalRoundedBoxField(centered_pos, in.rect_size * 0.5, in.corner_radii, in.corner_radii_y);
 
     // Local distance is not device distance under affine scaling. Evaluate
     // derivatives unconditionally; coverage, rather than a local-unit cutoff,
@@ -143,7 +153,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // control flow.)
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
-        sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
+        sdfToAlpha(field.x, centered_pos, field.yz),
     );
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,

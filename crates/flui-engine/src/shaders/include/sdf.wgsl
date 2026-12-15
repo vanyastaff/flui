@@ -75,8 +75,8 @@ fn sdRoundedSuperellipseNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2
 /// centred at the origin, at `q` in its positive quadrant (`q > 0`, `r > 0`): the implicit
 /// `|q / r| - 1` over the length of its gradient, zero exactly on the ellipse and the
 /// distance to first order beside it. The larger of `q / r` is factored out so that a far
-/// `q` does not overflow. A shadow's elliptical corner (`effects/shadow.wgsl`) and an
-/// elliptical rounded box (`rect_elliptical.wgsl`) both evaluate it.
+/// `q` does not overflow. A shadow's elliptical corner (`effects/shadow.wgsl`) and
+/// `ellipticalRoundedBoxField` both evaluate it.
 fn ellipseQuadrantField(q: vec2<f32>, r: vec2<f32>) -> vec3<f32> {
     let u = q / r;
     let m = max(u.x, u.y);
@@ -85,6 +85,47 @@ fn ellipseQuadrantField(q: vec2<f32>, r: vec2<f32>) -> vec3<f32> {
     let grad = vec2<f32>(v.x / r.x, v.y / r.y) / lv;
     let grad_len = max(length(grad), 1e-20);
     return vec3<f32>((m * lv - 1.0) / grad_len, grad / grad_len);
+}
+
+/// `field` (distance and normal) intersected with the corner whose outward
+/// signs are `csgn`, at `p` centred in a box of half size `b`: the corner's
+/// ellipse wins where `p` lies in its radius box and is farther outside it. A
+/// corner zero on either axis is square and leaves `field` as it is.
+fn ellipticalCorner(
+    field: vec3<f32>,
+    p: vec2<f32>,
+    b: vec2<f32>,
+    r: vec2<f32>,
+    csgn: vec2<f32>,
+) -> vec3<f32> {
+    let q = csgn * p - b + r;
+    let quadrant = ellipseQuadrantField(max(q, vec2<f32>(1e-20)), max(r, vec2<f32>(1e-20)));
+    let candidate = vec3<f32>(quadrant.x, quadrant.yz * csgn);
+    let in_corner = all(q > vec2<f32>(0.0)) & all(r > vec2<f32>(0.0));
+    return select(field, candidate, in_corner & (candidate.x > field.x));
+}
+
+/// Distance and unit outward normal `(d, n.x, n.y)` of the box of half size
+/// `b` whose corners are the ellipses `(rx[i], ry[i])`, in `[tl, tr, br, bl]`
+/// order, at `p` centred in it. Every radius box is consulted, not only the
+/// quadrant's, since a corner may reach past the box's midpoint.
+fn ellipticalRoundedBoxField(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    rx: vec4<f32>,
+    ry: vec4<f32>,
+) -> vec3<f32> {
+    let sgn = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    let q = abs(p) - b;
+    let outer = max(q, vec2<f32>(0.0));
+    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    let normal = select(side, outer / max(length(outer), 1e-20), max(q.x, q.y) > 0.0) * sgn;
+    var field = vec3<f32>(min(max(q.x, q.y), 0.0) + length(outer), normal);
+    field = ellipticalCorner(field, p, b, vec2<f32>(rx.x, ry.x), vec2<f32>(-1.0, -1.0));
+    field = ellipticalCorner(field, p, b, vec2<f32>(rx.y, ry.y), vec2<f32>(1.0, -1.0));
+    field = ellipticalCorner(field, p, b, vec2<f32>(rx.z, ry.z), vec2<f32>(1.0, 1.0));
+    field = ellipticalCorner(field, p, b, vec2<f32>(rx.w, ry.w), vec2<f32>(-1.0, 1.0));
+    return field;
 }
 
 /// The signed distance to the band `-width <= d <= 0` of a shape whose exact

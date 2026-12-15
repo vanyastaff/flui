@@ -262,3 +262,442 @@ fn elliptical_corners_are_ellipse_quarters_under_any_affine() {
         );
     }
 }
+
+/// Checks every pixel of `pixels` against the exact elliptical outline of
+/// `rrect` placed by `placement`, and against the old max-radius circle.
+fn assert_matches_elliptical_outline(
+    row: &str,
+    rrect: RRect,
+    placement: &Placement,
+    pixels: &[u8],
+    check_soft_edge: bool,
+) {
+    let half = BOX.width().min(BOX.height()) * 0.5;
+    let fitted = rrect.normalized();
+    let circle = |radius: Radius<f64>| Radius::circular(radius.x.max(radius.y).min(half));
+    let old = RRect::from_rect_and_corners(
+        BOX,
+        circle(fitted.top_left),
+        circle(fitted.top_right),
+        circle(fitted.bottom_right),
+        circle(fitted.bottom_left),
+    );
+    let to_local = placement.to_device().inverse();
+    let (mut decided, mut edge) = (0, 0);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let center = glam::dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let coverage = pixel_at(pixels, SIZE, x, y)[0];
+            match firm(&rrect, to_local, center, 1.5) {
+                Some(inside) => {
+                    assert!(
+                        if inside {
+                            coverage >= 240
+                        } else {
+                            coverage <= 15
+                        },
+                        "{row}: pixel ({x}, {y}) is {} the outline by 1.5 px, coverage {coverage}",
+                        if inside { "inside" } else { "outside" },
+                    );
+                    if firm(&old, to_local, center, 2.0) == Some(!inside)
+                        && firm(&rrect, to_local, center, 2.0) == Some(inside)
+                    {
+                        decided += 1;
+                    }
+                }
+                None if check_soft_edge
+                    && firm(&rrect, to_local, center, 0.1).is_none()
+                    && in_elliptical_corner(&rrect, to_local.transform_point2(center)) =>
+                {
+                    edge += 1;
+                    assert!(
+                        (77..=178).contains(&coverage),
+                        "{row}: pixel ({x}, {y}) on an elliptical arc, coverage {coverage}"
+                    );
+                }
+                None => {}
+            }
+        }
+    }
+    assert!(
+        decided >= 8,
+        "{row}: {decided} pixels lie 2 px inside one of the ellipse and the circle and 2 px outside the other"
+    );
+    if check_soft_edge {
+        assert!(
+            edge >= 1,
+            "{row}: no pixel centre within 0.1 px of an elliptical arc"
+        );
+    }
+}
+
+/// Linear, radial, sweep, image-shader and fragment-program fills of a rounded
+/// rectangle with four independent elliptical corners draw exact ellipse
+/// quarters under axis-aligned, rotated and non-uniformly scaled transforms.
+#[test]
+fn elliptical_shader_fills_are_ellipse_quarters_under_any_affine() {
+    use flui_painting::paint::{FragmentProgram, Image, ImageShader, Shader, TileMode};
+
+    let four = [
+        Radius::elliptical(30.0, 10.0),
+        Radius::elliptical(8.0, 24.0),
+        Radius::circular(16.0),
+        Radius::ZERO,
+    ];
+    let rrect = RRect::from_rect_and_corners(BOX, four[0], four[1], four[2], four[3]);
+    let white_image = Image::from_rgba8(2, 2, vec![255; 16]);
+    let program = FragmentProgram::try_new(
+        "elliptical_solid_white",
+        "fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }",
+        0,
+    )
+    .expect("valid fragment program");
+
+    let shaders: [(&str, Shader); 5] = [
+        (
+            "linear gradient",
+            Shader::LinearGradient {
+                from: Offset::new(0.0, 0.0),
+                to: Offset::new(88.0, 64.0),
+                colors: vec![Color::WHITE, Color::WHITE],
+                stops: Some(vec![0.0, 1.0]),
+                tile_mode: TileMode::Clamp,
+            },
+        ),
+        (
+            "radial gradient",
+            Shader::RadialGradient {
+                center: Offset::new(44.0, 32.0),
+                radius: 60.0,
+                colors: vec![Color::WHITE, Color::WHITE],
+                stops: Some(vec![0.0, 1.0]),
+                tile_mode: TileMode::Clamp,
+                focal: None,
+                focal_radius: None,
+            },
+        ),
+        (
+            "sweep gradient",
+            Shader::SweepGradient {
+                center: Offset::new(44.0, 32.0),
+                colors: vec![Color::WHITE, Color::WHITE],
+                stops: Some(vec![0.0, 1.0]),
+                tile_mode: TileMode::Clamp,
+                start_angle: 0.0,
+                end_angle: std::f64::consts::TAU,
+            },
+        ),
+        (
+            "image shader",
+            Shader::Image(ImageShader::from_image(
+                white_image,
+                TileMode::Clamp,
+                TileMode::Clamp,
+            )),
+        ),
+        ("fragment program", Shader::Fragment(program.shader())),
+    ];
+
+    let placements = [
+        (
+            "axis-aligned",
+            Placement {
+                before: (20.0, 32.0),
+                angle: 0.0,
+                scale: (1.0, 1.0),
+                after: (0.0, 0.0),
+            },
+        ),
+        (
+            "rotated by 30 degrees",
+            Placement {
+                before: (100.0, 100.0),
+                angle: 30.0_f32.to_radians(),
+                scale: (1.0, 1.0),
+                after: (-44.0, -32.0),
+            },
+        ),
+        (
+            "scaled by (2, 0.5)",
+            Placement {
+                before: (12.0, 48.0),
+                angle: 0.0,
+                scale: (2.0, 0.5),
+                after: (0.0, 0.0),
+            },
+        ),
+    ];
+
+    let (device, queue) = test_device_and_queue();
+    for (shader_name, shader) in shaders {
+        for (place_name, placement) in &placements {
+            let paint = Paint::fill(Color::WHITE).with_shader(shader.clone());
+            let pixels = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+                placement.apply(painter);
+                painter.draw_rrect(rrect, &paint);
+            });
+            let label = format!("{shader_name}, {place_name}");
+            assert_matches_elliptical_outline(&label, rrect, placement, &pixels, true);
+        }
+    }
+}
+
+/// An elliptical `clip_rrect` takes the analytic SDF clip slot (zero offscreen
+/// clip mask passes) and clips to exact ellipse quarters under any affine,
+/// both feathered (`Clip::AntiAlias`) and thresholded (`Clip::HardEdge`).
+#[test]
+fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
+    use flui_painting::paint::Clip;
+
+    let four = [
+        Radius::elliptical(30.0, 10.0),
+        Radius::elliptical(8.0, 24.0),
+        Radius::circular(16.0),
+        Radius::ZERO,
+    ];
+    let degenerate = [
+        Radius::elliptical(70.0, 0.0),
+        Radius::elliptical(40.0, 50.0),
+        Radius::circular(30.0),
+        Radius::elliptical(10.0, 20.0),
+    ];
+    let rows = [
+        (
+            "axis-aligned",
+            four,
+            Placement {
+                before: (20.0, 32.0),
+                angle: 0.0,
+                scale: (1.0, 1.0),
+                after: (0.0, 0.0),
+            },
+            true,
+        ),
+        (
+            "rotated by 30 degrees",
+            four,
+            Placement {
+                before: (100.0, 100.0),
+                angle: 30.0_f32.to_radians(),
+                scale: (1.0, 1.0),
+                after: (-44.0, -32.0),
+            },
+            false,
+        ),
+        (
+            "scaled by (2, 0.5)",
+            four,
+            Placement {
+                before: (12.0, 48.0),
+                angle: 0.0,
+                scale: (2.0, 0.5),
+                after: (0.0, 0.0),
+            },
+            false,
+        ),
+        (
+            "degenerate and too long, scaled by 1.5",
+            degenerate,
+            Placement {
+                before: (16.0, 40.0),
+                angle: 0.0,
+                scale: (1.5, 1.5),
+                after: (0.0, 0.0),
+            },
+            true,
+        ),
+    ];
+
+    let (device, queue) = test_device_and_queue();
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "elliptical clip",
+        SIZE,
+        SIZE,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (SIZE, SIZE),
+    );
+
+    for (row, corners, placement, expect_early_z_slot) in rows {
+        let rrect =
+            RRect::from_rect_and_corners(BOX, corners[0], corners[1], corners[2], corners[3]);
+        for clip in [Clip::AntiAlias, Clip::HardEdge] {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            {
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            painter.begin_frame().expect("frame begins");
+            // A second run lets early-Z admit the segment so the analytic SDF
+            // clip slot (`RRECT_ELLIPTICAL`) is exercised with zero mask passes.
+            painter.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
+                &Paint::fill(Color::BLACK),
+            );
+            placement.apply(&mut painter);
+            painter.clip_rrect(rrect, clip);
+            painter.draw_rect(BOX.inflate(4.0, 4.0), &Paint::fill(Color::WHITE));
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("elliptical clip frame renders");
+            let work = encoder.work();
+            painter
+                .submit_encoder(encoder)
+                .expect("elliptical clip frame submits");
+            painter.finish_frame();
+            let pixels =
+                crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
+            let label = format!("{row}, {clip:?}");
+            if expect_early_z_slot {
+                assert_eq!(
+                    work.clip_masks, 0,
+                    "{label}: elliptical clip_rrect must use the analytic SDF clip slot, not a mask pass"
+                );
+            }
+            assert_matches_elliptical_outline(
+                &label,
+                rrect,
+                &placement,
+                &pixels,
+                matches!(clip, Clip::AntiAlias),
+            );
+        }
+    }
+}
+
+/// Stroked `draw_rrect` and eccentric `draw_drrect` rings with elliptical
+/// corners follow the true elliptical boundaries rather than circles of the
+/// longer radius.
+#[test]
+fn elliptical_stroke_and_drrect_follow_ellipses() {
+    let outer = RRect::from_rect_and_corners(
+        BOX,
+        Radius::elliptical(30.0, 10.0),
+        Radius::elliptical(8.0, 24.0),
+        Radius::circular(16.0),
+        Radius::ZERO,
+    );
+    let inner = outer.inflate(-8.0);
+    let placements = [
+        (
+            "axis-aligned",
+            Placement {
+                before: (20.0, 32.0),
+                angle: 0.0,
+                scale: (1.0, 1.0),
+                after: (0.0, 0.0),
+            },
+        ),
+        (
+            "rotated by 30 degrees",
+            Placement {
+                before: (100.0, 100.0),
+                angle: 30.0_f32.to_radians(),
+                scale: (1.0, 1.0),
+                after: (-44.0, -32.0),
+            },
+        ),
+    ];
+
+    let half = BOX.width().min(BOX.height()) * 0.5;
+    let fitted = outer.normalized();
+    let circle = |radius: Radius<f64>| Radius::circular(radius.x.max(radius.y).min(half));
+    let old_outer = RRect::from_rect_and_corners(
+        BOX,
+        circle(fitted.top_left),
+        circle(fitted.top_right),
+        circle(fitted.bottom_right),
+        circle(fitted.bottom_left),
+    );
+    let old_inner = old_outer.inflate(-8.0);
+
+    let (device, queue) = test_device_and_queue();
+    for (place_name, placement) in &placements {
+        let pixels = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+            placement.apply(painter);
+            painter.draw_drrect(outer, inner, &Paint::fill(Color::WHITE));
+        });
+        let to_local = placement.to_device().inverse();
+        let mut decided = 0;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let center = glam::dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let coverage = pixel_at(&pixels, SIZE, x, y)[0];
+                let out_in = firm(&outer, to_local, center, 1.5);
+                let in_in = firm(&inner, to_local, center, 1.5);
+                if let (Some(in_outer), Some(in_inner)) = (out_in, in_in) {
+                    let in_ring = in_outer && !in_inner;
+                    assert!(
+                        if in_ring {
+                            coverage >= 240
+                        } else {
+                            coverage <= 15
+                        },
+                        "drrect ({place_name}): pixel ({x}, {y}) expected in_ring={in_ring}, coverage={coverage}"
+                    );
+                    let old_ring = firm(&old_outer, to_local, center, 2.0) == Some(true)
+                        && firm(&old_inner, to_local, center, 2.0) == Some(false);
+                    if in_ring != old_ring
+                        && firm(&outer, to_local, center, 2.0) == Some(in_outer)
+                        && firm(&inner, to_local, center, 2.0) == Some(in_inner)
+                    {
+                        decided += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            decided >= 8,
+            "drrect ({place_name}): only {decided} pixels distinguished ellipse ring from circle ring"
+        );
+
+        // Stroked elliptical rrect: stroke width 8 centered on `outer` covers
+        // points near `outer` and leaves points 6 px outside `outer` or 6 px
+        // inside `outer` empty.
+        let stroke_pixels = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+            placement.apply(painter);
+            painter.draw_rrect(outer, &Paint::stroke(Color::WHITE, 8.0));
+        });
+        let mut stroke_decided = 0;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let center = glam::dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let coverage = pixel_at(&stroke_pixels, SIZE, x, y)[0];
+                if firm(&outer, to_local, center, 6.0).is_some() {
+                    assert!(
+                        coverage <= 15,
+                        "stroke ({place_name}): pixel ({x}, {y}) is 6 px from outline, coverage={coverage}"
+                    );
+                    if firm(&old_outer, to_local, center, 1.5).is_none() {
+                        stroke_decided += 1;
+                    }
+                } else if firm(&outer, to_local, center, 2.0).is_none() {
+                    assert!(
+                        coverage >= 240,
+                        "stroke ({place_name}): pixel ({x}, {y}) is within 2 px of outline, coverage={coverage}"
+                    );
+                }
+            }
+        }
+        assert!(
+            stroke_decided >= 8,
+            "stroke ({place_name}): only {stroke_decided} pixels distinguished elliptical stroke from circular stroke"
+        );
+    }
+}

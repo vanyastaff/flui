@@ -661,6 +661,7 @@ mod tests {
     fn a_full_clip_table_of_an_empty_segment_takes_the_next_clip() {
         let clip = |x: f32| crate::record::state_stack::ResolvedClip {
             rrect: [x, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
+            radii_y: [2.0; 4],
             kind: [1, 0, 0, 0],
             device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         };

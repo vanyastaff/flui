@@ -118,9 +118,11 @@ pub(crate) fn spans_within<T: InstanceSpan>(
 pub(crate) struct ClipUniform {
     /// Clip-local `[x, y, w, h]`.
     pub(crate) bounds: [f32; 4],
-    /// `[tl, tr, br, bl]`, in the same space as `bounds`.
+    /// Horizontal semi-axes `[tl, tr, br, bl]`, in the same space as `bounds`.
     pub(crate) radii: [f32; 4],
-    /// `[kind, _, _, _]`: 0 = none, 1 = rrect, 2 = rounded superellipse.
+    /// Vertical semi-axes `[tl, tr, br, bl]`, in the same space as `bounds`.
+    pub(crate) radii_y: [f32; 4],
+    /// `[kind, _, hard, _]`: 0 = none, 1 = rrect, 2 = rounded superellipse, 3 = elliptical rrect.
     pub(crate) kind: [u32; 4],
     /// Device-to-clip-local linear part `[a, b, c, d]`, columns first.
     pub(crate) device_to_local: [f32; 4],
@@ -136,6 +138,7 @@ impl ClipUniform {
         Self {
             bounds: [clip.rrect[0], clip.rrect[1], clip.rrect[2], clip.rrect[3]],
             radii: [clip.rrect[4], clip.rrect[5], clip.rrect[6], clip.rrect[7]],
+            radii_y: clip.radii_y,
             kind: clip.kind,
             device_to_local: [m[0], m[1], m[2], m[3]],
             local_origin: [m[4], m[5], 0.0, 0.0],
@@ -1196,6 +1199,7 @@ pub(crate) struct ShaderFillOp {
     pub(crate) payload: ShaderFillPayload,
     pub(crate) bounds: [f32; 4],
     pub(crate) corner_radii: [f32; 4],
+    pub(crate) corner_radii_y: [f32; 4],
     pub(crate) transform: [f32; 4],
     pub(crate) transform_translate: [f32; 4],
     pub(crate) opacity: f32,

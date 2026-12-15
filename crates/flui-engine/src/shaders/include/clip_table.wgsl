@@ -4,6 +4,7 @@
 struct ClipTableEntry {
     bounds: vec4<f32>,
     radii: vec4<f32>,
+    radii_y: vec4<f32>,
     device_to_local: vec4<f32>,
     local_origin: vec4<f32>,
     kind: vec4<u32>,
@@ -24,6 +25,7 @@ fn clipAlphaFromTable(attachment_pos: vec2<f32>, world_pos: vec2<f32>, clip_id: 
         world_pos,
         entry.bounds,
         entry.radii,
+        entry.radii_y,
         packed_kind,
         entry.device_to_local,
         entry.local_origin,

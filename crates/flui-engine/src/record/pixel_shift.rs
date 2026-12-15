@@ -242,6 +242,7 @@ impl Shift for LinearGradientInstance {
             flags: _,
             transform: _,
             transform_translate,
+            corner_radii_y: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -263,6 +264,7 @@ impl Shift for RadialGradientInstance {
             transform: _,
             transform_translate,
             focal: _,
+            corner_radii_y: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -282,6 +284,7 @@ impl Shift for SweepGradientInstance {
             flags: _,
             transform: _,
             transform_translate,
+            corner_radii_y: _,
         } = &mut self;
         by.apply(transform_translate);
         self

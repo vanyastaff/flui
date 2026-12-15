@@ -14,6 +14,7 @@ var<uniform> viewport: Viewport;
 struct FragmentProgramHost {
     bounds: vec4<f32>,
     corner_radii: vec4<f32>,
+    corner_radii_y: vec4<f32>,
     transform: vec4<f32>,
     transform_translate: vec4<f32>,
     // `[opacity, 0, 0, 0]`
@@ -71,12 +72,13 @@ fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
-    let dist = sdRoundedBox(centered_pos, flui_host.bounds.zw * 0.5, flui_host.corner_radii);
-    let raw_box_alpha = sdfToAlpha(
-        dist,
+    let field = ellipticalRoundedBoxField(
         centered_pos,
-        sdRoundedBoxNormal(centered_pos, flui_host.bounds.zw * 0.5, flui_host.corner_radii),
+        flui_host.bounds.zw * 0.5,
+        flui_host.corner_radii,
+        flui_host.corner_radii_y,
     );
+    let raw_box_alpha = sdfToAlpha(field.x, centered_pos, field.yz);
     let box_alpha = select(raw_box_alpha, 1.0, flui_host.flags.z != 0u);
     // Evaluate `flui_fragment` in uniform control flow before `clipAlphaFromTable`'s discard
     // so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint uniform.

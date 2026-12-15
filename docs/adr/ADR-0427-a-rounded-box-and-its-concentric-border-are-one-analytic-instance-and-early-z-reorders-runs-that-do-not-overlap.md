@@ -109,10 +109,10 @@ early-Z), drawn by `shadow_z` from the same shader.
 
 A clipped run is admitted when no coverage mask is needed: its clip chain is a pixel-exact
 rectangle its instances' scissors hold, or one intersecting rounded rectangle its instances'
-`clip_id` names. A clip table entry carries one radius a corner, so the table names a rounded
-rectangle whose corners are circular and no wider than half its shorter side. One with an
-elliptical corner or a wider one, or without area, installs no entry, and its segment takes the
-ordered path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
+`clip_id` names. A clip table entry carries both horizontal and vertical semi-axes per corner
+(`radii`, `radii_y`), so the table names any finite rounded rectangle with positive area,
+circular or elliptical (`RRECT` or `RRECT_ELLIPTICAL`). A box without area installs no entry,
+and its segment takes the ordered path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
 four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
 with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the
 unclipped ones, so the common case pays no clip arithmetic.

@@ -11,12 +11,13 @@ use super::{PipelineDevice, variants::blend_state_for};
 use crate::error::Error;
 use crate::error::Result;
 
-/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (144 bytes).
+/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ImageShaderUniforms {
     pub(crate) bounds: [f32; 4],
     pub(crate) corner_radii: [f32; 4],
+    pub(crate) corner_radii_y: [f32; 4],
     pub(crate) transform: [f32; 4],
     pub(crate) transform_translate: [f32; 4],
     pub(crate) inv_row0: [f32; 4],
@@ -26,14 +27,15 @@ pub(crate) struct ImageShaderUniforms {
     pub(crate) flags: [u32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 144);
+const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 160);
 
-/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4192 bytes).
+/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4208 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct FragmentProgramHostUniforms {
     pub(crate) bounds: [f32; 4],
     pub(crate) corner_radii: [f32; 4],
+    pub(crate) corner_radii_y: [f32; 4],
     pub(crate) transform: [f32; 4],
     pub(crate) transform_translate: [f32; 4],
     pub(crate) paint_meta: [f32; 4],
@@ -41,7 +43,7 @@ pub(crate) struct FragmentProgramHostUniforms {
     pub(crate) user_vec4s: [[f32; 4]; 256],
 }
 
-const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4192);
+const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
 
 /// Maximum compiled user `FragmentProgram` pipelines retained before LRU eviction.
 const MAX_FRAGMENT_PIPELINES: usize = 128;
@@ -94,7 +96,9 @@ impl FragmentProgramPipelines {
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
-                            min_binding_size: NonZeroU64::new(144),
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<ImageShaderUniforms>() as u64,
+                            ),
                         },
                         count: None,
                     },
@@ -178,7 +182,9 @@ impl FragmentProgramPipelines {
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: NonZeroU64::new(4192),
+                    min_binding_size: NonZeroU64::new(
+                        std::mem::size_of::<FragmentProgramHostUniforms>() as u64,
+                    ),
                 },
                 count: None,
             }],

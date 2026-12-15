@@ -352,9 +352,13 @@ fn reserve_gradient_stops(
 /// What a shader-painted primitive covers.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ShaderGeometry<'a> {
-    /// The instance's own rounded box over its bounds, with per-corner radii
-    /// `[tl, tr, br, bl]` (0.0 = sharp). Its SDF supplies the edge coverage.
-    RoundedBox([f32; 4]),
+    /// The instance's own rounded box over its bounds, with per-corner
+    /// horizontal and vertical semi-axes `[tl, tr, br, bl]` (0.0 = sharp).
+    /// Its SDF supplies the edge coverage.
+    RoundedBox {
+        radii_x: [f32; 4],
+        radii_y: [f32; 4],
+    },
     /// Triangles in the local space of the draw, inside its bounds. The
     /// triangles are the coverage; the gradient is evaluated where they land.
     Mesh {
@@ -363,11 +367,29 @@ pub(crate) enum ShaderGeometry<'a> {
     },
 }
 
+impl ShaderGeometry<'_> {
+    /// A rounded box whose corners are circular with these per-corner radii.
+    #[must_use]
+    pub(crate) const fn circular(radii: [f32; 4]) -> Self {
+        Self::RoundedBox {
+            radii_x: radii,
+            radii_y: radii,
+        }
+    }
+}
+
 /// Bit 31 of an instance's stop-count word: the instance covers a mesh, so
 /// its rounded box contributes no edge (`gradientEdgeCoverage` in
 /// `include/coverage.wgsl`). Stop counts never reach it: they are at most
 /// [`MAX_GRADIENT_STOPS`].
 const GRADIENT_MESH_BIT: u32 = 1 << 31;
+
+struct GradientCoverage {
+    corner_radii: [f32; 4],
+    corner_radii_y: [f32; 4],
+    stop_word: u32,
+    mesh: Option<std::ops::Range<u32>>,
+}
 
 /// The corner radii and stop-count word an instance of `geometry` carries,
 /// and the mesh range its run draws. A mesh enters `segment` in the
@@ -379,10 +401,15 @@ fn gradient_coverage(
     geometry: ShaderGeometry<'_>,
     bounds: Rect<f64>,
     stop_count: usize,
-) -> Option<([f32; 4], u32, Option<std::ops::Range<u32>>)> {
+) -> Option<GradientCoverage> {
     let stop_count = stop_count as u32;
     match geometry {
-        ShaderGeometry::RoundedBox(radii) => Some((radii, stop_count, None)),
+        ShaderGeometry::RoundedBox { radii_x, radii_y } => Some(GradientCoverage {
+            corner_radii: radii_x,
+            corner_radii_y: radii_y,
+            stop_word: stop_count,
+            mesh: None,
+        }),
         ShaderGeometry::Mesh { positions, indices } => {
             let (left, top) = (bounds.left(), bounds.top());
             let (width, height) = (bounds.width(), bounds.height());
@@ -393,7 +420,12 @@ fn gradient_coverage(
                 ]
             });
             let mesh = segment.append_gradient_mesh(unit, indices)?;
-            Some(([0.0; 4], stop_count | GRADIENT_MESH_BIT, Some(mesh)))
+            Some(GradientCoverage {
+                corner_radii: [0.0; 4],
+                corner_radii_y: [0.0; 4],
+                stop_word: stop_count | GRADIENT_MESH_BIT,
+                mesh: Some(mesh),
+            })
         }
     }
 }
@@ -428,8 +460,12 @@ impl DrawBatcher {
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Linear, stops) else {
             return;
         };
-        let Some((corner_radii, stop_word, mesh)) =
-            gradient_coverage(segment, geometry, bounds, stops.len())
+        let Some(GradientCoverage {
+            corner_radii,
+            corner_radii_y,
+            stop_word,
+            mesh,
+        }) = gradient_coverage(segment, geometry, bounds, stops.len())
         else {
             return;
         };
@@ -448,6 +484,7 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
+        .with_corner_radii_y(corner_radii_y)
         .with_stop_offset(stop_offset)
         .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
@@ -500,8 +537,12 @@ impl DrawBatcher {
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Radial, stops) else {
             return;
         };
-        let Some((corner_radii, stop_word, mesh)) =
-            gradient_coverage(segment, geometry, bounds, stops.len())
+        let Some(GradientCoverage {
+            corner_radii,
+            corner_radii_y,
+            stop_word,
+            mesh,
+        }) = gradient_coverage(segment, geometry, bounds, stops.len())
         else {
             return;
         };
@@ -521,6 +562,7 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
+        .with_corner_radii_y(corner_radii_y)
         .with_circles(radial.focal, radial.tile)
         .with_stop_offset(stop_offset)
         .with_transform(
@@ -575,8 +617,12 @@ impl DrawBatcher {
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Sweep, stops) else {
             return;
         };
-        let Some((corner_radii, stop_word, mesh)) =
-            gradient_coverage(segment, geometry, bounds, stops.len())
+        let Some(GradientCoverage {
+            corner_radii,
+            corner_radii_y,
+            stop_word,
+            mesh,
+        }) = gradient_coverage(segment, geometry, bounds, stops.len())
         else {
             return;
         };
@@ -597,6 +643,7 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
+        .with_corner_radii_y(corner_radii_y)
         .with_stop_offset(stop_offset)
         .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
@@ -688,7 +735,7 @@ impl DrawBatcher {
         // its recorded edges; a mesh has no edge parallel to an axis.
         let recorded = bounds;
         let bounds = match geometry {
-            ShaderGeometry::RoundedBox(_) => state
+            ShaderGeometry::RoundedBox { .. } => state
                 .fit_edges(bounds)
                 .map_or(bounds, |fitted| fitted.local()),
             ShaderGeometry::Mesh { .. } => bounds,
@@ -1007,8 +1054,8 @@ impl DrawBatcher {
                 return true;
             }
         }
-        let (corner_radii, mesh) = match geometry {
-            ShaderGeometry::RoundedBox(radii) => (radii, None),
+        let (corner_radii, corner_radii_y, mesh) = match geometry {
+            ShaderGeometry::RoundedBox { radii_x, radii_y } => (radii_x, radii_y, None),
             ShaderGeometry::Mesh { positions, indices } => {
                 if indices.is_empty() {
                     return true;
@@ -1032,7 +1079,7 @@ impl DrawBatcher {
                         ]
                     })
                     .collect();
-                ([0.0; 4], Some((unit_positions, indices.to_vec())))
+                ([0.0; 4], [0.0; 4], Some((unit_positions, indices.to_vec())))
             }
         };
         let attachment_to_root = target.segment.attachment_to_root;
@@ -1051,6 +1098,7 @@ impl DrawBatcher {
                         bounds.height() as f32,
                     ],
                     corner_radii,
+                    corner_radii_y,
                     transform: [
                         matrix.x_axis.x as f32,
                         matrix.x_axis.y as f32,

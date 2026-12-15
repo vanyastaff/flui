@@ -147,7 +147,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
         (
             "elliptical corners",
             all(Radius::elliptical(30.0, 10.0)),
-            false,
+            true,
         ),
         (
             "one elliptical corner",
@@ -157,7 +157,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 Radius::circular(14.0),
                 Radius::circular(14.0),
             ],
-            false,
+            true,
         ),
         (
             "one corner wider than half the shorter side",
@@ -167,7 +167,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 Radius::ZERO,
                 Radius::ZERO,
             ],
-            false,
+            true,
         ),
     ];
     let fill = Paint::fill(Color::RED);
@@ -479,7 +479,6 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot() {
             painter.scale(1.5, 1.2);
         }),
     ];
-    let rrect = |card| RRect::from_rect_and_corners(card, CORNER, CORNER, CORNER, CORNER);
     let squircle =
         |card| RSuperellipse::from_rect_and_corners(card, CORNER, CORNER, CORNER, CORNER);
     type ClipTo<'a> = &'a dyn Fn(&mut FramePainter, Rect<f64>);
@@ -490,19 +489,13 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot() {
             crate::record::clip_chain::ClipOp::Intersect,
         );
     };
-    // The clip, and the contour it is to cut at.
-    let clips: [(&str, ClipTo<'_>, ClipTo<'_>); 2] = [
-        (
-            "a rounded rectangle",
-            &|painter, card| painter.clip_rrect(rrect(card), Clip::AntiAlias),
-            &|painter, card| contour(painter, Path::from_rrect(rrect(card))),
-        ),
-        (
-            "a rounded superellipse",
-            &|painter, card| painter.clip_rsuperellipse(squircle(card), Clip::AntiAlias),
-            &|painter, card| contour(painter, Path::from_rsuperellipse(squircle(card))),
-        ),
-    ];
+    // Elliptical superellipse clips have no SDF slot and resolve through the
+    // clip chain's mask (elliptical `RRect` clips now take `RRECT_ELLIPTICAL`).
+    let clips: [(&str, ClipTo<'_>, ClipTo<'_>); 1] = [(
+        "a rounded superellipse",
+        &|painter, card| painter.clip_rsuperellipse(squircle(card), Clip::AntiAlias),
+        &|painter, card| contour(painter, Path::from_rsuperellipse(squircle(card))),
+    )];
     for (kind, draw) in &draws {
         for (placement, place) in placements {
             for count in [1, CARDS.len()] {
