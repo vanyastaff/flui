@@ -893,7 +893,13 @@ testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
 # `testing` feature makes the kit's `Rasterize`.
-golden = ["testing", "flui-testing?/golden", "dep:flui-engine", "flui-engine?/testing", "dep:pollster"]
+golden = [
+    "testing",
+    "flui-testing?/golden",
+    "dep:flui-engine",
+    "flui-engine?/testing",
+    "dep:pollster",
+]
 animation-diagnostics = ["flui-animation/diagnostics"]
 # No catalog, tool or capability is on by default: an application names what it
 # uses (ADR-0088 §6). The base widget surface (`flui::widgets`, `flui::prelude`
