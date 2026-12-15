@@ -81,6 +81,12 @@ impl PageHandle {
         ctx.get::<PageScope, _>(|scope| scope.page.clone())
     }
 
+    /// The route this handle names.
+    #[must_use]
+    pub(super) fn route(&self) -> RouteId {
+        self.route
+    }
+
     /// The mounted navigator owning this route, if it is still alive.
     #[must_use]
     pub(super) fn navigator_handle(&self) -> Option<NavigatorHandle> {
