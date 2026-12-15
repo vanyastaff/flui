@@ -71,6 +71,11 @@ pub(crate) struct Subscriber {
 }
 
 impl Subscriber {
+    /// The subscription's number in its window.
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
     /// Whether the subscription selects `event`, an event of its own window.
     pub(super) fn selects_event(&self, event: &Event) -> bool {
         let kind = event.name();
