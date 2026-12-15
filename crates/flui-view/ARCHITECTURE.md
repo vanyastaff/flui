@@ -385,10 +385,16 @@ An element under a global key that leaves the tree waits in the inactive list
 and is disposed when the pass finalizes, after the elements that replace it
 have mounted. A disposal that hands work to an element that stays (an
 `Overlay` passing its handle to the overlay that mounted over the same handle
-beside it) schedules a rebuild then. `draw_frame_impl` builds what
-finalization left dirty and finalizes again, at most `FINALIZE_REBUILDS`
-times, so the frame never shows the gap; work left past the bound waits for
-the next frame, which its schedule requested. Flutter unmounts the inactive
+beside it) schedules a rebuild then.
+`BuildOwner::finalize_tree_and_build_what_it_scheduled` builds it in the same
+pass and finalizes what that build removed, so the frame never shows the gap.
+It runs only when the finalization itself filled the external inbox, which was
+empty before it: leftovers of a capped drain (Decision 2) and a layout
+builder's scoped queue are not its work. The build continues the frame's
+report and re-entry budget (`build_scope_impl`, not `build_scope`), runs once,
+and what its own disposals schedule waits for the next frame, which the
+schedule requested. It runs inside the runtime's `Finalize` segment phase, so a
+panic it raises is reported in that phase. Flutter unmounts the inactive
 elements under `lockState` and asserts on a `markNeedsBuild` there
 (`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`
 and `:5392`), so a hand-over at disposal cannot be written at all. Pinned by

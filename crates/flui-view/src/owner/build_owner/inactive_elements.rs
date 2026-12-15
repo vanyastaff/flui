@@ -108,6 +108,28 @@ impl BuildOwner {
         self.verify_global_key_reservations(tree);
     }
 
+    /// [`Self::finalize_tree`], then build in the same pass what the
+    /// disposals it ran scheduled, and finalize what that build removed.
+    ///
+    /// An element under a global key that leaves the tree is disposed here,
+    /// after the elements that replace it mounted; a disposal that hands work
+    /// to an element that stays (an `Overlay` passing its handle to the one
+    /// mounted beside it) schedules a rebuild then. Building it now keeps the
+    /// frame from showing the gap. The build continues this frame's report and
+    /// re-entry budget, and runs once: work its own disposals schedule waits
+    /// for the next frame, which the schedule requested. Work queued before
+    /// the finalization (the leftovers of a capped drain) is not this pass's
+    /// and is left for the next frame as before.
+    pub(crate) fn finalize_tree_and_build_what_it_scheduled(&mut self, tree: &mut ElementTree) {
+        let queued_before = self.external_inbox.has_pending();
+        self.finalize_tree(tree);
+        if queued_before || !self.external_inbox.has_pending() {
+            return;
+        }
+        self.build_scope_impl(tree);
+        self.finalize_tree(tree);
+    }
+
     /// Verify this frame's `GlobalKey` declarations, then clear them.
     ///
     /// Runs at the very end of [`Self::finalize_tree`], AFTER the inactive

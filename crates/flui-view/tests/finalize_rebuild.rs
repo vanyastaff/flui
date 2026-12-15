@@ -7,7 +7,7 @@ use flui_objects::RenderFlex;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::__runtime::WidgetsBinding;
+use flui_view::__runtime::{BuildOwner, WidgetsBinding};
 use flui_view::element::ElementKind;
 use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, RebuildHandle, RebuildReason,
@@ -211,5 +211,10 @@ fn a_rebuild_a_disposal_schedules_is_built_in_the_same_frame() {
     assert!(
         !binding.has_pending_builds(),
         "the frame left no build behind"
+    );
+    let report = binding.with_build_owner(BuildOwner::last_frame_build_report);
+    assert!(
+        report.by_reason.contains(&(RebuildReason::StateChange, 2)),
+        "the frame's report keeps the holder's build and the watcher's: {report:?}"
     );
 }
