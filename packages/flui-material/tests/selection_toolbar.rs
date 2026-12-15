@@ -75,7 +75,9 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
                 )
                 .boxed()
             }),
-        TestWindow::new(WindowSpec::new(400, 300).platform(platform)),
+        // The labels of the plain toolbar take the app's 48 px W900 warning style:
+        // 600 px holds both commands without an overflow button.
+        TestWindow::new(WindowSpec::new(600, 300).platform(platform)),
     );
     long_press_middle(&mut t);
     let commands = t

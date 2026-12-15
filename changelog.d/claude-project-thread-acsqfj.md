@@ -6,3 +6,4 @@
 
 - Text asking for `FontWeight::W600` on a face with no SemiBold or heavier weight, the bundled Roboto Regular included, paints synthetically emboldened instead of Regular; the outline grows by the weight the face lacks, so 600, 700 and 900 paint apart.
 - Synthetically bold text drawn transformed below 36 px in `flui-engine` (the distance-field route) weighs as much as on the pixel grid instead of up to a quarter lighter.
+- Synthetically bold text advances each character by the width its outline grows at the text's logical size, each span by its own weight, so heavy synthetic weights no longer crowd their glyphs together; line breaking and carets measure the wider run, and optional ligatures stay formed.
