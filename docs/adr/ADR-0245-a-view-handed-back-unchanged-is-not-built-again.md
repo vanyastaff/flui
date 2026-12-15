@@ -56,8 +56,10 @@ them, so the reconciler sees the identity.
 
 The check runs ahead of `should_skip_rebuild`, which answers for views that
 compare equal without being the same value: a view's own override, `Memo`, and
-the comparison the derives write for a `PartialEq` view
-([ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)).
+the comparison the derives write, by the type's `PartialEq`
+([ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md))
+or field by field
+([ADR-0448](ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)).
 
 ## Consequences
 

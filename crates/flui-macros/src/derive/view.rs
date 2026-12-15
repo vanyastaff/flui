@@ -18,8 +18,9 @@
 //! `#[view(...)]` fills the rest of `View` from the type itself: `inspect` on
 //! the type forwards `View::inspect` to its `Inspect`, `key` on a field makes
 //! that field the view's `View::key`, and `site` on a field returns that field
-//! from `View::creation_site`. A `PartialEq` type skips the rebuild of an equal
-//! view, and `always_rebuild` on the type declines that (ADR-0412).
+//! from `View::creation_site`. A view skips the rebuild of an equal view, by its
+//! `PartialEq` where it has one (ADR-0412) and else field by field (ADR-0448),
+//! and `always_rebuild` on the type declines that.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -283,22 +284,52 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         }
     }
 
-    // A view type with `PartialEq` skips the rebuild of an equal view (ADR-0412). The lookup
-    // below resolves at the derive's type: `ByPartialEq` where it is `PartialEq`,
-    // `Uncompared` (never equal) where it is not. A type with parameters is `PartialEq` here
-    // only when its own bounds say so, since the impl is written for every parameter those
-    // bounds admit. `#[view(always_rebuild)]` leaves the method at the trait's default.
+    // A view type with `PartialEq` skips the rebuild of an equal view by it (ADR-0412); one
+    // without compares field by field (ADR-0448). Both lookups resolve at the derive's type:
+    // `ByPartialEq` where the type is `PartialEq`, else each field's `ByViewValue`, `ByCopyEq`
+    // or `Opaque` (which rebuilds). A type with parameters is `PartialEq`, and a field of a
+    // parameter's type compares, only where the type's own bounds say so, since the impl is
+    // written for every parameter those bounds admit. An enum has no fields to name here and
+    // compares only by its `PartialEq`. `#[view(always_rebuild)]` leaves the method at the
+    // trait's default.
     if !attrs.always_rebuild {
         let this = receiver();
         let prev = local("prev");
+        let fields = match &input.data {
+            Data::Struct(data) => {
+                let compared: Vec<TokenStream> = data
+                    .fields
+                    .members()
+                    .map(|member| {
+                        quote! {
+                            (&&#runtime::__equal::Field(&#this.#member, &#prev.#member)).same()
+                                == ::core::option::Option::Some(true)
+                        }
+                    })
+                    .collect();
+                // A view with no fields builds from what the framework tracks alone.
+                if compared.is_empty() {
+                    quote! { true }
+                } else {
+                    quote! { #(#compared)&&* }
+                }
+            }
+            Data::Enum(_) | Data::Union(_) => quote! { false },
+        };
         methods.extend(quote! {
             fn should_skip_rebuild(&self, #prev: &Self) -> bool {
                 #[allow(
                     unused_imports,
-                    reason = "the lookup uses one of the two traits, by whether the view is `PartialEq`"
+                    reason = "each lookup uses one of its traits, by the type it compares"
                 )]
-                use #runtime::__equal::{ByPartialEq as _, Uncompared as _};
-                (&#runtime::__equal::Pair(#this, #prev)).equal()
+                use #runtime::__equal::{
+                    ByCopyEq as _, ByPartialEq as _, ByViewValue as _, Opaque as _,
+                    Uncompared as _,
+                };
+                match (&#runtime::__equal::Pair(#this, #prev)).whole() {
+                    ::core::option::Option::Some(equal) => equal,
+                    ::core::option::Option::None => #fields,
+                }
             }
         });
     }

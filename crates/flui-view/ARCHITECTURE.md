@@ -174,7 +174,10 @@ value, a signal); a `build` reading something else no longer refreshes when an a
 rebuilds. The identity check runs ahead of `should_skip_rebuild`, which compares
 equal-but-distinct views: the view derives write it from the type's `PartialEq` when it has one
 ([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md),
-`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`) unless the type is
+`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`) and else field by field through
+`ViewValue`
+([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md),
+`a_derived_view_without_partial_eq_compares_field_by_field`) unless the type is
 marked `#[view(always_rebuild)]`, and an element that skips takes the equal view it was offered
 (`a_skipped_row_builds_next_from_the_view_it_was_last_offered`); a hand-written
 `View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by

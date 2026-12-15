@@ -1,5 +1,10 @@
-//! A derived view that is `PartialEq` skips the rebuild of an equal view (ADR-0412); one
-//! that is not takes every view it is offered.
+//! A derived view skips the rebuild of an equal view: by its `PartialEq` where it has one
+//! (ADR-0412), and else field by field, through each field's `ViewValue` or its `Copy +
+//! PartialEq` (ADR-0448). A field nothing can compare makes the view take every view it is
+//! offered.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use flui_view::ErrorView;
 use flui_view::prelude::*;
@@ -19,14 +24,99 @@ impl StatelessView for Compared {
     }
 }
 
+/// A view whose type states no comparison, over fields that compare.
 #[derive(Clone, StatelessView)]
-struct Opaque {
+struct Fielded {
     label: &'static str,
+    count: u32,
+    rows: Vec<String>,
+    shared: Rc<[u32]>,
+    point: Point,
 }
 
-impl StatelessView for Opaque {
+/// An application's `Copy + PartialEq` value.
+#[derive(Clone, Copy, PartialEq)]
+struct Point {
+    x: f32,
+}
+
+impl StatelessView for Fielded {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         ErrorView::new(self.label)
+    }
+}
+
+/// An application's record that derives `ViewValue`, so a list of it compares.
+#[derive(Clone, ViewValue)]
+struct Order {
+    number: u32,
+    customer: String,
+}
+
+/// An enum of the application that derives `ViewValue`.
+#[derive(Clone, ViewValue)]
+enum Filter {
+    All,
+    Status(u8),
+    Named { name: String },
+}
+
+#[derive(Clone, StatelessView)]
+struct Orders {
+    orders: Vec<Order>,
+    filter: Filter,
+}
+
+impl StatelessView for Orders {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
+/// A view that holds a closure: nothing says two closures build the same.
+#[derive(Clone, StatelessView)]
+struct WithCallback {
+    label: &'static str,
+    on_tap: Rc<dyn Fn()>,
+}
+
+impl StatelessView for WithCallback {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        ErrorView::new(self.label)
+    }
+}
+
+/// A view that holds a cell it shares and does not say how it compares.
+#[derive(Clone, StatelessView)]
+struct WithCell {
+    items: Rc<RefCell<Vec<u8>>>,
+}
+
+impl StatelessView for WithCell {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
+/// A view with no fields builds from what the framework tracks alone.
+#[derive(Clone, StatelessView)]
+struct Unit;
+
+impl StatelessView for Unit {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
+/// A view enum without `PartialEq` names no fields to compare.
+#[derive(Clone, StatelessView)]
+enum Choice {
+    One,
+}
+
+impl StatelessView for Choice {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
     }
 }
 
@@ -42,8 +132,9 @@ impl<T: Clone + PartialEq + 'static> StatelessView for Bounded<T> {
     }
 }
 
-/// A view over a parameter with no such bound: its `PartialEq` holds for some `T` only, and
-/// the derive's impl, written for every `T`, cannot name it.
+/// A view over a parameter with no such bound: neither its `PartialEq` nor its field's
+/// comparison holds for every `T`, and the derive's impl, written for every `T`, cannot name
+/// them.
 #[derive(Clone, PartialEq, StatelessView)]
 struct Unbounded<T: Clone + 'static> {
     value: T,
@@ -76,28 +167,151 @@ impl ViewState<Counter> for CounterState {
     }
 }
 
+/// A stateful view whose type states no comparison, over a field that compares.
+#[derive(Clone, StatefulView)]
+struct Tally {
+    start: u32,
+}
+
+impl StatefulView for Tally {
+    type State = CounterState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        CounterState
+    }
+}
+
+impl ViewState<Tally> for CounterState {
+    fn build(&self, _view: &Tally, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
 #[test]
-fn a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq() {
+fn a_derived_view_skips_an_equal_rebuild_by_its_partial_eq() {
     let a = Compared { label: "a" };
     assert!(a.should_skip_rebuild(&Compared { label: "a" }));
     assert!(!a.should_skip_rebuild(&Compared { label: "b" }));
-
-    let opaque = Opaque { label: "a" };
-    assert!(
-        !opaque.should_skip_rebuild(&Opaque { label: "a" }),
-        "nothing compares a view without `PartialEq`"
-    );
 
     assert!(Bounded { value: 1_u8 }.should_skip_rebuild(&Bounded { value: 1_u8 }));
     assert!(!Bounded { value: 1_u8 }.should_skip_rebuild(&Bounded { value: 2_u8 }));
     assert!(
         !Unbounded { value: 1_u8 }.should_skip_rebuild(&Unbounded { value: 1_u8 }),
-        "a view whose bounds do not make it `PartialEq` is taken each time"
+        "a view whose bounds make neither it nor its field comparable is taken each time"
     );
 
     let counter = Counter { start: 1 };
     assert!(counter.should_skip_rebuild(&Counter { start: 1 }));
     assert!(!counter.should_skip_rebuild(&Counter { start: 2 }));
+}
+
+/// Each row: a view whose type states no comparison, the same view built again from equal
+/// values, and whether the element skips it.
+#[test]
+fn a_derived_view_without_partial_eq_compares_field_by_field() {
+    let shared: Rc<[u32]> = Rc::from([1, 2]);
+    let fielded = |label, count, shared: &Rc<[u32]>| Fielded {
+        label,
+        count,
+        rows: vec![String::from("a"), String::from("b")],
+        shared: Rc::clone(shared),
+        point: Point { x: 1.0 },
+    };
+    let held = fielded("a", 1, &shared);
+    assert!(
+        fielded("a", 1, &shared).should_skip_rebuild(&held),
+        "a str, a u32, a Vec of String, one Rc handed on and a Copy + PartialEq value"
+    );
+    assert!(!fielded("b", 1, &shared).should_skip_rebuild(&held));
+    assert!(!fielded("a", 2, &shared).should_skip_rebuild(&held));
+    assert!(
+        !fielded("a", 1, &Rc::from([1, 2])).should_skip_rebuild(&held),
+        "an Rc compares by pointer: another allocation of equal values is another value"
+    );
+    let mut moved = fielded("a", 1, &shared);
+    moved.point = Point { x: 2.0 };
+    assert!(!moved.should_skip_rebuild(&held));
+    let mut grown = fielded("a", 1, &shared);
+    grown.rows.push(String::from("c"));
+    assert!(!grown.should_skip_rebuild(&held));
+
+    let orders = |customer: &str, filter| Orders {
+        orders: vec![Order {
+            number: 1,
+            customer: customer.to_owned(),
+        }],
+        filter,
+    };
+    let held = orders(
+        "Ada",
+        Filter::Named {
+            name: String::from("x"),
+        },
+    );
+    assert!(
+        orders(
+            "Ada",
+            Filter::Named {
+                name: String::from("x")
+            }
+        )
+        .should_skip_rebuild(&held),
+        "a Vec of a record and an enum, both deriving ViewValue"
+    );
+    assert!(
+        !orders(
+            "Grace",
+            Filter::Named {
+                name: String::from("x")
+            }
+        )
+        .should_skip_rebuild(&held)
+    );
+    assert!(
+        !orders(
+            "Ada",
+            Filter::Named {
+                name: String::from("y")
+            }
+        )
+        .should_skip_rebuild(&held)
+    );
+    assert!(!orders("Ada", Filter::Status(1)).should_skip_rebuild(&held));
+    assert!(orders("Ada", Filter::All).should_skip_rebuild(&orders("Ada", Filter::All)));
+    assert!(
+        orders("Ada", Filter::Status(2)).should_skip_rebuild(&orders("Ada", Filter::Status(2)))
+    );
+
+    assert!(Tally { start: 1 }.should_skip_rebuild(&Tally { start: 1 }));
+    assert!(!Tally { start: 1 }.should_skip_rebuild(&Tally { start: 2 }));
+    assert!(Unit.should_skip_rebuild(&Unit), "a view with no fields");
+}
+
+#[test]
+fn a_field_nothing_can_compare_takes_the_rebuild() {
+    let on_tap: Rc<dyn Fn()> = Rc::new(|| {});
+    let with_callback = WithCallback {
+        label: "a",
+        on_tap: Rc::clone(&on_tap),
+    };
+    assert!(
+        !with_callback.should_skip_rebuild(&with_callback.clone()),
+        "a closure, even the same one"
+    );
+
+    let cell = WithCell {
+        items: Rc::default(),
+    };
+    let offered = cell.clone();
+    offered.items.borrow_mut().push(1);
+    assert!(
+        !offered.should_skip_rebuild(&cell),
+        "a shared cell, written between the two views"
+    );
+    assert!(
+        !Choice::One.should_skip_rebuild(&Choice::One),
+        "a view enum compares only by its PartialEq"
+    );
 }
 
 /// A view that is `PartialEq` and reads a cell it shares: a write to the cell leaves two of

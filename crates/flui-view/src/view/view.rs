@@ -167,12 +167,15 @@ pub trait View: Any + 'static {
     ///
     /// # Opting in
     ///
-    /// A view type that derives `StatelessView` or `StatefulView` states it by
-    /// being `PartialEq`: the derive writes this method as the comparison of
-    /// the two views (ADR-0412). That comparison has to see everything `build`
-    /// reads. A `PartialEq` that leaves a field out, or a field that is a cell
-    /// the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over
-    /// a change and the view is not built again: such a type is marked
+    /// A view type that derives `StatelessView` or `StatefulView` gets this
+    /// method from the derive: the type's own `PartialEq` where it has one
+    /// (ADR-0412), and else its fields compared one by one, each through
+    /// [`crate::ViewValue`] or `Copy + PartialEq` (ADR-0448). A field nothing
+    /// can compare (a callback, a shared cell, a child view) takes the
+    /// rebuild. That comparison has to see everything `build` reads. A
+    /// `PartialEq` that leaves a field out, or a field that is a cell the
+    /// view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over a
+    /// change and the view is not built again: such a type is marked
     /// `#[view(always_rebuild)]`, which keeps this default, or reads the value
     /// through a signal. A view that implements `View` by hand overrides the
     /// method, and [`crate::Memo<V>`] wraps a `PartialEq` view whose type the
