@@ -47,7 +47,7 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReplySender, Served, record_issued, record_issued_matches,
     record_issued_outcome, record_issued_wait, send_reply,
 };
-use super::agent_input;
+use super::agent_input::{self, HoldsAsk};
 use super::agent_inspect::InspectTarget;
 use super::agent_journal;
 use super::agent_log;
@@ -361,9 +361,12 @@ impl UiRuntime {
     ) {
         let window = super::agent::window_of(presentation);
         let state = self.presentations.get(presentation);
-        let role = state
-            .and_then(|state| Self::with_leases(state, |leases| leases.role_of(lease)).flatten());
-        let Some(role) = role else {
+        let leased = state.and_then(|state| {
+            Self::with_leases(state, |leases| leases.role_of(lease))
+                .flatten()
+                .map(|role| (state, role))
+        });
+        let Some((state, role)) = leased else {
             let gone = if state.is_some() {
                 AgentError::LeaseEnded
             } else {
@@ -373,16 +376,14 @@ impl UiRuntime {
             report.dropped_stale += 1;
             return;
         };
-        // The ask of what the lease holds is the one call that is no window method: read from
-        // the table the role was just read from, in the turn, so it follows every call the lease
-        // sent before it.
+        // The ask of what the lease holds is the one call that is no window method: answered
+        // once the input jobs and held acts of the calls the lease sent before it are done, so
+        // the answer reads what those calls did.
         let call = match call.open_holds() {
             Ok(reply) => {
-                let answer = self
-                    .lease_holds(presentation, lease)
-                    .ok_or_else(|| AgentError::LeaseEnded.into_error(window));
-                // The asker's waker runs contained inside the send.
-                reply.send(answer);
+                let reply =
+                    ReplySender::new(reply, window, super::agent::issued_of(state), |_, _| {});
+                self.ask_lease_holds(state, HoldsAsk::new(lease, reply));
                 report.invoked += 1;
                 return;
             }

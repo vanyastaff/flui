@@ -11,6 +11,7 @@ use flui_foundation::testing::CountingWaker;
 use flui_protocol::{
     geometry::LogicalPoint, input::ActionSequence, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerButton, input::PointerDevice,
+    input::TrackpadAction,
     overlay::BuildState, overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
     record::RecordParams, tree::WindowId,
 };
@@ -35,7 +36,19 @@ fn ask(
     method: &str,
     params: &Value,
 ) -> Value {
-    let now = Instant::now();
+    ask_at(session, host, waker, id, method, params, Instant::now())
+}
+
+/// [`ask`], with the conversation's clock at `now`.
+fn ask_at(
+    session: &mut Session,
+    host: &mut HeadlessHost,
+    waker: &Waker,
+    id: u64,
+    method: &str,
+    params: &Value,
+    now: Instant,
+) -> Value {
     session.receive(
         &line(&json!({ "id": id, "method": method, "params": params })),
         now,
@@ -326,4 +339,309 @@ fn session_holds_leaves_out_a_window_that_closed_while_it_was_asked() {
             "app_subscriptions": [],
         }),
     );
+}
+
+/// The conversation's clock past the deadline of a request asked at `at`: its reply timeout
+/// and a minute for the play time an injection adds to it.
+fn past_reply_timeout(at: Instant) -> Instant {
+    at + Limits::default().reply_timeout + Duration::from_secs(60)
+}
+
+/// Sends `method` with `params` as request `id` at `at` and lets its deadline pass before any
+/// owner turn: the call is queued in the window and not yet played when the conversation
+/// answers it `timeout`. The instant the conversation's clock stands at after it.
+fn time_out(
+    session: &mut Session,
+    waker: &Waker,
+    id: u64,
+    method: &str,
+    params: &Value,
+    at: Instant,
+) -> Instant {
+    session.receive(
+        &line(&json!({ "id": id, "method": method, "params": params })),
+        at,
+    );
+    session.poll(at, waker);
+    let late = past_reply_timeout(at);
+    session.poll(late, waker);
+    let answer = transmitted(session)
+        .into_iter()
+        .find(|line| line["id"] == json!(id))
+        .expect("the request is answered at its deadline");
+    assert_eq!(answer["error"]["code"], "timeout", "{answer}");
+    late
+}
+
+/// The pointers and keys the one window of `held` lists.
+fn input_of(held: &Value) -> (Value, Value) {
+    let window = &held["windows"][0];
+    (window["pointers"].clone(), window["keys"].clone())
+}
+
+/// A mouse that only moved holds nothing. An `input.inject` that puts it down, still queued when
+/// its request timed out, is listed by a `session.holds` sent after it, and an
+/// `input.release_actions` still queued the same way is reflected too: the answer waits for the
+/// input work the lease queued before the ask.
+#[test]
+fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let mut driver = greeted(&service, Instant::now(), &waker);
+    let window = windows(&mut driver, &mut host, &waker)[0];
+    let to = |x: f64| PointerAction::Move {
+        to: LogicalPoint::new(x, 50.0),
+        duration_ms: 0,
+        pressure: None,
+    };
+    let mouse = |actions: Vec<PointerAction>| {
+        json!(InputParams::new(
+            window,
+            ActionSequence::new(vec![InputSource::Pointer {
+                id: "mouse".to_owned(),
+                device: PointerDevice::Mouse,
+                actions,
+            }]),
+        ))
+    };
+
+    let _ = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        1,
+        "input.inject",
+        &mouse(vec![to(50.0)]),
+    ));
+    let hovering = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        2,
+        "session.holds",
+        &json!({}),
+    ));
+    assert_eq!(input_of(&hovering), (json!([]), json!([])), "{hovering}");
+
+    let pressed_at = time_out(
+        &mut driver,
+        &waker,
+        3,
+        "input.inject",
+        &mouse(vec![
+            to(60.0),
+            PointerAction::Down {
+                button: PointerButton::Primary,
+                pressure: None,
+            },
+        ]),
+        Instant::now(),
+    );
+    let pressed = result_of(ask_at(
+        &mut driver,
+        &mut host,
+        &waker,
+        4,
+        "session.holds",
+        &json!({}),
+        pressed_at,
+    ));
+    assert_eq!(input_of(&pressed), (json!(["mouse"]), json!([])), "{pressed}");
+
+    let released_at = time_out(
+        &mut driver,
+        &waker,
+        5,
+        "input.release_actions",
+        &json!({ "window": window }),
+        pressed_at,
+    );
+    let released = result_of(ask_at(
+        &mut driver,
+        &mut host,
+        &waker,
+        6,
+        "session.holds",
+        &json!({}),
+        released_at,
+    ));
+    assert_eq!(input_of(&released), (json!([]), json!([])), "{released}");
+}
+
+/// Two contacts and two keys pressed in turn are listed as they went down, the earliest first,
+/// not sorted by name.
+#[test]
+fn session_holds_lists_contacts_and_keys_in_the_order_they_went_down() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let mut driver = greeted(&service, Instant::now(), &waker);
+    let window = windows(&mut driver, &mut host, &waker)[0];
+    let at = |x: f64| PointerAction::Move {
+        to: LogicalPoint::new(x, 50.0),
+        duration_ms: 0,
+        pressure: None,
+    };
+    let down = || PointerAction::Down {
+        button: PointerButton::Primary,
+        pressure: None,
+    };
+    let press = InputParams::new(
+        window,
+        ActionSequence::new(vec![
+            InputSource::Pointer {
+                id: "zeta".to_owned(),
+                device: PointerDevice::Touch,
+                actions: vec![at(40.0), down()],
+            },
+            InputSource::Pointer {
+                id: "alpha".to_owned(),
+                device: PointerDevice::Touch,
+                actions: vec![at(80.0), at(80.0), down()],
+            },
+            InputSource::Keys {
+                id: "keyboard".to_owned(),
+                actions: vec![
+                    KeyAction::Down {
+                        key: "a".to_owned(),
+                    },
+                    KeyAction::Down {
+                        key: "Shift".to_owned(),
+                    },
+                ],
+            },
+        ]),
+    );
+    let _ = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        1,
+        "input.inject",
+        &json!(press),
+    ));
+    let held = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        2,
+        "session.holds",
+        &json!({}),
+    ));
+    assert_eq!(
+        input_of(&held),
+        (json!(["zeta", "alpha"]), json!(["a", "Shift"])),
+        "{held}"
+    );
+}
+
+/// A trackpad gesture the driver began and left under way is the driver lease's gesture: its
+/// answer says so, and an observer of the same window, whose lease began none, says not.
+#[test]
+fn session_holds_names_the_gesture_under_way_for_the_lease_that_began_it() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let mut driver = greeted(&service, Instant::now(), &waker);
+    let mut observer = greeted_as(&service, Instant::now(), &waker, Some("observer")).0;
+    let window = windows(&mut driver, &mut host, &waker)[0];
+    let begin = InputParams::new(
+        window,
+        ActionSequence::new(vec![InputSource::Trackpad {
+            id: "trackpad".to_owned(),
+            actions: vec![
+                TrackpadAction::Begin {
+                    at: LogicalPoint::new(50.0, 50.0),
+                },
+                TrackpadAction::Pan { dx: 0.0, dy: 10.0 },
+            ],
+        }]),
+    );
+    let _ = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        1,
+        "input.inject",
+        &json!(begin),
+    ));
+    let held = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        2,
+        "session.holds",
+        &json!({}),
+    ));
+    assert_eq!(held["windows"][0]["gesture"], json!(true), "{held}");
+    assert_eq!(held["windows"][0]["pointers"], json!([]), "{held}");
+    let _ = result_of(ask(
+        &mut observer,
+        &mut host,
+        &waker,
+        1,
+        "perf.start",
+        &json!({ "window": window }),
+    ));
+    let observed = result_of(ask(
+        &mut observer,
+        &mut host,
+        &waker,
+        2,
+        "session.holds",
+        &json!({}),
+    ));
+    assert_eq!(observed["windows"][0]["gesture"], json!(false), "{observed}");
+}
+
+/// A connection that holds a span in each of two windows lists them in window order, whichever
+/// answered first.
+#[test]
+fn session_holds_lists_windows_in_window_order() {
+    let service = service(Limits::default(), None);
+    let (mut host, mut agent, _presses) = shown(&service);
+    let second = host.open_window(HeadlessWindow::new(120, 120));
+    host.attach_to(
+        second,
+        &Counter {
+            presses: Arc::new(AtomicU32::new(0)),
+        },
+    )
+    .expect("mount the second window");
+    host.serve_window(second, &mut agent);
+    let _ = host.pump(Duration::from_millis(16));
+    let waker = CountingWaker::new().shared().waker();
+    let mut session = greeted(&service, Instant::now(), &waker);
+    let mut listed = windows(&mut session, &mut host, &waker);
+    assert_eq!(listed.len(), 2, "both windows are served: {listed:?}");
+    // The later window is called first, so its lease is the conversation's first.
+    for (id, window) in [(1, listed[1]), (2, listed[0])] {
+        let _ = result_of(ask(
+            &mut session,
+            &mut host,
+            &waker,
+            id,
+            "perf.start",
+            &json!({ "window": window }),
+        ));
+    }
+    let held = result_of(ask(
+        &mut session,
+        &mut host,
+        &waker,
+        3,
+        "session.holds",
+        &json!({}),
+    ));
+    listed.sort();
+    let answered: Vec<WindowId> = held["windows"]
+        .as_array()
+        .expect("a list of windows")
+        .iter()
+        .map(|entry| {
+            serde_json::from_value::<WindowId>(entry["window"].clone()).expect("a window id")
+        })
+        .collect::<Vec<WindowId>>();
+    assert_eq!(answered, listed, "{held}");
 }
