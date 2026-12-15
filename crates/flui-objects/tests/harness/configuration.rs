@@ -24,7 +24,7 @@ use flui_objects::*;
 use flui_painting::paint::{Clip, FilterQuality, ImageFilter, Shader, TextureId};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::input_regions::InputRegionKind;
@@ -36,6 +36,7 @@ use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_semantics::SemanticsConfiguration;
 
 use super::RENDER_OBJECT_TYPES;
+use crate::live_paint::{ELEVATION, FILL, SHADOW, SurfacePaint};
 
 /// The two constraints a row's tree is laid out under: a loose window and a small tight one,
 /// so a size, a count of children shown and an overflow can each come out otherwise.
@@ -335,8 +336,24 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPhysicalModel", || {
         box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
     }),
+    // Live values of one source: the configuration reads each value from it,
+    // and attaching subscribes it once (ADR-0423 §3).
     ("RenderPhysicalShape", || {
-        box_node(RenderPhysicalShape::new(Color::WHITE)).child(leaf())
+        let surface = PaintRecord::source(
+            SurfacePaint {
+                fill: Color::WHITE,
+                shadow: Color::BLACK,
+                elevation: 2.0,
+            }
+            .record(),
+            (),
+        );
+        box_node(
+            RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
+                .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
+                .with_elevation(PaintValue::live(surface, ELEVATION)),
+        )
+        .child(leaf())
     }),
     ("RenderRepaintBoundary", || {
         box_node(RenderRepaintBoundary::new()).child(leaf())

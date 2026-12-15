@@ -90,7 +90,9 @@ impl PhysicalShape {
         self
     }
 
-    /// Sets the child painted on top of the surface.
+    /// Sets the child painted on top of the surface. Without one the surface
+    /// still casts its shadow and paints its fill over the smallest size its
+    /// constraints allow.
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
         self.child = Child::some(child.into_view());

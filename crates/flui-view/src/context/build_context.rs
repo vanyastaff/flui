@@ -663,6 +663,18 @@ pub trait LifecycleContext: BuildContext {
         None
     }
 
+    /// The capability to open windows beyond this one, each in a UI runtime
+    /// of its own and owned by the [`OpenWindow`](crate::OpenWindow) its open
+    /// returns (ADR-0446). Acquire it in a lifecycle hook (`create_state`,
+    /// `init_state` or `did_change_dependencies`) and move it into the
+    /// callback that opens a window; `build` receives a [`BuildContext`],
+    /// which has no such method.
+    ///
+    /// `None` for a bare owner, and on a host that opens no second window.
+    fn windows(&self) -> Option<crate::Windows> {
+        None
+    }
+
     /// This element tree's exact focus manager.
     ///
     /// A build owner always has one focus tree, so this capability is

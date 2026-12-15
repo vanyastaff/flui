@@ -1073,6 +1073,13 @@ impl WidgetsBinding {
     pub fn set_window_handle(&self, handle: crate::WindowHandle) {
         self.inner.write().build_owner.set_window_handle(handle);
     }
+
+    /// Give the elements of this binding the capability to open windows, so
+    /// `LifecycleContext::windows` answers. Call before the root is attached.
+    #[doc(hidden)]
+    pub fn set_windows(&self, windows: crate::Windows) {
+        self.inner.write().build_owner.set_windows(windows);
+    }
 }
 
 impl std::fmt::Debug for WidgetsBinding {

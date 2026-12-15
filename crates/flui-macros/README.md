@@ -15,13 +15,13 @@ the entry attribute is `flui::main`.
 | `#[derive(Inspect)]` | `impl Inspect` for a struct or an enum | `flui_foundation::inspect` |
 | `#[derive(MotionValue)]` | `impl MotionValue` from each field's vector and rest distances; a field written `f64` states `#[motion(length)]` or `#[motion(fraction)]` | `flui_animation` |
 | `#[derive(Lerp)]` | a fieldwise `impl Lerp` | `flui_foundation::geometry` |
-| `#[derive(Routable)]` | `impl Routable` from `#[route("…")]` patterns | `flui_widgets` |
+| `#[derive(Routable)]` | `impl Routable` from `#[route("…")]` patterns and `#[nest("…")]` prefixes over a child route type | `flui_widgets` |
 | `#[flui::main]` | the entry every platform starts an application from | `flui` |
 
 The attributes each macro takes, what it refuses and why are in its rustdoc
 (`cargo doc -p flui-macros --open`). [`ARCHITECTURE.md`](ARCHITECTURE.md) records the
 decisions behind them: how an expansion finds its runtime crate, how `Inspect`
-maps a field, how `Routable` orders its patterns.
+maps a field, how `Routable` orders its patterns and prefixes.
 
 A view, as an application writes one:
 

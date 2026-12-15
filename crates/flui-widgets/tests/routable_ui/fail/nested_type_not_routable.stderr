@@ -1,0 +1,24 @@
+error[E0277]: the trait bound `Settings: Routable` is not satisfied
+  --> tests/routable_ui/fail/nested_type_not_routable.rs:11:21
+   |
+11 |     Settings(Nested<Settings>),
+   |                     ^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Routable` is not implemented for `Settings`
+  --> tests/routable_ui/fail/nested_type_not_routable.rs:4:1
+   |
+ 4 | struct Settings;
+   | ^^^^^^^^^^^^^^^
+help: the trait `Routable` is implemented for `AppRoute`
+  --> tests/routable_ui/fail/nested_type_not_routable.rs:6:10
+   |
+ 6 | #[derive(Routable, Clone, PartialEq)]
+   |          ^^^^^^^^
+note: required by a bound in `flui_widgets::__derive::Nest::Child`
+  --> src/router/__derive.rs
+   |
+   | pub trait Nest<M>: Routable {
+   |     /// The child route type.
+   |     type Child: Routable;
+   |                 ^^^^^^^^ required by this bound in `Nest::Child`
+   = note: this error originates in the derive macro `Routable` (in Nightly builds, run with -Z macro-backtrace for more info)

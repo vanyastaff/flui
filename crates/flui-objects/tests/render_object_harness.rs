@@ -184,6 +184,8 @@ mod grid;
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
+#[path = "harness/live_paint.rs"]
+mod live_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
 #[path = "harness/predictions.rs"]
@@ -235,7 +237,7 @@ use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
-use flui_painting::{Canvas, DrawOp, paint::Paint};
+use flui_painting::{Canvas, DrawOp, PaintValue, paint::Paint};
 use flui_painting::{
     paint::{Clip, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
@@ -264,6 +266,9 @@ use flui_rendering::{
     view::{ScrollDirection, ScrollPosition},
 };
 use flui_semantics::{SemanticsConfiguration, SemanticsRole, Toggled};
+use live_paint::{
+    ELEVATION, FILL, OneValue, SHADOW, SurfacePaint, SurfaceSource, Written, live, one_value, set,
+};
 
 /// Describes a test double that has no fields of its own to report.
 macro_rules! inspect_nothing {
@@ -8420,6 +8425,109 @@ fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     );
 }
 
+/// A physical model or shape with no child is a surface of the size its
+/// constraints give it: it casts its shadow and paints its fill there, and at
+/// zero size it draws nothing.
+fn harness_physical_model_without_child_paints_its_surface() {
+    let surfaces = |clip: Clip| -> [(&'static str, TreeNode); 3] {
+        [
+            (
+                "rectangle model",
+                box_node(
+                    RenderPhysicalModel::new(Color::WHITE)
+                        .with_elevation(6.0)
+                        .with_clip_behavior(clip),
+                ),
+            ),
+            (
+                "circle model",
+                box_node(
+                    RenderPhysicalModel::new(Color::WHITE)
+                        .with_elevation(6.0)
+                        .with_shape(BoxShape::Circle)
+                        .with_clip_behavior(clip),
+                ),
+            ),
+            (
+                "shape",
+                box_node(
+                    RenderPhysicalShape::new(Color::WHITE)
+                        .with_elevation(6.0)
+                        .with_clip_behavior(clip),
+                ),
+            ),
+        ]
+    };
+    let fills = |op: &DrawOp| matches!(op, DrawOp::RRect { .. } | DrawOp::Path { .. });
+
+    for clip in [
+        Clip::None,
+        Clip::HardEdge,
+        Clip::AntiAlias,
+        Clip::AntiAliasWithSaveLayer,
+    ] {
+        for (name, node) in surfaces(clip) {
+            let run = RenderTester::mount(node)
+                .with_size(Size::new(96.0, 64.0))
+                .run_frame();
+            let commands = run.draw_list();
+            assert_eq!(
+                commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+                1,
+                "a childless {name} under {clip:?} casts its shadow; commands:\n{commands:#?}",
+            );
+            assert_eq!(
+                commands.count(fills),
+                1,
+                "a childless {name} under {clip:?} fills its shape once; commands:\n{commands:#?}",
+            );
+            assert_eq!(
+                commands.count(|op| matches!(op, DrawOp::Paint { .. })),
+                0,
+                "a childless {name} under {clip:?} fills its shape, not the canvas; commands:\n{commands:#?}",
+            );
+            let shadow_idx = commands
+                .position(|op| matches!(op, DrawOp::Shadow { .. }))
+                .expect("shadow counted above");
+            let fill_idx = commands.position(fills).expect("fill counted above");
+            assert!(
+                shadow_idx < fill_idx,
+                "a childless {name} casts its shadow before the fill; commands:\n{commands:#?}",
+            );
+            let clip_layers = run
+                .layer_tree()
+                .expect("a painted frame")
+                .iter()
+                .filter(|(_, node)| {
+                    matches!(
+                        node.layer(),
+                        flui_layer::Layer::ClipRect(_)
+                            | flui_layer::Layer::ClipRRect(_)
+                            | flui_layer::Layer::ClipPath(_)
+                            | flui_layer::Layer::ClipSuperellipse(_)
+                    )
+                })
+                .count();
+            assert_eq!(
+                clip_layers, 0,
+                "a childless {name} under {clip:?} has nothing to clip"
+            );
+        }
+
+        for (name, node) in surfaces(clip) {
+            let run = RenderTester::mount(node)
+                .with_constraints(loose(200.0))
+                .run_frame();
+            let commands = run.draw_list();
+            assert_eq!(
+                commands.count(|op| matches!(op, DrawOp::Shadow { .. }) || fills(op)),
+                0,
+                "a childless {name} of zero size draws nothing; commands:\n{commands:#?}",
+            );
+        }
+    }
+}
+
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
@@ -8457,7 +8565,354 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
                 && commands.count(|op| matches!(op, DrawOp::Rect { .. })) > 0,
             "elevation {requested} still paints the fill and the child; commands:\n{commands:#?}",
         );
+
+        // A live elevation is normalized where it is read: its source keeps
+        // what its owner wrote, and the model paints no shadow for it.
+        let source = one_value(4.0);
+        let mut run = RenderTester::mount(
+            box_node(RenderPhysicalShape::new(Color::WHITE).with_elevation(live(&source)))
+                .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        assert_eq!(
+            run.draw_list()
+                .count(|op| matches!(op, DrawOp::Shadow { .. })),
+            1,
+            "a live elevation of 4 casts a shadow"
+        );
+        set(&source, requested);
+        run.pump();
+        let commands = run.draw_list();
+        assert_eq!(
+            flui_rendering::testing::RenderReads::read::<RenderPhysicalShape, f64>(
+                &run,
+                run.root(),
+                RenderPhysicalShape::elevation,
+            )
+            .expect("one physical shape"),
+            0.0,
+            "a live elevation of {requested} reads as zero"
+        );
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+            0,
+            "a live elevation of {requested} casts no shadow; commands:\n{commands:#?}",
+        );
+        assert!(
+            commands.count(|op| matches!(op, DrawOp::Path { .. })) > 0,
+            "a live elevation of {requested} still paints the fill; commands:\n{commands:#?}",
+        );
     }
+}
+
+/// The fill a physical shape painted last, read from its path draw.
+fn shape_fill(run: &FrameRun) -> Option<Color> {
+    run.draw_list()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Path { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+}
+
+/// A shape whose fill and shadow colors and elevation are read from three
+/// sources, over a red child.
+fn live_shape(
+    color: &Rc<OneValue<Color>>,
+    shadow: &Rc<OneValue<Color>>,
+    elevation: &Rc<OneValue<f64>>,
+) -> FrameRun {
+    RenderTester::mount(
+        box_node(
+            RenderPhysicalShape::new(live(color))
+                .with_shadow_color(live(shadow))
+                .with_elevation(live(elevation)),
+        )
+        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame()
+}
+
+/// A live fill color, shadow color or elevation that changes repaints the
+/// shape with the new value and lays nothing out (ADR-0423 §3).
+fn harness_physical_shape_live_values_repaint_without_layout() {
+    let color = one_value(Color::WHITE);
+    let shadow = one_value(Color::BLACK);
+    let elevation = one_value(2.0);
+    let mut run = live_shape(&color, &shadow, &elevation);
+    assert_eq!(shape_fill(&run), Some(Color::WHITE));
+
+    let blue = Color::rgb(0, 0, 255);
+    let green = Color::rgb(0, 255, 0);
+    for name in ["color", "shadow", "elevation"] {
+        let before = run.owner().counters();
+        let changed = match name {
+            "color" => set(&color, blue),
+            "shadow" => set(&shadow, green),
+            _ => set(&elevation, 6.0),
+        };
+        assert!(changed, "the {name} source changed");
+        run.pump();
+        let after = run.owner().counters();
+        assert_eq!(
+            after.nodes_laid_out, before.nodes_laid_out,
+            "a live {name} lays nothing out"
+        );
+        assert!(
+            after.nodes_painted > before.nodes_painted,
+            "a live {name} repaints the shape"
+        );
+    }
+    assert_eq!(shape_fill(&run), Some(blue));
+    let shadows = run
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Shadow {
+                color, elevation, ..
+            } => Some((*color, *elevation)),
+            _ => None,
+        })
+        .collect::<Vec<(Color, f64)>>();
+    assert_eq!(shadows, [(green, 6.0)]);
+
+    // An equal value notifies nothing, so the next frame is idle.
+    assert!(!set(&color, blue));
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 0);
+}
+
+/// Values that read one source subscribe it once: a surface whose fill,
+/// shadow color and elevation one record holds is one listener of it, and
+/// a change of the record repaints all three with one mark.
+///
+/// Red-check: subscribe each live value's source in its own slot, and the
+/// record holds three listeners.
+fn harness_physical_shape_values_of_one_source_subscribe_once() {
+    let blue = Color::rgb(0, 0, 255);
+    let green = Color::rgb(0, 255, 0);
+    let surface: Rc<SurfaceSource> = flui_painting::PaintRecord::source(
+        SurfacePaint {
+            fill: Color::WHITE,
+            shadow: Color::BLACK,
+            elevation: 2.0,
+        }
+        .record(),
+        (),
+    );
+    let mut run = RenderTester::mount(
+        box_node(
+            RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
+                .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
+                .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION)),
+        )
+        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert_eq!(surface.listeners(), 1, "one subscription for three values");
+
+    let _: bool = surface.write(
+        SurfacePaint {
+            fill: blue,
+            shadow: green,
+            elevation: 5.0,
+        }
+        .record(),
+    );
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "one change of the record marks the shape once"
+    );
+    run.pump();
+    assert_eq!(shape_fill(&run), Some(blue));
+    assert_eq!(
+        run.draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Shadow {
+                    color, elevation, ..
+                } => Some((*color, *elevation)),
+                _ => None,
+            })
+            .collect::<Vec<(Color, f64)>>(),
+        [(green, 5.0)]
+    );
+
+    // The fill takes a fixed color: the record still feeds the other two,
+    // so its subscription stays.
+    let root = run.root();
+    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+        run.owner_mut(),
+        root,
+        |node| node.set_color(Color::WHITE),
+    );
+    assert_eq!(
+        surface.listeners(),
+        1,
+        "the values left on the source keep its subscription"
+    );
+    // The shadow color and the elevation take fixed values too: nothing
+    // reads the record, so its subscription goes.
+    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+        run.owner_mut(),
+        root,
+        |node| node.set_shadow_color(Color::BLACK) | node.set_elevation(1.0),
+    );
+    assert_eq!(surface.listeners(), 0, "a source nothing reads is let go");
+}
+
+/// A shape detached while it stays alive, as a relocation under a
+/// `GlobalKey` detaches it, withdraws every live value's subscription; a
+/// setter given another source while it is detached subscribes nothing,
+/// and attaching it back subscribes each source it holds once.
+fn harness_physical_shape_detached_live_values_mark_nothing() {
+    let color = one_value(Color::WHITE);
+    let shadow = one_value(Color::BLACK);
+    let elevation = one_value(2.0);
+    let counts = || [color.listeners(), shadow.listeners(), elevation.listeners()];
+    let mut run = live_shape(&color, &shadow, &elevation);
+    assert_eq!(
+        counts(),
+        [1, 1, 1],
+        "an attached shape subscribes each source"
+    );
+    set(&color, Color::rgb(1, 2, 3));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "an attached shape is marked once per change"
+    );
+
+    // Red-check: leave the subscriptions in place in
+    // `RenderPhysicalClip::detach`, and each source keeps its listener.
+    let root = run.root();
+    let detached = run
+        .owner_mut()
+        .detach_render_subtrees(&[root])
+        .expect("the attached shape detaches");
+    assert_eq!(
+        counts(),
+        [0, 0, 0],
+        "detach withdraws the subscription of every live value and keeps the values"
+    );
+    // The owner withdrew the shape's attachment at detach and admits no
+    // mark for it, so this holds with the subscriptions left in place too:
+    // the listener counts above pin their withdrawal.
+    set(&color, Color::rgb(4, 5, 6));
+    set(&shadow, Color::rgb(7, 8, 9));
+    set(&elevation, 9.0);
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        0,
+        "the owner admits no mark for a detached shape"
+    );
+
+    // Red-check: keep the handle in `PaintSubscriptions::detach`, and the
+    // setter subscribes the new source while the shape is detached.
+    let fresh = one_value(Color::rgb(20, 20, 20));
+    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+        run.owner_mut(),
+        root,
+        |node| node.set_color(live(&fresh)),
+    );
+    assert_eq!(
+        [Rc::strong_count(&color), fresh.listeners()],
+        [1, 0],
+        "a detached shape stores the new source, lets the old one go and subscribes nothing"
+    );
+
+    // The source the setter stored while the shape was detached is the one
+    // attach subscribes; the first attach above pins that it subscribes.
+    run.owner_mut()
+        .attach_render_subtrees(detached)
+        .expect("the detached shape attaches again");
+    assert_eq!(
+        [fresh.listeners(), shadow.listeners(), elevation.listeners()],
+        [1, 1, 1],
+        "attach subscribes each source the shape holds once, the one set while detached included"
+    );
+    // Red-check: subscribe with relays of the handle the detach withdrew,
+    // and the owner drops their marks.
+    set(&fresh, Color::rgb(10, 11, 12));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "the attached shape is marked through the source it was given while detached"
+    );
+}
+
+/// A setter given the source field the shape already reads changes
+/// nothing; one given another source closes the old subscription and
+/// subscribes the new one once.
+///
+/// Red-check: subscribe the new source without closing the old one, or
+/// twice, and the sources' listeners show it.
+fn harness_physical_shape_swapped_live_value_resubscribes_once() {
+    let first = one_value(Color::WHITE);
+    let second = one_value(Color::BLACK);
+    let mut run = RenderTester::mount(
+        box_node(RenderPhysicalShape::new(live(&first)))
+            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let root = run.root();
+    let set = |run: &mut FrameRun, source: &Rc<OneValue<Color>>| {
+        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
+        flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
+            run.owner_mut(),
+            root,
+            |node| {
+                impact = node.set_color(live(source));
+                impact
+            },
+        );
+        impact
+    };
+    assert_eq!(first.listeners(), 1, "the shape subscribes its source");
+    assert!(
+        set(&mut run, &first).is_none(),
+        "the same field of the same source, compared by its Rc, changes nothing"
+    );
+    assert_eq!(
+        first.listeners(),
+        1,
+        "the same source is not subscribed again"
+    );
+    assert_eq!(
+        set(&mut run, &second),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
+    assert_eq!(
+        [first.listeners(), second.listeners()],
+        [0, 1],
+        "the replaced source is let go and the new one subscribed once"
+    );
+    assert_eq!(
+        Rc::strong_count(&first),
+        1,
+        "the shape holds the replaced source no more"
+    );
+    run.pump();
+    assert_eq!(shape_fill(&run), Some(Color::BLACK));
+
+    live_paint::set(&first, Color::rgb(1, 1, 1));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        0,
+        "the replaced source is no longer subscribed"
+    );
+    live_paint::set(&second, Color::rgb(2, 2, 2));
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        1,
+        "the new source marks the shape"
+    );
+    run.pump();
+    assert_eq!(shape_fill(&run), Some(Color::rgb(2, 2, 2)));
 }
 
 // The `usesSaveLayer` fork (research plan trap) — controls WHERE the
@@ -14222,6 +14677,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     image_paint,
     layout_geometry,
+    live_paint,
     overflow_bar,
     predictions,
     shown,
@@ -16434,8 +16890,28 @@ fn family_clips_and_effects() {
                 harness_physical_model_elevation_casts_shadow_before_fill_and_child,
             ),
             (
+                "physical_model_without_child_paints_its_surface",
+                harness_physical_model_without_child_paints_its_surface,
+            ),
+            (
                 "physical_model_unusable_elevation_casts_no_shadow",
                 harness_physical_model_unusable_elevation_casts_no_shadow,
+            ),
+            (
+                "physical_shape_live_values_repaint_without_layout",
+                harness_physical_shape_live_values_repaint_without_layout,
+            ),
+            (
+                "physical_shape_detached_live_values_mark_nothing",
+                harness_physical_shape_detached_live_values_mark_nothing,
+            ),
+            (
+                "physical_shape_swapped_live_value_resubscribes_once",
+                harness_physical_shape_swapped_live_value_resubscribes_once,
+            ),
+            (
+                "physical_shape_values_of_one_source_subscribe_once",
+                harness_physical_shape_values_of_one_source_subscribe_once,
             ),
             (
                 "physical_shape_hit_test_triangular_clipper",

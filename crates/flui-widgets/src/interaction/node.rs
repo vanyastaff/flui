@@ -863,6 +863,25 @@ impl InteractiveNodeState {
         states.write(WRITTEN, values);
     }
 
+    /// Disposes the recognizers, the tap and the focus part, then clears
+    /// what the node wrote to its controller: a shared controller keeps no
+    /// state of a control that is gone. Each step is contained in `failure`,
+    /// so one that panics leaves the rest to run.
+    fn dispose_hosts(&mut self, failure: &mut FirstPanic) {
+        failure.contain(|| self.recognizers.dispose());
+        // A request from assistive technology that arrives late finds no
+        // callback; the outgoing closure is user code.
+        failure.contain(|| self.tap.set(None, None));
+        if let Some(focus) = &mut self.focus {
+            failure.contain(|| focus.dispose());
+        }
+        if let Some(states) = self.states.take() {
+            let _inside: u32 = states.take_pointers_inside();
+            let _contact: bool = states.take_contact_pressed();
+            failure.contain(|| states.write(WRITTEN, WidgetStates::NONE));
+        }
+    }
+
     /// The chain above the node.
     fn ambient_actions(&self) -> Option<ActionChain> {
         if self.layered {
@@ -1243,20 +1262,17 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
     /// A recognizer's cancellation runs its callbacks. One that panics does
     /// not keep the focus node attached: both hosts are disposed, and the
     /// first failure is raised after the second.
+    ///
+    /// The whole teardown runs inside the controller's
+    /// [`while_disposing`](WidgetStatesController::while_disposing): a
+    /// cancelled contact clearing `Pressed`, the focus node's blur clearing
+    /// `Focused` and the last clear below all reach its listeners as this
+    /// control's teardown, never as an interaction.
     fn dispose(&mut self) {
         let mut failure = FirstPanic::new();
-        failure.contain(|| self.recognizers.dispose());
-        // A request from assistive technology that arrives late finds no
-        // callback; the outgoing closure is user code.
-        failure.contain(|| self.tap.set(None, None));
-        if let Some(focus) = &mut self.focus {
-            failure.contain(|| focus.dispose());
-        }
-        // A shared controller keeps no state of a control that is gone.
-        if let Some(states) = self.states.take() {
-            let _inside: u32 = states.take_pointers_inside();
-            let _contact: bool = states.take_contact_pressed();
-            failure.contain(|| states.write(WRITTEN, WidgetStates::NONE));
+        match self.states.clone() {
+            Some(states) => states.while_disposing(|| self.dispose_hosts(&mut failure)),
+            None => self.dispose_hosts(&mut failure),
         }
         failure.resume();
     }

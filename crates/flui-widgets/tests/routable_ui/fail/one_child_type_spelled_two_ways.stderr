@@ -1,0 +1,8 @@
+error[E0119]: conflicting implementations of trait `From<SettingsRoute>` for type `AppRoute`
+  --> tests/routable_ui/fail/one_child_type_spelled_two_ways.rs:16:18
+   |
+14 |     Me(Nested<SettingsRoute>),
+   |               ------------- first implementation here
+15 |     #[nest("/admin")]
+16 |     Admin(Nested<Preferences>),
+   |                  ^^^^^^^^^^^ conflicting implementation for `AppRoute`
