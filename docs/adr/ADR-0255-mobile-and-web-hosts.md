@@ -356,8 +356,8 @@ text-input paths its platform requires.
     FLUI's has none of them (`crates/flui-native/src/owner/apple/ios.rs`).
 
 14. **Keyboard, back and the plist.**
-    - The keyboard's frame arrives through the keyboard notifications, which work at the iOS 13
-      floor. `UIKeyboardLayoutGuide` (iOS 15) is a gated refinement under ADR-0244 decision 4.
+    - The keyboard's frame arrives through the keyboard notifications. `UIKeyboardLayoutGuide`
+      came with iOS 15, the floor, so a call to it takes no version proof (ADR-0244 decision 4).
     - Back is app-owned on iOS: a `UIScreenEdgePanGestureRecognizer` feeding the same "can the app
       pop" contract as Android (decision 3).
     - The generated `Info.plist` gains `UIApplicationSupportsIndirectInputEvents`, iPad orientations,

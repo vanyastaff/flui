@@ -618,7 +618,14 @@ uses (`kStdFakeBoldInterpKeys` `{9, 36}`, `kStdFakeBoldInterpValues`
 `{1/24, 1/32}`), recalled from Skia source and not checked against a clone.
 The contour emboldener moves each point by its strength on each side, so the
 strength passed is half the width. Colour (`COLR`) and bitmap glyphs are drawn
-without the growth.
+without the growth. `Synthesis::embolden_width` is the width at a size. A
+glyph on `flui-engine`'s field route is rasterized at the canonical 48 px,
+whose ratio is 1/32; the run's own device size may ask for up to 1/24, and the
+glyph shader moves the field's edge outward by the remainder, half on each
+side (the instance's edge bias), so bold text weighs the same on both routes.
+The bias fades out where the field has saturated, so the slot's padding takes
+no tint, and a segment holding a biased glyph leaves the early-Z compact path,
+whose instance carries its depth in the lane the bias takes.
 
 **Flutter:** Skia's paragraph module emboldens when the wanted weight is at
 least SemiBold and at least 200 above the face, and then by one width
@@ -645,15 +652,17 @@ Roboto more.
 advances, so heavy synthetic weights sit tighter than a real bold face; Gecko
 widens advances, Skia does not. A medium weight (500) on Regular paints as
 Regular. A face whose `OS/2` class understates the weight the platform matched
-it by is emboldened again. The field (MSDF) route rasterizes at its canonical
-48 px, so below 36 px its growth is the 1/32 ratio and text drawn there is up
-to a quarter lighter than the same run on the grid. The strength is not yet
-checked against Skia's source per platform. Locked by
-`embolden_weight_is_the_weight_the_face_lacks` and
+it by is emboldened again. The field route grows the edge symmetrically by
+the remainder, where the rasterizer grows the right and top edges, so a glyph
+drawn there is offset from where the grid draws it by half that remainder,
+at most `size / 192` times the embolden scale. The strength is not yet
+checked against Skia's source per platform.
+Locked by `embolden_weight_is_the_weight_the_face_lacks` and
 `synthetic_bold_grows_a_glyph_by_the_weight_it_adds`
 (`tests/parley_oracle.rs`), `synthetic_bold_adds_the_weight_the_face_lacks`
-(`tests/text_paint_attributes.rs`) and `synthetic_bold_inks_more_than_regular`
-(a readback, `flui-engine`).
+(`tests/text_paint_attributes.rs`), and the readbacks
+`synthetic_bold_inks_more_than_regular` and `field_bold_inks_as_grid_bold`
+(`flui-engine`).
 
 ### 11. The font collection is app-scoped and passed explicitly; each UI runtime shapes through its own context
 

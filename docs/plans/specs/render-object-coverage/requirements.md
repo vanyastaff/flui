@@ -151,8 +151,8 @@ crate and follow the rules below.
 Ungated: R1–R5, R7–R9, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R12 (two read-only predicates of `flui-rendering` that its liveness
 reads; the owner granted them to RC15 as an exception,
-[design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the visibility observer of R19 (two fields on the
-leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
+[design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the visibility observer of R19 (the leader
+watch's transform and paint clip, read by `SceneVersion::leader_placement`) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
 (`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",
 12). R5 uses one read that lands with the same fix (decision 13) and R3 may need a defect fix
@@ -1226,13 +1226,15 @@ Widgets `GeometryObserver` and `VisibilityObserver`.
 - A visibility observer reports the fraction of its subtree the ancestors' clips leave
   visible when the fraction crosses one of its thresholds; by default the one between nothing
   shown and something shown. A margin grows or shrinks the clip the fraction is taken
-  against. It is gated: it needs the leader watch to report the clip and the transform.
+  against. It reads the transform and the paint clip the leader watch reports.
 - A report is delivered after the frame is laid out and painted, with no borrow held, by the
   owner that saw the change. An observer whose subtree does not move runs nothing in a
   frame, and one whose callback changes nothing causes no further frame.
 - The fraction counts the clips and transforms the scene applies; it does not count siblings
-  painted over the subtree. A subtree that is not painted reports zero. A hidden window
-  draws no frame, so the last report stands; the documentation says what to combine it with.
+  painted over the subtree. A subtree no frame has painted yet reports nothing, one that was
+  painted and then is taken offstage reports zero, and one a lazy list drops is disposed with
+  its observer and reports nothing more. A hidden window draws no frame, so the last report
+  stands; the documentation says what to combine it with.
 - A callback that changes layout runs again at most once per frame.
 - A callback that panics is contained and the observer goes on reporting later changes; the
   change that panicked is not delivered again.

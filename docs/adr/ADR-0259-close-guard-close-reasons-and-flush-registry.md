@@ -85,7 +85,7 @@ pub enum CloseReason { User, Owner, Program, SessionEnd }
 
 `CloseRequest::reason()` carries it to the application's `CloseRequestHandler`, which stays
 synchronous (`Close` or `KeepOpen`). `Owner` is a close of one window that the code holding its
-handle asks for (`WindowHandle::request_close`, ADR-0446): its record is its own, so it neither
+handle asks for (`WindowHandle::request_close`, ADR-0446; `request_user_close` asks as `User`): its record is its own, so it neither
 answers a quit's `Program` close (§4) nor is declined as one. A platform with another kind of close
 adds a variant.
 

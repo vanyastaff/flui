@@ -79,6 +79,11 @@ pub(in crate::app) mod window_routes;
 
 mod owner_dispatch;
 pub(super) mod raster_host;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
 mod secondary_window;
 #[cfg(any(
     target_os = "ios",
@@ -150,20 +155,6 @@ pub(in crate::app) use secondary_window::SecondaryWindowQueue;
     not(target_arch = "wasm32")
 ))]
 pub(in crate::app) use dev_agents::{end as end_dev_agents, start as start_dev_agents};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg(feature = "unstable-windows")]
-pub use secondary_window::open_secondary_window;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg(feature = "unstable-windows")]
-pub use secondary_window::open_window;
 #[cfg(target_arch = "wasm32")]
 use web::run_web;
 

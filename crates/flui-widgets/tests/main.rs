@@ -284,6 +284,8 @@ mod selection_area_menu;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_toolbar_placement.rs"]
+mod selection_toolbar_placement;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -365,6 +367,8 @@ mod url_owner;
 mod varied_extent_list;
 #[path = "visibility.rs"]
 mod visibility;
+#[path = "visibility_observer.rs"]
+mod visibility_observer;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

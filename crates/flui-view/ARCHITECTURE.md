@@ -383,6 +383,29 @@ still reaches its caller, the binding. Pinned by
 `a_panicking_wake_still_reports_the_committed_selection` and
 `a_failing_wake_during_an_update_is_reported_not_unwound`.
 
+**Decision 6 (what a disposal schedules is built in its frame):**
+An element under a global key that leaves the tree waits in the inactive list
+and is disposed when the pass finalizes, after the elements that replace it
+have mounted. A disposal that hands work to an element that stays (an
+`Overlay` passing its handle to the overlay that mounted over the same handle
+beside it) schedules a rebuild then. `BuildOwner::finalize_tree_and_build_what_waits`
+builds what the external inbox holds after the frame's finalization, once, and
+finalizes what that build removed, so the frame does not show the gap. The
+inbox cannot tell who queued an entry, so the build also takes what a
+listener or another thread queued after the frame's drain, a frame early. It
+continues the frame's report and re-entry budget (`build_scope_impl`, not
+`build_scope`): an element capped earlier in the frame (Decision 2) is capped
+again, and what the build's own disposals schedule waits for the next frame.
+Two cases still wait a frame: a finalization a layout builder or a lazy
+sliver's child service runs during layout (they call `finalize_tree`), and a
+target under a layout builder's scope, which the build moves to the scope's
+queue. The build runs inside the runtime's `Finalize` segment phase, so a panic
+it raises is reported in that phase. Flutter unmounts the inactive elements
+under `lockState` and asserts on a `markNeedsBuild` there
+(`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`
+and `:5392`), so a hand-over at disposal cannot be written at all. Pinned by
+`a_rebuild_a_disposal_schedules_is_built_in_the_same_frame`.
+
 ### Render children adopt themselves at mount
 
 **Rule:** a render child enters the render tree by adopting ITSELF at mount

@@ -205,63 +205,6 @@ pub enum ExitPolicy {
     ExplicitQuit,
 }
 
-/// What a second top-level window shares with the windows already open on
-/// this thread. Chosen when the window opens
-/// (`open_secondary_window`, under `unstable-windows`); nothing in its widget tree or
-/// its `BuildContext` names the policy afterwards.
-///
-/// FLUI calls the unit a window belongs to a *UI runtime*: its own widget state,
-/// `GlobalKey` scope and frame scheduler.
-///
-/// The choice decides whether the two windows can disturb each other:
-///
-/// - [`WindowPolicy::Isolated`] (the default): the new window gets its own
-///   state, keys and scheduler, as if it were a separate application that
-///   shares only the GPU and font services. The same `GlobalKey` can be
-///   mounted in both windows. Their UI state and scheduling are independent;
-///   managed windows still execute serially on the same owner thread.
-/// - [`WindowPolicy::Shared`]: the new window is a second view of the same
-///   session — for example a detached inspector panel. Both windows share one
-///   `GlobalKey` scope, so mounting the same key in both fails at the second
-///   mount (ADR-0043), and one scheduler and async driver, so a slow frame in
-///   either window can delay the other's next frame.
-///
-/// `#[non_exhaustive]`: a future policy (joining a named session, say) must
-/// not break an exhaustive match.
-#[doc(alias = "ui_runtime")]
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-// Only the desktop's secondary windows read it; elsewhere its one path is the
-// public re-export, which iOS never has and every target has only under
-// `unstable-windows` (see `lib.rs`).
-#[cfg_attr(
-    any(
-        target_os = "ios",
-        all(
-            not(feature = "unstable-windows"),
-            any(target_os = "android", target_arch = "wasm32")
-        )
-    ),
-    expect(
-        dead_code,
-        reason = "secondary-window policy; its re-export is gated out on this target"
-    )
-)]
-pub enum WindowPolicy {
-    /// The new window gets its own state, `GlobalKey` scope and scheduler,
-    /// sharing host services. UI state and scheduler ownership are isolated;
-    /// a long synchronous callback can still delay other managed windows on
-    /// the same owner thread.
-    #[doc(alias = "SeparateRuntimes")]
-    #[default]
-    Isolated,
-    /// The new window is a second window of the same session: it shares
-    /// widget state, the `GlobalKey` scope and the scheduler with the first
-    /// window opened on this thread.
-    #[doc(alias = "SharedRuntime")]
-    Shared,
-}
-
 /// Cross-thread wake capability for the platform event loop.
 ///
 /// Setting `needs_redraw` and poking a live window are two independent

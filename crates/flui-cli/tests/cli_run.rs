@@ -682,7 +682,7 @@ fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success()
             || !stderr
-                .contains("[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 13.0")
+                .contains("[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 15.0")
         {
             failures.push(format!(
                 "{} {extra:?}: {:?}: {stderr}",

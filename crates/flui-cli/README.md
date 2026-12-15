@@ -729,7 +729,7 @@ target_platforms = ["macos", "ios", "web"]
 
 # Optional: the lowest release the app runs on, above FLUI's floor.
 [platforms.ios]
-min = "15.0"
+min = "16.4"
 
 [platforms.android]
 min = 26

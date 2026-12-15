@@ -248,7 +248,7 @@ impl MainController {
                     .recalling
                     .take()
                     .expect("BUG: the window waiting for its placement was just polled");
-                self.open_window(opening);
+                self.open_native(opening);
             }
             return;
         }
@@ -304,7 +304,7 @@ impl MainController {
             self.recalling = Some(opening);
             return;
         }
-        self.open_window(opening);
+        self.open_native(opening);
     }
     /// When the main window stops waiting for its placement read, for the
     /// loop's wake; `None` when no window waits.
@@ -313,7 +313,7 @@ impl MainController {
             .as_ref()
             .and_then(OpeningWindow::recall_deadline)
     }
-    fn open_window(&mut self, opening: OpeningWindow) {
+    fn open_native(&mut self, opening: OpeningWindow) {
         // Deferred reveal: this window is installed through
         // `install_desktop_window`, which performs the reveal.
         let opened = with_owner_platform(|owner| opening.open(&self.config, owner));
@@ -2410,9 +2410,9 @@ mod tests {
     /// `StorageCapability`. The directory is the configured one, else the
     /// application's identifier; a desktop application with neither has no
     /// storage. Driven through `run_with_platform` itself, so the host's
-    /// storage comes from the runner; the UI runtime is an `Isolated` window
-    /// opened from `on_ready`, which reaches `host::build_lending_ui_runtime` as every
-    /// runner site does, without a GPU.
+    /// storage comes from the runner; the UI runtime is built in `on_ready`
+    /// through `host::build_lending_ui_runtime`, as every runner site builds
+    /// one, without a GPU.
     #[test]
     fn the_run_storage_dir_reaches_lifecycle_context() {
         let dir = || {
@@ -2467,35 +2467,25 @@ mod tests {
         .startup_window(StartupWindow::None)
         .config(config.exit_policy(ExitPolicy::ExplicitQuit))
         .on_ready(move |_, _| {
-            let (dispatcher, _window) = super::super::secondary_window::open_secondary_window_impl(
-                AppConfig::default(),
-                crate::app::runtime::WindowPolicy::Isolated,
+            let ui_runtime = super::super::host::build_ui_runtime(
+                crate::app::window_test_support::headless_test_window(),
+                1.0,
             )
-            .expect("WindowPolicy::Isolated installs a ui_runtime")
-            .expect("headless window publishes synchronously");
-            let observed = Rc::clone(&seen);
-            super::super::owner_dispatch::dispatch_platform_ui_runtime(
-                dispatcher,
-                super::super::owner_dispatch::RuntimeTask::TestCallback(Box::new(
-                    move |ui_runtime| {
-                        observed.set(Some(ui_runtime.widgets().with_build_owner(|owner| {
-                            owner
-                                .capabilities()
-                                .capabilities
-                                .as_ref()
-                                .is_some_and(|source| {
-                                    source
-                                        .acquire(
-                                            std::any::TypeId::of::<StorageCapability>(),
-                                            StorageCapability::NAME,
-                                        )
-                                        .is_ok()
-                                })
-                        })));
-                    },
-                )),
-            )
-            .expect("observe storage through the installed owner");
+            .expect("the host builds a ui_runtime");
+            seen.set(Some(ui_runtime.widgets().with_build_owner(|owner| {
+                owner
+                    .capabilities()
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|source| {
+                        source
+                            .acquire(
+                                std::any::TypeId::of::<StorageCapability>(),
+                                StorageCapability::NAME,
+                            )
+                            .is_ok()
+                    })
+            })));
         });
         run_with_platform(app, Box::new(HeadlessPlatform::new())).expect("ordinary owner teardown");
         reached.get()

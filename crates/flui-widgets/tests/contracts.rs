@@ -47,6 +47,7 @@ fn window_chrome() {
             ("window_chrome::the_maximize_button_maximizes_and_restores", crate::window_chrome::the_maximize_button_maximizes_and_restores),
             ("window_chrome::the_minimize_button_minimizes", crate::window_chrome::the_minimize_button_minimizes),
             ("window_chrome::the_close_button_asks_to_close", crate::window_chrome::the_close_button_asks_to_close),
+            ("window_chrome::the_close_button_asks_as_the_user", crate::window_chrome::the_close_button_asks_as_the_user),
             ("window_chrome::caption_buttons_are_buttons_named_after_what_they_do", crate::window_chrome::caption_buttons_are_buttons_named_after_what_they_do),
         ],
     );

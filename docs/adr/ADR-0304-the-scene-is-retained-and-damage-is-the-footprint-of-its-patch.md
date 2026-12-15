@@ -545,7 +545,8 @@ overlay, republished when the overlay's numbers change; the overlay-style probe,
 leader watches and follower hit-test placement read the applied version. The runtime reports it to
 `PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
 input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and each
-watched leader's geometry (`leader_size`, `leader_origin`); the runtime then probes the overlay
+watched leader's geometry (`leader_size`, `leader_origin`, and `leader_placement`, the map onto
+the surface and the clips on its chain); the runtime then probes the overlay
 style (`SceneVersion::find_annotation`) and collects the input regions. A device-pixel-ratio
 change re-records every chunk,
 as the captures are dropped today (`paint.rs:116-120`), and changes the root placement:

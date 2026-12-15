@@ -106,8 +106,12 @@ pub trait ViewValue {
 
 `flui_view` implements `ViewValue` for:
 - the primitives, `str`, `String` and `Duration`;
-- the values a view holds most: `Color`, `Alignment`, `Axis`, `RRect`, and `Offset`, `Point`,
-  `Rect`, `Size`, `Radius` in every coordinate space, `Edges<T>` (`EdgeInsets`) of `ViewValue`;
+- the values a view holds most: `Color`, `Alignment`, `AlignmentDirectional`, `Axis`, `RRect`,
+  `TextDirection`, `BoxFit`, `BoxShape`, `Image` (by its pixel buffer's pointer), `Gradient`,
+  `DecorationImage`, `BorderStyle`, the text style values (`TextStyle`, `FontWeight`,
+  `FontStyle`, `FontFamilyName`, `TextAlign`, `TextDecoration`), and in every coordinate space
+  `Offset`, `Point`, `Rect`, `Size`, `Radius`, `Border`, `BorderSide`, `BoxShadow`, `Shadow` and
+  `BoxDecoration`; `Edges<T>` (`EdgeInsets`) and `Corners<T>` (`BorderRadius`) of `ViewValue`;
 - `&T`, `Box<T>`, `[T]`, `[T; N]`, `Vec<T>`, `Option<T>` and tuples of up to four, all of
   `ViewValue`, compared element by element;
 - `Rc<T>` and `Arc<T>` of `ViewValue`, compared by pointer, so an `Rc<RefCell<_>>` or an

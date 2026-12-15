@@ -169,9 +169,8 @@ objc2-foundation = { workspace = true, features = [
     # A picked document's declared size, an `NSNumber`.
     "NSValue",
 ] }
-# No `UTType` binding crate: it links UniformTypeIdentifiers, which iOS 13
-# does not have, so a binary linking it would not start there. The class is
-# looked up at run time, behind its gate (`apple::content_types`).
+# No `UTType` binding crate: the class is looked up at run time, by the code
+# macOS shares (`apple::content_types`).
 objc2-ui-kit = { workspace = true, features = [
     "std",
     "block2",

@@ -15,9 +15,11 @@ use flui_app::testing::{
 };
 use flui_app::{
     AppConfig, AppHandle, Application, CloseRequestHandler, CloseResponse, ExitPolicy, LaunchError,
-    ServiceDefinition, ServiceLifetime, WindowPolicy, open_secondary_window,
+    ServiceDefinition, ServiceLifetime,
 };
+use flui_view::NewWindow;
 use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision, Unapplied};
+use flui_widgets::SizedBox;
 
 fn version(layout: u64, revision: u64) -> CodeVersion {
     CodeVersion::new(
@@ -235,19 +237,20 @@ fn a_restart_closes_the_windows_the_application_opened_without_asking() {
     hook.entry(runs(note(&later)));
     let asked = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&asked);
+    // Every window of the application, the one it opens included, refuses a
+    // close it is asked for.
+    let refuses = CloseRequestHandler::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        CloseResponse::KeepOpen
+    });
     let application = Application::new()
-        .config(development(&hook))
-        .on_ready(move |_, _| {
-            let counted = Arc::clone(&counted);
-            let refuses = CloseRequestHandler::new(move |_| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                CloseResponse::KeepOpen
-            });
-            open_secondary_window(
-                AppConfig::new().close_request_handler(refuses),
-                WindowPolicy::Isolated,
-            )
-            .expect("an isolated window opens on the headless platform");
+        .config(development(&hook).close_request_handler(refuses))
+        .on_ready(move |_, windows| {
+            windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), SizedBox::new(10.0, 10.0))
+                .expect("the runner admits the open")
+                .detach();
         });
     let run = running_with(&hook, application, note(&Lives::new()));
     let opened = window_ids(&run);
@@ -702,9 +705,12 @@ fn a_resident_application_is_asked_to_exit_by_its_new_policy() {
     });
     let application = Application::new()
         .config(development(&hook))
-        .on_ready(|_, _| {
-            open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
-                .expect("an isolated window opens on the headless platform");
+        .on_ready(|_, windows| {
+            windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), SizedBox::new(10.0, 10.0))
+                .expect("the runner admits the open")
+                .detach();
         });
     let run = HeadlessRun::start_resident(application, |_: &AppHandle| -> flui_widgets::Text {
         panic!("the earlier application opens no main window")

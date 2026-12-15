@@ -980,13 +980,6 @@ unstable-input = []
 # reads; the core host builds the extensions regardless.
 native = ["flui-app/native"]
 
-# === Windows beyond the first ===
-# Additive and unstable. Publishes `flui::app::open_window`, `flui::app::open_secondary_window`
-# and `flui::app::WindowPolicy` until ADR-0091 §3–§5 are
-# built: a `Shared` window is refused and an open answers only that it was
-# admitted (`docs/gaps.md`). Without it an application has one window.
-unstable-windows = ["flui-app/unstable-windows"]
-
 # The profiler, timeline and inspector counters: re-exports flui-devtools as
 # `flui::devtools`. Without it the normal application graph excludes
 # flui-devtools.
@@ -1043,8 +1036,7 @@ required-features = ["golden"]
 
 # UI-runtime-bound handles refuse `std::thread::spawn` (compile-fail fixtures under
 # `tests/ui/thread_boundary/`), and the facade hides the unstable input vocabulary
-# without `unstable-input` (`tests/ui/unstable_input/`) and a second window without
-# `unstable-windows` (`tests/ui/unstable_windows/`). Its own binary, a member of nextest's
+# without `unstable-input` (`tests/ui/unstable_input/`). Its own binary, a member of nextest's
 # `trybuild` group, so the slow rustc runs never hold the ordinary suite.
 [[test]]
 name = "thread_boundary_ui"
@@ -1108,12 +1100,11 @@ name = "native_window"
 path = "examples/native_window.rs"
 required-features = ["native"]
 
-# A second window beside the first, both drawn by the one raster executor; the
-# device runs of its threaded placement use it (ADR-0305 §10).
+# A second window beside the first, opened through `Windows` and both drawn by the
+# one raster executor; the device runs of its threaded placement use it (ADR-0305 §10).
 [[example]]
 name = "two_windows"
 path = "examples/two_windows.rs"
-required-features = ["unstable-windows"]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Build Profiles

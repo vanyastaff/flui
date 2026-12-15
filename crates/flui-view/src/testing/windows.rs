@@ -219,7 +219,7 @@ impl WindowControl for InertControl {
         Ok(())
     }
 
-    fn request_close(&self) {}
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {}
 }
 
 /// A window source over a window that does not exist, whose
