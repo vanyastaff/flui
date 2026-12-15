@@ -28,12 +28,20 @@ pub struct FocusRingStyle {
 
 impl FocusRingStyle {
     /// The style a ring uses when nothing names one: a 2 px black band and a
-    /// 1 px white band inside it, the shape of the WinUI focus visual.
+    /// 3 px white band inside it.
+    ///
+    /// The widths meet WCAG 2.2's focus appearance (2.4.13) on any fill: over
+    /// a fill of one band's colour only the other band changes its pixels, so
+    /// each band alone covers at least the area of a 2 px band along the
+    /// control's edge. The outer band lies on that edge; the inner one, inset
+    /// by 2 px, needs 3 px to match it on a control whose width and height add
+    /// up to 34 px or more, which every control of at least the 24 by 24 px
+    /// target size (2.5.8) does.
     pub const BUILT_IN: Self = Self {
         outer: Color::BLACK,
         inner: Color::WHITE,
         outer_width: 2.0,
-        inner_width: 1.0,
+        inner_width: 3.0,
     };
 
     /// The outer band's width as it paints: finite and positive, else zero.

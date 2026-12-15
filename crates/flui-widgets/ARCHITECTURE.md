@@ -1568,8 +1568,8 @@ its `RenderInteractive`'s ring while its node has visible focus (a key, traversa
 technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
 bands around any child under a `Focus`. The ring is painted after the child and inside the
 control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
-default 2 px black and 1 px white (`FocusRingStyle::BUILT_IN`, the WinUI focus visual), so one
-band contrasts with any fill. The style is inherited from `DefaultFocusRingStyle`; Material's
+default 2 px black and 3 px white (`FocusRingStyle::BUILT_IN`), so one
+band contrasts with any fill and, alone, covers the area WCAG 2.4.13 asks of a focus indicator (a 2 px band along the edge) on a control of at least 24 by 24 px. The style is inherited from `DefaultFocusRingStyle`; Material's
 `Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
 `InkWell` draws it around buttons, tabs and list rows, while a checkbox, switch or radio draws
 the M3 halo from the well's `FocusVisible` state instead.
@@ -1577,8 +1577,8 @@ the M3 halo from the well's `FocusVisible` state instead.
 **Why:** a ring outside the box is clipped by a scroll viewport or covered by the next sibling,
 and a single-colour indicator vanishes on a fill of its own colour. **Tests:**
 `focus_indicator_follows_input_modality`, `theme_installs_the_focus_ring_style`, and
-`focus_indicator_is_painted` (the facade's GPU readback: every band on all four sides, and 3:1
-contrast against the unfocused pixels).
+`focus_indicator_is_painted` (the facade's GPU readback: every band on all four sides, and the pixels whose focused and unfocused
+colours differ by 3:1 cover at least a 2 px band along the edge).
 
 ## Text and editing
 
