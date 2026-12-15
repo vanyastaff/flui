@@ -324,6 +324,14 @@ fn parley_oracle_contract() {
                 parley_oracle::rasterizing_a_key_twice_draws_the_same_bitmap,
             ),
             (
+                "embolden_weight_is_the_weight_the_face_lacks",
+                parley_oracle::embolden_weight_is_the_weight_the_face_lacks,
+            ),
+            (
+                "synthetic_bold_grows_a_glyph_by_the_weight_it_adds",
+                parley_oracle::synthetic_bold_grows_a_glyph_by_the_weight_it_adds,
+            ),
+            (
                 "registered_fonts_release_the_source_and_keep_rasterizing",
                 parley_oracle::registered_fonts_release_the_source_and_keep_rasterizing,
             ),
