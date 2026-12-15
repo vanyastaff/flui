@@ -153,3 +153,55 @@ fn an_open_whose_frames_are_off_waits_for_the_frame_that_builds_its_root() {
         drop(run);
     }
 }
+
+/// A widget that records, in `create_state`, whether its runtime lent it the
+/// capability to open windows.
+#[derive(Clone, StatefulView)]
+struct WindowsProbe {
+    lent: Rc<std::cell::Cell<Option<bool>>>,
+}
+
+struct WindowsProbeState;
+
+impl StatefulView for WindowsProbe {
+    type State = WindowsProbeState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        self.lent.set(Some(ctx.windows().is_some()));
+        WindowsProbeState
+    }
+}
+
+impl ViewState<WindowsProbe> for WindowsProbeState {
+    fn build(&self, _view: &WindowsProbe, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A UI runtime built on a thread that runs no desktop loop lends its
+/// widgets no `Windows`, which is how the web, Android and iOS hosts build
+/// theirs: `LifecycleContext::windows` is `None` there (ADR-0446). The
+/// wasm32, Android and iOS build of `loop_windows` is that `None` alone.
+///
+/// Fails if a runtime reaches a window table no loop serves: an open on the
+/// web host would be admitted and never answered.
+#[test]
+fn a_runtime_built_without_a_desktop_loop_lends_no_windows() {
+    let lent = Rc::new(std::cell::Cell::new(None));
+    let ui_runtime =
+        super::host::build_ui_runtime(crate::app::window_test_support::headless_test_window(), 1.0)
+            .expect("ui runtime");
+    ui_runtime
+        .attach_root_widget(&WindowsProbe {
+            lent: Rc::clone(&lent),
+        })
+        .expect("root");
+    let _ = ui_runtime.draw_frame(flui_rendering::constraints::BoxConstraints::tight(
+        flui_foundation::geometry::Size::new(10.0, 10.0),
+    ));
+    assert_eq!(
+        lent.get(),
+        Some(false),
+        "the root's create_state ran and found no Windows"
+    );
+}

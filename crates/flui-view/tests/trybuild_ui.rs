@@ -47,6 +47,7 @@ fn ui_tests() {
     // Guards moved from doctests (issue #1269): each case's first line says what it holds.
     t.compile_fail("tests/ui/build_context_has_no_rebuild_handle.rs");
     t.compile_fail("tests/ui/build_context_has_no_window.rs");
+    t.compile_fail("tests/ui/build_context_has_no_windows.rs");
     t.compile_fail("tests/ui/build_context_has_no_writer_source.rs");
     t.compile_fail("tests/ui/build_context_lends_no_graph.rs");
     t.compile_fail("tests/ui/build_context_reaches_no_capability.rs");
