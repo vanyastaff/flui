@@ -2312,7 +2312,7 @@ mod toplevel {
                 return None;
             }
             // The loop also wakes to commit a configure no frame carried.
-            let configure = self.record.configure_commit.lock().deadline();
+            let configure = self.record.configure_commit.lock().wake_at(Instant::now());
             match (self.pacing().gives_up_at(), configure) {
                 (Some(callback), Some(configure)) => Some(callback.min(configure)),
                 (callback, configure) => callback.or(configure),

@@ -200,6 +200,23 @@ impl ConfigureCommit {
                 .is_some_and(|started| now < started + CONFIGURE_COMMIT_GRACE)
     }
 
+    /// When the loop wakes for the configure: at its deadline, or once the
+    /// frame under way that holds the next one back has had its grace,
+    /// whichever comes first.
+    pub(crate) fn wake_at(self, now: Instant) -> Option<Instant> {
+        let frame_free = match self.stage {
+            Stage::Held { .. } => self
+                .frame_out
+                .map(|started| started + CONFIGURE_COMMIT_GRACE)
+                .filter(|free| *free > now),
+            Stage::Committed | Stage::Acknowledged { .. } => None,
+        };
+        match (self.deadline(), frame_free) {
+            (Some(deadline), Some(free)) => Some(deadline.min(free)),
+            (deadline, free) => deadline.or(free),
+        }
+    }
+
     /// A frame starts at `now`: the serial to acknowledge for it, if a
     /// configure waits.
     pub(crate) fn frame_starts(&mut self, now: Instant) -> Option<u32> {
@@ -477,6 +494,16 @@ mod tests {
         assert!(
             !configure.holds_frame(now + ms(30) + CONFIGURE_COMMIT_GRACE),
             "a frame that never presents holds the next for the grace at most"
+        );
+        assert_eq!(
+            configure.wake_at(now + ms(40)),
+            Some(now + ms(30) + CONFIGURE_COMMIT_GRACE),
+            "the loop wakes when the frame under way stops holding the next"
+        );
+        assert_eq!(
+            configure.wake_at(now + ms(30) + CONFIGURE_COMMIT_GRACE),
+            configure.deadline(),
+            "a hold that ended wakes nothing at once"
         );
         assert_eq!(
             configure.take_overdue(now + ms(30) + CONFIGURE_COMMIT_GRACE),

@@ -1500,8 +1500,8 @@ trait depends on `flui-platform` instead.
   configure that only sizes the window is acknowledged when the frame laid out
   at its size starts, and that frame's present commits it; the first, one that
   changes the states and one of a window that draws nothing are acknowledged
-  and committed at once, and one no frame takes up within 100 ms is committed
-  without one (`frame::ConfigureCommit`,
+  and committed at once, and, with a viewport, one no frame takes up within
+  100 ms is committed without one (`frame::ConfigureCommit`,
   `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`).
   Of a burst the window takes up only the newest configure, whose size it
   takes, so a burst costs one acknowledgement per read of the socket or per
