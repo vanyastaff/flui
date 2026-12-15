@@ -278,12 +278,10 @@ mod tests {
         let other = adapter("llvmpipe (LLVM 21.1.0, 128 bits)");
 
         let skipped = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
-        let Ok(Held::Skipped(report)) = skipped else {
-            panic!("a run that requires nothing skips: {skipped:?}");
-        };
         assert!(
-            report.contains("128 bits") && report.contains(NAMED),
-            "{report}"
+            matches!(&skipped, Ok(Held::Skipped(report))
+                if report.contains("128 bits") && report.contains(NAMED)),
+            "a run that requires nothing skips and names both adapters: {skipped:?}"
         );
         assert!(dir.path().join("failures/dot.actual.png").is_file());
 
