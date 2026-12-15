@@ -170,11 +170,19 @@ pub(crate) fn unanswered(call: &Call) -> Error {
 /// repeat.
 #[must_use]
 pub fn call_repeats(method: &str, params: &Value) -> bool {
-    fn repeats<M: Method>(params: &Value) -> bool
+    parsed_call_repeats(method, params).unwrap_or(false)
+}
+
+/// [`Method::repeats`] of `method`'s row for `params`, or `None` when the table does not hold
+/// `method` or its row's parameters do not read `params` (a trace of an older protocol).
+pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> {
+    fn repeats<M: Method>(params: &Value) -> Option<bool>
     where
         M::Params: serde::de::DeserializeOwned,
     {
-        M::Params::deserialize(params).is_ok_and(|params| M::repeats(&params))
+        M::Params::deserialize(params)
+            .ok()
+            .map(|params| M::repeats(&params))
     }
     macro_rules! rows {
         ($(
@@ -184,7 +192,7 @@ pub fn call_repeats(method: &str, params: &Value) -> bool {
         )+) => {
             match method {
                 $($name => repeats::<flui_protocol::method::$ty>(params),)+
-                _ => false,
+                _ => None,
             }
         };
     }

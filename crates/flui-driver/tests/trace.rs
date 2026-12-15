@@ -727,7 +727,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
                 2,
                 "element.perform_action",
                 serde_json::json!({
-                    "element": "w5/e3", "action": "focus", "window": "w5",
+                    "target": { "element": "w5/e3" }, "action": "focus", "window": "w5",
                     "notes": ["w5"], "other": "w5", "nothing": null,
                 }),
             ),
@@ -741,16 +741,18 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
             ),
             command(
                 5,
-                "input.release_actions",
-                serde_json::json!({ "note": "no window" }),
+                "element.perform_action",
+                serde_json::json!({ "target": { "element": "w5/e4" }, "action": "focus" }),
             ),
             ok(5, serde_json::json!({})),
         ],
     );
     assert!(
         marked.contains(
-            "    driver.call_value(\"input.release_actions\", serde_json::json!({\"note\": \"no window\"}))?;"
-        ) && !marked.contains("id();\n    driver.call_value(\"input.release_actions\""),
+            "    driver.call_value(\"element.perform_action\", serde_json::json!({\"action\": \"focus\", \"target\": {\"element\": \"w5/e4\"}}))?;"
+        ) && !marked.contains(
+            "id();\n    driver.call_value(\"element.perform_action\", serde_json::json!({\"action\": \"focus\", \"target\"",
+        ),
         "a command that names no window does not read one: {marked}"
     );
     assert!(
@@ -839,6 +841,47 @@ fn codegen_writes_a_call_that_does_not_repeat() {
         !test.contains("window.list"),
         "a read, which repeats, is left out: {test}"
     );
+}
+
+/// Codegen reads a row's parameters before it writes the call (ADR-0421 §4): a recorded read whose
+/// parameters this protocol no longer reads is left out, as any read is, and a recorded start
+/// whose parameters it does not read is marked, never sent as recorded to fail on them.
+#[test]
+fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "older");
+    std::fs::create_dir_all(&dir).expect("the directory");
+    let header = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"headless","os":"any","app":"counter"},"isolation":"in_process","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"keep_text"}"#;
+    let rows = [
+        serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "inspect.layer_tree", "params": { "window": 7 } } }),
+        serde_json::json!({ "result": { "seq": 1, "t_ms": 0, "ok": {} } }),
+        serde_json::json!({ "command": { "seq": 2, "t_ms": 0, "method": "recording.start", "params": { "window": "w5", "layers": "input" } } }),
+        serde_json::json!({ "result": { "seq": 2, "t_ms": 0, "ok": {} } }),
+    ];
+    let mut text = format!("{header}\n");
+    for row in &rows {
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    std::fs::write(dir.join("trace.jsonl"), text).expect("the rows");
+    let test = trace::codegen(
+        &Trace::open(&dir).expect("it reads"),
+        &CodegenOptions::new("generated", "Launch::headless(app)"),
+    )
+    .expect("a test");
+    assert!(
+        !test.contains("inspect.layer_tree"),
+        "a read is left out whatever its parameters: {test}"
+    );
+    assert!(
+        !test.contains("driver.call_value(\"recording.start\""),
+        "a start whose parameters this protocol does not read is not sent: {test}"
+    );
+    assert!(
+        test.contains("// not generated: recording.start (seq 2)"),
+        "it is marked where it was sent: {test}"
+    );
+    assert!(test.contains("//! Not generated: 1 command(s)"), "{test}");
 }
 
 #[test]

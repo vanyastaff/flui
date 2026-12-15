@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use flui_protocol::locator::{Locator, TextMatch};
-use flui_protocol::method::{self, Method as _};
+use flui_protocol::method::{self, Leaves, Method as _};
 use flui_protocol::wait::{Condition, Expectation};
 use serde_json::Value;
 
@@ -40,8 +40,11 @@ impl CodegenOptions {
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, through `Driver::call_value`, its
 ///   strings as Rust literals; the file's header then says it needs `serde_json`.
-/// - A command that repeats (a read, a build status) is left out: it leaves no hold, and the test
-///   reads what it asserts.
+/// - A command that repeats (ADR-0421 §4: it changes nothing in the app and passes or sets its
+///   hold, as a read and a build status do) is left out: the test reads what it asserts.
+/// - A command whose recorded parameters its row no longer reads (a trace of an older protocol)
+///   is left out when its row leaves nothing and does not change the app; any other is written
+///   as a gesture when it is one, and is a `// not generated:` line when it is not.
 /// - A command codegen cannot write (one not in the protocol's method table yet, a pixel check
 ///   among them; a session's start or end) is a `// not generated:` line where it was sent, and
 ///   the header counts them, so the reader sees what the test leaves out. A replay skips the same
@@ -73,7 +76,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     let main = main_window(trace);
     for step in trace.steps() {
         let line = match statement(step.command, main.as_deref()) {
-            Statement::Read => continue,
+            Statement::LeftOut => continue,
             Statement::Code { line, expects } => {
                 uses_expect |= expects;
                 line
@@ -141,9 +144,10 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
 
 /// What a command becomes in the test.
 enum Statement {
-    /// Nothing: a call that repeats (ADR-0421 §4) leaves no hold and changes nothing of the app
-    /// that a later step reads back.
-    Read,
+    /// Nothing: a call that repeats (ADR-0421 §4) changes nothing in the app and passes or sets
+    /// its hold, and the test reads what it asserts; so is a recorded read whose parameters this
+    /// protocol no longer reads.
+    LeftOut,
     /// A statement, and whether it uses `expect`.
     Code { line: String, expects: bool },
     /// A marked line, and why it is not code.
@@ -159,6 +163,9 @@ fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
             "not a method of the protocol's table yet, which a replay skips too",
         );
     };
+    // Whether `call_value` may send the recorded parameters: a row that no longer reads them
+    // would refuse them at that line instead of doing what the trace did.
+    let mut sendable = true;
     if command.method == method::WaitUntil::NAME {
         if let Some(line) = expectation(&command.params) {
             return Statement::Code {
@@ -166,24 +173,45 @@ fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
                 expects: true,
             };
         }
-    } else if crate::connection::call_repeats(row.name, &command.params) {
-        return Statement::Read;
-    } else if crate::compose::begins_or_ends_session(row.name) {
-        return Statement::NotGenerated("it begins or ends a session, which the test holds");
-    }
-    let line = gesture(&command.method, &command.params).unwrap_or_else(|| {
-        let mut uses_window = false;
-        let params = json_code(&command.params, main, false, &mut uses_window);
-        let call = format!(
-            "driver.call_value({:?}, serde_json::json!({params}))?;",
-            command.method
-        );
-        if uses_window {
-            format!("let window = driver.main_window()?.id();\n    {call}")
-        } else {
-            call
+    } else {
+        let repeats = crate::connection::parsed_call_repeats(row.name, &command.params);
+        if repeats == Some(true) {
+            return Statement::LeftOut;
         }
-    });
+        if crate::compose::begins_or_ends_session(row.name) {
+            return Statement::NotGenerated("it begins or ends a session, which the test holds");
+        }
+        if repeats.is_none() {
+            // A row that leaves nothing and does not change the app is a read, whatever the
+            // parameters were.
+            if row.leaves == Leaves::Nothing && !row.effect.changes_app() {
+                return Statement::LeftOut;
+            }
+            sendable = false;
+        }
+    }
+    if let Some(line) = gesture(&command.method, &command.params) {
+        return Statement::Code {
+            line,
+            expects: false,
+        };
+    }
+    if !sendable {
+        return Statement::NotGenerated(
+            "its recorded parameters are not this protocol's, so it cannot be sent as recorded",
+        );
+    }
+    let mut uses_window = false;
+    let params = json_code(&command.params, main, false, &mut uses_window);
+    let call = format!(
+        "driver.call_value({:?}, serde_json::json!({params}))?;",
+        command.method
+    );
+    let line = if uses_window {
+        format!("let window = driver.main_window()?.id();\n    {call}")
+    } else {
+        call
+    };
     Statement::Code {
         line,
         expects: false,
