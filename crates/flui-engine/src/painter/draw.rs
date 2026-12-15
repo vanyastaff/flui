@@ -367,7 +367,7 @@ impl super::FramePainter {
             && !paint.has_shader()
         {
             if let Some(rrect) = path.rrect_hint()
-                && crate::record::instancing::BoxCorners::of_unbuilt(
+                && crate::record::batches::corners::BoxCorners::of_unbuilt(
                     rrect.bounding_rect(),
                     [
                         rrect.top_left,

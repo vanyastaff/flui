@@ -12,6 +12,7 @@ use super::{
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
+    corners::{BoxCorners, FillCorners},
 };
 
 // Preserve local extents before f32 packing, including reflected geometry.
@@ -82,15 +83,6 @@ pub(super) fn affine_rect_instance(
             route,
         ),
     )
-}
-
-/// The corners an instanced rounded box fill bends.
-#[derive(Debug, Clone, Copy)]
-enum FillCorners {
-    /// Circular or elliptical arcs.
-    Arcs(crate::record::instancing::BoxCorners),
-    /// `n = 4` superellipse corners of these circular radii.
-    Superellipse([f32; 4]),
 }
 
 /// The four device corners of a fitted rectangle, clockwise from the top
@@ -431,7 +423,7 @@ impl DrawBatcher {
 
             // SrcOver rrect: preserve local curvature through non-translation
             // transforms, each corner the ellipse it is.
-            let corners = crate::record::instancing::BoxCorners::of_normalized(
+            let corners = BoxCorners::of_normalized(
                 rrect.rect,
                 [
                     rrect.top_left,
@@ -494,7 +486,7 @@ impl DrawBatcher {
         corners: FillCorners,
         anti_alias: bool,
     ) {
-        use crate::record::instancing::{BoxCorners, EllipticalRectInstance};
+        use crate::record::instancing::{EllipticalRectInstance, FittedPlacement, RectInstance};
         if !(rect.width() > 0.0 && rect.height() > 0.0 && rect.is_finite()) {
             return;
         }
@@ -505,19 +497,6 @@ impl DrawBatcher {
             FillCorners::Arcs(BoxCorners::Elliptical { x, y }) => ([0.0; 4], false, Some((x, y))),
             FillCorners::Superellipse(radii) => (radii, true, None),
         };
-        if let Some((x, y)) = elliptical
-            && !x.into_iter().chain(y).all(f32::is_finite)
-        {
-            target
-                .segment
-                .budget
-                .record_error(crate::record::command_ir::RecordError::Geometry(
-                    crate::error::GeometryError::Unrepresentable {
-                        context: "shape rect packing",
-                    },
-                ));
-            return;
-        }
         // From a recorded radius to the units of the instance's bounds.
         let mut radius_scale = 1.0;
         let mut instance = match state.fit_edges(rect) {
@@ -548,10 +527,9 @@ impl DrawBatcher {
                     .pixel_frame()
                     .expect("BUG: a fitted rectangle is fitted on a Direct grid")
                     .scale();
-                radius_scale = EllipticalRectInstance::fitted_radius_scale(&fitted, scale);
-                crate::record::instancing::RectInstance::rounded_rect_corners(
-                    &fitted, scale, color, radii,
-                )
+                let placement = FittedPlacement::new(&fitted, scale);
+                radius_scale = placement.radius_scale();
+                RectInstance::rounded_rect_corners(&placement, color, radii)
             }
             Err(route) => {
                 let Some(instance) =
