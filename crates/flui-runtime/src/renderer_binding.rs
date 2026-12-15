@@ -254,15 +254,13 @@ impl RenderingBinding {
     /// Re-dirty the root so the next frame actually produces content,
     /// without depending on some UNRELATED input dirtying the tree first.
     ///
-    /// FLUI has no retained-scene layer to fall back on (see the
-    /// first-frame-deferral module note above): a frame with nothing dirty
+    /// A frame with nothing dirty (see the first-frame-deferral module note
+    /// above)
     /// produces `FramePaintOutcome::Idle`, not a repeat of the last
-    /// `Scene`. Two callers hit this exact problem — [`allow_first_frame`]
-    /// (a deferred frame becoming presentable) and the UI runtime's own
-    /// scheduler's frames-disabled→enable re-enable edge (see `ADR-0035`
-    /// and `emit_lifecycle_transition`'s doc in `runner.rs`), which has no
-    /// retained scene to re-present either — so the shared logic lives
-    /// here, once.
+    /// `Scene`. [`allow_first_frame`] (a deferred frame becoming presentable)
+    /// hits this: the withheld frames were never shown, so nothing on screen
+    /// holds their content. A presentation restored after a suspension does
+    /// not: the window system still shows its last frame (ADR-0449).
     ///
     /// Routed through [`PipelineOwner::local_render_invalidation_handle`].
     /// This binding belongs to the UI owner. The root's attachment retains
