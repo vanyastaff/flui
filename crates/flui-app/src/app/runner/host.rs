@@ -812,7 +812,7 @@ fn flush_for_session_end(
 /// Give the UI runtime's primary presentation the control of its window, so
 /// `LifecycleContext::window` answers from the first `init_state` on: the root
 /// is attached after this returns.
-fn attach_window_control(
+pub(super) fn attach_window_control(
     ui_runtime: &crate::app::ui_runtime::UiRuntime,
     window: &Rc<dyn flui_platform::PlatformWindow>,
 ) {

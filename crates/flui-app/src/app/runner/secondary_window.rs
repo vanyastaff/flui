@@ -548,6 +548,17 @@ mod tests {
     use flui_view::testing::windows::HostCall;
     use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
+    /// Prepare `runtime` in `window` with the window's control registered, as
+    /// the runner's own construction does, so the installed address resolves
+    /// to the window's handle when the open is answered.
+    fn prepare_with_control(
+        runtime: UiRuntime,
+        window: Rc<dyn flui_platform::PlatformWindow>,
+    ) -> super::super::window_install::WindowInstall {
+        super::super::host::attach_window_control(&runtime, &window);
+        super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, window)
+    }
+
     // Inject a renderer through the same completion transport without requiring
     // a GPU. Initial metrics exercise the installed native driver, not a mock queue.
     fn rendered_secondary_retains_reservation_through_initialization() {
@@ -639,7 +650,7 @@ mod tests {
                             let window: Rc<dyn flui_platform::PlatformWindow> = window;
                             let closing_window = Rc::clone(&window);
                             let mut prepared =
-                                super::super::owner_dispatch::prepare_ui_runtime_alongside(
+                                prepare_with_control(
                                     runtime,
                                     Rc::clone(&window),
                                 );
@@ -684,6 +695,9 @@ mod tests {
                         })),
                     });
                 if case == InstallCase::OwnerDropped {
+                    // The installation is queued, so the runner's host lets
+                    // the cancel go and the open continues.
+                    host.answer_cancel(false);
                     drop(opened.take());
                 }
                 let delivery = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -920,7 +934,7 @@ mod tests {
                     .try_ready()
                     .expect("headless ready");
                     let stage = if first {
-                        let receipt = super::super::owner_dispatch::prepare_ui_runtime_alongside(
+                        let receipt = prepare_with_control(
                             UiRuntime::for_test(),
                             Rc::clone(&window) as Rc<dyn flui_platform::PlatformWindow>,
                         )
@@ -931,11 +945,7 @@ mod tests {
                         let called = Rc::clone(&called);
                         CompletionStage::Content(Box::new(move |window| {
                             called.set(called.get() + 1);
-                            Ok(super::super::owner_dispatch::prepare_ui_runtime_alongside(
-                                UiRuntime::for_test(),
-                                window,
-                            )
-                            .submit())
+                            Ok(prepare_with_control(UiRuntime::for_test(), window).submit())
                         }))
                     };
                     let test_open = TestOpen::new();
