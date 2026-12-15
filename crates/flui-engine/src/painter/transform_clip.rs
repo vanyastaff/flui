@@ -304,6 +304,17 @@ impl FramePainter {
         if matches!(clip, flui_painting::paint::Clip::None) {
             return;
         }
+        // A path made as one shape clips as that shape, whichever widget or
+        // command brought it: a `Material` clips to its shape's path.
+        if let Some(shape) = crate::record::clip_geometry::PathShape::of(path) {
+            use crate::record::clip_geometry::PathShape;
+            match shape {
+                PathShape::Rect(rect) => self.clip_rect_operation(rect, clip, op),
+                PathShape::RRect(rrect) => self.clip_rrect_operation(rrect, clip, op),
+                PathShape::RSuperellipse(rse) => self.clip_rsuperellipse_operation(rse, clip, op),
+            }
+            return;
+        }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
         if !self.append_validated_clip(
             crate::record::clip_geometry::ValidatedClip::path(

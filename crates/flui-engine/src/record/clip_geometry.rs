@@ -254,6 +254,82 @@ impl ValidatedClip {
     }
 }
 
+/// The shape a path made as one rectangle, oval, rounded rectangle or rounded
+/// superellipse clips as.
+///
+/// A clip to such a path resolves through the shape's own mask node, which
+/// tests a corner as a curve and answers the pixels clear of every corner
+/// without sampling. The node of a path walks every flattened edge of the
+/// contour for every sample of every pixel
+/// (`replay::clip_mask::membership_work`), 69 edges for a rounded rectangle,
+/// and never reads the shape. Flutter's display list turns a clip to such a
+/// path into the clip of its rectangle, oval or rounded rectangle the same
+/// way (`flutter/flutter@3.50.3`
+/// `engine/src/flutter/display_list/dl_builder.cc:1170-1192`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PathShape {
+    Rect(Rect<f64>),
+    RRect(RRect),
+    RSuperellipse(RSuperellipse),
+}
+
+impl PathShape {
+    /// The shape `path` still is, or `None` where it was edited after its
+    /// constructor or the shape's mask node would not resolve the contour
+    /// `Path` builds for it: a rectangle that runs right to left or bottom to
+    /// top, a non-finite value, an oval with no area, and a corner radius
+    /// with one component zero or negative, which the contour squares while
+    /// the node would still fit its other component to the side. Such a path
+    /// keeps the path's node.
+    ///
+    /// An oval is the rounded rectangle whose corners are its half extents.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let runs_forward = |rect: Rect<f64>| {
+            rect.is_finite()
+                && rect.width().is_finite()
+                && rect.height().is_finite()
+                && rect.left() <= rect.right()
+                && rect.top() <= rect.bottom()
+        };
+        let square_or_curved = |corners: [Radius<f64>; 4]| {
+            corners.into_iter().all(|corner| {
+                corner == Radius::ZERO
+                    || (corner.x.is_finite()
+                        && corner.y.is_finite()
+                        && corner.x > 0.0
+                        && corner.y > 0.0)
+            })
+        };
+        if let Some(rect) = path.rect_hint() {
+            return runs_forward(rect).then_some(Self::Rect(rect));
+        }
+        if let Some(rect) = path.oval_hint() {
+            let (half_width, half_height) = (rect.width() * 0.5, rect.height() * 0.5);
+            return (runs_forward(rect) && half_width > 0.0 && half_height > 0.0)
+                .then(|| Self::RRect(RRect::from_rect_elliptical(rect, half_width, half_height)));
+        }
+        if let Some(rrect) = path.rrect_hint() {
+            let corners = [
+                rrect.top_left,
+                rrect.top_right,
+                rrect.bottom_right,
+                rrect.bottom_left,
+            ];
+            return (runs_forward(rrect.rect) && square_or_curved(corners))
+                .then_some(Self::RRect(rrect));
+        }
+        let rse = path.rsuperellipse_hint()?;
+        let corners = [
+            rse.tl_radius(),
+            rse.tr_radius(),
+            rse.br_radius(),
+            rse.bl_radius(),
+        ];
+        (runs_forward(rse.outer_rect()) && square_or_curved(corners))
+            .then_some(Self::RSuperellipse(rse))
+    }
+}
+
 fn validate_point(point: Point<f64>) -> Result<(), GeometryError> {
     if point.x.is_finite() && point.y.is_finite() {
         Ok(())
