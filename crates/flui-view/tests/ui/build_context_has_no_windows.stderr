@@ -1,0 +1,5 @@
+error[E0599]: no method named `windows` found for reference `&dyn BuildContext` in the current scope
+ --> tests/ui/build_context_has_no_windows.rs:7:21
+  |
+7 |         let _ = ctx.windows();
+  |                     ^^^^^^^ method not found in `&dyn BuildContext`

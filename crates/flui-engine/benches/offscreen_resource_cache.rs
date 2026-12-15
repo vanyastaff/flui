@@ -2,7 +2,8 @@
 //!
 //! The question: how long a captured layer tree takes from recording to the last readback byte
 //! (nested opacity masks of depth 0, 1, 4 and 8 and two overlapping backdrop filters, each at
-//! 128 and 512 pixels square), and how long a clip takes on its first use through submission
+//! 128 and 512 pixels square, and one effect group of each kind and one nested in another, in
+//! `effect_groups`), and how long a clip takes on its first use through submission
 //! completion (rect, antialiased rect, curve, path and mixed), to compare a change to the engine's
 //! layer effects before and after it.
 //!
@@ -179,5 +180,7 @@ fn captures(c: &mut Criterion) {
 }
 #[path = "offscreen_resource_cache/clip_startup.rs"]
 mod clip_startup;
-criterion_group!(benches, captures, clip_startup::bench);
+#[path = "offscreen_resource_cache/effect_groups.rs"]
+mod effect_groups;
+criterion_group!(benches, captures, clip_startup::bench, effect_groups::bench);
 criterion_main!(benches);

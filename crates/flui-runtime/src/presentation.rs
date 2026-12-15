@@ -494,7 +494,8 @@ pub struct PresentationState {
     /// reliably says "closed". The pipeline's own allocation does not —
     /// `LifecycleContext::pipeline_owner()` hands out a strong `PipelineCell`, so
     /// a widget that stores one keeps the tree alive past the close — and
-    /// under `WindowPolicy::Shared` the UI runtime outlives any single presentation too.
+    /// in a UI runtime that hosts several presentations the runtime outlives any
+    /// single presentation too.
     alive: RefCell<Option<Rc<()>>>,
     window: std::rc::Weak<dyn PlatformWindow>,
     /// The window's identity, read once at assembly: recordings address input

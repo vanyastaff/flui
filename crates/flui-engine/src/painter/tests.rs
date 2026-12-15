@@ -11,6 +11,7 @@ mod frame_graph;
 mod glyph_route;
 mod image_boundary;
 mod projective;
+mod rounded_clip;
 mod solid_shader;
 mod vertex_alpha;
 

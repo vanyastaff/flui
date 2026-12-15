@@ -184,13 +184,15 @@ Held now:
   a quit and a user's close read `Closed`; a development restart fails the earlier application's
   pending open as `Failed(Quitting)`. An admitted open holds a window reservation until it is
   cancelled or installed (`window_host_tests`).
-
-Still owed ([gaps](../gaps.md#unstable-windows-stays-beside-windows)):
-
-- trybuild: `BuildContext` has no `windows`;
-- `LifecycleContext::windows` returns `None` on the web host;
-- `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
-  outside `docs/plans`, its trybuild cases and `compile_fail` doctest included.
+- `crates/flui-view/tests/ui/build_context_has_no_windows.rs` (trybuild): `BuildContext` has no
+  `windows`.
+- `a_runtime_built_without_a_desktop_loop_lends_no_windows` (`window_host_tests`): a UI runtime
+  built where no desktop loop runs, as the web, Android and iOS hosts build theirs, lends its
+  widgets no `Windows`; on those targets `loop_windows` is `None` alone.
+- `git grep -w` finds no `unstable-windows` or `open_secondary_window` outside `docs/plans`, this
+  record and the changelog; `WindowPolicy` only in the sentences this record supersedes (ADR-0211
+  §4, ADR-0266 §5) and in ADR-0266's context and options; and `open_window` only as
+  `flui-native`'s platform call and `flui-testing`'s headless host and capture site.
 
 ## Pros and cons of the options
 

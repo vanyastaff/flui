@@ -66,14 +66,14 @@ Around them:
 | A conversation frees the driver's seat before its leases are dropped: `Drop for Session` runs, then its fields go | `agent/session.rs:555` |
 | A call whose answer timed out stays queued and runs at the owner's next drain; only a wait and a held act whose asker went are let go | `crates/flui-runtime/src/agent/mod.rs:37`; `ui_runtime/agent_wait.rs:137`; `ui_runtime/agent_held.rs:234` |
 | No request can be withdrawn, and a wait holds out up to 24 hours while the conversation serves one request at a time | `crates/flui-protocol/src/wait.rs:106` |
-| `flui mcp` dials again inside a call and tells its caller nothing: a broken connection is replaced, and a call that does not change the app is sent again | `crates/flui-cli/src/agent/mcp.rs:482`, `:541` |
+| `flui mcp` dials again inside a call and tells its caller nothing: a broken connection is replaced, and a call that does not change the app is sent again | `crates/flui-cli/src/agent/mcp.rs:496`, `:555` |
 | The CLI's client queues incoming lines without a bound, and `flui mcp` reads them only while a request waits | `crates/flui-cli/src/agent/client.rs:111`, `:170` |
 | A recording's and a subscription's number is counted from 1 on each connection, so a number names another recording on the next | `crates/flui-protocol/src/record.rs:88`; `events.rs:89` |
 | A window's handle is its presentation's number and an element's is its node's generational id: both start again in the process that replaces the app | `ui_runtime/agent.rs:424`; `crates/flui-protocol/src/tree.rs:131` |
-| `recording.start` (`record.start` in the code), `perf.start` and `events.subscribe` are `read_only` rows that leave state: a start that timed out is answered retry `soon`, and the retry starts a second | `crates/flui-protocol/src/method.rs:77` (`changes_app`), `:514`, `:547`, `:553` |
+| `recording.start` (`record.start` in the code), `perf.start` and `events.subscribe` are `read_only` rows that leave state: a start that timed out is answered retry `soon`, and the retry starts a second | `crates/flui-protocol/src/method.rs:77` (`changes_app`), `:676`, `:669`, `:635` |
 | A recording's and a subscription's window are kept by the conversation in a map from its number, beside the summary it counts as rows pass | `agent/dispatch.rs:550`, `:766` |
-| The shipped server speaks the handshake revisions only, declares tools only, and writes one or two of the four hints | `mcp.rs:52`, `:146`, `:166`, `:212` |
-| `app.launch` (`session.launch` in the code) is a core row and takes any executable with arguments | `method.rs:585`; `crates/flui-protocol/src/session.rs:283` |
+| The shipped server speaks the handshake revisions only, declares tools only, and writes one or two of the four hints | `mcp.rs:54`, `:149`, `:169`, `:215` |
+| `app.launch` (`session.launch` in the code) is a core row and takes any executable with arguments | `method.rs:571`; `crates/flui-protocol/src/session.rs:283` |
 | Four shipped tools hold state as observers: `flui record` a recording, `flui perf record` a span, `flui run` the build status and a subscription to its reloads | `crates/flui-cli/src/commands/record.rs:62`; `commands/perf/record.rs:65`; `agent/build_report.rs:71`; `agent/reload_outcome.rs:173` |
 | MCP 2026-07-28 has no session: the tool set "MUST NOT vary per-connection", a server "cannot rely on implicit per-connection state" and names a tool's state by an explicit handle, a cancelled request should stop and get no response, and an omitted hint reads as destructive and open-world | `server/tools`, "Capabilities" and "Stateful Tools"; `basic/utilities/cancellation`; `schema`, `ToolAnnotations` |
 
@@ -671,7 +671,7 @@ pub struct ServiceConfig { /* … */ pub epoch: ServiceEpoch, pub run_tag: RunTa
   service whose run cannot be told from another would let a handle name the wrong node.
 - **The tag is the supervisor's count.** `flui run` counts the app processes it starts for one
   session from `RunTag::FIRST` and hands each the next tag under `RUN_TAG_ENV`, beside the
-  endpoint and the token it already sets (`crates/flui-cli/src/agent/mod.rs:354`), or as the
+  endpoint and the token it already sets (`crates/flui-cli/src/agent/mod.rs:374`), or as the
   extra or page property `RUN_TAG_EXTRA` where the platform's launch reads those. Past `zzz`
   the next start is refused with `RunTagExhausted`, and `flui run` says that a new session
   counts again from `1`; `flui-protocol` does not link `flui-foundation`, whose `MintedId` is
@@ -1084,8 +1084,8 @@ tab_bar_view}.rs` are rewritten, and `flui-sdk`'s `tests/surface.rs` gains `Wind
 (`src/connection/mod.rs:204`) becomes `a_timed_out_call_is_resent_only_when_it_repeats`: it
 pins `changes_app` alone, which retries a start into a second hold and a stop into a lost
 report. `flui-cli`'s `a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was`
-and `a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was` (`src/agent/mcp.rs:628`,
-`:647`) go with their file, and `flui-driver`'s `a_broken_call_goes_again_only_when_it_repeats`
+and `a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was` (`src/agent/mcp.rs:642`,
+`:664`) go with their file, and `flui-driver`'s `a_broken_call_goes_again_only_when_it_repeats`
 holds the rule in the adapter. `flui-protocol`'s
 `the_core_set_is_the_thirteen_tools_mcp_lists_by_default` lists `window.log` for `app.launch`.
 `flui-cli`'s `tests/cli_agent.rs` (`an_agent_reloads_the_app_through_the_run_that_started_it`,
@@ -1095,23 +1095,23 @@ holds the rule in the adapter. `flui-protocol`'s
 the adapter's tools by their method names: `flui_windows` is `window_list`, `flui_read`
 `window_snapshot`, `flui_locate` `element_locate`, `flui_act` `element_perform_action`,
 `flui_wait` `wait_until`, `flui_motion` `clock_set` and `flui_reload` `app_reload` under
-`--caps control`.
+`--caps control`; `app_process` is already the adapter's name for `app.process`.
 
 **`crates/flui-cli/src/agent/client.rs` is deleted** (§8), and each user moves:
 
 | User | What replaces the client |
 |---|---|
-| `agent/mcp.rs`, the shipped server | deleted, with its seven `flui_*` tools and `window_log`; `flui mcp` (`commands/mcp.rs`) serves `flui-driver`'s `mcp` adapter (§7–§10) |
+| `agent/mcp.rs`, the shipped server | deleted, with its seven `flui_*` tools, `window_log` and `app_process`; `flui mcp` (`commands/mcp.rs`) serves `flui-driver`'s `mcp` adapter (§7–§10) |
 | `agent/build_report.rs`, `agent/reload_outcome.rs` | `flui-driver`'s connection as an observer; the reload events reach `reload_outcome`'s sink |
 | `agent/record.rs`, `commands/record.rs`, `commands/perf/record.rs` | `flui-driver`'s connection as an observer, whose sink writes each row to the command's output |
-| `agent/listener.rs`, the tests of `agent/supervisor.rs` (`:487`) and `agent/browser/tests.rs:384` | `client::name` gives way to `flui-driver`'s `local_name` (`src/connection/socket.rs:552`), made public, so one function spells an endpoint for the side that binds it and the side that dials |
-| `agent/mod.rs:15`, `:27` | the module's doc and declaration |
+| `agent/listener.rs`, the tests of `agent/supervisor.rs` (`:569`) and `agent/browser/tests.rs:384` | `client::name` gives way to `flui-driver`'s `local_name` (`src/connection/socket.rs:552`), made public, so one function spells an endpoint for the side that binds it and the side that dials |
+| `agent/mod.rs:15`, `:28` | the module's doc and declaration |
 
 The shipped server's tool names are rewritten to the adapter's wherever they are taught:
-`crates/flui-cli/README.md:208`, `:290–311`; `src/main.rs:257–259`, `:278`, `:542`;
-`src/commands/run.rs:2381`, `:2800`; the `flui-drive` skill a new project gets
+`crates/flui-cli/README.md:209`, `:290–336`; `src/main.rs:258–260`, `:279`, `:565`;
+`src/commands/run.rs:2453`, `:2972`; the `flui-drive` skill a new project gets
 (`crates/flui-cli/src/templates/skills/flui-drive/SKILL.md`); the `flui mcp` section of
-`crates/flui-cli/ARCHITECTURE.md:485`; `.github/workflows/nightly-platforms.yml:51`;
+`crates/flui-cli/ARCHITECTURE.md:674`; `.github/workflows/nightly-platforms.yml:51`;
 `docs/plans/specs/release/tasks.md:45`, `:96`; `docs/gaps.md:697–698`, whose entry closes;
 and TP18 of `docs/plans/specs/testing-platform/tasks.md`.
 

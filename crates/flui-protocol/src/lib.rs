@@ -53,6 +53,9 @@
 //! - [`native_recording`]: the schema of a native recording, the journal of a
 //!   backend's pointer registry before translation (ADR-0215 §4), which the core writes and
 //!   a reader such as the driver reads without it;
+//! - [`process`]: `app.process`, which the tool that started the app serves at its own
+//!   endpoint: whether the app's process runs, how it ended and the tail of its standard
+//!   error, which outlive the process and its own endpoint;
 //! - [`record`]: `recording.start` and `recording.stop`, a driver's recording of a window's UI runtime
 //!   in the input recording's format, sent to it row by row as `recording.row` events;
 //! - [`reload`]: `app.reload`, which the tool that started the app serves at its own endpoint:
@@ -101,6 +104,7 @@ pub mod method;
 pub mod native_recording;
 pub mod overlay;
 pub mod perf;
+pub mod process;
 pub mod record;
 pub mod reload;
 pub mod report;
