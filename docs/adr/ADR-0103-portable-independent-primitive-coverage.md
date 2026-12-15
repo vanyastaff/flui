@@ -8,6 +8,10 @@
 - **Supersedes:** [ADR-0057](ADR-0057-coverage-correct-blending-is-capability-gated.md) for its
   capability gate only (a device without `DUAL_SOURCE_BLENDING` draws a direct primitive through
   the portable path; the dual-source channel stays the linear fast path)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md)
+  for its sentences on the SSAA tile only (SSAA `Plus`, the tile skipped before admission, SSAA
+  destinations); a path draws at four samples in its target's pass, and the portable isolation
+  of a direct primitive stays
 - **Related:** [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)
 
 ## Context
