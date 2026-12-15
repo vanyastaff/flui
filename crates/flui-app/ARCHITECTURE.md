@@ -781,6 +781,34 @@ here is where the code keeps it.
 
 Pinned by `runner_open`'s rows and the failed-bootstrap rows of `app_handler_routes`.
 
+### A window opened through `Windows` is a content window the loop's table answers for
+
+The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md);
+`flui-view`'s `WindowTable` keeps every record and rule, and `runner/window_host.rs` only maps its
+`WindowHost` calls onto the secondary-window machinery.
+
+- One table per desktop loop (`DesktopLoop::windows`, a `LoopWindows`), kept across a development
+  restart. `build_lending_ui_runtime` hands every UI runtime of the loop its capability, the main
+  window's included, and `compose` and `OpenRouting` hand it to `on_ready` and `on_open_files`.
+  Android, iOS and the web build no table (`loop_windows` answers `None`).
+- An open is admitted at once (refused as `Quitting` while a quit is notified, `LoopGone` with no
+  loop) and waits in `RunnerWindowHost::waiting`: a widget opens from a lifecycle hook inside a
+  frame, where the owner platform is not reachable (ADR-0039 §6). The next healthy owner turn
+  starts it (`serve_waiting_opens`, from `drain_pending_secondary_window_completions`) as an
+  isolated content window of the configuration the loop started with, and its installation
+  answers the table through `Answer::Table`; `TableOpen::open_error` maps each
+  `AppWindowError` onto an `OpenError`.
+- A cancel takes the root out of the open's slot: a waiting open is never started, and an
+  installation that finds the slot empty fails as `Cancelled` and discards its window.
+- An ask is the window handle's `request_close` (`CloseReason::Owner`); a close without asking
+  is the queued `DueClose` a guard lets through. Every close of a runner window reaches
+  `WindowTable::closed` from `close_this_window`.
+- A quit, and a development restart that retires the application, fail the waiting opens and the
+  installations still queued (`cancel_queued_windows`); `TableOpen::stopped` reads the loop to
+  answer `Quitting` or `LoopGone`.
+- `runner_windows` (in `tests/main.rs`) opens a window from a widget and from `on_ready`, drops
+  one, and closes one as the user.
+
 ### UIKit process and session ownership
 
 The owner-only background turn drains the addressed UI runtime's owner inbox,

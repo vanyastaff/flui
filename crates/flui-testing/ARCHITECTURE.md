@@ -43,6 +43,21 @@ Its frame driver is `HeadlessHost`, which pumps a
   only. `closing_the_focused_window_moves_the_focus_to_a_survivor` and the
   last-window row of `a_read_pending_when_its_runtime_drops_ends_as_owner_retired`
   pin both. The widget harness closes through the same path.
+- **A window opened through `Windows` is a window of the host.** The host
+  installs one `WindowTable` (ADR-0446) and hands its capability to every
+  window it installs, the primary included; `src/host/windows.rs` maps the
+  table's calls and keeps no rule of its own. An open waits for the next
+  turn's lifecycle settle (`serve_window_requests`), which installs the
+  window, with the size of its `NewWindow` and the primary window's platform,
+  as another presentation of the host's one UI runtime, not a runtime of its
+  own as a runner opens it; the table hears `installed` after the first frame
+  that mounted the root, or `Failed(Panicked)` when that frame recovered a
+  panic of the root (`MountWatch`). A drop's ask joins the queue a widget's
+  own close request takes (`CloseReason::Owner`), `close_now` closes past the
+  guards, every close of a window reaches `WindowTable::closed`, and a quit
+  fails the opens still waiting as `Quitting` and refuses new ones.
+  `HeadlessHost::window_at` turns an `OpenWindow`'s address into the window's
+  id. `opened_windows` (in `tests/main.rs`) pins each of these.
 - **A turn runs a runner's owner-turn steps, not copies of them.** The host
   registers every window with a `flui_runtime::owner_turn::CloseRequestRouter`
   (its close guard, and the application's `CloseRequestHandler` a

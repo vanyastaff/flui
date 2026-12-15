@@ -220,10 +220,12 @@ impl HeadlessHost {
         table.closed(address);
     }
 
-    /// The application quits: an open still pending fails with
-    /// [`OpenError::Quitting`], and every later open is refused with it. A
-    /// panic goes to `first`.
-    pub(super) fn quit_windows(&self, first: &mut FirstPanic) {
+    /// The application quits: a window whose root no frame has mounted yet
+    /// is answered installed, so the close that follows ends its record as
+    /// `Closed`; an open still pending fails with [`OpenError::Quitting`],
+    /// and every later open is refused with it. A panic goes to `first`.
+    pub(super) fn quit_windows(&mut self, first: &mut FirstPanic) {
+        self.answer_mounted(first);
         self.refuse_opens(Refusal::Quitting, first);
     }
 
