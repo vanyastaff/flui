@@ -10,6 +10,7 @@ use flui_foundation::panic::commit;
 use flui_foundation::{Listenable, Subscription};
 use flui_layer::LayerLink;
 use flui_rendering::pipeline::{LeaderGeometry, LeaderWatch};
+use flui_scheduler::PostFrameHandle;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, EventContext, EventOutcome, IntoView, ViewState, WriterSource};
 
@@ -25,8 +26,10 @@ pub struct ObservedVisibility {
     /// inside the clip, grown by the observer's margin, over the area of that
     /// rectangle: `0.0 ..= 1.0`. Under a rotation or a skew it is the
     /// fraction of the rectangle that covers the child, not of the child's
-    /// own shape. Zero for a child of no area, one out of the painted scene
-    /// (offstage), and one a transform puts partly behind the eye.
+    /// own shape. Zero for a child of no area, one taken out of the painted
+    /// scene (offstage), one a transform puts partly behind the eye, and one
+    /// under a clip the window has no rect for (not finite, or partly behind
+    /// the eye of a perspective).
     pub fraction: f64,
     /// That part of the bounding rectangle, in logical pixels in the window;
     /// `Rect::ZERO` when [`Self::fraction`] is zero.
@@ -53,8 +56,10 @@ impl ObservedVisibility {
         let Some(bounds) = bounds_in_window(&transform, geometry.size) else {
             return Self::NONE;
         };
-        let area = bounds.area();
-        if !area.is_finite() || area <= 0.0 {
+        // The fraction is a product of two ratios, not of two areas, so a
+        // bounding rectangle whose area overflows still reads its share.
+        let (width, height) = (bounds.width(), bounds.height());
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return Self::NONE;
         }
         let Some(clip) = grown(geometry.clip, margin) else {
@@ -63,7 +68,8 @@ impl ObservedVisibility {
         let Some(visible) = bounds.intersect(&clip) else {
             return Self::NONE;
         };
-        let fraction = (visible.area() / area).clamp(0.0, 1.0);
+        let visible = flush(visible, bounds);
+        let fraction = ((visible.width() / width) * (visible.height() / height)).clamp(0.0, 1.0);
         if fraction.is_nan() || fraction <= 0.0 {
             return Self::NONE;
         }
@@ -101,10 +107,43 @@ fn bounds_in_window(transform: &Matrix4, size: Size) -> Option<Rect> {
     bounds
 }
 
+/// `visible`, the part of `bounds` a clip leaves, with each edge that lies
+/// within rounding of the same edge of `bounds` moved onto it. The edges of
+/// the child and of its clip reach the window along different sums, so a
+/// child flush with its clip can read a unit in the last place inside it at
+/// a ratio that is not a power of two; moved onto the child's edge, it reads
+/// whole.
+fn flush(visible: Rect, bounds: Rect) -> Rect {
+    let onto = |edge: f64, bound: f64| {
+        if (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs()).max(1.0) {
+            bound
+        } else {
+            edge
+        }
+    };
+    Rect::from_ltrb(
+        onto(visible.left(), bounds.left()),
+        onto(visible.top(), bounds.top()),
+        onto(visible.right(), bounds.right()),
+        onto(visible.bottom(), bounds.bottom()),
+    )
+}
+
+/// How near, relative to its magnitude or to one logical pixel, a clip's
+/// edge counts as the child's own: far above what rounding leaves, far below
+/// any pixel.
+const FLUSH: f64 = 1e-9;
+
 /// `clip` with each edge moved outward by `margin` (inward for a negative
 /// inset), an inset that is not finite taken as zero; `None` when `clip`
 /// leaves nothing or the margin shrinks it past nothing. Every edge stays
 /// finite: a sum past `f64::MAX` stops there.
+///
+/// `clip` is what the window and every clip on the chain leave together, so
+/// the margin reaches past the window's edge as past a viewport's. A clip
+/// that leaves nothing has no place to grow from (`Rect::ZERO`): a child
+/// whose clips leave nothing of the window, a drawer closed past its edge,
+/// reports zero whatever the margin.
 fn grown(clip: Rect, margin: EdgeInsets) -> Option<Rect> {
     if clip.is_empty() {
         return None;
@@ -190,12 +229,6 @@ impl VisibilityThresholds {
         Ok(Self(Rc::from(sorted)))
     }
 
-    /// The thresholds, ascending, each once.
-    #[must_use]
-    pub fn as_slice(&self) -> &[f64] {
-        &self.0
-    }
-
     /// How many thresholds `fraction` is past: two fractions are on the same
     /// side of every threshold exactly when their counts are equal.
     fn passed(&self, fraction: f64) -> usize {
@@ -226,28 +259,32 @@ impl Default for VisibilityThresholds {
 /// the child are not counted, a pinned header over a list's row included, so
 /// a fraction says how much of the child is not clipped away, never how much
 /// of it is seen. Under a rotation or a skew the fraction is that of the
-/// rectangle that covers the child in the window. A child the frame does not
-/// paint is not in the scene and reports zero, whatever the margin: one taken
-/// offstage, and a row of a lazy list outside its viewport, which the list
-/// may lay out ahead but paints only once it enters.
+/// rectangle that covers the child in the window. Only a painted child is in
+/// the scene, whatever the margin: an observer whose child no frame has
+/// painted yet reports nothing, a row of a lazy list outside its viewport
+/// included, which the list may lay out ahead but paints only once it
+/// enters; a child that was painted and then is not (taken offstage, or
+/// scrolled out of a lazy list) reports zero.
 ///
 /// A frame in which the fraction stays on the same side of every threshold
 /// runs no callback, so a scroll reports only the frames that cross one,
-/// however many frames it runs. A report compares with the last report, not
-/// with the frame before: a report a panic put off (below) that finds the
-/// fraction back on the side last reported runs nothing. A rebuilt observer
-/// reports to the callback of its latest build, with its latest thresholds
-/// and margin; a rebuild that changes the thresholds reports the next change
-/// of the child's place against them, crossed or not. Once the observer is
-/// disposed its callback runs no more and its captures are released with its
-/// state.
+/// however many frames it runs. A report compares with the fraction last
+/// reported, not with the frame before: a report a panic put off (below)
+/// that finds the fraction back on the side last reported runs nothing. A
+/// rebuilt observer reports to the callback of its latest build. A rebuild
+/// that changes the thresholds or the margin reads the child's place again
+/// after that frame, the child static or not, and reports when the fraction
+/// under the new margin lies on another side of the new thresholds than the
+/// fraction last reported. Once the observer is disposed its callback runs
+/// no more and its captures are released with its state.
 ///
 /// The report runs after the frame is laid out and painted, from the
 /// post-frame lane, with no borrow of the tree held, so the callback may
 /// write signals; what it changes is built in the next frame. A callback that
 /// panics is contained: its panic is resumed from the frame's post-frame
-/// lane, and the reports queued after it run in the next frame, which reads
-/// the fraction that frame painted.
+/// lane, the change it was called for counts as reported and is not
+/// delivered again, and the reports queued after it run in the next frame,
+/// which reads the fraction that frame painted.
 ///
 /// A presentation that draws no frame while it is hidden or minimised keeps
 /// the scene it last drew, so the report that stands is the last one, and the
@@ -308,10 +345,12 @@ impl VisibilityObserver {
     /// Grows the clip the fraction is taken against by `margin` on each
     /// side, in logical pixels, or shrinks it by a negative inset: a row of a
     /// scroll view that paints its whole content, observed with a margin of a
-    /// row's height, reports before it shows. The margin grows the clip the
-    /// child is cut by, never a clip that leaves nothing of the child's
-    /// ancestors, and it reaches only what is painted (see the type's
-    /// documentation); an inset that is not finite counts as zero.
+    /// row's height, reports before it shows. The margin grows what the
+    /// window and every clip above the child leave together, so it reaches
+    /// past the window's edge as past a viewport's; it never grows a clip
+    /// that leaves nothing (a drawer closed past the window's edge reports
+    /// zero whatever the margin), and it reaches only what is painted (see
+    /// the type's documentation). An inset that is not finite counts as zero.
     #[must_use]
     pub fn margin(mut self, margin: EdgeInsets) -> Self {
         self.margin = margin;
@@ -369,28 +408,68 @@ struct Configuration {
 struct Observation {
     watch: LeaderWatch,
     writer: WriterSource,
+    /// The lane a rebuild that changes the thresholds or the margin queues
+    /// its report through, after the frame it builds in.
+    lane: PostFrameHandle,
+    /// Whether a rebuild's report waits in the lane. Cleared before the
+    /// report runs, so a rebuild during it queues another.
+    queued: Cell<bool>,
     configuration: RefCell<Configuration>,
-    /// How many thresholds the last report's fraction was past: `None`
-    /// before the first report and after a rebuild changed the thresholds.
-    reported: Cell<Option<usize>>,
+    /// The fraction the last report carried: `None` before the first. A
+    /// report is due when the fraction now lies on another side of the
+    /// current thresholds than this one.
+    reported: Cell<Option<f64>>,
 }
 
 impl Observation {
     /// Reports the watch's reading, which changed in the frame whose
-    /// post-frame lane runs this or in one before it, when it lies on another
-    /// side of a threshold than the last report's.
+    /// post-frame lane runs this or in one before it, or which a rebuild
+    /// asked to be read again, when it lies on another side of a threshold
+    /// than the fraction last reported. Before the child is first painted it
+    /// reports nothing.
     fn report(&self) {
         let geometry = self.watch.geometry();
         commit(&self.configuration, |configuration, outbox| {
-            let observed = ObservedVisibility::of_leader(geometry, configuration.margin);
-            let passed = configuration.thresholds.passed(observed.fraction);
-            if self.reported.replace(Some(passed)) == Some(passed) {
+            let last = self.reported.get();
+            if geometry.is_none() && last.is_none() {
                 return;
             }
+            let observed = ObservedVisibility::of_leader(geometry, configuration.margin);
+            let thresholds = &configuration.thresholds;
+            if last
+                .is_some_and(|last| thresholds.passed(last) == thresholds.passed(observed.fraction))
+            {
+                return;
+            }
+            self.reported.set(Some(observed.fraction));
             let on_change = Rc::clone(&configuration.on_change);
             let writer = self.writer.clone();
             outbox.call(move || writer.write(|ctx| on_change(ctx, observed)));
         });
+    }
+
+    /// Queues a report in the post-frame lane, once however many rebuilds
+    /// ask before it runs. Runs no user code but a `tracing` event when the
+    /// lane is closed.
+    fn queue_report(self: &Rc<Self>) {
+        if self.queued.replace(true) {
+            return;
+        }
+        let target: Weak<Self> = Rc::downgrade(self);
+        let scheduled = self.lane.schedule(move |_| {
+            if let Some(observation) = target.upgrade() {
+                observation.queued.set(false);
+                observation.report();
+            }
+        });
+        if let Err(error) = scheduled {
+            self.queued.set(false);
+            tracing::warn!(
+                ?error,
+                "VisibilityObserver: the post-frame lane is closed; the new thresholds or \
+                 margin are not read until the child next moves"
+            );
+        }
     }
 }
 
@@ -410,8 +489,10 @@ impl Observing {
             return None;
         };
         let observation = Rc::new(Observation {
-            watch: pipeline.watch_leader(link, lane),
+            watch: pipeline.watch_leader(link, lane.clone()),
             writer: ctx.writer_source(),
+            lane,
+            queued: Cell::new(false),
             configuration: RefCell::new(Configuration {
                 on_change: Rc::clone(&view.on_change),
                 thresholds: view.thresholds.clone(),
@@ -454,12 +535,20 @@ impl ViewState<VisibilityObserver> for VisibilityObserverState {
         self.child = new_view.child.clone();
         if let Some(observing) = &self.observing {
             let observation = &observing.observation;
+            let reconfigured = {
+                let configuration = observation.configuration.borrow();
+                configuration.thresholds != new_view.thresholds
+                    || configuration.margin != new_view.margin
+            };
+            // Queued before the commit, whose release of the old callback
+            // runs user code: a panic there leaves the new configuration
+            // committed and its report still due.
+            if reconfigured {
+                observation.queue_report();
+            }
             let latest = Rc::clone(&new_view.on_change);
             commit(&observation.configuration, |configuration, outbox| {
-                if configuration.thresholds != new_view.thresholds {
-                    configuration.thresholds = new_view.thresholds.clone();
-                    observation.reported.set(None);
-                }
+                configuration.thresholds = new_view.thresholds.clone();
                 configuration.margin = new_view.margin;
                 outbox.release(std::mem::replace(&mut configuration.on_change, latest));
             });

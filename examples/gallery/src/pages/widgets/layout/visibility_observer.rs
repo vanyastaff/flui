@@ -20,7 +20,7 @@ enum Reach {
     AheadByARow,
 }
 
-/// The fourth row of a list that scrolls, observed at quarters, with what its observer reported
+/// The seventh row of a list that scrolls, observed at quarters, with what its observer reported
 /// last written above the list, in a line of its own height so the report never moves the list.
 #[derive(Clone, StatefulView)]
 struct Observed {
@@ -45,7 +45,7 @@ impl ViewState<Observed> for Report {
     fn build(&self, view: &Observed, ctx: &dyn BuildContext) -> impl IntoView {
         let last = self.last;
         let quarters = VisibilityThresholds::try_new(&[0.0, 0.25, 0.5, 0.75, 1.0])
-            .expect("quarters lie in 0..=1");
+            .expect("BUG: the quarters lie in 0.0..=1.0 and are fewer than MAX_LEN");
         let margin = match view.reach {
             Reach::Clip => EdgeInsets::ZERO,
             Reach::AheadByARow => EdgeInsets::new(0.0, 0.0, 32.0, 0.0),
