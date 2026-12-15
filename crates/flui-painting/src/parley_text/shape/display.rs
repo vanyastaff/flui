@@ -100,8 +100,10 @@ impl ParagraphLayout {
                         faces.len() - 1
                     });
                 let face = u32::try_from(position).unwrap_or(u32::MAX);
-                let em_bounds = head_bounds(font);
-                let synthesis = synthesis_of(&run.synthesis());
+                let traits = FaceTraits::of(font);
+                let em_bounds = traits.em_bounds;
+                let synthesis =
+                    synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
                 let font_size = run.font_size();
                 let coords_start = coords.len();
                 coords.extend(run.normalized_coords().iter().map(|coord| coord.to_bits()));
@@ -179,10 +181,17 @@ fn face_of(font: &FontData) -> FontFace {
     let (bytes, id) = font.data.clone().into_raw_parts();
     FontFace::new(FontBlob::new(id, bytes), font.index)
 }
-
-/// fontique's synthesis suggestion as a raster key's: the skew rounded to
-/// whole degrees.
-fn synthesis_of(synthesis: &parley::fontique::Synthesis) -> Synthesis {
+/// A run's raster synthesis: fontique's skew rounded to whole degrees, and
+/// FLUI's own bold (painting ARCHITECTURE, mapping decision 10). fontique
+/// emboldens only past 200 above the face, so a SemiBold (600) asked of a
+/// Regular face drew Regular; the weight here follows
+/// [`Synthesis::embolden_weight_for`]. A face with a `wght` axis reaches the
+/// weight through its variation coordinates and is never emboldened.
+fn synthesis_of(
+    synthesis: &parley::fontique::Synthesis,
+    requested_weight: f32,
+    face: &FaceTraits,
+) -> Synthesis {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a skew angle in degrees, clamped to the i8 range first"
@@ -190,8 +199,14 @@ fn synthesis_of(synthesis: &parley::fontique::Synthesis) -> Synthesis {
     let skew_degrees = synthesis
         .skew()
         .map_or(0, |degrees| degrees.round().clamp(-127.0, 127.0) as i8);
+    let embolden_weight = match face.weight {
+        Some(weight) if !face.has_weight_axis => {
+            Synthesis::embolden_weight_for(requested_weight, weight)
+        }
+        _ => 0,
+    };
     Synthesis {
-        embolden: synthesis.embolden(),
+        embolden_weight,
         skew_degrees,
     }
 }
@@ -202,23 +217,47 @@ fn warn_glyph_id(id: u32) {
     tracing::warn!(id, "a glyph id past u16 is not painted");
 }
 
-/// The face's `head` bounds in em units: `[x_min, y_min, x_max, y_max]`,
-/// y up. `None` when the face has no `head` table or no units per em.
-fn head_bounds(font: &FontData) -> Option<[f32; 4]> {
-    use skrifa::raw::TableProvider;
+/// What a run's paint reads of its face's tables.
+struct FaceTraits {
+    /// The `head` bounds in em units: `[x_min, y_min, x_max, y_max]`, y up.
+    /// `None` when the face has no `head` table or no units per em.
+    em_bounds: Option<[f32; 4]>,
+    /// The `OS/2` weight class; `None` when the face cannot be read.
+    weight: Option<f32>,
+    /// Whether `fvar` has a `wght` axis.
+    has_weight_axis: bool,
+}
 
-    let face = skrifa::FontRef::from_index(font.data.data(), font.index).ok()?;
-    let head = face.head().ok()?;
-    let units = f32::from(head.units_per_em());
-    if units <= 0.0 {
-        return None;
+impl FaceTraits {
+    fn of(font: &FontData) -> Self {
+        use skrifa::MetadataProvider;
+        use skrifa::raw::TableProvider;
+
+        let Ok(face) = skrifa::FontRef::from_index(font.data.data(), font.index) else {
+            return Self {
+                em_bounds: None,
+                weight: None,
+                has_weight_axis: false,
+            };
+        };
+        let em_bounds = face.head().ok().and_then(|head| {
+            let units = f32::from(head.units_per_em());
+            (units > 0.0).then(|| {
+                [
+                    f32::from(head.x_min()) / units,
+                    f32::from(head.y_min()) / units,
+                    f32::from(head.x_max()) / units,
+                    f32::from(head.y_max()) / units,
+                ]
+            })
+        });
+        let weight_axis = skrifa::Tag::new(b"wght");
+        Self {
+            em_bounds,
+            weight: Some(face.attributes().weight.value()),
+            has_weight_axis: face.axes().iter().any(|axis| axis.tag() == weight_axis),
+        }
     }
-    Some([
-        f32::from(head.x_min()) / units,
-        f32::from(head.y_min()) / units,
-        f32::from(head.x_max()) / units,
-        f32::from(head.y_max()) / units,
-    ])
 }
 
 /// The tangent of the steepest skew a glyph's bitmap may carry, per degree:
@@ -265,12 +304,10 @@ impl InkBounds {
             * y_max.abs().max(y_min.abs())
             * logical_size;
         // `fake_bold_width` over two is at most `size / 48` per side at any
-        // device scale: its ratio peaks at 1/24 for small sizes.
-        let bold = if synthesis.embolden {
-            (f64::from(fake_bold_width(size)) / 2.0).max(logical_size / 48.0)
-        } else {
-            0.0
-        };
+        // device scale: its ratio peaks at 1/24 for small sizes. The added
+        // weight scales it.
+        let bold = (f64::from(fake_bold_width(size)) / 2.0).max(logical_size / 48.0)
+            * f64::from(synthesis.embolden_scale());
         let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold;
         let x = f64::from(x);
         let y = f64::from(y);

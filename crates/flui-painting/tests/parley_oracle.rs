@@ -313,6 +313,10 @@ fn place(
                 .collect();
             let variation = fonts.intern_variation(&coords);
             let synthesis = run.synthesis();
+            assert!(
+                run.font_attrs().weight.value() < Synthesis::BOLD_THRESHOLD,
+                "the oracle shapes below the bold threshold"
+            );
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "fontique's skew is whole degrees"
@@ -329,7 +333,9 @@ fn place(
                     )
                     .with_variation(variation)
                     .with_synthesis(Synthesis {
-                        embolden: synthesis.embolden(),
+                        // The oracle shapes at the default weight, below the bold
+                        // threshold, so no face is emboldened.
+                        embolden_weight: 0,
                         skew_degrees,
                     }),
                 );

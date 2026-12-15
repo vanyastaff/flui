@@ -132,8 +132,13 @@ impl SubpixelBin {
 /// Synthetic styling applied at raster time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Synthesis {
-    /// Synthetic bold (painting ARCHITECTURE, mapping decision 10).
-    pub embolden: bool,
+    /// The weight synthetic bold adds to the face's own, in OpenType weight
+    /// units (`usWeightClass`); `0` draws the outline as the face has it.
+    /// The outline grows by the fake-bold width scaled by this over
+    /// [`Self::FULL_EMBOLDEN_WEIGHT`] (painting ARCHITECTURE, mapping
+    /// decision 10). Past [`Self::MAX_EMBOLDEN_WEIGHT`] a key is not
+    /// rasterized.
+    pub embolden_weight: u16,
     /// Synthetic oblique angle in whole degrees; `0` for none. A key skewed
     /// past [`Self::MAX_SKEW_DEGREES`] either way is not rasterized.
     pub skew_degrees: i8,
@@ -144,6 +149,47 @@ impl Synthesis {
     /// grows without bound, and so would the bitmap; cosmic-text's fake
     /// italic is 14°.
     pub const MAX_SKEW_DEGREES: u8 = 45;
+
+    /// The lightest weight a face is emboldened to: OpenType's SemiBold, the
+    /// CSS bold threshold (`font-weight` 600).
+    pub const BOLD_THRESHOLD: f32 = 600.0;
+
+    /// The added weight that grows an outline by the whole fake-bold width:
+    /// Regular (400) drawn as Bold (700).
+    pub const FULL_EMBOLDEN_WEIGHT: u16 = 300;
+
+    /// The most weight synthesis adds: a Thin (100) face drawn as Black
+    /// (900) stops at twice the Bold growth, past which counters fill in.
+    pub const MAX_EMBOLDEN_WEIGHT: u16 = 2 * Self::FULL_EMBOLDEN_WEIGHT;
+
+    /// The weight to add to a face of weight `face` that has no `wght` axis
+    /// when the style asks for `requested`: the difference, rounded and
+    /// capped at [`Self::MAX_EMBOLDEN_WEIGHT`], when `requested` is at least
+    /// [`Self::BOLD_THRESHOLD`] and at least 100 above the face; `0`
+    /// otherwise, and for a weight that is not finite.
+    #[must_use]
+    pub fn embolden_weight_for(requested: f32, face: f32) -> u16 {
+        let added = requested - face;
+        if !(requested >= Self::BOLD_THRESHOLD && added >= 100.0) {
+            return 0;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 100..=MAX_EMBOLDEN_WEIGHT, which u16 holds"
+        )]
+        let added = added
+            .round()
+            .min(f32::from(Self::MAX_EMBOLDEN_WEIGHT)) as u16;
+        added
+    }
+
+    /// The share of the fake-bold width this synthesis grows an outline by:
+    /// `embolden_weight / FULL_EMBOLDEN_WEIGHT`, `0.0` for none.
+    #[must_use]
+    pub fn embolden_scale(self) -> f32 {
+        f32::from(self.embolden_weight) / f32::from(Self::FULL_EMBOLDEN_WEIGHT)
+    }
 }
 
 /// Identifies one rasterized bitmap (ADR-0416 §5). Names no shaper and no
@@ -181,7 +227,7 @@ impl GlyphKey {
             hinted: true,
             msdf: false,
             synthesis: Synthesis {
-                embolden: false,
+                embolden_weight: 0,
                 skew_degrees: 0,
             },
             foreground: None,

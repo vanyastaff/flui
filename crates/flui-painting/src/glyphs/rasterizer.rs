@@ -342,7 +342,8 @@ impl std::fmt::Debug for FontRasterizer {
     }
 }
 
-/// The fake-bold outline growth at `size` px, in total: `size * ratio`, with
+/// The fake-bold outline growth at `size` px for a Bold drawn from a Regular
+/// ([`Synthesis::FULL_EMBOLDEN_WEIGHT`]), in total: `size * ratio`, with
 /// the ratio interpolated linearly from 1/24 at 9 px to 1/32 at 36 px and
 /// clamped outside. A FLUI choice; painting ARCHITECTURE, mapping decision 10.
 pub(crate) fn fake_bold_width(size: f32) -> f32 {
@@ -361,7 +362,9 @@ impl GlyphRasterizer for FontRasterizer {
             return None;
         }
         let synthesis = key.synthesis();
-        if synthesis.skew_degrees.unsigned_abs() > Synthesis::MAX_SKEW_DEGREES {
+        if synthesis.skew_degrees.unsigned_abs() > Synthesis::MAX_SKEW_DEGREES
+            || synthesis.embolden_weight > Synthesis::MAX_EMBOLDEN_WEIGHT
+        {
             return None;
         }
         let face = self.fonts.face(key.face())?;
@@ -383,11 +386,7 @@ impl GlyphRasterizer for FontRasterizer {
         let glyph_id = GlyphId::from(key.glyph_id());
         let skrifa_size = Size::new(size);
 
-        let embolden = if synthesis.embolden {
-            fake_bold_width(size) / 2.0
-        } else {
-            0.0
-        };
+        let embolden = fake_bold_width(size) * synthesis.embolden_scale() / 2.0;
         let skew = (synthesis.skew_degrees != 0).then(|| {
             Transform::skew(
                 Angle::from_degrees(f32::from(synthesis.skew_degrees)),
