@@ -722,8 +722,8 @@ impl UiRuntime {
     /// skips the presentation's segment with its demand retained, and its tree
     /// work wakes no host (`has_pending_tree_work`); the one frame it draws is
     /// the one it owes a kept surface while covered (`PresentationState::follow_sight`,
-    /// ADR-0357). Shown again, it wakes the runtime when its clock's demand or
-    /// its tree's work waits, unconditionally rather than through
+    /// ADR-0357). Shown again, it wakes the runtime when its clock's demand or any frame
+    /// work waits (tree work, a kept `schedule_frame`), unconditionally rather than through
     /// [`FrameClock::try_arm_redraw_request`](flui_scheduler::FrameClock::try_arm_redraw_request),
     /// whose latch may still be armed from a poke the loop delivered and
     /// wasted while the presentation was hidden.

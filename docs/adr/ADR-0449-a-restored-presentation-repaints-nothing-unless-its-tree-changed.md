@@ -58,8 +58,9 @@ When a presentation leaves `PresentationLifecycle::Suspended`, or its window is 
 UI runtime asks for a redraw and wakes a frame only if `PresentationState::has_frame_work()`
 holds: demand its clock keeps, a redraw mark, tree work, a frame a post-frame handle asked for
 (`PostFrameHandle::schedule_frame`, which a hidden presentation keeps until it is shown), a
-texture frame, or content a host reported lost. It marks nothing dirty. The read and the wake run
-inside the lifecycle's panic containment, one presentation at a time. A host whose surface lost
+texture frame, or content a host reported lost. It marks nothing dirty. On a restore the read and the wake run
+inside the lifecycle's panic containment, one presentation at a time; the wake of a window
+shown again is the visibility update's own, as before. A host whose surface lost
 its last frame asks for the frame through its own request (`FrameRequest::content_lost`, a
 surface restore, a resize). The scheduler's re-enable `request_frame` of ADR-0035 §2 stays: with
 nothing dirty that pass is `FramePaintOutcome::Idle` and presents nothing.
