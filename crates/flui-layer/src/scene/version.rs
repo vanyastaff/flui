@@ -28,8 +28,8 @@ pub struct LeaderPlacement {
     pub transform: Matrix4,
     /// The part of the surface the clips on the leader's chain leave it, each
     /// clip mapped onto the surface as the rect that covers it; `None` when
-    /// no clip lies on the chain, and an empty rect when the clips leave
-    /// nothing.
+    /// no clip lies on the chain, and `Rect::ZERO` when the clips leave
+    /// nothing, two that only touch included.
     pub clip: Option<Rect<f64>>,
 }
 
@@ -469,9 +469,12 @@ impl SceneVersion {
 
     /// Where the leader publishing `link` is drawn on the surface: the map
     /// from its local space and the part of the surface the clips on its
-    /// chain leave it. `None` without an attached leader, or when its chain
-    /// is not finite or holds a follower that resolves to nothing, as
-    /// [`Self::leader_origin`] reads the same chain.
+    /// chain leave it, over the chain [`Self::leader_origin`] reads. `None`
+    /// without an attached leader, when its chain is not finite or holds a
+    /// follower that resolves to nothing, and when a clip on it has no rect
+    /// on the surface: one that is not finite, or one a perspective puts
+    /// partly at or behind the eye, which is refused rather than read as no
+    /// clip.
     #[must_use]
     pub fn leader_placement(&self, link: LayerLink) -> Option<LeaderPlacement> {
         Geometry::shown(&self.0).leader_placement(link)
