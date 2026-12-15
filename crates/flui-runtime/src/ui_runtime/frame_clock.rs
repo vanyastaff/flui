@@ -510,8 +510,8 @@ impl UiRuntime {
     /// A deferred pump's segment already ran and produced a real (withheld)
     /// scene — see `FrameClock`'s module doc — so
     /// `poll` already cleared that demand; there is nothing retained for a
-    /// bare `lift()` alone to produce from. There is no retained-scene
-    /// layer to fall back on and re-composite (see
+    /// bare `lift()` alone to produce from. The withheld scene was never
+    /// shown, so nothing on screen holds it (see
     /// `RenderingBinding::redirty_root_for_represent`'s own doc for
     /// the identical problem that method exists to solve), so this method
     /// re-dirties the root itself whenever it actually lifts an active

@@ -2,12 +2,14 @@
 //! native Wayland host under a Wayland compositor and the native X11 host on
 //! an X server (ADR-0151 §11).
 //!
-//! Each case starts a display server of its own (a headless Weston, an Xvfb)
-//! and runs the application in a child process of this binary whose session
-//! names only that server. The child opens its main window, quits once the
-//! window paints its first frame, and reports the host `current_platform`
-//! started, which it reads from that function's own diagnostic. The case
-//! checks the child exited cleanly on the expected host.
+//! Each case starts a display server of its own (a headless Weston, an Xvfb,
+//! or the scripted Wayland compositor of `flui-native`'s testing kit) and runs
+//! the application in a child process of this binary whose session names only
+//! that server. The child opens its main window, quits once the window paints
+//! its first frame (or, told so, after a span with a still or an animating
+//! window), and reports the host `current_platform` started, which it reads
+//! from that function's own diagnostic. The case checks the child exited
+//! cleanly on the expected host.
 //!
 //! A missing Weston or Xvfb skips the case, and fails it where
 //! `FLUI_REQUIRE_WAYLAND` is set, as for the native Wayland suites.
@@ -44,6 +46,10 @@ const CHILD_BUDGET: Duration = Duration::from_secs(90);
 /// window animates without end, and the application asks to quit that long
 /// after it is ready, from another thread.
 const QUIT_AFTER: &str = "FLUI_NATIVE_LINUX_QUIT_AFTER_MS";
+
+/// Set in the child's environment beside [`QUIT_AFTER`]: the child's window
+/// shows a still color instead of an animation.
+const STILL: &str = "FLUI_NATIVE_LINUX_STILL";
 
 /// Every display server variable a session can name; the child's session
 /// names only the server its case started.
@@ -91,16 +97,7 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
     // The compositor offers `wl_shm` alone, which a software Vulkan driver
     // presents to and a hardware one may not: the child is pinned to Mesa's
     // lavapipe, and a machine without it fails here, naming it.
-    let lavapipe = [
-        "/usr/share/vulkan/icd.d/lvp_icd.json",
-        "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
-    ]
-    .into_iter()
-    .find(|path| Path::new(path).exists())
-    .expect(
-        "this case draws through Mesa's lavapipe Vulkan driver (mesa-vulkan-drivers), \
-         which is not installed",
-    );
+    let lavapipe = lavapipe();
     let compositor = ScriptedCompositor::start(Offer::default().withhold_frame_callbacks())
         .expect("the compositor starts");
     let child = run_child(
@@ -120,6 +117,107 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
         "the window drew frame after frame, none of them shown and each with its frame \
          callback: {heard:?}"
     );
+}
+
+/// The most times the idle application's threads may go to sleep and wake in
+/// one second of [`an_idle_window_draws_no_frame_and_sleeps`]'s quiet span:
+/// its owner thread and every worker blocked on nothing due. gui-bench's idle
+/// preset measured Flutter 3.50 on GTK at 0.7 a second; a loop that polls on a 1 ms
+/// timeout sleeps a thousand times.
+const IDLE_WAKEUPS_PER_SECOND: u64 = 25;
+
+/// An application whose still window the compositor maps, focuses, hovers,
+/// suspends and shows again draws its first frame and no other, and once
+/// nothing happens its threads sleep. A real compositor tells the surface its
+/// output after the first commit, so the window is unseen until then; each
+/// return of the window to the screen kept what the compositor showed, and a
+/// frame drawn for it would be the same pixels. Fails when a window shown
+/// again repaints its tree (a restored presentation re-dirtying its root), or
+/// when the idle loop wakes on a timer.
+pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
+    use flui_native::testing::wayland_compositor::{
+        Configure, Offer, ScriptedCompositor, Step, ToplevelState,
+    };
+
+    let lavapipe = lavapipe();
+    let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
+    let child = spawn_child(&[
+        ("WAYLAND_DISPLAY", path_text(compositor.socket())),
+        (QUIT_AFTER, "15000"),
+        (STILL, "1"),
+        ("WGPU_BACKEND", "vulkan"),
+        ("VK_DRIVER_FILES", lavapipe),
+        ("VK_ICD_FILENAMES", lavapipe),
+    ]);
+    let started = Instant::now();
+    while compositor.heard().frames == 0 && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        compositor.heard().frames,
+        1,
+        "the window draws its first frame"
+    );
+    let activated = || Configure::default().state(ToplevelState::Activated);
+    for step in [
+        Step::Enter(0),
+        Step::Configure(activated()),
+        Step::KeyboardEnter,
+        Step::PointerEnter { x: 10.0, y: 10.0 },
+        Step::Configure(activated().state(ToplevelState::Suspended)),
+        Step::Configure(activated()),
+    ] {
+        compositor.play(step);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let quiet = Duration::from_secs(2);
+    let before = voluntary_switches(child.id());
+    std::thread::sleep(quiet);
+    let wakeups = voluntary_switches(child.id()).saturating_sub(before);
+    let heard = compositor.heard();
+    let output = finish_child(child, CHILD_BUDGET);
+    assert_host(&output, "Wayland");
+    assert_eq!(
+        (heard.frames, heard.frame_callbacks),
+        (1, 1),
+        "the still window drew its first frame and no other: {heard:?}"
+    );
+    assert!(
+        wakeups <= IDLE_WAKEUPS_PER_SECOND * quiet.as_secs(),
+        "the idle application woke {wakeups} times in {quiet:?}"
+    );
+}
+
+/// How many times the threads of process `pid` gave up the CPU of their own
+/// accord: went to sleep, each to be woken later.
+fn voluntary_switches(pid: u32) -> u64 {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the child's threads");
+    tasks
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("status")).ok())
+        .filter_map(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("voluntary_ctxt_switches:")
+                    .and_then(|count| count.trim().parse::<u64>().ok())
+            })
+        })
+        .sum()
+}
+
+/// The ICD of Mesa's lavapipe Vulkan driver, which presents to `wl_shm`, the
+/// one buffer kind the scripted compositor offers; a machine without it fails
+/// here, naming it.
+fn lavapipe() -> &'static str {
+    [
+        "/usr/share/vulkan/icd.d/lvp_icd.json",
+        "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).exists())
+    .expect(
+        "this case draws through Mesa's lavapipe Vulkan driver (mesa-vulkan-drivers), \
+         which is not installed",
+    )
 }
 
 /// The application on an X11 session runs on the native X11 host.
@@ -162,7 +260,11 @@ pub(crate) fn child() {
                     });
                 }
             });
-        if quit_after.is_some() {
+        if std::env::var_os(STILL).is_some() {
+            application.run_resident(|_: &AppHandle| {
+                flui_widgets::ColoredBox::new(flui_painting::styling::Color::rgb(200, 40, 40))
+            })
+        } else if quit_after.is_some() {
             application.run_resident(|_: &AppHandle| flui_widgets::ActivityIndicator::new())
         } else {
             application.run_resident(|handle: &AppHandle| QuitOnPaint {
@@ -183,6 +285,11 @@ pub(crate) fn child() {
 /// Run this binary's [`CHILD_CASE`] in a session that names only
 /// `session`, bounded by `budget`.
 fn run_child(session: &[(&str, &str)], budget: Duration) -> Output {
+    finish_child(spawn_child(session), budget)
+}
+
+/// Start this binary's [`CHILD_CASE`] in a session that names only `session`.
+fn spawn_child(session: &[(&str, &str)]) -> Child {
     let mut command = Command::new(std::env::current_exe().expect("the test binary's path"));
     command
         .args([CHILD_CASE, "--exact", "--nocapture", "--test-threads=1"])
@@ -193,7 +300,11 @@ fn run_child(session: &[(&str, &str)], budget: Duration) -> Output {
         command.env_remove(variable);
     }
     command.envs(session.iter().copied());
-    let mut child = command.spawn().expect("the test binary runs again");
+    command.spawn().expect("the test binary runs again")
+}
+
+/// Wait, bounded by `budget`, for `child` to exit, and take its output.
+fn finish_child(mut child: Child, budget: Duration) -> Output {
     let deadline = Instant::now() + budget;
     while child.try_wait().expect("the child's status").is_none() {
         if Instant::now() > deadline {

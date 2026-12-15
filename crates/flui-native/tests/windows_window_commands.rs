@@ -36,7 +36,7 @@ use flui_platform::{
 };
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
         Dwm::{DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::{
@@ -50,16 +50,17 @@ use windows::Win32::{
             GetActiveWindow, GetFocus, SetFocus, VK_ESCAPE, VK_F11, VK_RETURN, VK_RIGHT,
         },
         WindowsAndMessaging::{
-            DispatchMessageW, GUI_INMOVESIZE, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetClientRect,
-            GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-            HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW,
-            PostMessageW, SC_MOVE, SC_SIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-            SetWindowTextW, ShowWindow, TranslateMessage, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE,
-            WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND,
-            WM_WTSSESSION_CHANGE, WS_CAPTION, WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT,
-            WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
-            WTS_SESSION_UNLOCK,
+            CWPSTRUCT, CallNextHookEx, DispatchMessageW, GUI_INMOVESIZE, GUITHREADINFO,
+            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetGUIThreadInfo, GetWindowLongPtrW,
+            GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_TOPMOST, IsIconic,
+            IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SC_MOVE,
+            SC_SIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
+            ShowWindow, TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE,
+            WH_CALLWNDPROC, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+            WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WS_CAPTION,
+            WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
+            WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -2040,10 +2041,74 @@ fn post_move_loop(window: &Rc<dyn HostWindow>) {
     .expect("the move is posted");
 }
 
+std::thread_local! {
+    /// When each message reached a window procedure of this thread, as
+    /// [`count_sent`] and [`count_taken`] saw it.
+    static MESSAGES_AT: std::cell::RefCell<Vec<Instant>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Note a message about to run a window procedure of the thread. A timer's
+/// message is left out: a timer is what would pace questions with no
+/// message behind them, as the red-check of
+/// [`an_idle_modal_loop_with_no_deadline_asks_nothing`] does.
+fn note_message(message: u32) {
+    if message != WM_TIMER {
+        let _ = MESSAGES_AT.try_with(|at| {
+            if let Ok(mut at) = at.try_borrow_mut() {
+                at.push(Instant::now());
+            }
+        });
+    }
+}
+
+/// A `WH_CALLWNDPROC` hook: a message sent to a window of the thread.
+unsafe extern "system" fn count_sent(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        // SAFETY: for a `code` of zero or more, `lparam` points to the
+        // `CWPSTRUCT` of the message, valid for this call.
+        note_message(unsafe { &*(lparam.0 as *const CWPSTRUCT) }.message);
+    }
+    // SAFETY: hands the call on, as Win32 delivered it.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// A `WH_GETMESSAGE` hook: a posted message the thread takes from its
+/// queue; a peek that leaves it there is not counted.
+unsafe extern "system" fn count_taken(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && wparam.0 == PM_REMOVE.0 as usize {
+        // SAFETY: for a `code` of zero or more, `lparam` points to the `MSG`
+        // taken, valid for this call.
+        note_message(unsafe { &*(lparam.0 as *const MSG) }.message);
+    }
+    // SAFETY: hands the call on, as Win32 delivered it.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Count the messages that run the window procedures of the thread
+/// `thread`, this one, until the hooks returned are unhooked.
+fn count_messages(thread: u32) -> [HHOOK; 2] {
+    MESSAGES_AT.with(|at| at.borrow_mut().clear());
+    // SAFETY: thread hooks on the current thread, whose procedures touch only
+    // this thread's list; the case unhooks them before it returns.
+    unsafe {
+        [
+            SetWindowsHookExW(WH_CALLWNDPROC, Some(count_sent), None, thread)
+                .expect("the sent-message hook"),
+            SetWindowsHookExW(WH_GETMESSAGE, Some(count_taken), None, thread)
+                .expect("the queued-message hook"),
+        ]
+    }
+}
+
 /// A move loop left idle, with no deadline asked for, asks the application's
-/// handler for none: it sets no timer until the platform's code runs again.
-/// Red-check: answer "no deadline" with a timer at the frame pace, and the
-/// handler is asked every 16 ms of the half second.
+/// handler for none: it sets no timer, and asks again only after the
+/// platform's code ran for a message. The questions are held to the messages
+/// that reached the thread's windows in the span, not to a count: an idle
+/// loop on a busy desktop still receives the system's messages (a cursor
+/// update, a theme or DWM notice), each of which asks once. Red-check: answer
+/// "no deadline" with a timer at the frame pace, and the handler is asked
+/// every 16 ms of the half second with no message behind the questions.
 fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
     let asks = Rc::new(std::cell::RefCell::new(Vec::new()));
     let span = Arc::new(CrossThreadMutex::new(None));
@@ -2061,6 +2126,7 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
             let hwnd = hwnd_of(&window);
             // SAFETY: a plain query of the live window.
             let thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
+            let hooks = count_messages(thread);
             let mover = hold_an_idle_move_loop(
                 hwnd.0 as isize,
                 thread,
@@ -2070,24 +2136,29 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
                 measured,
             );
             post_move_loop(&window);
-            *holder.borrow_mut() = Some((window, mover));
+            *holder.borrow_mut() = Some((window, mover, hooks));
             Ok(())
         }))
         .expect("the Win32 loop");
-    if let Some((window, mover)) = kept.borrow_mut().take() {
+    if let Some((window, mover, hooks)) = kept.borrow_mut().take() {
+        for hook in hooks {
+            // SAFETY: a hook `count_messages` installed on this thread.
+            unsafe { UnhookWindowsHookEx(hook) }.expect("the message hook is removed");
+        }
         mover.join().expect("the moving thread");
         window.close_for_cleanup();
     }
     let span = span.lock().expect("the move loop was held idle");
     assert!(span.in_loop, "the move loop ran through the span: {span:?}");
-    let idle_asks = asks
-        .borrow()
-        .iter()
-        .filter(|at| **at > span.from && **at < span.to)
-        .count();
+    let within = |at: &Instant| *at > span.from && *at < span.to;
+    let idle_asks = asks.borrow().iter().filter(|at| within(at)).count();
+    let messages = MESSAGES_AT.with(|at| at.borrow().iter().filter(|at| within(at)).count());
+    // Two more: a question under way as the span opened, and one the last
+    // message before it left to the loop's next pass.
     assert!(
-        idle_asks <= 2,
-        "{idle_asks} questions in the {:?} the loop stood idle",
+        idle_asks <= messages + 2,
+        "{idle_asks} questions in the {:?} the loop stood idle, behind {messages} messages \
+         to the thread's windows",
         span.to - span.from
     );
 }

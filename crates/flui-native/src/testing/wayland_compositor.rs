@@ -111,6 +111,8 @@ pub enum ToplevelState {
     TiledTop,
     /// `tiled_bottom`.
     TiledBottom,
+    /// `suspended`: the compositor does not show the window (xdg-shell 6).
+    Suspended,
 }
 
 impl ToplevelState {
@@ -125,6 +127,7 @@ impl ToplevelState {
             Self::TiledRight => xdg_toplevel::State::TiledRight,
             Self::TiledTop => xdg_toplevel::State::TiledTop,
             Self::TiledBottom => xdg_toplevel::State::TiledBottom,
+            Self::Suspended => xdg_toplevel::State::Suspended,
         }
     }
 }
@@ -562,6 +565,10 @@ pub struct Heard {
     pub acknowledged: Vec<u32>,
     /// How many commits of the toplevel's surface carried a new buffer.
     pub frames: u32,
+    /// How many acknowledged configures took effect with a commit that
+    /// attached no new buffer: the size changed under the buffer drawn before
+    /// it.
+    pub configures_without_frame: u32,
     /// The toplevel's last buffer, in pixels.
     pub buffer: Option<(i32, i32)>,
     /// How many frame callbacks the toplevel's surface asked for.
@@ -834,6 +841,8 @@ struct ShellWindow {
     /// The serial last acknowledged; `None` before the first, while the
     /// toplevel may commit no buffer.
     acknowledged: Option<u32>,
+    /// The client acknowledged a configure that no commit applied yet.
+    uncommitted: bool,
 }
 
 /// One announced output.
@@ -1363,10 +1372,20 @@ impl Compositor {
                     .toplevel
                     .as_ref()
                     .is_some_and(|toplevel| !toplevel.first_sent && !new_buffer);
+                let configure_without_frame = self
+                    .toplevel
+                    .as_mut()
+                    .filter(|toplevel| toplevel.surface.id() == surface.id())
+                    .is_some_and(|toplevel| std::mem::take(&mut toplevel.uncommitted))
+                    && !new_buffer;
                 self.shared.note(|heard| {
                     heard.frame_callbacks = heard.frame_callbacks.saturating_add(asked);
                     if withhold {
                         heard.withheld = heard.withheld.saturating_add(asked);
+                    }
+                    if configure_without_frame {
+                        heard.configures_without_frame =
+                            heard.configures_without_frame.saturating_add(1);
                     }
                     if new_buffer {
                         heard.frames = heard.frames.saturating_add(1);
@@ -1822,6 +1841,7 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
                     first_sent: false,
                     unacknowledged: Vec::new(),
                     acknowledged: None,
+                    uncommitted: false,
                 });
                 if state.offer.hang_up == Some(HangUp::OnToplevel) {
                     state.offer.hang_up = None;
@@ -1842,6 +1862,7 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
                 if toplevel.unacknowledged.contains(&serial) {
                     toplevel.unacknowledged.retain(|sent| *sent > serial);
                     toplevel.acknowledged = Some(serial);
+                    toplevel.uncommitted = true;
                 } else {
                     let acknowledged = toplevel.acknowledged;
                     state.post(

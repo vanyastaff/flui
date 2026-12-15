@@ -70,7 +70,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | Parked runs | a branched run, active or parked, keeps at most one parked run per other branch (`N − 1` for a child type of `N` branches) and none once its shell leaves; a parked branch keeps the runs parked inside it and brings them back with it; a restore holds the same bound at every level and refuses, with a typed error and before any page is built, a parked run that names no branched run, the active branch, a branch already parked, mixed variants or no entry, whether the restored stack or another parked run holds it | `a_branched_run_parks_at_most_one_run_per_other_branch`, `parked_runs_leave_with_their_shell`, `a_parked_branch_keeps_the_runs_parked_inside_it`, `a_restored_parked_run_is_refused_by_kind` (a table of the five refusals, at the top level and inside a parked run) |
 | Typed results | a value of the wrong type is refused before any edit: 0 pages pushed or popped; a scope that panics during a refusal loses neither the value nor the panic; a `maybe_pop_with` re-entered from its own refusal answers `Busy` with its value, and one whose scope pops the page answers `PoppedByScope` with the value undelivered | `push_for_result_of_another_type_is_refused_before_the_push`, `pop_with_a_value_of_another_type_keeps_the_page`, `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`, `maybe_pop_with_from_its_own_refusal_is_busy`, `a_scope_that_pops_during_a_refusal_answers_popped_by_scope` |
 | The API an application writes | a nested level is one `#[nest]` attribute, one `Nested<C>` field and one `Outlet::new(pages)`, which takes no route value: its child type is its page function's parameter; no string location outside the attributes, no navigator key; an `Outlet` mounted under a run of another child type is reported | trybuild `routable_ui/fail/outlet_of_a_type_that_is_not_routable.rs`; `an_outlet_under_another_run_is_reported`; `examples/navigation.rs` |
-| One Back root | each presentation answers Back through one root: its URL owner, or with none the root navigator of `WidgetsApp::new(home)`; a second root waits, warned, until the first leaves | `a_home_app_takes_back_through_its_root_navigator`, `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/url_owner.rs`) |
+| One Back root | each presentation answers Back through one root: its URL owner, or with none the root navigator of `WidgetsApp::new(home)`; a second root waits, warned, until the first leaves | `a_home_app_takes_back_through_its_root_navigator`, `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`) |
 
 ## Decision drivers
 
@@ -383,21 +383,24 @@ impl<C: Routable> Outlet<C> {
   `NavigationOp::Pop` all reach `UrlOwnerSlot::pop_back`, in `flui-view`, through
   `UiRuntime::handle_system_back` or the intent, on every host, headless included.
 - **One Back root per presentation.** `UrlOwnerSlot::register_back` and `BackRegistration` are
-  replaced by `UrlOwnerSlot::register_back_root(&self, root: &Rc<dyn BackParticipant>) ->
-  BackRootRegistration`. Two constructors call it: the Router that registers as the URL owner
-  (`url_slot`, `router.rs:399`), beside its `register`, and the root navigator of
-  `WidgetsApp::new(home)`, which the app shell builds with a crate-private root flag; every other
-  `Navigator` (an `Outlet`'s, a local Router's, a popup's) registers nothing. The slot holds the
-  rule: it keeps its registrations oldest first and answers `pop_back` and `handles_back` through
-  the oldest live one only, and a second registration is warned once and waits until the first
-  leaves, as a second URL owner does (`UrlOwnerSlot::register`, `url_owner.rs:146-167`). So a
-  presentation has one Back root whether or not it has a URL owner.
+  replaced by `UrlOwnerSlot::register_back_root(&self, root: Rc<dyn BackParticipant>) ->
+  BackRootRegistration`. A navigator built under no page registers as the root: the navigator of
+  the Router that owns the URL (which is built under no page, `url_slot`, `router.rs:399`) and the
+  home navigator of `WidgetsApp::new(home)`. Every other `Navigator` (an `Outlet`'s, a local
+  Router's, a popup's) is built under a page and registers with that page's navigator instead.
+  The rule reads the tree in `did_change_dependencies` as well, so a navigator a `GlobalKey` moves
+  into or out of a page changes place with it. The slot holds the rule for two roots: it keeps
+  its registrations oldest first and answers `pop_back` and `handles_back` through the oldest
+  live one only, and a second registration is warned once and waits until the first leaves, as a
+  second URL owner does (`UrlOwnerSlot::register`, `url_owner.rs:146-167`). So a presentation has
+  one Back root whether or not it has a URL owner, and the Back key in the second root's page
+  also reaches the first.
 - **The descent.** The root, in `flui-widgets`, builds the **current chain** of its level: a popup
   above the top entry, else the top entry's page at the innermost level, then each shell outward
   to the root's own page. A local Router registers with the `PageScope` it is built under, not with
   the slot, so the chain's pages list every local Router built in them, one in a shell's chrome
   (outside its `Outlet`) included. Of those, the **candidates** are the shown ones: a Router below
-  a hidden scope (an unselected `IndexedStack` child, a `Visibility` that hides, an `Offstage`, a
+  a hidden scope (a `Visibility` that hides while it keeps its size, an `Offstage`, a
   parked `Branches` slot) is never entered. The descent tries the candidates in one order:
   1. the candidate whose subtree holds the primary focus;
   2. then the others by **activation**, latest first. A Router is activated when a pointer down
@@ -421,11 +424,14 @@ impl<C: Routable> Outlet<C> {
   application's `onPop` (`navigator_pop_handler.dart:102-135`). The activation stamp is the same
   "latest wins" with no call to make: hiding replaces Android's lifecycle gate, and focus or a touch
   replaces `takePriority` and `setPrimaryNavigationFragment`.
-- **The hidden scope.** `IndexedStack`, `Visibility` (while it hides), `Offstage` and `Branches`
-  install a crate-private hidden scope over the children they do not show, as Flutter's
-  `IndexedStack` wraps each unselected child in a `_VisibilityScope` read by `Visibility.of`
-  (`indexed_stack.dart:91-110`). A Router reads it in `did_change_dependencies`, so a change of
-  selection both hides one Router and activates the other.
+- **The hidden scope.** `IndexedStack`, `Offstage`, `Visibility` (while it hides and keeps its
+  child mounted) and `Branches` install a crate-private hidden scope over the children they do
+  not show, as Flutter's `IndexedStack` wraps each unselected child in a `_VisibilityScope` read
+  by `Visibility.of` (`indexed_stack.dart:91-110`). `IndexedStack` and `Offstage` wrap every child
+  whether or not it is shown, so a change of selection keeps each child's state; the scope takes
+  its child's local key, so a keyed child list still reconciles by key. A navigator reads the
+  scope when it mounts and in `did_change_dependencies`, so a change of selection both hides one
+  Router and activates the other.
 - **The replaced form.** The slot's list of `BackParticipant`s, walked in reverse registration
   order, is deleted with `UrlOwnerSlot::register_back` and `BackRegistration`; `BackParticipant`
   keeps one implementer per presentation, the Back root. There is one form, so no `docs/gaps.md`
@@ -802,9 +808,10 @@ pub enum PopOutcome { Popped, Refused }
   subtree is known only through the widgets that install the hidden scope, so an application's own
   way of hiding a Router does not hide it from Back.
 - Neutral, because `PopScope`, `Route::on_pop_invoked`, `Router` (its restore), `RouterHandle`,
-  `PageHandle::maybe_pop_with`, `IndexedStack` (the hidden scope) and `BackParticipant` change
-  shape, a break allowed before the first release; `examples/navigation.rs`, the gallery and every
-  caller of `Router::from_stack` move with the change that breaks them.
+  `PageHandle::maybe_pop_with`, `IndexedStack`, `Offstage` and `Visibility` (the hidden scope) and
+  `BackParticipant` change shape, a break allowed before the first release;
+  `examples/navigation.rs`, the gallery and every caller of `Router::from_stack` move with the
+  change that breaks them.
 
 ### Confirmation
 
@@ -845,11 +852,14 @@ pub enum PopOutcome { Popped, Refused }
   `back_enters_the_focused_local_router_of_two`,
   `back_without_focus_enters_the_last_activated_local_router`,
   `back_before_any_activation_enters_the_last_mounted_local_router`,
+  `back_never_enters_a_local_router_kept_offstage`,
+  `back_never_enters_a_local_router_visibility_hides`,
   `back_never_enters_a_local_router_in_an_unselected_tab`,
   `selecting_a_tab_activates_its_local_router`, `back_asks_a_local_router_in_the_shells_chrome`,
   `handles_back_while_a_sibling_local_router_can_pop`,
   `a_home_app_takes_back_through_its_root_navigator`,
-  `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/url_owner.rs`); in
+  `a_home_navigator_moved_by_the_app_builder_stays_the_back_root`,
+  `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`); in
   `crates/flui-native/tests/wasm32/history_back.rs`, on Node and in the `web_browser` lane:
   `web_browser_back_pops_the_innermost_entry_of_a_run`,
   `web_browser_back_pops_a_local_routers_page_first`,
@@ -1082,8 +1092,8 @@ The order of building, one pull request each, each with its tests and the record
    `Outlet` (a page function, no route value), the erased `RouterHandle` core with each nested
    handle's run edits and `RouterError::NotCurrent`, the shell's local-history rule at every level,
    `can_pop` on a run, popups from an Outlet on the outer navigator; and §3: the Back root
-   (`register_back_root`, `BackRootRegistration`, the root flag of `WidgetsApp::new(home)`'s
-   navigator), the descent with its candidates, activation stamps and the hidden scope that
+   (`register_back_root`, `BackRootRegistration`, the root rule for a navigator built under no
+   page), the descent with its candidates, activation stamps and the hidden scope that
    `IndexedStack`, `Visibility` and `Offstage` install, deleting `BackParticipant`'s list,
    `register_back` and `BackRegistration`, with the wasm rows of
    `crates/flui-native/tests/wasm32/history_back.rs`. It rewrites `crates/flui-view/ARCHITECTURE.md`
