@@ -24,13 +24,14 @@
 </p>
 
 <p align="center">
-  <img alt="Three applications built with FLUI: a dark fitness dashboard in a desktop window, a Material travel planner and a Cupertino smart-home remote with a lit 3D speaker on two phones" src="examples/showcase/tests/goldens/hero.png" width="100%">
+  <img alt="Pulse, a dark fitness dashboard built with FLUI: activity rings, a week of steps and a table of workouts" src="examples/showcase/tests/goldens/pulse.png" width="68%">
+  <img alt="Home, a Cupertino smart-home remote built with FLUI, with a lit 3D speaker and lamp" src="examples/showcase/tests/goldens/home.png" width="25%">
 </p>
 
 <p align="center"><sub>
-  Every pixel above is a FLUI frame: the three screens in
+  Every pixel above is a FLUI frame: screens of
   <a href="examples/showcase"><code>examples/showcase</code></a>, drawn by the engine's
-  headless renderer and held as goldens by CI, so the picture is what the current code draws.
+  headless renderer and held as goldens by CI, so the pictures are what the current code draws.
 </sub></p>
 
 > [!WARNING]

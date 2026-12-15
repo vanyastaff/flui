@@ -1608,7 +1608,7 @@ renderer, so a host without a GPU refuses what one with a GPU refuses, and a fai
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
 The README's pictures are goldens of `examples/showcase` (its `showcase_it` suite, feature
-`golden`): the README links `examples/showcase/tests/goldens/hero.png`, so a change that moves
+`golden`): the README links its PNGs, so a change that moves
 a showcase screen blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
 writes each screen there on any adapter, to look at a change before the golden is taken.
 
