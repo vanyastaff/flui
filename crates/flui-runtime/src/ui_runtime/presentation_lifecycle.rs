@@ -825,13 +825,18 @@ impl UiRuntime {
                 });
             }
             for presentation in restored {
-                // Re-dirtying a pipeline root runs contained for each presentation.
+                // The window system still shows the last frame a restored presentation drew
+                // (the retained scene, ADR-0304), so restoring repaints nothing: only work the
+                // presentation gathered while it was suspended (tree work, a post-frame
+                // callback) asks for a frame. A host whose surface lost that frame asks for it
+                // itself (`FrameRequest::content_lost`, a restored Android surface, a resize).
+                // The read borrows the pipeline and the platform wake is user code: both run
+                // contained for each presentation.
                 self.contain_lifecycle_step(&mut first_panic, || {
-                    crate::renderer_binding::redirty_pipeline_root(
-                        presentation.renderer().root_pipeline_owner(),
-                    );
-                    self.request_redraw_for(presentation);
-                    self.wake_frame();
+                    if presentation.has_frame_work() {
+                        self.request_redraw_for(presentation);
+                        self.wake_frame();
+                    }
                 });
             }
             for (presentation, _, step) in changed {

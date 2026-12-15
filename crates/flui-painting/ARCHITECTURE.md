@@ -597,37 +597,62 @@ can keep, shaped in the first run's style as `ellipsize` shapes it; locked by
 `a_rich_span_ellipsis_floors_min_intrinsic_width` (`tests/text_painter_unit.rs`). For `max_lines` without an ellipsis, and for the `RenderParagraph`
 intrinsics: **Unasserted:** no test pins this.
 
-### 10. Synthetic bold uses an interpolated stroke width
+### 10. Synthetic bold adds the weight a face lacks
 
-**Rule:** a face with no bold weight is emboldened at raster time when the
-style asks for bold. cosmic-text had no fake bold at all (its rasterizer set
-no `embolden`, only a 14 degree skew for `FAKE_ITALIC`), so there is no in-repo
-reference.
+**Rule:** a face with no `wght` axis is emboldened at raster time when the
+style asks for SemiBold (600) or heavier and the face is at least 100 lighter.
+The run's `Synthesis::embolden_weight` is that difference, capped at 600
+(`Synthesis::embolden_weight_for`). The face's weight is its `OS/2` weight
+class; a class outside `1..=1000` counts as unknown and is not emboldened, and
+a face with a `wght` axis reaches the weight through its instance and is never
+emboldened. FLUI decides this from the run's requested weight, not from
+fontique's suggestion, which emboldens only past 200 above the face.
 
-**Choice:** `FontRasterizer` grows the
-outline by `size * ratio` in total, the ratio interpolated linearly from 1/24
-at 9 px to 1/32 at 36 px and clamped outside. The constants are the
-interpolation `SkScalerContext` uses (`kStdFakeBoldInterpKeys` `{9, 36}`,
-`kStdFakeBoldInterpValues` `{1/24, 1/32}`), recalled from Skia source and not
-checked against a clone. Skia's FreeType backend may embolden in the font host
-instead, with a different strength, so the result is not known to match Skia's on Android and Linux. The contour emboldener moves each point by its strength on each side,
-so the strength passed is half the width.
+**Choice:** `FontRasterizer` grows the outline by
+`size * ratio * embolden_weight / 300` in total, the ratio interpolated
+linearly from 1/24 at 9 px to 1/32 at 36 px and clamped outside: a Regular
+drawn as Bold (300 added) grows by the whole width, a SemiBold by two thirds,
+a Black by five thirds. The constants are the interpolation `SkScalerContext`
+uses (`kStdFakeBoldInterpKeys` `{9, 36}`, `kStdFakeBoldInterpValues`
+`{1/24, 1/32}`), recalled from Skia source and not checked against a clone.
+The contour emboldener moves each point by its strength on each side, so the
+strength passed is half the width. Colour (`COLR`) and bitmap glyphs are drawn
+without the growth.
 
-**Why:** the growth stays a moderate share of the stem at large sizes, where
-the prototype's `size / 24` per side doubled it, and the curve is small enough
-to replace once a reference is checked.
+**Flutter:** Skia's paragraph module emboldens when the wanted weight is at
+least SemiBold and at least 200 above the face, and then by one width
+whatever the weights (`modules/skparagraph/src/OneLineShaper.cpp`, Skia
+main, read 2026-12-15; the revision Flutter 3.50.3 pins was not checked).
+fontconfig's `90-synthetic.conf` emboldens a face of Medium or lighter asked
+for Bold. Blink emboldens past 200 above the face; Gecko emboldens a bold
+request on a face that supports no bold weight and widens advances by the
+offset (`gfxFont::GetSyntheticBoldOffset`).
 
-**Alternatives:** FreeType's `FT_GlyphSlot_Embolden` (about `size / 24` in
-total at every size), a candidate once Skia's per-platform output is
-measured; no fake bold, as cosmic-text does — rejected, a bold style on a
-regular-only face would draw regular.
+**Why:** the CSS threshold makes `FontWeight::W600` on the bundled Roboto
+Regular paint heavier than W400, as Skia's paragraph rule does by its source,
+and the strength scaled by the missing weight keeps 600, 700 and 900 apart,
+where Skia draws all three alike.
 
-**Accepted trade-off:** since paint draws Parley's runs (decision 18), bold on
-a face with no bold weight paints emboldened: default-family, "Roboto" and
-generic bold on the bundled Roboto Regular (decision 16), which cosmic-text
-painted as Regular. The strength is not yet checked against Skia's source per
-platform. Locked by `synthetic_bold_inks_more_than_regular` (a readback,
-`flui-engine`).
+**Alternatives:** fontique's rule (past 200 above the face; a SemiBold on
+Regular paints Regular); Skia's fixed width at every heavier weight;
+FreeType's `FT_GlyphSlot_Embolden` (about `size / 24` in total at every
+size); no fake bold, as cosmic-text did. Bundled Medium and Bold faces of
+Roboto were not taken: each adds about 300 KB to every app, and a variable
+Roboto more.
+
+**Accepted trade-off:** Parley measures an emboldened run with the face's own
+advances, so heavy synthetic weights sit tighter than a real bold face; Gecko
+widens advances, Skia does not. A medium weight (500) on Regular paints as
+Regular. A face whose `OS/2` class understates the weight the platform matched
+it by is emboldened again. The field (MSDF) route rasterizes at its canonical
+48 px, so below 36 px its growth is the 1/32 ratio and text drawn there is up
+to a quarter lighter than the same run on the grid. The strength is not yet
+checked against Skia's source per platform. Locked by
+`embolden_weight_is_the_weight_the_face_lacks` and
+`synthetic_bold_grows_a_glyph_by_the_weight_it_adds`
+(`tests/parley_oracle.rs`), `synthetic_bold_adds_the_weight_the_face_lacks`
+(`tests/text_paint_attributes.rs`) and `synthetic_bold_inks_more_than_regular`
+(a readback, `flui-engine`).
 
 ### 11. The font collection is app-scoped and passed explicitly; each UI runtime shapes through its own context
 
@@ -879,8 +904,8 @@ default text is the same face on every host and in every collection.
 
 - default text is Roboto; an app that wants the host's face names the family,
   which the fed collection measures in that face (decision 17);
-- a bold weight in the default family, in "Roboto" or in a generic paints as
-  Regular synthetically emboldened, because only Regular is bundled
+- a weight from SemiBold up in the default family, in "Roboto" or in a generic paints as
+  Regular synthetically emboldened by the weight it lacks, because only Regular is bundled
   (decision 10); a medium weight paints as Regular. Parley measures those runs
   with Regular's advances;
 - `monospace` is the proportional Roboto, so `RenderErrorBox` and
@@ -1085,9 +1110,10 @@ then native alignment runs once (ADR-0114).
 **Accepted trade-off:** paint follows Parley where it differs from the
 cosmic-text paint it replaced:
 
-- Synthetic bold reaches paint (decision 10): bold on the bundled Roboto,
-  which has only Regular, paints emboldened, where cosmic-text painted
-  Regular (`synthetic_bold_inks_more_than_regular`).
+- Synthetic bold reaches paint (decision 10): a weight from SemiBold up on
+  the bundled Roboto, which has only Regular, paints emboldened by the weight
+  it lacks, where cosmic-text painted Regular
+  (`synthetic_bold_inks_more_than_regular`).
 - Hard breaks are Parley's: a trailing `\n` or U+2029 adds an empty line
   (`"A\n"` is two lines, the owner's choice; `a_trailing_newline_is_a_line`);
   U+2028 and `\r` break (`a_line_separator_breaks`,

@@ -16,6 +16,7 @@ mod focus_ring;
 mod focus_traversal_group;
 mod gesture_alternatives;
 mod gesture_detector;
+pub(crate) mod hidden_scope;
 mod hit_slop;
 mod listener;
 mod metadata;

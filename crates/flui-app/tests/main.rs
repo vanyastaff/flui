@@ -169,6 +169,10 @@ fn native_linux() {
                 "native_linux::an_app_whose_window_is_never_drawn_still_quits",
                 native_linux::an_app_whose_window_is_never_drawn_still_quits as fn(),
             ),
+            (
+                "native_linux::an_idle_window_draws_no_frame_and_sleeps",
+                native_linux::an_idle_window_draws_no_frame_and_sleeps as fn(),
+            ),
         ],
     );
 }

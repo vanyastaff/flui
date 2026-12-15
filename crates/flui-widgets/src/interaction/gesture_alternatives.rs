@@ -659,7 +659,7 @@ impl GestureAlternatives {
     }
 }
 
-/// What opened a context menu.
+/// What opened a menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MenuCause {
@@ -673,6 +673,9 @@ pub enum MenuCause {
     Assistive,
     /// The control revealed while focus is in the row.
     Control,
+    /// A [`MenuAnchor`](crate::MenuAnchor)'s handle, from the view it hangs
+    /// from (a button's press).
+    Anchor,
 }
 
 /// One request to show a context menu, handed to its [`MenuPresenter`].
