@@ -62,7 +62,15 @@ ADR-0393 §5 prints (protocol 0.35). Its fallback is the `ProcessFallback` that 
 replaced the process after it handed the running app a build the app did not apply in its process
 (protocol 0.42): no outcome in time, settings a restart left, a failed restart, the agent's
 connection gone, or an outcome the tool does not know. No agent serves the method, and
-`flui-driver` refuses it `not_supported`, naming the run endpoint.
+`flui-driver` refuses it `not_supported`, naming the run endpoint. The supervisor also serves
+`app.process` (protocol 0.47), effect `read_only`, tier `control`: the process the run started
+last, as a `ProcessState { running, code?, signal?, stderr,
+dropped }` whose `stderr` holds the
+last 100 lines of the process's standard error, each cut at 1 KiB (a line over 64 KiB counts as
+one line per 64 KiB piece), with `dropped` counting the
+older ones. It answers after the app crashed and its own endpoint is gone. The run marks the exit
+once it read the app's output to its end, or 2 s after the exit when a process the app left
+behind holds the pipe open, so the panic the app printed is in the tail its exit comes with.
 
 §2. **The run endpoint.** A `flui run --agent` that rebuilds on saves (a desktop application,
 an Android device or a browser, with hot reload and without `--release`) binds a fresh private
@@ -71,7 +79,8 @@ then rewrites the session file with its address as `run`, before `run.agent.read
 as `run`, so neither the file nor the event names an endpoint nobody serves. A run that does not
 rebuild on saves names none. The conversation is ADR-0238 §2's: a hello with the session's
 token, compared by `launch::same_token`, answered by a hello that names no app and lists the
-methods the role may call; then requests. One thread serves every client, polling, and holds:
+methods the role may call (`app.process` only from a run that starts the app's process on this
+machine; a device or a page answers it `not_supported`); then requests. One thread serves every client, polling, and holds:
 
 - every client that presents the token, a driver or an observer: who drives is the app's seat
   (ADR-0288 §8), and the run holds no second one. A seat in each process could be held by two
@@ -113,7 +122,8 @@ changed takes minutes. A session without `run` answers `not_supported`. The meth
 destructive, so a call that timed out or whose connection broke is not sent again (ADR-0395 §4).
 A connection whose other end closed since the last call (the app a reload restarted, a run that
 ended) sends nothing: the call is unsent and goes on a new connection whatever its method, so the
-first call after a restart reaches the new app.
+first call after a restart reaches the new app. The tool `app_process` calls `app.process` over
+the same connection.
 
 ### Consequences
 

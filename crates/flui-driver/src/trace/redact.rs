@@ -18,8 +18,9 @@ use serde_json::Value;
 /// redacts them), its announcements, the outline lines that quote them, the token a session is
 /// admitted with, the source file a build or reload report names (absolute for a file outside the
 /// workspace, so it can name the author's home directory), the item or body of the author's code
-/// a reload report names, and the element path a log entry names (it holds the keys the author
-/// gave, which can quote the app's data).
+/// a reload report names, the element path a log entry names (it holds the keys the author
+/// gave, which can quote the app's data), and the lines a process wrote to its standard error,
+/// which can quote anything the app held.
 pub const TEXT_FIELDS: &[&str] = &[
     "body",
     "candidates",
@@ -34,6 +35,7 @@ pub const TEXT_FIELDS: &[&str] = &[
     "name",
     "outline",
     "path",
+    "stderr",
     "text",
     "title",
     "token",
