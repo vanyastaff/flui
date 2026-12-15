@@ -121,7 +121,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### Clipboard is broken on two environments
 
-> **Environments:** Android, Web; macOS and iOS for an item provided lazily; all for rich · **Who it hurts:** Every app with copy and paste · **Parity:** [Clipboard](platform-parity.md#clipboard-and-drag-and-drop)
+> **Environments:** Android, Web; macOS and iOS for an item provided lazily; Android and X11 for rich formats · **Who it hurts:** Every app with copy and paste · **Parity:** [Clipboard](platform-parity.md#clipboard-and-drag-and-drop)
 
 - Rich formats (ADR-0312 §7): `ClipboardFormat`, `ClipboardAsk`, `ClipboardHandle::read` and `ClipboardWrite::with` are implemented across `flui-platform`, `flui-interaction`, `flui-app` and `flui-native` (Memory/Headless, Windows, macOS, iOS, Wayland and Web). Android answers `ClipboardFormat::Text` through `SyncClipboard` and still owes HTML and `content://` URI reads off the owner thread; X11 answers `ClipboardFormat::Text` and still owes non-text target atoms.
 - Android reads and writes the system `ClipboardManager` through JNI; type-checked, no device run yet.
