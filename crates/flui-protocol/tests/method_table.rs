@@ -283,7 +283,8 @@ fn every_respelled_method_is_a_method_under_its_latest_name() {
 }
 
 /// Every row the agent serves is a window method, served through a window's lease (ADR-0421 §1),
-/// but `window.list`, the app's own.
+/// but the conversation's own: `window.list`, the app's windows, and `session.holds`, which
+/// asks each lease it holds (§6).
 #[test]
 fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
     macro_rules! names {
@@ -292,7 +293,7 @@ fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
         };
     }
     let window_methods: &[&str] = &flui_protocol::for_each_window_method!(names);
-    let apps_own = ["window.list"];
+    let apps_own = ["session.holds", "window.list"];
     let expected: Vec<&str> = METHODS
         .iter()
         .filter(|row| row.served_by == ServedBy::Agent && !apps_own.contains(&row.name))

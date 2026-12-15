@@ -509,3 +509,79 @@ impl Placement {
         self
     }
 }
+
+/// What `session.holds` answers: what the caller's leases hold, window by window (ADR-0421 §6).
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct Holds {
+    /// One entry for each window the connection holds a lease on, in window order. A window
+    /// the connection never called, and one that closed, has none.
+    pub windows: Vec<WindowHolds>,
+    /// The connection's subscriptions to the app's events, no window's, by number.
+    pub app_subscriptions: Vec<u64>,
+}
+
+impl Holds {
+    /// `windows`' holds, and the subscriptions to the app's events numbered `app_subscriptions`.
+    #[must_use]
+    pub const fn new(windows: Vec<WindowHolds>, app_subscriptions: Vec<u64>) -> Self {
+        Self {
+            windows,
+            app_subscriptions,
+        }
+    }
+}
+
+/// What one lease holds in its window: the entry of `session.holds` for that window.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct WindowHolds {
+    /// The window.
+    pub window: WindowId,
+    /// The sources of the action sequences, by their names there, that hold a contact down or a
+    /// button pressed, the earliest down first.
+    pub pointers: Vec<String>,
+    /// The keys held pressed, as the sequences name them (a W3C key name, or the text the key
+    /// types), the earliest first.
+    pub keys: Vec<String>,
+    /// Whether a scroll or trackpad gesture a source of the lease began is under way.
+    pub gesture: bool,
+    /// The rate the window's animation clock runs at for the lease, when it is not the
+    /// presentation's own.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub clock_rate: Option<f64>,
+    /// Whether a perf span is running.
+    pub span: bool,
+    /// The window's numbers of the lease's recordings, including one that ended by itself and
+    /// that `recording.stop` has not named yet.
+    pub recordings: Vec<u64>,
+    /// The window's numbers of the lease's event subscriptions.
+    pub subscriptions: Vec<u64>,
+    /// Whether the build status the window draws was set by this lease.
+    pub build_status: bool,
+}
+
+impl WindowHolds {
+    /// A lease on `window` that holds nothing.
+    #[must_use]
+    pub fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            pointers: Vec::new(),
+            keys: Vec::new(),
+            gesture: false,
+            clock_rate: None,
+            span: false,
+            recordings: Vec::new(),
+            subscriptions: Vec::new(),
+            build_status: false,
+        }
+    }
+}
