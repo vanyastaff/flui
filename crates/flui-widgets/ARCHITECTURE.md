@@ -455,13 +455,19 @@ accessibility tree, retaining the host/key identity (ADR-0223).
 
 ### An observer is a watch on a leader it places
 
-**Choice:** `GeometryObserver` (`observe/`) wraps its child in a leader of its own
-(`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
-`LeaderWatch` on that link in `create_state`. The state owns the watch and the
+**Choice:** `GeometryObserver` and `VisibilityObserver` (`observe/`) each wrap their child in
+a leader of their own (`RenderLeaderLayer` under a `LayerLink` minted with the state) and take
+a `LeaderWatch` on that link in `create_state`. The state owns the watch and the
 listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
 lane, and is dropped with the state; the listener holds a `Weak` to the record that keeps the
-latest callback, and runs it through `commit`. The report divides the watch's origin,
-which is in the scene root's device pixels, by the pipeline's device pixel ratio.
+latest callback (and, for the visibility observer, its thresholds and margin), and runs it
+through `commit`. The watch reports in logical pixels. `GeometryObserver` reports its size and
+corner; `VisibilityObserver` maps the child's box through the watch's transform, takes the
+rectangle that covers it, and reports the part of it inside the watch's clip grown by the
+margin, over its area, only when that fraction moves across a threshold
+(`a_visibility_observer_reports_only_when_a_threshold_is_crossed`). The clip is the paint clip,
+so a pinned header over the child does not lower the fraction
+(`a_visibility_observer_under_a_pinned_header_counts_what_the_header_paints_over`).
 
 **Why:** the pipeline owner already compares every live watch with each applied scene
 and queues one post-frame delivery for a leader that changed, so the observer asks for
