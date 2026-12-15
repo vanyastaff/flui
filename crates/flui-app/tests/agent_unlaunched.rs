@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_app::testing::HeadlessRun;
-use flui_app::{AppConfig, Application, ExitPolicy, WindowPolicy, open_secondary_window};
+use flui_app::{AppConfig, Application, ExitPolicy};
 use flui_protocol::launch::ENDPOINT_ENV;
+use flui_view::NewWindow;
 
 /// The names of this process's threads, as the system reports them.
 fn thread_names() -> Vec<String> {
@@ -28,16 +29,25 @@ fn an_app_launched_without_an_endpoint_starts_no_agent() {
     let ready = Rc::clone(&opened);
     let application = Application::new()
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |_, _| {
-            open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
-                .expect("an isolated window opens on the headless platform");
+        .on_ready(move |_, windows| {
+            windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), flui_widgets::SizedBox::new(10.0, 10.0))
+                .expect("a window opens on the headless platform")
+                .detach();
             ready.replace(true);
         });
     let run = HeadlessRun::start_resident(application, |_| -> flui_widgets::Text {
         panic!("no main window is opened")
     });
-    run.run_owner_turn();
-    assert!(*opened.borrow(), "the app is up with its window");
+    for _ in 0..8 {
+        if !run.open_windows().is_empty() {
+            break;
+        }
+        run.run_owner_turn();
+    }
+    assert!(*opened.borrow(), "the app is up");
+    assert_eq!(run.open_windows().len(), 1, "with its window");
 
     let agents: Vec<String> = thread_names()
         .into_iter()

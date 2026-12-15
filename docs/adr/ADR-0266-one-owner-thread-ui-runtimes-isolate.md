@@ -81,7 +81,7 @@ A UI runtime is a unit of isolation for:
 
 It is not a unit of frame time. A long synchronous callback, build or layout in one runtime
 delays every other runtime's next frame, because they share the owner thread.
-`WindowPolicy::Isolated` documents exactly this, and nothing promises more.
+`Windows::open` documents exactly this (ADR-0446), and nothing promises more.
 
 ### §3. Which runtime made a frame slow is a typed fact
 
@@ -126,7 +126,7 @@ what crosses a thread.
 - `runtime_frame_wake_reaches_its_window_after_sibling_installation` (`flui-app` host delivery): a
   runtime's frame request redraws its own window and not its sibling's;
   `frame_waker_wakes_the_ui_runtime_from_a_worker` (`flui-runtime`): a worker's wake reaches its
-  runtime only; `two_ui_runtimes_via_isolated_policy_share_nothing` (`flui-app` owner dispatch).
+  runtime only; `two_ui_runtimes_alongside_share_nothing` (`flui-app` owner dispatch).
 - `frames_of_two_ui_runtimes_name_their_runtime` (`flui-runtime` frame telemetry): two runtimes' first
   frames, both `frame_id` 1, name their own runtimes (§3).
 

@@ -41,6 +41,8 @@ mod derive_hygiene;
 mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
+#[path = "finalize_rebuild.rs"]
+mod finalize_rebuild;
 #[path = "flush_registry.rs"]
 mod flush_registry;
 #[path = "global_key.rs"]

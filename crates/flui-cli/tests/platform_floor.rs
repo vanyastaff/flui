@@ -654,7 +654,7 @@ mod checker {
     fn a_malformed_root_file_is_refused() {
         let root = root_text();
         for (plant, needle) in [
-            (root.replace("version = \"13.0\"", "version = \"13\""), "ios.version"),
+            (root.replace("version = \"15.0\"", "version = \"15\""), "ios.version"),
             (root.replace("glibc = \"2.17\"", "glibc = \"2.x\""), "linux.glibc"),
             (root.replace("[web]", "[web]\nmin = 1"), "unknown field"),
             (
@@ -663,7 +663,7 @@ mod checker {
             ),
             (
                 root.replace(
-                    "set-by = \"UIScene and UIWindowScene, through which the backend gets its window\"",
+                    "set-by = \"Xcode 26: its Simulator and its device support start at iOS 15, so no release below can be run for the proof (ADR-0244 decision 9), and its range for App Store uploads starts there too; UIScene (13.0) is below it\"",
                     "set-by = \" \"",
                 ),
                 "ios.set-by is empty",

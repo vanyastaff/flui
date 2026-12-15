@@ -20,7 +20,7 @@ pub(crate) fn headless_test_window() -> Rc<dyn PlatformWindow> {
     headless_test_host_window()
 }
 
-/// [`headless_test_window`] as the runner receives it from `open_window`.
+/// [`headless_test_window`] as the runner receives it from the owner platform.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn headless_test_host_window() -> Rc<dyn HostWindow> {
     flui_native::headless_platform()

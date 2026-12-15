@@ -285,7 +285,6 @@ mod foundation {
     pub(in crate::ios) fn read_picks(
         urls: Vec<Retained<NSURL>>,
         filter: Option<&ContentFilter>,
-        content_types: Option<HasContentTypes>,
         limit: u64,
         keep_access: bool,
     ) -> OpenResult {
@@ -294,7 +293,7 @@ mod foundation {
             .map(ScopedAccess::start)
             .collect::<Vec<ScopedAccess>>();
         if let Some(filter) = filter {
-            let rule = NameRule::new(content_types, filter);
+            let rule = NameRule::new(Some(HasContentTypes::on_ios()), filter);
             admit_judged(accesses.iter().map(|access| access.judge(&rule)))?;
         }
         admit_sizes(accesses.iter().map(ScopedAccess::declared_size), limit)?;

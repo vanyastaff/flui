@@ -13,7 +13,7 @@ behind a typed gate rather than raising the floor.
 |---|---|---|
 | Windows | Windows 10 1507 (build 10240) | the Rust target and D3D12; per-monitor DPI v2 (1703) and later APIs are gates |
 | macOS | 10.13 on x86_64, 11.0 on arm64 | wgpu's Metal backend on x86_64; 11.0 is the first arm64 release |
-| iOS | 13.0 | UIScene and UIWindowScene, through which the backend gets its window |
+| iOS | 15.0 | Xcode 26: its Simulator and its device support start at iOS 15, so no release below can be run for the proof (ADR-0244 decision 9), and its range for App Store uploads starts there too; UIScene (13.0) is below it |
 | Android | API 23 (Android 6.0) | the backend's own NDK use (`__system_property_get`, the API level read) and `View.getRootWindowInsets` for the safe area; Vulkan or GLES 3.0 |
 | Linux | glibc 2.17; a Vulkan 1.0 or GLES 3.0 driver; Wayland with `xdg_wm_base` 1, or X11 with RandR 1.5 | the Rust target, wgpu, and the window and display protocols the backend binds |
 | Web | WebGPU, or WebGL2 where the application names the `webgl2` feature (ADR-0404) | the browser's graphics API, detected and never read from a browser version |

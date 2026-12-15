@@ -63,10 +63,7 @@ use flui_platform::{
 
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 
-use super::link_rate::{
-    FrameRatePreference, FrameRateRange, FrameRateRangeProperty, LinkPeriod, ScreenPeriods,
-    frame_rate_preference,
-};
+use super::link_rate::{LinkPeriod, ScreenPeriods, frame_rate_range};
 use super::screen::{IosPotentialHeadroom, SameObject, ScreenLedger, change_screen, screen_color};
 use crate::display::scale::ScaleStreaks;
 use crate::display::source::DisplaySource;
@@ -74,7 +71,6 @@ use crate::error::PlatformError;
 use crate::owner::apple::ios::{NativeOwner, ScreenIdentity, ScreenNumber};
 use crate::owner::signal::OwnerSignal;
 use crate::owner::watch::Watch;
-use crate::version::gate::Since;
 use crate::version::gate::apple::AppleVersion;
 use flui_platform::WindowId;
 
@@ -291,10 +287,6 @@ impl Drop for ScreenObserver {
 }
 
 impl crate::owner::apple::ios::HostDisplays for IosDisplays {
-    fn version(&self) -> AppleVersion {
-        self.version
-    }
-
     fn shows_a_pointer(&self) -> bool {
         self.shows_a_pointer
     }
@@ -424,38 +416,19 @@ impl crate::owner::apple::ios::HostDisplays for IosDisplays {
         }
     }
 
-    /// A frame-rate range on iOS 15 and later, `preferredFramesPerSecond`
-    /// before it.
+    /// The frame-rate range the link asks for under `hint`
+    /// (`CADisplayLink.preferredFrameRateRange`, iOS 15, the floor).
     fn request_frame_rate(&self, link: &CADisplayLink, screen: &UIScreen, hint: FrameRateHint) {
         let maximum = i64::try_from(screen.maximumFramesPerSecond()).unwrap_or(0);
-        match frame_rate_preference(self.version, maximum, hint) {
-            FrameRatePreference::Range(property, range) => {
-                set_frame_rate_range(link, property, range);
-            }
-            FrameRatePreference::FramesPerSecond(frames) => {
-                link.setPreferredFramesPerSecond(
-                    isize::try_from(frames).expect("BUG: a u16 frame rate fits isize"),
-                );
-            }
-        }
+        let range = frame_rate_range(maximum, hint);
+        link.setPreferredFrameRateRange(CAFrameRateRange {
+            minimum: range.minimum,
+            maximum: range.maximum,
+            preferred: range.preferred,
+        });
     }
 
     fn observe(self: Arc<Self>, signal: &Arc<OwnerSignal>) -> Watch {
         Watch::new(ScreenObserver::new(&self, signal))
     }
-}
-
-/// `CADisplayLink.preferredFrameRateRange`, which exists from iOS 15. The
-/// proof can only come from a version check, so the call cannot be written for
-/// an older system.
-fn set_frame_rate_range(
-    link: &CADisplayLink,
-    _available: Since<FrameRateRangeProperty>,
-    range: FrameRateRange,
-) {
-    link.setPreferredFrameRateRange(CAFrameRateRange {
-        minimum: range.minimum,
-        maximum: range.maximum,
-        preferred: range.preferred,
-    });
 }

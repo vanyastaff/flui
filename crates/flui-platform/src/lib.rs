@@ -232,10 +232,10 @@ pub use window::placement::{PlacementError, PlacementOffset, ResolvedPlacement, 
 pub use window::platform_window::{PlatformWindow, PreferenceQueryError, WindowAt};
 pub use window::portal_parent::{PortalParent, PortalParentAnswer};
 pub use window::state::{
-    AdmissionError, AdmittedCommand, ApplyError, AspectRatio, CommandRefusal, PlatformFailure,
-    SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowFocus, WindowInteraction,
-    WindowLevel, WindowMode, WindowRevision, WindowRevisionExhausted, WindowState,
-    WindowStateParts,
+    AdmissionError, AdmittedCommand, ApplyError, AspectRatio, CloseAsker, CommandRefusal,
+    PlatformFailure, SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowFocus,
+    WindowInteraction, WindowLevel, WindowMode, WindowRevision, WindowRevisionExhausted,
+    WindowState, WindowStateParts,
 };
 pub use window::surface_target::{
     DisplayConnection, DxgiFrameStatistics, DxgiShown, DxgiStatistics, FramePacing,

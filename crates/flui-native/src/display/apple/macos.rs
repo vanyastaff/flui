@@ -60,7 +60,10 @@ use crate::owner::apple::macos::bounds_of;
 use crate::owner::apple::macos::observation::Observation;
 use crate::owner::signal::OwnerSignal;
 use crate::owner::watch::Watch;
-use crate::version::gate::{Since, apple::MacOSVersion};
+use crate::version::gate::{
+    Since,
+    apple::{AppleVersion, MacOSVersion},
+};
 
 // `CGDisplayCreateUUIDFromDisplayID` is declared by CoreGraphics but exported
 // by the ColorSync framework, which is why winit links the same one.
@@ -249,7 +252,7 @@ impl MacosDisplays {
     pub(crate) fn new(main: MainThreadMarker) -> Self {
         Self {
             source: DisplaySource::new(),
-            version: MacOSVersion::read(),
+            version: MacOSVersion::from_reported(AppleVersion::read()),
             scale_streak: crate::owner::apple::NativeOwner::new(
                 std::cell::RefCell::default(),
                 main,

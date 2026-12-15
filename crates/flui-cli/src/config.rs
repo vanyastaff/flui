@@ -16,7 +16,7 @@
 //!
 //! # Optional: raise FLUI's floor for one environment (ADR-0244 §10).
 //! [platforms.ios]
-//! min = "15.0"
+//! min = "16.4"
 //!
 //! # Optional: the certificate `flui build ios|macos` signs the bundle with
 //! # (from the keychain, by its common name or SHA-1 hash; "-" signs ad hoc),

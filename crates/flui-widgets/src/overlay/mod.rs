@@ -683,6 +683,7 @@ impl Overlay {
     /// **One handle, one mounted `Overlay`.** A second `Overlay` mounted with a
     /// handle another live `Overlay` already serves builds nothing until that
     /// one is disposed, and then takes the handle over and builds its entries
+    /// in the same frame
     /// (a navigator's new element mounting before its old one, kept by a
     /// global key, leaves). Rebuilding this view with a *different* handle
     /// moves the mounted overlay onto that handle's list.

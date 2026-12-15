@@ -1,5 +1,6 @@
 //! The run endpoint: `flui run --agent` serving the methods the protocol's table marks
-//! `ServedBy::Supervisor` (`app.reload`, ADR-0401) at an endpoint of its own, beside the app's.
+//! `ServedBy::Supervisor` (`app.reload`, ADR-0401, and `app.process`) at an endpoint of its own,
+//! beside the app's.
 //!
 //! The app cannot rebuild itself, and a reload may replace its process, which ends every
 //! connection to it; so a client asks the run, at the endpoint the session file names as `run`.
@@ -12,6 +13,10 @@
 //! loop writes for it, or `shutting_down` when the loop dropped it unanswered: the run ended, or
 //! the step that took it failed. A client that goes while its reload runs leaves the reload to
 //! run; only the answer is lost.
+//!
+//! `app.process` is answered at once, to any client, from the [`AppProcesses`] the run's loop,
+//! the thread that watches the app exit and the app's forwarders keep; an endpoint started without
+//! them refuses it `not_supported`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _};
@@ -26,14 +31,17 @@ use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine, Unread};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::framing::{LineReader, MAX_LINE};
 use flui_protocol::launch::same_token;
-use flui_protocol::method::{AppReload, Method as _};
+use flui_protocol::method::{AppProcess, AppReload, Method as _};
+use flui_protocol::process::ProcessState;
 use flui_protocol::reload::{ReloadParams, ReloadReport, ReloadTier};
-use flui_protocol::session::{Capabilities, ClientRole, HelloReply};
+use flui_protocol::session::{Capabilities, ClientRole, Empty, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{Listener, Stream};
+use serde::Serialize;
 use serde_json::Value;
 
+use super::app_process::AppProcesses;
 use super::listener::{bind, polled};
 use super::unwritten::Unwritten;
 use crate::error::{CliResult, ResultExt as _};
@@ -93,17 +101,21 @@ pub(crate) struct RunEndpoint {
 
 impl RunEndpoint {
     /// Serves a fresh private endpoint ([`super::private_endpoint`]), admitting the clients that
-    /// present `token`.
+    /// present `token`, and answering `app.process` from `processes`, or refusing it without them.
     ///
     /// # Errors
     ///
     /// The endpoint could not be made or bound, or the thread not started.
-    pub(crate) fn start(token: String) -> CliResult<Self> {
-        Self::serve(token, GREETING_WAIT)
+    pub(crate) fn start(token: String, processes: Option<AppProcesses>) -> CliResult<Self> {
+        Self::serve(token, processes, GREETING_WAIT)
     }
 
     /// [`Self::start`], closing a client that sends no hello within `greeting_wait`.
-    fn serve(token: String, greeting_wait: Duration) -> CliResult<Self> {
+    fn serve(
+        token: String,
+        processes: Option<AppProcesses>,
+        greeting_wait: Duration,
+    ) -> CliResult<Self> {
         let (dir, address) = super::private_endpoint("run")?;
         let listener = bind(&address).context("could not bind the run endpoint")?;
         let (handed, requests) = mpsc::sync_channel(MAX_CLIENTS);
@@ -117,6 +129,7 @@ impl RunEndpoint {
                         token,
                         greeting_wait,
                         handed,
+                        processes,
                     },
                     clients: BTreeMap::new(),
                     next_id: 0,
@@ -167,6 +180,22 @@ struct Admission {
     token: String,
     greeting_wait: Duration,
     handed: SyncSender<ReloadRequest>,
+    /// The app's processes `app.process` reads; none when the run keeps none.
+    processes: Option<AppProcesses>,
+}
+
+impl Admission {
+    /// The methods `role` may call here, by wire name, as the table lists them.
+    fn methods(&self, role: ClientRole) -> Vec<&'static str> {
+        let mut methods = Vec::new();
+        if self.processes.is_some() {
+            methods.push(AppProcess::NAME);
+        }
+        if role.may_call(AppReload::EFFECT) {
+            methods.push(AppReload::NAME);
+        }
+        methods
+    }
 }
 
 struct Client {
@@ -323,8 +352,8 @@ impl Client {
                 match self.reader.next_line() {
                     Ok(Some(line)) => {
                         match self.phase {
-                            Phase::Greeting { .. } => self.greet(&line, &admission.token),
-                            Phase::Open { role } => self.request(&line, role, &admission.handed),
+                            Phase::Greeting { .. } => self.greet(&line, admission),
+                            Phase::Open { role } => self.request(&line, role, admission),
                         }
                         if self.service != Service::Open {
                             return true;
@@ -337,17 +366,17 @@ impl Client {
         }
     }
 
-    fn greet(&mut self, line: &[u8], token: &str) {
+    fn greet(&mut self, line: &[u8], admission: &Admission) {
         let Ok(Greeting { hello, .. }) = serde_json::from_slice::<Greeting>(line) else {
             self.service = Service::Ending;
             return;
         };
-        if !same_token(hello.token.as_bytes(), token.as_bytes()) {
+        if !same_token(hello.token.as_bytes(), admission.token.as_bytes()) {
             self.service = Service::Ending;
             return;
         }
         if !PROTOCOL_VERSION.serves(hello.protocol) {
-            self.send(&ServerLine::refusal(ErrorObject::version(
+            self.send(&ServerLine::<Empty>::refusal(ErrorObject::version(
                 PROTOCOL_VERSION,
                 hello.protocol,
             )));
@@ -355,23 +384,33 @@ impl Client {
             return;
         }
         let mut capabilities = Capabilities::default();
-        if hello.role.may_call(AppReload::EFFECT) {
-            capabilities.methods = vec![AppReload::NAME.to_owned()];
-        }
-        self.send(&ServerLine::hello(
+        capabilities.methods = admission
+            .methods(hello.role)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<String>>();
+        self.send(&ServerLine::<Empty>::hello(
             HelloReply::new(PROTOCOL_VERSION).capabilities(capabilities),
         ));
         self.phase = Phase::Open { role: hello.role };
     }
 
-    fn request(&mut self, line: &[u8], role: ClientRole, handed: &SyncSender<ReloadRequest>) {
+    fn request(&mut self, line: &[u8], role: ClientRole, admission: &Admission) {
         let Ok(request) = serde_json::from_slice::<Request<Value>>(line) else {
             let unread = serde_json::from_slice::<Unread>(line).unwrap_or_default();
-            self.send(&ServerLine::malformed(unread.id));
+            self.send(&ServerLine::<Empty>::malformed(unread.id));
             return;
         };
-        if let Some(refusal) = self.hand_on(&request, role, handed) {
-            self.send(&ServerLine::answer(request.id, Err(refusal)));
+        if request.method == AppProcess::NAME {
+            let answer = process_state(request, admission.processes.as_ref());
+            self.send(&answer);
+            return;
+        }
+        if let Some(refusal) = self.hand_on(&request, role, admission) {
+            self.send(&ServerLine::<ReloadReport>::answer(
+                request.id,
+                Err(refusal),
+            ));
         }
     }
 
@@ -380,14 +419,24 @@ impl Client {
         &mut self,
         request: &Request<Value>,
         role: ClientRole,
-        handed: &SyncSender<ReloadRequest>,
+        admission: &Admission,
     ) -> Option<ErrorObject> {
         if request.method != AppReload::NAME {
+            let serves = admission
+                .methods(role)
+                .iter()
+                .map(|method| format!("`{method}`"))
+                .collect::<Vec<String>>()
+                .join(" and ");
+            let serves = if serves.is_empty() {
+                "nothing this connection may call".to_owned()
+            } else {
+                format!("{serves} alone")
+            };
             return Some(ErrorObject::new(
                 ErrorCode::NotSupported,
                 format!(
-                    "the run endpoint serves `{}` alone; the app's endpoint serves `{}`",
-                    AppReload::NAME,
+                    "the run endpoint serves {serves}; any other method, `{}` included, goes to the app's endpoint",
                     request.method
                 ),
             ));
@@ -425,7 +474,7 @@ impl Client {
             at_least: params.at_least,
             answer,
         };
-        match handed.try_send(handing) {
+        match admission.handed.try_send(handing) {
             Ok(()) => {
                 self.waiting = Some((request.id.clone(), answered));
                 None
@@ -445,7 +494,7 @@ impl Client {
     }
 
     /// Queues `line` for the client; one that does not read is given up on.
-    fn send(&mut self, line: &ServerLine<ReloadReport>) {
+    fn send<R: Serialize>(&mut self, line: &ServerLine<R>) {
         let Ok(mut bytes) = serde_json::to_vec(line) else {
             self.service = Service::Ending;
             return;
@@ -465,6 +514,43 @@ impl Client {
     }
 }
 
+/// `app.process`'s answer to `request`: the current process's state, or why there is none.
+fn process_state(
+    request: Request<Value>,
+    processes: Option<&AppProcesses>,
+) -> ServerLine<ProcessState> {
+    let refused = |code: ErrorCode, message: String| {
+        ServerLine::answer(request.id.clone(), Err(ErrorObject::new(code, message)))
+    };
+    if !request.params.is_null()
+        && let Err(error) = serde_json::from_value::<Empty>(request.params.clone())
+    {
+        return refused(
+            ErrorCode::InvalidArgument,
+            format!("{}: {error}", AppProcess::NAME),
+        );
+    }
+    let Some(processes) = processes else {
+        return refused(
+            ErrorCode::NotSupported,
+            "this run starts no process of its own to watch: the app runs on a device, in a \
+             simulator or in a page"
+                .to_owned(),
+        );
+    };
+    match processes.current() {
+        Some(state) => ServerLine::answer(request.id, Ok(state)),
+        None => ServerLine::answer(
+            request.id,
+            Err(ErrorObject::new(
+                ErrorCode::NotFound,
+                "the run has not started the app yet: its first build runs or failed",
+            )
+            .retry(Retry::WhenAppears)),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
@@ -479,6 +565,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::RunEndpoint;
+    use crate::agent::app_process::{AppProcesses, exited_with};
     use crate::agent::client::{Connection, Failure, name};
     use crate::agent::listener::polled;
     use crate::agent::{Credentials, Endpoint};
@@ -488,7 +575,7 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     fn serving() -> (RunEndpoint, Credentials) {
-        let endpoint = RunEndpoint::start(TOKEN.to_owned()).expect("the endpoint starts");
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
         let credentials = Credentials {
             endpoint: Endpoint::Local(endpoint.address().to_owned()),
             token: TOKEN.to_owned(),
@@ -517,6 +604,13 @@ mod tests {
         match outcome {
             Err(Failure::Wire(error)) => error["code"].as_str(),
             _ => None,
+        }
+    }
+
+    fn message(outcome: &Result<Value, Failure>) -> &str {
+        match outcome {
+            Err(Failure::Wire(error)) => error["message"].as_str().unwrap_or_default(),
+            _ => "",
         }
     }
 
@@ -587,6 +681,15 @@ mod tests {
             Connection::connect(&credentials, ClientRole::Driver, WAIT).expect("hello");
         let outcome = driver.request("window.list", json!({}), WAIT);
         assert_eq!(code(&outcome), Some("not_supported"), "{outcome:?}");
+        assert!(
+            message(&outcome).contains("serves `app.reload` alone"),
+            "{outcome:?}"
+        );
+        let outcome = observer.request("window.list", json!({}), WAIT);
+        assert!(
+            message(&outcome).contains("serves nothing this connection may call"),
+            "{outcome:?}"
+        );
         let outcome = driver.request("app.reload", json!({ "at_least": "hot" }), WAIT);
         assert_eq!(code(&outcome), Some("invalid_argument"), "{outcome:?}");
 
@@ -618,7 +721,7 @@ mod tests {
     fn the_endpoint_bounds_its_clients() {
         // The refusal is read under the run's own greeting wait: under the short one below a
         // test thread descheduled between its connect and its hello is closed as silent.
-        let endpoint = RunEndpoint::start(TOKEN.to_owned()).expect("the endpoint starts");
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
         let newer = Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
         let mut writer = &newer;
         writeln!(
@@ -630,7 +733,7 @@ mod tests {
             serde_json::from_str(&BufReader::new(&newer).lines().next().unwrap().unwrap()).unwrap();
         assert_eq!(refused["error"]["code"], "version", "{refused}");
 
-        let endpoint = RunEndpoint::serve(TOKEN.to_owned(), Duration::from_millis(200))
+        let endpoint = RunEndpoint::serve(TOKEN.to_owned(), None, Duration::from_millis(200))
             .expect("the endpoint starts");
         let silent = polled(Stream::connect(name(endpoint.address()).unwrap()).expect("connect"))
             .expect("non-blocking");
@@ -639,7 +742,7 @@ mod tests {
             "a client that sends no hello is closed"
         );
 
-        let endpoint = RunEndpoint::start(TOKEN.to_owned()).expect("the endpoint starts");
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
         let connect = || {
             polled(Stream::connect(name(endpoint.address()).unwrap()).expect("connect"))
                 .expect("non-blocking")
@@ -757,6 +860,94 @@ mod tests {
         );
     }
 
+    /// `app.process` is answered at once to any client: `not_found` until the run starts a
+    /// process, then the current one's state, its exit and its lines; an endpoint that keeps no
+    /// processes refuses it.
+    #[test]
+    fn the_process_state_is_answered_to_any_client() {
+        let processes = AppProcesses::default();
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), Some(processes.clone()))
+            .expect("the endpoint starts");
+        let (stream, hello) = greeted(&endpoint, "observer");
+        assert_eq!(
+            hello["hello"]["capabilities"]["methods"],
+            json!(["app.process"])
+        );
+        let mut writer = &stream;
+        writeln!(writer, r#"{{"id":1,"method":"app.process"}}"#).unwrap();
+        let unstarted = read_line(&stream);
+        assert_eq!(unstarted["error"]["code"], "not_found", "{unstarted}");
+        assert_eq!(unstarted["error"]["retry"], "when_appears", "{unstarted}");
+        assert!(
+            unstarted["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("has not started the app")),
+            "the refusal says why: {unstarted}"
+        );
+        writeln!(writer, r#"{{"id":9,"method":"app.process","params":5}}"#).unwrap();
+        let malformed = read_line(&stream);
+        assert_eq!(
+            malformed["error"]["code"], "invalid_argument",
+            "{malformed}"
+        );
+
+        let record = processes.started();
+        record.line(
+            "thread 'main' panicked at src/main.rs:4:5:",
+            std::time::Instant::now(),
+        );
+        record.line("count overflowed", std::time::Instant::now());
+        writeln!(writer, r#"{{"id":2,"method":"app.process","params":{{}}}}"#).unwrap();
+        let running = read_line(&stream);
+        assert_eq!(running["result"]["running"], true, "{running}");
+
+        record.exited(exited_with(101), std::time::Instant::now());
+        record.output_closed();
+        writeln!(writer, r#"{{"id":3,"method":"app.process"}}"#).unwrap();
+        let ended = read_line(&stream);
+        assert_eq!(
+            ended["result"],
+            json!({
+                "running": false,
+                "code": 101,
+                "stderr": ["thread 'main' panicked at src/main.rs:4:5:", "count overflowed"],
+            }),
+            "{ended}"
+        );
+
+        let (stream, hello) = greeted(&endpoint, "driver");
+        assert_eq!(
+            hello["hello"]["capabilities"]["methods"],
+            json!(["app.process", "app.reload"])
+        );
+        let mut writer = &stream;
+        writeln!(writer, r#"{{"id":5,"method":"window.list"}}"#).unwrap();
+        let elsewhere = read_line(&stream);
+        assert!(
+            elsewhere["error"]["message"].as_str().is_some_and(
+                |message| message.contains("serves `app.process` and `app.reload` alone")
+            ),
+            "{elsewhere}"
+        );
+
+        let (endpoint, _) = serving();
+        let (stream, hello) = greeted(&endpoint, "driver");
+        assert_eq!(
+            hello["hello"]["capabilities"]["methods"],
+            json!(["app.reload"])
+        );
+        let mut writer = &stream;
+        writeln!(writer, r#"{{"id":4,"method":"app.process"}}"#).unwrap();
+        let refused = read_line(&stream);
+        assert_eq!(refused["error"]["code"], "not_supported", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("starts no process of its own")),
+            "the refusal says why: {refused}"
+        );
+    }
+
     /// A line that is not a request is answered by the id it carries, so its client is not left
     /// waiting, and refused with no id when it carries none.
     #[test]
@@ -831,6 +1022,7 @@ mod tests {
             token: TOKEN.to_owned(),
             greeting_wait: WAIT,
             handed,
+            processes: None,
         };
         assert!(!client.turn(&admission), "the client is dropped");
         drop(client);

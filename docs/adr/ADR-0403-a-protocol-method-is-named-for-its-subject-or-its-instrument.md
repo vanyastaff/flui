@@ -151,7 +151,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | Group | Kind | Is | Holds |
 |-------|------|----|-------|
 | `session` | subject | the client's connection to one target | `attach`, `capabilities`, `close` |
-| `app` | subject | the application: its process, its build, its launch configuration | `launch`, `reload`, `build`, `config` |
+| `app` | subject | the application: its process, its build, its launch configuration | `launch`, `process`, `reload`, `build`, `config` |
 | `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log` |
 | `element` | subject | one element, named by a target | `locate`, `actionability`, the gestures, `type_text`, `press_keys`, `perform_action` |
 | `input` | instrument | the input a client plays, what of it is held, and the journal of what a window was delivered | `inject`, `perform_actions`, `release_actions`, `journal` |
@@ -223,7 +223,8 @@ group.member          lower snake case; the group is one word with no underscore
 ### §3. The names
 
 Protocol 0.43 respells 20 methods and respells the events (§5); the reads of §6 join it later.
-`METHODS` after it and after the three reads of §6 that join it later, in its order:
+`METHODS` after it and after the three reads of §6 and `app.process` (protocol 0.47, ADR-0401
+§1) that join it later, in its order:
 
 ```rust
 /// What is running: the application's name and identifier, its version, the host's build and
@@ -236,6 +237,9 @@ AppConfig = "app.config", Agent, ReadOnly, Control,
 /// Start an app with the agent attached.
 AppLaunch = "app.launch", Driver, Acts, Core,
     $crate::session::LaunchParams => $crate::session::Attached;
+/// The application's current or last process, as the run that started it sees it.
+AppProcess = "app.process", Supervisor, ReadOnly, Control,
+    $crate::session::Empty => $crate::process::ProcessState;
 /// Rebuild the application and apply the build at a tier, at least the one asked for.
 AppReload = "app.reload", Supervisor, Destructive, Control,
     $crate::reload::ReloadParams => $crate::reload::ReloadReport;

@@ -408,7 +408,7 @@ fn a_platform_min_flui_cannot_honour_is_refused_before_building() {
         (
             "desktop",
             "[platforms.ios]\nmin = \"12.0\"\n",
-            "[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 13.0",
+            "[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 15.0",
         ),
         (
             "desktop",

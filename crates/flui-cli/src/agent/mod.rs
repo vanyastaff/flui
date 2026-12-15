@@ -22,6 +22,7 @@
 //! the wire types are `flui-protocol`'s, the contract crate the app's server
 //! reads too.
 
+pub(crate) mod app_process;
 pub(crate) mod browser;
 pub(crate) mod build_report;
 pub(crate) mod client;
@@ -43,6 +44,7 @@ use std::process::Command;
 pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
 
+use self::app_process::AppProcesses;
 use self::forward::AdbForward;
 
 use crate::error::{CliError, CliResult, ResultExt};
@@ -208,6 +210,9 @@ pub(crate) struct Session {
     file: Option<PathBuf>,
     /// The feature a build without debug assertions needs to keep the agent.
     driver_feature: Option<String>,
+    /// The run's processes, which `app.process` reads at the run endpoint; none when the run
+    /// starts no process of its own to watch.
+    processes: Option<AppProcesses>,
 }
 
 /// What a session holds its endpoint with.
@@ -253,6 +258,7 @@ impl Session {
             _held: Held::Directory { _dir: dir },
             file: None,
             driver_feature: None,
+            processes: None,
         })
     }
 
@@ -282,6 +288,7 @@ impl Session {
             _held: Held::Forward { _forward: forward },
             file: Some(file),
             driver_feature: None,
+            processes: None,
         })
     }
 
@@ -323,14 +330,19 @@ impl Session {
         self.file.as_deref()
     }
 
-    /// Names `address` as where the run serves `app.reload` ([`supervisor::RunEndpoint`]),
-    /// rewriting the session file, so `flui mcp` finds it with the app. Called once the endpoint
-    /// is bound: the file never names one nobody serves.
+    /// Names `address` as where the run serves `app.reload` and `app.process`
+    /// ([`supervisor::RunEndpoint`]), rewriting the session file, so `flui mcp` finds it with the
+    /// app, and keeps `processes`, which that endpoint reads, for the run to record the app's
+    /// processes in. Called once the endpoint is bound: the file never names one nobody serves.
     ///
     /// # Errors
     ///
     /// The session is unlisted, or its file could not be written.
-    pub(crate) fn name_run(&mut self, address: &str) -> CliResult<()> {
+    pub(crate) fn name_run(
+        &mut self,
+        address: &str,
+        processes: Option<AppProcesses>,
+    ) -> CliResult<()> {
         let Some(file) = &self.file else {
             return Err(CliError::Unsupported {
                 what: "a run endpoint for an unlisted session".into(),
@@ -338,7 +350,15 @@ impl Session {
             });
         };
         self.credentials.run = Some(address.to_owned());
-        write_private(file, &self.credentials).context("could not write the agent session file")
+        write_private(file, &self.credentials).context("could not write the agent session file")?;
+        self.processes = processes;
+        Ok(())
+    }
+
+    /// Where the run records the app's processes for `app.process`; none when it serves no run
+    /// endpoint or watches no process of its own.
+    pub(crate) fn processes(&self) -> Option<&AppProcesses> {
+        self.processes.as_ref()
     }
 
     /// The `--features` value a build without debug assertions needs to keep

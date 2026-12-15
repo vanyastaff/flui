@@ -275,12 +275,9 @@ pub(crate) trait HostDisplays: Send + Sync {
     /// that screen had a period from it.
     fn forget_link(&self, marker: MainThreadMarker, window: WindowId, number: Option<ScreenNumber>);
 
-    /// Ask `link` for the rate `hint` names: the best rate `screen` sustains on
-    /// the version the platform runs on, or no preference.
+    /// Ask `link` for the rate `hint` names: the best rate `screen` sustains,
+    /// or no preference.
     fn request_frame_rate(&self, link: &CADisplayLink, screen: &UIScreen, hint: FrameRateHint);
-
-    /// The iOS version the process runs on, read once (ADR-0244).
-    fn version(&self) -> crate::version::gate::apple::AppleVersion;
 
     /// Whether the device shows a pointer for a trackpad or mouse: an iPad.
     fn shows_a_pointer(&self) -> bool;

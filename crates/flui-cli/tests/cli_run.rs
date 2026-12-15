@@ -279,6 +279,12 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
     ] {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }
+    let last_log = names.iter().rposition(|name| *name == "run.app.log");
+    let exit_at = names.iter().position(|name| *name == "run.app.exit");
+    assert!(
+        last_log < exit_at,
+        "the app's last lines are forwarded before its exit: {names:?}"
+    );
     let logs: Vec<(&str, &str)> = events
         .iter()
         .filter(|e| e["event"] == "run.app.log")
@@ -307,6 +313,25 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
         .find(|e| e["event"] == "run.app.exit")
         .expect("exit event");
     assert_eq!(exit["code"], 0);
+
+    let human = run(&app).output().expect("CLI");
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let (printed, written) = (
+        String::from_utf8_lossy(&human.stdout),
+        String::from_utf8_lossy(&human.stderr),
+    );
+    assert!(
+        printed.contains("FLUI_ADMISSION_MARKER"),
+        "without `--json` the app's standard output is the run's: {printed}"
+    );
+    assert!(
+        written.contains("FLUI_STDERR_MARKER") && !written.contains("FLUI_ADMISSION_MARKER"),
+        "and its standard error the run's: {written}"
+    );
 }
 
 /// A restart rebuilds beside the running application and replaces it only
@@ -657,7 +682,7 @@ fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success()
             || !stderr
-                .contains("[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 13.0")
+                .contains("[platforms.ios] min = \"12.0\" is below FLUI's floor for ios, 15.0")
         {
             failures.push(format!(
                 "{} {extra:?}: {:?}: {stderr}",
