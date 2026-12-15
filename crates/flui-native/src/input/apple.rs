@@ -3614,9 +3614,7 @@ pub(crate) mod ios {
             let pressed = if contact == CURSOR {
                 match phase {
                     TouchPhase::Down => {
-                        let buttons = event
-                            .filter(|event| event.respondsToSelector(sel!(buttonMask)))
-                            .map_or(0, |event| event.buttonMask().0);
+                        let buttons = event.map_or(0, |event| event.buttonMask().0);
                         let button = crate::input::apple::indirect::button(buttons);
                         self.cursor_button = Some(button);
                         button

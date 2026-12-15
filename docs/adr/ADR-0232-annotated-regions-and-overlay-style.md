@@ -46,7 +46,7 @@ main thread: `WindowInsetsController.setSystemBarsAppearance` with
 visibility flag on API 23–29, nothing below 23 (the icon colour is not
 controllable). iOS installs a `FluiViewController` as each attachment's root view
 controller; its `preferredStatusBarStyle` reads the requested style
-(`LightContent`, or `DarkContent` from iOS 13 and `Default` before it), answers
+(`LightContent` or `DarkContent`), answers
 `Default` until the first delivery so an unannotated window keeps UIKit's style, and a new
 style calls `setNeedsStatusBarAppearanceUpdate` on the main thread. Desktop and Web
 backends return no capability.

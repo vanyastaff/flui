@@ -10,7 +10,7 @@ pub(crate) const WINDOWS_BUILD: u32 = 10240;
 
 /// The lowest iOS version FLUI supports, as (major, minor, patch).
 #[cfg(any(target_os = "ios", test))]
-pub(crate) const IOS_FLOOR: (u32, u32, u32) = (13, 0, 0);
+pub(crate) const IOS_FLOOR: (u32, u32, u32) = (15, 0, 0);
 
 /// The lowest macOS version FLUI supports on arm64, as (major, minor, patch).
 #[cfg(all(any(target_os = "macos", test), target_arch = "aarch64"))]
