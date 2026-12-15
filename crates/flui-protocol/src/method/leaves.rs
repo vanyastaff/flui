@@ -40,17 +40,6 @@ pub enum Leaves {
 }
 
 impl Leaves {
-    /// The table's word for it: `nothing`, `plays`, `touches` or `makes`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Nothing => "nothing",
-            Self::Plays(_) => "plays",
-            Self::Touches(_) => "touches",
-            Self::Makes(_) => "makes",
-        }
-    }
-
     /// The kind of hold it names; `None` for a row that leaves nothing.
     #[must_use]
     pub const fn hold(self) -> Option<Hold> {
@@ -127,8 +116,8 @@ pub trait Touching: Method {
 /// A row that can make a hold (`makes <hold>` in the table): what each call does to it.
 pub trait Making: Method {
     /// What a call with `params` does to the row's hold, for a caller whose lease holds `held`
-    /// in the window (`None` for one that holds nothing).
-    fn change(params: &Self::Params, held: Option<&WindowHolds>) -> Change;
+    /// in the window (`None` for one that holds nothing): the row's [`Method::change`].
+    fn made(params: &Self::Params, held: Option<&WindowHolds>) -> Change;
 }
 
 /// A rate writes the lease's clock, the presentation's own rate writing none; a step or a read
@@ -174,7 +163,7 @@ macro_rules! makes {
     ($($ty:ty),+ $(,)?) => {$(
         /// Makes a hold beside what the lease holds.
         impl Making for $ty {
-            fn change(_: &Self::Params, _: Option<&WindowHolds>) -> Change {
+            fn made(_: &Self::Params, _: Option<&WindowHolds>) -> Change {
                 Change::Makes
             }
         }
@@ -184,13 +173,13 @@ macro_rules! makes {
 makes!(EventsSubscribe, PerfStart, RecordingStart);
 
 impl Making for InputInject {
-    fn change(params: &Self::Params, held: Option<&WindowHolds>) -> Change {
+    fn made(params: &Self::Params, held: Option<&WindowHolds>) -> Change {
         input_change(&params.actions, held)
     }
 }
 
 impl Making for InputPerformActions {
-    fn change(params: &Self::Params, held: Option<&WindowHolds>) -> Change {
+    fn made(params: &Self::Params, held: Option<&WindowHolds>) -> Change {
         input_change(&params.actions, held)
     }
 }
@@ -198,105 +187,127 @@ impl Making for InputPerformActions {
 /// [`Change::Passes`] when `actions` leave the pointers, keys and scroll or trackpad gesture
 /// `held` lists as they found them, else [`Change::Makes`].
 ///
+/// The sequence is read as it plays: tick by tick, each tick's actions in the order of the
+/// sources, so two sources that name one key or both step a gesture are read in the order the
+/// window gets them.
+///
 /// A pointer `held` lists passes only when the sequence moves it or pauses: a press, a release
 /// or a cancel of its own changes what it holds, whichever button the lease pressed. A pointer
 /// it does not list passes when every button the sequence pressed is released, or the contact
 /// cancelled, by the sequence's end. A key passes when it ends pressed exactly when `held` lists
-/// it, so lifting a held key changes held input. A gesture passes when it ends under way exactly
-/// when `held` says one is.
+/// it, so lifting a held key changes held input. The gesture passes when it ends under way
+/// exactly when `held` says one is. A wheel's phase opens it or, ending, closes it, a trackpad's
+/// `Begin` and `End` likewise, and any pointer's cancel takes it back, as the agent's device does
+/// (`flui-runtime`'s `AgentDevice`). The device carries one gesture at a time and refuses another
+/// source's step while one is under way, so a sequence that steps the gesture from a second
+/// source while the first one's is under way makes.
 fn input_change(actions: &ActionSequence, held: Option<&WindowHolds>) -> Change {
+    /// The gesture under way: none, the one `held` lists, or the one a source of the sequence
+    /// began, by its index.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Gesture {
+        None,
+        Held,
+        Of(usize),
+    }
     let (held_pointers, held_keys, held_gesture) = held.map_or((&[][..], &[][..], false), |held| {
         (&held.pointers[..], &held.keys[..], held.gesture)
     });
     let mut keys: BTreeMap<&str, bool> = held_keys.iter().map(|key| (&**key, true)).collect();
-    let mut gesture = held_gesture;
-    for source in &actions.sources {
-        match source {
-            InputSource::Pointer { id, actions, .. } => {
-                if held_pointers.contains(id) {
-                    let presses = actions.iter().any(|action| {
-                        matches!(
-                            action,
-                            PointerAction::Down { .. }
-                                | PointerAction::Up { .. }
-                                | PointerAction::Cancel
-                        )
-                    });
-                    if presses {
+    let mut gesture = if held_gesture {
+        Gesture::Held
+    } else {
+        Gesture::None
+    };
+    // The buttons each source the sequence presses on a pointer `held` does not list.
+    let mut pressed: Vec<Vec<PointerButton>> = vec![Vec::new(); actions.sources.len()];
+    for tick in 0..actions.ticks() {
+        for (index, source) in actions.sources.iter().enumerate() {
+            // A gesture's step from `index`: another source's gesture under way refuses it.
+            let other_under_way = matches!(gesture, Gesture::Of(other) if other != index);
+            match source {
+                InputSource::Pointer { id, actions, .. } => {
+                    let Some(action) = actions.get(tick) else {
+                        continue;
+                    };
+                    if matches!(action, PointerAction::Cancel) {
+                        gesture = Gesture::None;
+                    }
+                    let buttons = &mut pressed[index];
+                    match action {
+                        PointerAction::Down { .. }
+                        | PointerAction::Up { .. }
+                        | PointerAction::Cancel
+                            if held_pointers.contains(id) =>
+                        {
+                            return Change::Makes;
+                        }
+                        PointerAction::Down { button, .. } => {
+                            if !buttons.contains(button) {
+                                buttons.push(*button);
+                            }
+                        }
+                        PointerAction::Up { button } => buttons.retain(|down| down != button),
+                        PointerAction::Cancel => buttons.clear(),
+                        PointerAction::Move { .. } | PointerAction::Pause { .. } => {}
+                    }
+                }
+                InputSource::Keys { actions, .. } => match actions.get(tick) {
+                    Some(KeyAction::Down { key }) => {
+                        keys.insert(key.as_str(), true);
+                    }
+                    Some(KeyAction::Up { key }) => {
+                        keys.insert(key.as_str(), false);
+                    }
+                    Some(KeyAction::Pause { .. }) | None => {}
+                },
+                InputSource::Wheel { actions, .. } => {
+                    let Some(WheelAction::Scroll { phase, .. }) = actions.get(tick) else {
+                        continue;
+                    };
+                    if other_under_way {
                         return Change::Makes;
                     }
-                } else if !lifts_what_it_presses(actions) {
-                    return Change::Makes;
-                }
-            }
-            InputSource::Keys { actions, .. } => {
-                for action in actions {
-                    match action {
-                        KeyAction::Down { key } => {
-                            keys.insert(key.as_str(), true);
-                        }
-                        KeyAction::Up { key } => {
-                            keys.insert(key.as_str(), false);
-                        }
-                        KeyAction::Pause { .. } => {}
-                    }
-                }
-            }
-            InputSource::Wheel { actions, .. } => {
-                for action in actions {
-                    if let WheelAction::Scroll {
-                        phase: Some(phase), ..
-                    } = action
-                    {
-                        gesture = !matches!(
-                            phase,
+                    match phase {
+                        Some(
                             ScrollPhase::Ended
-                                | ScrollPhase::Cancelled
-                                | ScrollPhase::MomentumEnded
-                        );
+                            | ScrollPhase::Cancelled
+                            | ScrollPhase::MomentumEnded,
+                        ) => gesture = Gesture::None,
+                        Some(_) => gesture = Gesture::Of(index),
+                        None => {}
                     }
                 }
-            }
-            InputSource::Trackpad { actions, .. } => {
-                for action in actions {
+                InputSource::Trackpad { actions, .. } => {
+                    let Some(action) = actions.get(tick) else {
+                        continue;
+                    };
+                    if matches!(action, TrackpadAction::Pause { .. }) {
+                        continue;
+                    }
+                    if other_under_way {
+                        return Change::Makes;
+                    }
                     match action {
-                        TrackpadAction::Begin { .. } => gesture = true,
-                        TrackpadAction::End => gesture = false,
+                        TrackpadAction::Begin { .. } => gesture = Gesture::Of(index),
+                        TrackpadAction::End => gesture = Gesture::None,
                         TrackpadAction::Pinch { .. }
                         | TrackpadAction::Rotate { .. }
                         | TrackpadAction::Pan { .. }
                         | TrackpadAction::Pause { .. } => {}
                     }
                 }
+                InputSource::Text { .. } | InputSource::Ime { .. } => {}
             }
-            InputSource::Text { .. } | InputSource::Ime { .. } => {}
         }
     }
+    let lifted = pressed.iter().all(Vec::is_empty);
     let keys_as_found = keys
         .iter()
         .all(|(key, pressed)| *pressed == held_keys.iter().any(|held| held == key));
-    if keys_as_found && gesture == held_gesture {
+    if lifted && keys_as_found && (gesture != Gesture::None) == held_gesture {
         Change::Passes
     } else {
         Change::Makes
     }
-}
-
-/// Whether a pointer that held nothing ends with every button it pressed released, or its
-/// contact cancelled.
-fn lifts_what_it_presses(actions: &[PointerAction]) -> bool {
-    let mut pressed: Vec<PointerButton> = Vec::new();
-    for action in actions {
-        match action {
-            PointerAction::Down { button, .. } => {
-                if !pressed.contains(button) {
-                    pressed.push(*button);
-                }
-            }
-            PointerAction::Up { button } => pressed.retain(|down| down != button),
-            PointerAction::Cancel => pressed.clear(),
-            PointerAction::Move { .. } | PointerAction::Pause { .. } => {}
-        }
-    }
-    pressed.is_empty()
 }

@@ -846,7 +846,7 @@ macro_rules! change {
     };
     (makes $hold:ident) => {
         fn change(params: &Self::Params, held: Option<&WindowHolds>) -> Change {
-            <Self as Making>::change(params, held)
+            <Self as Making>::made(params, held)
         }
     };
 }

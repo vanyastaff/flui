@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, InputParams, InputSource, KeyAction, PointerAction, PointerButton,
-    PointerDevice, TrackpadAction,
+    PointerDevice, ScrollPhase, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
 use flui_protocol::method::{
     self, Authority, Change, Hold, Leaves, METHODS, Method, MethodRow, ServedBy,
@@ -343,4 +344,209 @@ fn a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets() {
         Change::Passes,
         "from no lease, a lift of nothing pressed leaves nothing"
     );
+
+    // Input read tick by tick across sources, against a lease that holds a gesture, a pointer,
+    // or nothing.
+    let nothing = WindowHolds::new(self::window());
+    let mut gesture = WindowHolds::new(self::window());
+    gesture.gesture = true;
+    let mut finger = WindowHolds::new(self::window());
+    finger.pointers = vec!["finger".to_owned()];
+    let pause = || KeyAction::Pause { duration_ms: 0 };
+    let pad_pause = || TrackpadAction::Pause { duration_ms: 0 };
+    let begin = || TrackpadAction::Begin {
+        at: LogicalPoint::new(4.0, 4.0),
+    };
+    let ticks: [(&str, &WindowHolds, InputParams, Change); 19] = [
+        (
+            "a held gesture taken back by another pointer's cancel",
+            &gesture,
+            inject(vec![pointer("mouse", vec![PointerAction::Cancel])]),
+            Change::Makes,
+        ),
+        (
+            "a held gesture taken back by a contact that cancels its press",
+            &gesture,
+            inject(vec![pointer("mouse", vec![down(), PointerAction::Cancel])]),
+            Change::Makes,
+        ),
+        (
+            "another pointer's press cancelled, no gesture held",
+            &nothing,
+            inject(vec![pointer("mouse", vec![down(), PointerAction::Cancel])]),
+            Change::Passes,
+        ),
+        (
+            "another pointer pressed twice and lifted once",
+            &nothing,
+            inject(vec![pointer("mouse", vec![down(), down(), up()])]),
+            Change::Passes,
+        ),
+        (
+            "a held contact pressed",
+            &finger,
+            inject(vec![pointer("finger", vec![down()])]),
+            Change::Makes,
+        ),
+        (
+            "a held contact cancelled",
+            &finger,
+            inject(vec![pointer("finger", vec![PointerAction::Cancel])]),
+            Change::Makes,
+        ),
+        (
+            "a key one source lifts at tick 0 and another presses at tick 1",
+            &nothing,
+            inject(vec![
+                keys_of("left", vec![pause(), key_down("a")]),
+                keys_of("right", vec![key_up("a"), pause()]),
+            ]),
+            Change::Makes,
+        ),
+        (
+            "a key one source presses at tick 0 and another lifts at tick 1",
+            &nothing,
+            inject(vec![
+                keys_of("left", vec![key_down("a"), pause()]),
+                keys_of("right", vec![pause(), key_up("a")]),
+            ]),
+            Change::Passes,
+        ),
+        (
+            "a wheel's phase opened while a trackpad's gesture is under way",
+            &nothing,
+            inject(vec![
+                wheel(vec![
+                    WheelAction::Pause { duration_ms: 0 },
+                    scroll(Some(ScrollPhase::Began)),
+                ]),
+                trackpad(vec![begin(), TrackpadAction::End]),
+            ]),
+            Change::Makes,
+        ),
+        (
+            "a wheel's gesture after a trackpad's ended",
+            &nothing,
+            inject(vec![
+                trackpad(vec![begin(), TrackpadAction::End]),
+                wheel(vec![
+                    WheelAction::Pause { duration_ms: 0 },
+                    WheelAction::Pause { duration_ms: 0 },
+                    scroll(Some(ScrollPhase::Began)),
+                    scroll(Some(ScrollPhase::Ended)),
+                ]),
+            ]),
+            Change::Passes,
+        ),
+        (
+            "a wheel's gesture opened and closed by its momentum",
+            &nothing,
+            inject(vec![wheel(vec![
+                scroll(Some(ScrollPhase::Began)),
+                scroll(Some(ScrollPhase::MomentumEnded)),
+            ])]),
+            Change::Passes,
+        ),
+        (
+            "a wheel's gesture cancelled",
+            &nothing,
+            inject(vec![wheel(vec![
+                scroll(Some(ScrollPhase::Began)),
+                scroll(Some(ScrollPhase::Cancelled)),
+            ])]),
+            Change::Passes,
+        ),
+        (
+            "a wheel's gesture left open",
+            &nothing,
+            inject(vec![wheel(vec![scroll(Some(ScrollPhase::Began))])]),
+            Change::Makes,
+        ),
+        (
+            "a wheel's ticks outside a gesture",
+            &nothing,
+            inject(vec![wheel(vec![scroll(None), scroll(None)])]),
+            Change::Passes,
+        ),
+        (
+            "the held gesture closed by a wheel",
+            &gesture,
+            inject(vec![wheel(vec![scroll(Some(ScrollPhase::Ended))])]),
+            Change::Makes,
+        ),
+        (
+            "a trackpad's gesture begun and ended",
+            &nothing,
+            inject(vec![trackpad(vec![
+                begin(),
+                pad_pause(),
+                TrackpadAction::End,
+            ])]),
+            Change::Passes,
+        ),
+        (
+            "the held gesture ended by a trackpad",
+            &gesture,
+            inject(vec![trackpad(vec![TrackpadAction::End])]),
+            Change::Makes,
+        ),
+        (
+            "the held gesture left under way",
+            &gesture,
+            inject(vec![keys(vec![key_down("a"), key_up("a")])]),
+            Change::Passes,
+        ),
+        (
+            "committed text",
+            &nothing,
+            inject(vec![InputSource::Text {
+                text: "a".to_owned(),
+            }]),
+            Change::Passes,
+        ),
+    ];
+    for (case, held, params, expected) in ticks {
+        assert_eq!(
+            <method::InputInject as Method>::change(&params, Some(held)),
+            expected,
+            "{case}"
+        );
+        assert_eq!(
+            <method::InputPerformActions as Method>::change(&params, Some(held)),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+fn keys_of(id: &str, actions: Vec<KeyAction>) -> InputSource {
+    InputSource::Keys {
+        id: id.to_owned(),
+        actions,
+    }
+}
+
+fn wheel(actions: Vec<WheelAction>) -> InputSource {
+    InputSource::Wheel {
+        id: "wheel".to_owned(),
+        actions,
+    }
+}
+
+fn scroll(phase: Option<ScrollPhase>) -> WheelAction {
+    WheelAction::Scroll {
+        at: LogicalPoint::new(4.0, 4.0),
+        delta_x: 0.0,
+        delta_y: 10.0,
+        unit: ScrollUnit::default(),
+        precision: ScrollPrecision::default(),
+        phase,
+    }
+}
+
+fn trackpad(actions: Vec<TrackpadAction>) -> InputSource {
+    InputSource::Trackpad {
+        id: "pad".to_owned(),
+        actions,
+    }
 }

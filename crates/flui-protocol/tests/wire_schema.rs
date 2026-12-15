@@ -94,9 +94,18 @@ fn current_schema() -> Value {
     let mut methods = serde_json::Map::new();
     // What a row leaves (ADR-0421 §3): `"nothing"`, or its word naming its hold
     // (`{"makes": "span"}`).
-    let leaves = |leaves: Leaves| match leaves.hold() {
-        Some(hold) => serde_json::json!({ leaves.name(): hold.name() }),
-        None => serde_json::json!(leaves.name()),
+    let leaves = |leaves: Leaves| {
+        let word = match leaves {
+            Leaves::Nothing => "nothing",
+            Leaves::Plays(_) => "plays",
+            Leaves::Touches(_) => "touches",
+            Leaves::Makes(_) => "makes",
+            _ => panic!("a row leaves what the schema has no word for: {leaves:?}"),
+        };
+        match leaves.hold() {
+            Some(hold) => serde_json::json!({ word: hold.name() }),
+            None => serde_json::json!(word),
+        }
     };
     macro_rules! method_rows {
         ($(
