@@ -63,6 +63,8 @@ use super::page_transitions::{AdoptedTransitions, PageTransitions};
 use super::result::RouteResult;
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
 use super::subtree::RouteSubtree;
+use crate::interaction::hidden_scope::HiddenScope;
+
 use crate::{Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
 use flui_view::environment::VsyncScope;
 
@@ -183,6 +185,8 @@ struct NavigatorShared {
     /// The enclosing modal route this navigator sits inside, if nested;
     /// re-resolved on every `build` and cleared in `dispose`.
     enclosing_page: RefCell<Option<super::PageHandle>>,
+    /// Its place in the presentation's Back descent (ADR-0443 §3).
+    back: super::back_root::BackStacks,
 
     /// How many overlapping user gestures (e.g. edge swipe-backs) are
     /// currently manipulating this navigator. Only
@@ -913,6 +917,7 @@ impl NavigatorHandle {
             nested_hero_registration: RefCell::new(None),
             enclosing: RefCell::new(None),
             enclosing_page: RefCell::new(None),
+            back: super::back_root::BackStacks::new(),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
             user_gesture_in_progress_notifier: super::lifecycle::Terminal::new(
                 ChangeNotifier::new(),
@@ -925,6 +930,11 @@ impl NavigatorHandle {
             shared,
             _owner_affine: PhantomData,
         }
+    }
+
+    /// This navigator's place in the Back descent.
+    pub(super) fn back(&self) -> &super::back_root::BackStacks {
+        &self.shared.back
     }
 
     /// How many attached observers drive hero flights — the auto-default plus any
@@ -1643,18 +1653,6 @@ impl NavigatorHandle {
         self.maybe_pop_erased(Some(AnyResult::new(result)))
     }
 
-    /// This navigator, then each mounted navigator enclosing it, nearest
-    /// first: where a pop request this one bubbles goes next.
-    pub(super) fn self_and_enclosing(&self) -> impl Iterator<Item = Self> {
-        std::iter::successors(Some(self.clone()), |navigator| {
-            let shared = navigator.shared.enclosing.borrow().clone()?;
-            Some(Self {
-                shared: shared.upgrade()?,
-                _owner_affine: PhantomData,
-            })
-        })
-    }
-
     /// The topmost present route.
     #[must_use]
     pub fn current(&self) -> Option<RouteId> {
@@ -1935,18 +1933,9 @@ impl View for Navigator {
 impl StatefulView for Navigator {
     type State = NavigatorState;
 
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let back_participant: Rc<dyn flui_view::__runtime::BackParticipant> =
-            Rc::new(NavigatorBackParticipant {
-                shared: Rc::downgrade(&self.handle.shared),
-            });
-        let back_registration = ctx
-            .url_owner()
-            .map(|slot| slot.register_back(&back_participant));
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         NavigatorState {
             shared: Rc::clone(&self.handle.shared),
-            back_participant,
-            back_registration,
         }
     }
 }
@@ -1958,66 +1947,6 @@ impl StatefulView for Navigator {
 /// borrow of this state.
 pub struct NavigatorState {
     shared: Rc<NavigatorShared>,
-    back_participant: Rc<dyn flui_view::__runtime::BackParticipant>,
-    back_registration: Option<flui_view::__runtime::BackRegistration>,
-}
-
-struct NavigatorBackParticipant {
-    shared: Weak<NavigatorShared>,
-}
-
-impl NavigatorShared {
-    /// Whether every enclosing modal route above this navigator is currently
-    /// on top of its own navigator.
-    fn is_on_current_branch(&self) -> bool {
-        let mut cursor = self.enclosing_page.borrow().clone();
-        while let Some(page) = cursor.take() {
-            if !page.is_current() {
-                return false;
-            }
-            let Some(parent) = page.navigator_handle() else {
-                return false;
-            };
-            cursor.clone_from(&parent.shared.enclosing_page.borrow());
-        }
-        true
-    }
-}
-
-impl flui_view::__runtime::BackParticipant for NavigatorBackParticipant {
-    fn is_nested(&self) -> bool {
-        self.shared
-            .upgrade()
-            .is_some_and(|shared| shared.enclosing_page.borrow().is_some())
-    }
-
-    fn handles_back(&self) -> bool {
-        let Some(shared) = self.shared.upgrade() else {
-            return false;
-        };
-        if !shared.is_on_current_branch() {
-            return false;
-        }
-        NavigatorHandle {
-            shared,
-            _owner_affine: PhantomData,
-        }
-        .handles_back()
-    }
-
-    fn pop_back(&self) -> bool {
-        let Some(shared) = self.shared.upgrade() else {
-            return false;
-        };
-        if shared.build_phase.is_building() || !shared.is_on_current_branch() {
-            return false;
-        }
-        NavigatorHandle {
-            shared,
-            _owner_affine: PhantomData,
-        }
-        .maybe_pop()
-    }
 }
 
 impl fmt::Debug for NavigatorState {
@@ -2029,6 +1958,18 @@ impl fmt::Debug for NavigatorState {
 }
 
 impl NavigatorState {
+    /// Register this navigator in the presentation's Back descent where it
+    /// belongs now (ADR-0443 §3), and record whether a hidden scope covers
+    /// it. Runs at mount and on every change of dependencies, since a
+    /// `GlobalKey` reparent or a hidden scope's change reaches only the latter.
+    fn place_in_back_descent(&self, ctx: &dyn LifecycleContext) {
+        let navigator = self.handle();
+        let enclosing = super::PageHandle::get_of(ctx)
+            .and_then(|page| Some((page.navigator_handle()?, page.route())));
+        super::back_root::place(&navigator, ctx.url_owner().as_ref(), enclosing);
+        super::back_root::set_hidden(&navigator, HiddenScope::is_hidden(ctx));
+    }
+
     /// The owned capability `Navigator::of` hands out. **This is the only thing a
     /// lookup takes from the state**, and it is a clone of two `Rc`s.
     fn handle(&self) -> NavigatorHandle {
@@ -2138,6 +2079,7 @@ impl ViewState<Navigator> for NavigatorState {
     /// the history through (`settle_wake`), alongside the three lifecycle-only
     /// captures below.
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.place_in_back_descent(ctx);
         self.shared.rebind_clock(VsyncScope::maybe_of(ctx));
 
         // Both are *lifecycle-only* acquisitions: a `HeroController`
@@ -2224,16 +2166,7 @@ impl ViewState<Navigator> for NavigatorState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        let slot = ctx.url_owner();
-        let unchanged = match (&self.back_registration, &slot) {
-            (Some(registration), Some(slot)) => registration.is_in(slot),
-            (None, None) => true,
-            _ => false,
-        };
-        if !unchanged {
-            drop(self.back_registration.take());
-            self.back_registration = slot.map(|slot| slot.register_back(&self.back_participant));
-        }
+        self.place_in_back_descent(ctx);
         self.shared.rebind_clock(VsyncScope::maybe_of(ctx));
         // Reaches routes installed from now on; a route already installed
         // keeps the transition it adopted (ADR-0221 D2). The outgoing hooks
@@ -2278,7 +2211,7 @@ impl ViewState<Navigator> for NavigatorState {
         let _prev = self.shared.settle_wake.borrow_mut().take();
         *self.shared.enclosing.borrow_mut() = None;
         *self.shared.enclosing_page.borrow_mut() = None;
-        drop(self.back_registration.take());
+        self.shared.back.unplace();
         // The mirror of `sync_nested_hero_registration`'s publish: a disposed
         // navigator's heroes must never be visited by an outer flight again.
         let nested_hero_registration = self.shared.nested_hero_registration.borrow_mut().take();
