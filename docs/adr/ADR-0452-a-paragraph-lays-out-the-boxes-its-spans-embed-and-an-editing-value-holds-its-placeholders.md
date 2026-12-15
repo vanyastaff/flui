@@ -56,7 +56,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | Each host writes a platform edit to the store as range replacements. The web host narrows the element's new value to the range it changed, and the Linux host applies one `done` as several writes | `session.replace` in `crates/flui-native/src/text/apple/client.rs:819`, `:844` and `:939`, `text/android.rs:236`, `text/windows/acp.rs:377`; `field_change` and `field_edit` (`text/web.rs:370`, `:390`); `apply` (`text/linux/text_input.rs:445`) |
 | The store tells the platform of an application edit by comparing texts, and `on_changed` compares committed strings | `report_app_changes` (`text_store.rs:500`, the comparison at `:505`, `text_change` at `:789`); `write_back` (`:657`); `EditObserver::around` (`crates/flui-widgets/src/text/editable_text/edit_observer.rs:41`) |
 | A composition's origin is read to build the committed text and is never written into the text | `Doc::committed` (`text_store.rs:149`), `CompositionLedger` (`crates/flui-interaction/src/text_input/composition_ledger.rs:1`) |
-| Text leaves a field through `selected_text` | copy and cut (`editable_text/clipboard.rs:108`), the primary selection (`claim_primary`, `:255`, the read at `:273`) |
+| Text leaves a field through `selected_text` | copy and cut (`editable_text/clipboard.rs:108`), the primary selection (`claim_primary`, `:255`, the read at `:272`) |
 | A selection area copies slices of each text's plain text | `joined` (`crates/flui-widgets/src/text/selection_area/mod.rs:894`), the text registered at `:1375` |
 | A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:222` and `:234`, `set_text` (`editable_text/field_semantics.rs:71`) |
 | The editable shapes one unbounded line, scrolls it and clips it to its box | `text_width_constraints` (`editable.rs:686`), `scroll_x` written in `perform_layout` alone (`:817` to `:821`), the clip in `paint` (`:941`) |
@@ -436,42 +436,161 @@ found at its own ordinal whatever was cut or fixed before it.
 `RenderParagraph` and `RenderEditable` take `Arity = Variable`, with the box offset as parent
 data. One `perform_layout`:
 
-1. Each child is laid out once under loose constraints: its width from zero to the width the
-   lines break at, which is unbounded when the text does not wrap, and its height unbounded.
+1. Each child is laid out once under loose constraints. Its maximum width is the width the
+   lines break at; where the text does not wrap, which is every editable
+   (`editable.rs:686`), it is the object's own maximum width, and unbounded only when that is.
+   Its height is unbounded.
 2. Its baseline is read only when its placeholder aligns by `Baseline`.
 3. The text is laid out with those dimensions (§4).
-4. Each child whose ordinal has a rectangle is placed at it.
+4. Each child whose ordinal has a rectangle is placed at it. The editable subtracts its scroll
+   offset, which this same pass has settled by then: `scroll_x` is written in `perform_layout`
+   and nowhere else (`editable.rs:817` to `:821`).
 
-What the pass decided is one record of the `shown` module
-(`crates/flui-objects/src/shown.rs:1`), under that module's contract: one writer, on every
-exit; no answer from a stand-in size; readers that delegate. A child whose placeholder was cut
-is laid out and absent: not painted, not hit, not published. There is no nullable offset in
-parent data and no loop that stops at the first child without one.
+What the pass decided is a fourth record of the `shown` module
+(`crates/flui-objects/src/shown.rs:1`), since none of the three it holds fits: `OverflowClip`
+is one flag for a whole box, `SliverParts` begins from sliver constraints and reads a
+`SliverFrame` (`shown.rs:463`, `:488`), and `ShownClip` is one child under one shape.
+
+```rust
+// crates/flui-objects/src/shown.rs
+/// The inline children a text object's layout placed on its lines: one answer per child, in
+/// slot order.
+pub(crate) struct InlineParts { /* private */ }
+
+impl InlineParts {
+    /// Shows no child until the pass commits.
+    pub(crate) fn begin(&mut self);
+    /// Keeps the children `rects` places, one entry per child. A pass that handed the object
+    /// a stand-in size for a child commits nothing.
+    pub(crate) fn commit(
+        &mut self,
+        ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
+        rects: &[Option<Rect>],
+    );
+    /// Whether the last committed pass placed the child at `slot`.
+    pub(crate) fn shows(&self, slot: usize) -> bool;
+}
+```
+
+It keeps which children are shown and no rectangle: a child's place is its parent data, which
+the same pass writes. It is under the module's contract: one writer, `perform_layout`, on every
+exit; no answer from a stand-in size; readers that delegate. Paint, hit testing,
+`visits_child_for_semantics` (ADR-0224) and the child's paint transform read `shows`. A child
+whose placeholder was cut is laid out and absent: not painted, not hit, not published. There is
+no nullable offset in parent data and no loop that stops at the first child without one.
+`InlineParts` joins `RECORD_TYPES` (`crates/flui-objects/tests/harness/shown.rs:3689`), so
+`every_keeper_of_a_shown_record_runs_the_shared_row` fails until `RenderParagraph` and
+`RenderEditable` each run `hits_and_publishes_a_child_only_where_it_paints`.
 
 - **Paint.** The selection behind the glyphs, the text, the shown children in ordinal order,
   then the highlight of each selected placeholder over its child, so a child that paints a
-  background does not hide the selection.
+  background does not hide the selection. The editable paints its children inside the clip it
+  paints its text in (`editable.rs:941`).
 - **Hit test.** The shown children from the last to the first, each inside its rectangle, then
-  the paragraph's own answer (`paragraph.rs:892`). A child inside a link span is hit first, and
+  the object's own answer (`paragraph.rs:892`). A child inside a link span is hit first, and
   the paragraph still routes the link, since the placeholder's position is in the link's run.
-- **Intrinsics and dry layout.** Children are measured dry. The intrinsic widths pass each
-  child's intrinsic width as its box, and the intrinsic height for a width is the height of the
-  text laid out at that width with the children's dry sizes, over every line.
-- **A child's size changes.** The child is not a relayout boundary of the paragraph, which
-  uses its size, so the paragraph lays out again: the other children keep their layouts under
-  unchanged constraints, and the text breaks its lines again without shaping (§3). Whether
-  the relayout goes further up is the ordinary rule of the paragraph's own constraints.
+  A box hit test rejects a point outside the box, so a child of the editable that is scrolled
+  out of the field is not hit.
+- **Semantics clip.** The editable answers its own box as the approximate paint clip of each
+  child, so the semantics and input-region walks cut a child where paint cuts it.
+- **Intrinsic widths.** The minimum is asked with each child's minimum intrinsic width as its
+  box's width, and the maximum with each child's maximum intrinsic width; a box's height does
+  not enter a width and is zero. They are two measurements with two sets of boxes (§4).
+- **Intrinsic height and dry layout.** The height for a width, the dry size and the dry
+  baseline measure each child dry under the constraints of step 1 for that width, and lay the
+  text out with those sizes over every line. A child's dry baseline is asked only under
+  `Baseline`, and a child that answers none sits on its bottom edge. A child whose dry layout
+  is an error makes the object's dry layout that error: no size is guessed for it.
+- **A child's size changes.** The child is not a relayout boundary of the object, which
+  uses its size, so the object lays out again: the other children keep their layouts under
+  unchanged constraints, and the text breaks its lines again without shaping where §3 allows
+  it. Whether the relayout goes further up is the ordinary rule of the object's own
+  constraints.
 
 ### §6 Children are read where they stand
 
-A paragraph that shows a child reads by regions, as one with routed links does
-(`paragraph.rs:933`): each stretch of text between two placeholders is a region, and each
-Stretches and children take the order of their positions in the text, by ADR-0226's
-reading-order key.
-`InlineSpan::to_semantics_text` yields nothing for a placeholder, where it yields U+FFFC today
-(`text_spans.rs:164`), so no label holds the replacement character. The runs a selectable
-paragraph publishes (ADR-0214) keep one position for each placeholder. A selection across a
-placeholder includes it, and the text copied from a selection area leaves it out.
+On `main` a parent cannot put a child's nodes between two of its regions. The walk reads the
+regions before the children, each child's fragments in slot order, then the regions after
+them (`crates/flui-rendering/src/pipeline/owner/semantics.rs:838`, `:851`, `:916`), and it
+sorts keyed siblings before unkeyed ones, which keep that order (`by_sort_key`, `:1333`). A
+sort key is the child's own configuration's (`:1180`), so a paragraph cannot key a child, and a
+key on its regions alone would put every region before every child. `SemanticsRegions` gains
+the list that is missing:
+
+```rust
+// crates/flui-semantics/src/regions.rs
+pub struct SemanticsRegions {
+    pub before_children: Vec<SemanticsRegion>,
+    /// Content read among the real children, in reading order.
+    pub among_children: Vec<InterleavedRegion>,
+    pub after_children: Vec<SemanticsRegion>,
+}
+
+/// A region read among a host's children.
+#[derive(Debug, Clone)]
+pub struct InterleavedRegion {
+    /// The slot of the child the region is read before, or the number of children for a
+    /// region read after the last one.
+    pub before_child: usize,
+    pub region: SemanticsRegion,
+}
+```
+
+The walk reads `before_children`, then goes through the children by slot and appends, before
+it considers the child at a slot, the entries of `among_children` whose `before_child` is at
+or below that slot; after the last child it appends the rest, then `after_children`. An entry
+is appended whether its child is visited or not, so a region before a cut child is still read.
+The list is read with one cursor: an entry whose slot is below its predecessor's is read where
+the cursor stands, so no order of entries panics or drops one. The list is a third key
+namespace (`RegionPlacement`, `pipeline/owner/semantics/regions.rs:15`), and the checks that
+read both lists today read the three in that order (`debug_assert_hosted_runs`,
+`semantics.rs:1056`; the callbacks kept at `:820`; `semantics/graft.rs:220`). The type is
+`flui-semantics`' and the walk `flui-rendering`'s; the paragraph change builds both, with
+`regions_among_children_are_read_between_them` in `flui-rendering`'s tests.
+
+A paragraph that shows a child reads by regions, as one that routes links does
+(`reads_by_regions`, `paragraph.rs:383`): it is a boundary whose children form their own
+nodes (`:985`), where a paragraph with neither sets one label (`:988`).
+
+- The text is cut after each measured placeholder's character, beside the cuts a link and an
+  accessibility override make today. Each piece is a region of `among_children` whose
+  `before_child` is the number of measured placeholders before its first byte, so the text up
+  to a child's character is read before that child and the rest after it.
+- A region's label is its spoken text. `InlineSpan::to_semantics_text` yields nothing for a
+  placeholder, where it yields U+FFFC today (`text_spans.rs:164`), so no label holds the
+  replacement character. A piece with no spoken text and no link publishes no region.
+- A child's nodes are attached by its slot, so a child that publishes none moves nobody, and a
+  cut child is not visited (`InlineParts::shows`).
+- An inline child that carries a sort key of its own is ordered by it, as any keyed sibling is
+  (ADR-0226). Under a node that makes document selections the walk orders the unkeyed children
+  by their boxes (`in_reading_order`, `semantics.rs:1359`), regions and children alike.
+- The runs a selectable paragraph publishes (ADR-0214) cover its text without a gap
+  (`TextContent::try_new`, `crates/flui-semantics/src/text_content.rs:377`), so a placeholder
+  is one character of a run of its own, whose rectangle is its box. The region that ends with
+  the character hosts that run (ADR-0282), and such a region is published with no label when
+  it holds nothing else.
+- A selection across a placeholder includes it. The text a selection area copies leaves it
+  out: the area keeps `placeholder_offsets` (§2) beside each text it registers
+  (`selection_area/mod.rs:1375`) and `joined` (`:894`) skips those characters. A U+FFFC a
+  span's own text holds is not in that list and is copied, as §1 makes it text.
+
+In a field the positions are the value's:
+
+- The field's semantics value and the editable's runs keep one U+FFFC for each placeholder
+  (`field_view.rs:222`, `editable.rs:121`). Assistive technology sets a selection in the bytes
+  of the published value (`field_semantics.rs:77`), so the value, the runs, the store and the
+  platform count the same positions, and the character is the one the platforms' own text
+  models give an embedded object (§10).
+- The field mounts each child the builder returns inside a semantics container
+  (`Semantics::container`, `crates/flui-widgets/src/semantics/annotation.rs:130`), so a chip is
+  a node of its own under the field's node, in ordinal order, and its label joins neither the
+  field's label nor its value. The editable authors no regions, so nothing is interleaved.
+- A value set by assistive technology (`on_set_value`, `field_view.rs:234`) is a `set_text` of
+  the whole text. It is performed only when the text it brings holds as many U+FFFC as the
+  value, in which case every placeholder keeps its id (§9). Any other set is not performed and
+  the value is as it was: a set never removes a chip. A replacement of the selected text
+  (`on_replace_selected_text`, `:244`) is a range replace like a typed one.
+- An obscured field publishes its mask and no child (§11).
 
 ### §7 An inline child is not scaled
 
@@ -513,10 +632,27 @@ impl InlineContentBuilder {
 
 `Text::rich` and `RichText::new` take `impl Into<InlineContent>`, so a call that passes a
 `TextSpan` compiles as it does today. `widget` emits the placeholder and appends the child in
-one call, so the two counts agree for everything the builder makes; §4's error is for a span
-tree made by hand that holds a measured placeholder and is given no child. `RichText` visits
-its children as child views (`RenderView::visit_child_views`); with none it mounts as today.
-`InlineSpan` stays in `flui-painting` and holds no view.
+one call, so the two counts agree for what `text`, `widget`, `widget_aligned` and `styled`
+append. `span` and the two `From` conversions take a tree as authored and add no child: a tree
+that holds a `PlaceholderSize::Measured` placeholder and comes in through them has more
+measured placeholders than children, and its layout is §4's `PlaceholderCount`, with the
+failure path of §12. That error is the contract for a measured placeholder made by hand.
+`InlineContent` has no constructor that pairs a tree with a list of children.
+
+`RichText` visits its children as child views (`RenderView::visit_child_views`). The element
+asks for them only when `has_children` answers true
+(`crates/flui-view/src/element/behavior.rs:1407`), so `RichText` and the field's render view
+answer it from their child lists; with none `RichText` mounts as today. `InlineSpan` stays in
+`flui-painting` and holds no view.
+
+Every name these changes add to a catalog root is accounted for under ADR-0409, or
+`every_catalog_export_is_shown_or_classified` fails. `InlineContent` and
+`InlineContentBuilder` are shown by a story of the gallery's rich-text page
+(`examples/gallery/src/pages/widgets/text/rich_text.rs`), and `EditableText::inline_child` by
+a story of its editable-text page. `EditingText`, `PlaceholderId`, `EditingSegment` and the two
+errors are not views and are classified under `support` in `examples/gallery/coverage.toml`,
+beside `TextEditingController` (`:351`). Each of the three changes carries its
+`changelog.d` fragment: the painting change's lists the span types it breaks under `Changed`.
 
 ### §9 The editing value is the text and its placeholders, changed by two methods
 
@@ -535,7 +671,8 @@ impl From<&str> for EditingText { /* no placeholder */ }
 
 impl EditingText {
     pub fn as_str(&self) -> &str;
-    /// Replaces the bytes of `range` with `text`.
+    /// Replaces the bytes of `range` with `text`. The placeholders of the range stay when
+    /// `text` holds as many U+FFFC as the range does, and go otherwise.
     pub fn replace(&mut self, range: Range<usize>, text: &str) -> Result<(), EditRangeError>;
     /// Writes one U+FFFC at `at` and records a new id for it.
     pub fn insert_placeholder(&mut self, at: usize) -> Result<PlaceholderId, InsertPlaceholderError>;
@@ -551,34 +688,58 @@ impl EditingText {
 pub enum EditingSegment<'a> { Text(&'a str), Placeholder(PlaceholderId) }
 ```
 
-The invariant: the list is sorted by offset with no offset twice, and each offset is the byte
-offset of a U+FFFC of the text. The two methods are the only writers, and the fields are
-private.
+The invariant: the list is sorted by offset with no offset twice, each offset is the byte
+offset of a U+FFFC of the text, and no id is in it twice. The two methods are the only
+writers, and the fields are private. The derived equality compares the text and the ids.
 
-- `replace` removes the entries whose offset lies in the range and shifts each later one by
-  the change in length. It adds none: a U+FFFC in `text` is ordinary text, as in a span (§1).
-  It never changes the text it is given. An offset outside the text or inside a character is
-  `EditRangeError`, not a clamp and not a panic.
-- `insert_placeholder` is the one way a placeholder enters a value. Its id comes from a mint
-  private to the module, `static NEXT_PLACEHOLDER: AtomicIdMint<NonZeroU64>`, the form
-  `crates/flui-interaction/src/focus/focus_scope.rs:30` uses; an exhausted mint is a typed
-  error and the value is unchanged. No method joins two values, so the ids of one value are
-  distinct, and a value moved to another controller, restored from a snapshot or built before
-  its controller keeps its ids.
-- A value made from a string has no placeholder.
+`replace(range, text)` never changes the text it is given: afterwards the value's text is the
+old text with the range's bytes replaced by `text`, whatever `text` holds. An offset outside
+the text or inside a character is `EditRangeError`, not a clamp and not a panic. For the
+placeholders it counts the U+FFFC characters of the range, placeholders and plain characters
+alike, and those of `text`:
 
-A position list is chosen over one id for each U+FFFC of the text in order. With the count rule
-every U+FFFC must be a placeholder, so one that a paste, an input method or `set_text` brings
-has to be removed from the incoming text: the store then holds another text than the platform
-sent, and `set_text(x)` is followed by a text that is not `x`. With positions nothing is
-removed, a foreign U+FFFC is a character like any other, and the rule is the one a paragraph
-has in §1.
+- **The numbers agree.** The n-th U+FFFC of `text` is what the n-th U+FFFC of the range was: a
+  placeholder with the same id, or a character. A write that hands a chip's character back
+  keeps the chip, whether the text around it is the same, as when an input method commits a
+  reconversion unchanged or cancels it, or another, as when the reconversion changes the
+  words on either side.
+- **The numbers differ.** Every placeholder of the range is removed, and every U+FFFC of
+  `text` is a character, as in a span (§1). A deletion, a typed replacement and a paste over a
+  chip are this case. So is a write that brings one U+FFFC for a range that held two: text
+  does not say which of the two it kept, and the wrong answer leaves one chip under the
+  other's id.
 
-`text_boundaries` (`crates/flui-painting/src/text_boundaries.rs`) answers a U+FFFC as a grapheme
-and a word of its own, with a boundary on each side whatever follows it. UAX #29 joins a
-following combining mark to it (GB9), which would let the caret skip a chip and a backspace take
-a chip with an accent. The rule is in the one module every caret, mask and published position
-reads, so no caller holds it.
+Each placeholder after the range shifts by the change in length. The rule adds no id: a
+placeholder that is in the value after a `replace` was in its range before, with the same id
+and in the same order, so the invariant holds. A U+FFFC that a paste, an input method or
+`set_text` brings beyond those of its range is a character, shown as its font draws it.
+
+`insert_placeholder` is the one way a placeholder enters a value. Its id comes from a mint
+private to the module, `static NEXT_PLACEHOLDER: AtomicIdMint<NonZeroU64>`, the form
+`crates/flui-interaction/src/focus/focus_scope.rs:30` uses and ADR-0097 allows; an exhausted
+mint is a typed error and the value is unchanged. The mint is the process's and not a
+controller's, because a value is edited before it has a controller and is moved between
+controllers: with one mint, the ids of any two values are distinct, and a value moved to
+another controller, restored from a snapshot or built before its controller keeps its ids. It
+is the atomic form because a value is plain data that another thread may build. No method
+joins two values. A value made from a string has no placeholder.
+
+Finding the placeholder at an offset is a binary search of the list, and a `replace` scans its
+range and its text for U+FFFC and shifts the entries after the range, so an edit before k
+placeholders costs O(k) on top of the string's own move of the bytes after it, with no
+allocation (the Targets row). A field holds tens of chips, and the string's move is the larger
+cost.
+
+`text_boundaries` (`crates/flui-painting/src/text_boundaries.rs`) answers every U+FFFC as a
+grapheme and a word of its own, with a boundary on each side whatever stands beside it. UAX #29
+joins a following combining mark or joiner to it (GB9) and a preceding prepended mark before it
+(GB9b), which would let the caret skip a chip and a backspace take a chip with an accent. The
+rule is in the one module every caret, mask and published position reads, so no caller holds
+it. It is what keeps ADR-0416 §6's promise for a box, since Parley makes a box a grapheme of
+its own (`analyzer.rs:126`), and §3 makes the shaper agree for a U+FFFC with no box.
+ADR-0416 §6, the module's documentation and `crates/flui-painting/ARCHITECTURE.md:26` say the
+boundaries are ICU4X's segmenters'; with this record they are those segmenters' with this one
+tailoring, and "What acceptance changes in accepted records" lists the three.
 
 ### §10 Every holder of a field's text is that type
 
@@ -586,12 +747,14 @@ reads, so no caller holds it.
 sites become calls of `replace`. `SessionWrite.text` (`:130`) and `Doc.text`
 (`text_store.rs:111`) are the same type, so a session's working copy, the `original` it is
 compared with (`:590`), the record of what was last reported (`:226`) and the snapshot a
-publication freezes (`:122`) hold text and ids together, and `Doc`'s derived equality compares
-both. A session's edits already arrive as range replacements (`Doc::replace`, `:193`): each
-becomes one `EditingText::replace`, so a placeholder outside the range keeps its id through the
-session and through the write-back, and one inside it is gone. No path writes a whole string
-over a value that has placeholders except `set_text`, which is a `replace` of the whole range.
-`set_text` with the text the value already holds stays the no-op it is (`controller.rs:575`).
+publication freezes (`:122`) hold text and ids together. A session's edits arrive as range
+replacements (`Doc::replace`, `:193`): each becomes one `EditingText::replace`, so a
+placeholder outside the range keeps its id through the session and through the write-back, and
+one inside it stays or goes by §9's rule for that one write. `set_text` is a `replace` of the
+whole range, so it keeps every placeholder when its text holds as many U+FFFC as the value and
+none otherwise; with the text the value already holds it stays the no-op it is
+(`controller.rs:575`). A journal replay restores a document the same way
+(`crates/flui-native/src/journal/store.rs:474`).
 
 ```rust
 impl TextEditingController {
@@ -606,20 +769,65 @@ impl TextEditingController {
 
 `insert_placeholder` and `set_value` are application edits: each ends the composition and
 advances the generation (`app_edit`, `controller.rs:1060`), so a session that opened before
-one is dropped by `write_session` as for any other application edit. `text()` and
-`committed_text()` keep returning the text with its U+FFFC characters, and identity is read
-from `value()`, never by counting characters in a string.
+one is dropped by `write_session` as for any other application edit. Identity is read from
+`value()`, never by counting characters in a string.
+
+Three readers of the text as a string, and what each answers:
+
+- `text()` and `committed_text()` keep the U+FFFC characters: they are the text offsets are
+  counted in.
+- `selected_text()` (`controller.rs:460`) leaves each placeholder's character out. It is the
+  one door text leaves a field through, to the clipboard on a copy or a cut
+  (`editable_text/clipboard.rs:108`) and to the primary selection (`claim_primary`, `:272`), so
+  the rule is in it and neither caller holds it. A selection that holds only placeholders
+  reads as empty, and both callers already answer nothing for an empty text (`:109`, `:272`).
+- The editable's plain text (`editable.rs:121`) keeps the characters, as §6 says of the
+  value.
+
+A change of ids alone, with the same text, is a change of the value. It comes from
+`set_value`, from a chip removed and another inserted at its offset between two reports, and
+from a session whose writes removed a chip and wrote a character where it stood. Each
+comparison of two documents says what it compares:
+
+| Comparison | Compares | So an id-only change |
+|---|---|---|
+| A session's working copy against its original (`text_store.rs:598`) | `Doc`'s derived equality, text and ids | is written back |
+| The last report against the controller (`report_app_changes`, `:505`) | the text as a string, for `changed`; the record of what was reported takes the new document either way (`:528`, `:570`) | sends the platform nothing: its document holds characters, and they did not change. No `TextChange` of an empty range is sent |
+| `on_changed` (`write_back`, `:657`; `EditObserver::around`, `edit_observer.rs:41`) | the committed text and the value's ids in order | is reported, with the committed text, and the application reads `value()` for the ids |
+| The controller's listeners | nothing: every edit notifies them | rebuilds the field from the new value |
+
+`on_changed` hears an id-only change because an application that keeps a chip's data by
+`PlaceholderId` has to learn that the chip is gone when the text did not move.
+
+A host hands the store one platform edit as one write, since one write is what §9's rule
+reads. TSF's `SetText`, AppKit's `setMarkedText` and `insertText`, UIKit's `replaceRange`,
+and an Android edit are one `replace` each today (`text/windows/acp.rs:377`,
+`text/apple/client.rs:819`, `:844` and `:939`, `text/apple/ios/responder.rs:424`,
+`text/android.rs:236`), and the web host narrows the element's new value to the range that
+changed (`text/web.rs:370`), so text written back unchanged is no write at all. The Linux host
+is the one that splits an edit: `apply` (`text/linux/text_input.rs:445`) removes the last
+preedit, deletes around the selection, inserts the commit and inserts the new preedit as
+separate writes. The field change folds one `done` into one `replace` of the span those
+writes cover, whose text is the commit followed by the new preedit, so a `done` that deletes
+a chip's character and commits it again keeps the chip.
 
 The composition's origin (`ComposingState.origin`, `controller.rs:173`; `Doc.origin`,
 `text_store.rs:117`; the ledger's removed text,
-`crates/flui-interaction/src/text_input/composition_ledger.rs:76`) stays a `String`. It is read
-to build the committed text and holds no id. A placeholder inside a range an input method
-replaces is gone at that write, inside a composition or not, and a cancelled composition that
-writes the old text back writes characters.
+`crates/flui-interaction/src/text_input/composition_ledger.rs:76`) stays a `String`. It is
+read to build the committed text (`Doc::committed`, `text_store.rs:149`) and no path writes it
+into the value: an input method that cancels writes the old text itself, as a `replace`. So an
+input method that marks a range holding a chip, writes marked text that still holds the
+character, and commits or cancels keeps the chip at each write. One that writes marked text
+without the character removes the chip at that write, when its own document stops holding the
+character too, and a U+FFFC it writes later is a character. The runs owed on devices show
+whether any host's input method does that.
 
 A platform reads the text with one U+FFFC for each placeholder, which is the character each
-platform's own text model gives an embedded object (TSF's `TS_CHAR_EMBEDDED`, AppKit's
-attachment character). An obscured field stays protected (ADR-0090).
+platform's own text model gives an embedded object: TSF's `TS_CHAR_EMBEDDED` is 65532, U+FFFC
+(`windows-0.62.2/src/Windows/Win32/UI/TextServices/mod.rs:15124`), and AppKit's
+`NSAttachmentCharacter` is `0xFFFC`
+(`objc2-app-kit-0.3.2/src/generated/NSTextAttachment.rs:13`). An obscured field stays protected
+(ADR-0090).
 
 ### §11 The field builds its spans from the value
 
@@ -646,24 +854,29 @@ impl EditableText {
   field shown plain.
 - The caret stands before or after a placeholder and never inside it; beside one it takes the
   line's height, and it can stand after one that ends the text. Backspace removes one whole.
-- Copy writes `text_without_placeholders` of the selection (`editable_text/clipboard.rs:108`
-  reads `selected_text` today), and cut is that copy and a `replace` of the range. Paste and a
-  primary-selection paste are a `replace` with the clipboard's text, in which a U+FFFC is a
-  character.
+- Copy writes `selected_text()`, which holds no placeholder's character (§10). Cut is that
+  copy and a `replace` of the range with nothing, which removes the chips in it: the clipboard
+  holds text, and a chip has no text form here. Paste and a primary-selection paste are a
+  `replace` with the clipboard's text.
 - A controller that turns typed text into chips, what a chip writes to the clipboard and a
   list of an application's own that follows deletions are catalog work on top of this value.
 
 ### §12 Failure paths
 
 - **Another number of children than measured placeholders.** `TextLayoutError::PlaceholderCount`
-  from the measurement (§4). The paragraph's layout fails, its record stays as `begin` left
+  from the measurement (§4). The object's layout fails, its record stays as `begin` left
   it, and no child is shown until a layout succeeds.
-- **A child whose layout failed** hands the paragraph a stand-in size. The pass commits no
-  record, by the `shown` contract (`shown.rs:27`), and the paragraph lays out again in the
+- **A child whose layout failed** hands the object a stand-in size. The pass commits no
+  record, by the `shown` contract (`shown.rs:27`), and the object lays out again in the
   frame the child recovers in.
 - **A box that is negative, not finite or outside `f32`** is
-  `TextLayoutError::InvalidPlaceholderSize` before the shaper sees it. No rectangle that is not
-  finite is published.
+  `TextLayoutError::InvalidPlaceholderSize` before the shaper sees it. A child that takes all
+  the width it is offered answers such a size only where the object's own maximum width is
+  unbounded (§5, step 1), as it would under any parent that hands it an unbounded width; the
+  object's layout fails as above, and in a field the text is not shown until the child is
+  bounded.
+- **A placed box that is not finite** is `TextLayoutError::NonFiniteGeometry` from
+  `validate_layout` (§3). No rectangle that is not finite is published.
 - **Parley's panics** on a box off a U+FFFC or two on one are behind `validate_request` (§4).
 - **The mint is exhausted.** `insert_placeholder` returns the error and the value is as it was.
 - **The builder panics.** It is a build of the field's subtree and is contained as one. The
@@ -672,6 +885,11 @@ impl EditableText {
   listeners hear it and the field builds again from the new value.
 - **A session that ends after an application edit** is dropped whole by its generation, with
   the placeholders it would have removed still in the value.
+- **A write that changes the number of U+FFFC in its range** removes the range's placeholders
+  (§9). The text is what was written, `on_changed` reports the change, and each removed
+  chip's child unmounts.
+- **A value set by assistive technology that holds another number of U+FFFC** is not
+  performed (§6).
 - **A placeholder removed while its child holds focus or a pointer.** The child unmounts with
   its key on the build that follows the edit, as any removed child does.
 
