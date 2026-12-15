@@ -139,8 +139,12 @@ fn a_path_made_as_one_shape_records_the_clip_of_its_shape() {
 /// hard clip keeps each pixel the contour covers and none it leaves. Four
 /// independent corners, one of them square and one elliptical, radii past
 /// the sides, an oval, an oval off the grid (its clip keeps its bounds,
-/// ADR-0425 §4: fitted to the grid its edge pixels would move by 76), and a
-/// superellipse; intersected and cut out; on the axes and turned.
+/// ADR-0425 §4), and a superellipse; intersected and cut out; on the axes
+/// and turned.
+///
+/// Red-check: with an oval's clip fitted to the grid as a rounded
+/// rectangle's is, pixel (34, 10) of the oval off the grid reads 80 where
+/// its contour leaves 0.
 #[test]
 fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
     let [tl, tr, br, bl] = four_corners();
@@ -218,10 +222,11 @@ fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
 /// The clip of a `Material`, a path made from its rounded rectangle, cuts
 /// where the fill of that path ends when the two stand off the grid: both
 /// fit their bounds to it (ADR-0425 §4). The fill runs from 12.3 to 72.3 by
-/// 10.6 to 54.6 and fits to 12, 72, 11 and 55. A clip left at the contour
-/// keeps 76 of the fill's red in column 12, where it covers seven tenths of
-/// the pixel, and lays 76 of the content's green over column 72, past the
-/// fill.
+/// 10.6 to 54.6 and fits to 12, 72, 11 and 55.
+///
+/// Red-check: a clip left at the contour covers six of the eight sample
+/// columns of column 12 and keeps 64 of the fill's red there: row 25 reads
+/// (64, 191, 0) for the content's green.
 #[test]
 fn a_shape_path_clips_where_its_fill_ends_off_the_grid() {
     let path = Path::from_rrect(RRect::from_rect_circular(BOUNDS, 9.5));
@@ -385,7 +390,7 @@ fn a_screen_of_material_cards_reads_no_clip_mask() {
 /// 324 by 224.
 ///
 /// Red-check: with the path left a contour the mask has no pixel it answers
-/// without sampling, and the frame is refused at its first cards.
+/// without sampling, and the frame is refused at its fourth card.
 #[test]
 fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
     /// A fortieth of what a frame admits.
