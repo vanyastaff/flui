@@ -2,7 +2,7 @@
 use crate::build::{AppBundle, BuildUnit, BuilderContextBuilder, IosBuilder, Platform, Profile};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::proc;
-use std::{io, path::Path, process::Command, time::Duration};
+use std::{io, num::NonZeroU32, path::Path, process::Command, time::Duration};
 
 fn invalid(message: impl Into<String>) -> CliError {
     CliError::Missing(message.into())
@@ -125,8 +125,8 @@ enum SimulatorArchitecture {
 }
 
 impl SimulatorArchitecture {
-    /// What a simulator runs natively on the Mac this CLI was built for:
-    /// `arm64` on Apple silicon, `x86_64` on Intel.
+    /// The architecture this CLI was built for: `arm64` on Apple silicon, `x86_64` on Intel and
+    /// under Rosetta.
     const HOST: Self = if cfg!(target_arch = "aarch64") {
         Self::Arm64
     } else {
@@ -158,13 +158,14 @@ impl SimulatorArchitecture {
 }
 
 /// The Rust target for a simulator that reports `reported` as its
-/// `SIMULATOR_ARCHS`, on a Mac whose own architecture is `host`. A device
-/// names one architecture or several separated by spaces: a universal runtime
-/// on Apple silicon runs `arm64` natively and `x86_64` through Rosetta. The
-/// build is for the Mac's own where the device names it, else for the other,
-/// and only for one the device's runtime lists too where it lists any
-/// (`supportedArchitectures`); a device that reports none is read from that
-/// list.
+/// `SIMULATOR_ARCHS`, built by a CLI that runs as `host`. A device names one
+/// architecture or several separated by whitespace (Xcode 26 installs a
+/// runtime as an Apple silicon or a universal variant, `xcodebuild
+/// -downloadPlatform iOS -architectureVariant`). The build is for `host` where
+/// the device names it, else for the other, and only for one the device's
+/// runtime names too where its `supportedArchitectures` names any: an empty
+/// list restricts nothing, as an absent one. A device that reports none is
+/// read from that list.
 fn architecture_triple(
     reported: &[u8],
     supported: Option<&serde_json::Value>,
@@ -184,7 +185,8 @@ fn architecture_triple(
                 })
                 .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))
         })
-        .transpose()?;
+        .transpose()?
+        .filter(|names| !names.is_empty());
     let named = reported.split_ascii_whitespace().collect::<Vec<&str>>();
     let runs = if named.is_empty() {
         supported.as_deref().unwrap_or(&[])
@@ -201,9 +203,9 @@ fn architecture_triple(
         .find(|candidate| runs.contains(&candidate.name()) && listed(candidate.name()))
     else {
         return Err(invalid(format!(
-            "no architecture FLUI builds a simulator app for (arm64, x86_64) is named by the simulator and by its runtime: SIMULATOR_ARCHS is {:?}, supportedArchitectures {}",
+            "the simulator names no architecture FLUI builds for (arm64, x86_64) that its runtime names too: SIMULATOR_ARCHS is {:?}, supportedArchitectures {}",
             reported.trim(),
-            supported.map_or_else(|| "is not listed".to_owned(), |list| format!("{list:?}")),
+            supported.map_or_else(|| "names none".to_owned(), |names| format!("is {names:?}")),
         )));
     };
     Ok(architecture.triple())
@@ -342,20 +344,22 @@ fn install_and_launch(
 }
 
 /// The process `simctl launch` started for `identifier`, which it prints as
-/// `<bundle identifier>: <pid>`; `None` when its output names none.
-fn launched_pid(output: &[u8], identifier: &str) -> Option<u32> {
+/// `<bundle identifier>: <pid>`; `None` when its output names none. A process
+/// is a positive number in digits alone: `0` names the caller's own process
+/// group to `kill`, never a launched application.
+fn launched_pid(output: &[u8], identifier: &str) -> Option<NonZeroU32> {
     std::str::from_utf8(output).ok()?.lines().find_map(|line| {
-        line.trim()
-            .strip_prefix(identifier)?
-            .strip_prefix(": ")?
-            .parse::<u32>()
-            .ok()
+        let pid = line.trim().strip_prefix(identifier)?.strip_prefix(": ")?;
+        pid.bytes()
+            .all(|digit| digit.is_ascii_digit())
+            .then(|| pid.parse::<NonZeroU32>().ok())?
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{SimulatorArchitecture, architecture_triple, launched_pid};
+    use std::num::NonZeroU32;
 
     #[test]
     fn the_launched_process_is_read_from_what_simctl_prints() {
@@ -370,30 +374,39 @@ mod tests {
             ("com.test.counter: -1\n", None),
             ("com.test.counter: 99999999999\n", None),
             ("com.test.counter: \n", None),
+            // No process: to `kill`, 0 is the caller's own group.
+            ("com.test.counter: 0\n", None),
+            ("com.test.counter: 00\n", None),
+            ("com.test.counter: +4127\n", None),
             ("", None),
         ] {
-            assert_eq!(launched_pid(output.as_bytes(), id), expected, "{output:?}");
+            assert_eq!(
+                launched_pid(output.as_bytes(), id).map(NonZeroU32::get),
+                expected,
+                "{output:?}"
+            );
         }
         assert_eq!(launched_pid(&[0xff, 0xfe], id), None, "not UTF-8");
     }
 
     #[test]
-    fn a_simulator_is_built_for_the_macs_own_architecture_where_it_runs_it() {
+    fn a_simulator_is_built_for_the_clis_own_architecture_where_it_runs_it() {
         use SimulatorArchitecture::{Arm64, X86_64};
         const ARM: &str = "aarch64-apple-ios-sim";
         const INTEL: &str = "x86_64-apple-ios";
         let both = serde_json::json!(["arm64", "x86_64"]);
         let arm = serde_json::json!(["arm64"]);
         let intel = serde_json::json!(["x86_64"]);
+        let none = serde_json::json!([]);
         for (reported, supported, host, expected) in [
             ("arm64\n", None, Arm64, Some(ARM)),
             ("x86_64\n", None, X86_64, Some(INTEL)),
-            // A universal runtime names both, in either order.
+            // A device may name both, in either order.
             ("arm64 x86_64\n", Some(&both), Arm64, Some(ARM)),
             ("arm64 x86_64\n", Some(&both), X86_64, Some(INTEL)),
             ("x86_64 arm64", None, Arm64, Some(ARM)),
             ("arm64\tx86_64\r\n", None, X86_64, Some(INTEL)),
-            // The other one, where the device does not run the Mac's own.
+            // The other one, where the device does not run the CLI's own.
             ("x86_64", Some(&both), Arm64, Some(INTEL)),
             ("arm64", None, X86_64, Some(ARM)),
             // A device that reports none is read from its runtime.
@@ -405,10 +418,14 @@ mod tests {
             ("arm64e", None, Arm64, None),
             ("i386", Some(&both), X86_64, None),
             ("arm64,x86_64", None, Arm64, None),
-            // The runtime's list holds the choice wherever there is one.
+            // The runtime's list holds the choice wherever it names any.
             ("arm64", Some(&intel), Arm64, None),
             ("arm64 x86_64", Some(&intel), Arm64, Some(INTEL)),
             ("x86_64", Some(&arm), X86_64, None),
+            // An empty list restricts nothing and names nothing.
+            ("arm64", Some(&none), Arm64, Some(ARM)),
+            ("arm64 x86_64", Some(&none), X86_64, Some(INTEL)),
+            ("", Some(&none), Arm64, None),
         ] {
             let triple = architecture_triple(reported.as_bytes(), supported, host).ok();
             assert_eq!(
@@ -417,26 +434,40 @@ mod tests {
             );
         }
         for malformed in [
-            serde_json::json!([]),
             serde_json::json!(["arm64", 64]),
             serde_json::json!("arm64"),
             serde_json::Value::Null,
         ] {
-            assert!(
-                architecture_triple(b"arm64", Some(&malformed), Arm64).is_err(),
-                "{malformed}"
-            );
+            let refusal = architecture_triple(b"arm64", Some(&malformed), Arm64)
+                .expect_err("a list that is no list of names")
+                .to_string();
+            assert!(refusal.contains("malformed"), "{malformed}: {refusal}");
         }
         assert!(
             architecture_triple(&[0xff, 0xfe], None, Arm64).is_err(),
             "not UTF-8"
         );
-        let refusal = architecture_triple(b"riscv64\n", Some(&arm), X86_64)
-            .expect_err("no architecture FLUI builds for")
-            .to_string();
-        assert!(
-            refusal.contains("\"riscv64\"") && refusal.contains("[\"arm64\"]"),
-            "the refusal names what was read: {refusal}"
-        );
+        for (supported, read) in [(Some(&arm), "is [\"arm64\"]"), (None, "names none")] {
+            let refusal = architecture_triple(b"riscv64\n", supported, X86_64)
+                .expect_err("no architecture FLUI builds for")
+                .to_string();
+            assert!(
+                refusal.contains("SIMULATOR_ARCHS is \"riscv64\"")
+                    && refusal.contains(&format!("supportedArchitectures {read}")),
+                "the refusal names what was read: {refusal}"
+            );
+        }
+    }
+
+    /// The CLI's own architecture is the one it was compiled for, read here the other way:
+    /// from the name the standard library gives the target.
+    #[test]
+    fn the_clis_own_architecture_is_its_targets() {
+        let expected = if std::env::consts::ARCH == "aarch64" {
+            SimulatorArchitecture::Arm64
+        } else {
+            SimulatorArchitecture::X86_64
+        };
+        assert_eq!(SimulatorArchitecture::HOST, expected);
     }
 }
