@@ -76,12 +76,14 @@ const CLIP_INV_IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// clip evaluated in the wrong space with nothing to catch it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ResolvedClip {
-    /// `[x, y, w, h, tl, tr, br, bl]` in CLIP-LOCAL space.
+    /// `[x, y, w, h, rx_tl, rx_tr, rx_br, rx_bl]` in CLIP-LOCAL space.
     pub(crate) rrect: [f32; 8],
-    /// `[kind, _, hard, _]`: kind is 0 = none, 1 = rrect, 2 = rounded
-    /// superellipse; `hard` is 1 for `Clip::HardEdge` and 0 for
-    /// `Clip::AntiAlias`. The vertex stages pack the two into one varying —
-    /// see `CLIP_HARD_BIT` in `shaders/include/clip.wgsl`.
+    /// Vertical corner radii `[ry_tl, ry_tr, ry_br, ry_bl]` in CLIP-LOCAL space.
+    pub(crate) radii_y: [f32; 4],
+    /// `[kind, _, hard, _]`: kind is 0 = none, 1 = circular rrect, 2 = rounded
+    /// superellipse, 3 = elliptical rrect; `hard` is 1 for `Clip::HardEdge`
+    /// and 0 for `Clip::AntiAlias`. The vertex stages pack the two into one
+    /// varying (see `CLIP_HARD_BIT` in `shaders/include/clip.wgsl`).
     pub(crate) kind: [u32; 4],
     /// Device-to-clip-local inverse affine `[a, b, c, d, tx, ty]`.
     pub(crate) device_to_local: [f32; 6],
@@ -91,14 +93,17 @@ impl ResolvedClip {
     /// No clip active.
     pub(crate) const NONE: Self = Self {
         rrect: [0.0; 8],
+        radii_y: [0.0; 4],
         kind: [0; 4],
         device_to_local: CLIP_INV_IDENTITY,
     };
 
-    /// `kind[0]` of a rounded rectangle's slot.
+    /// `kind[0]` of a circular rounded rectangle's slot.
     pub(crate) const RRECT: u32 = 1;
     /// `kind[0]` of a rounded superellipse's slot.
     pub(crate) const RSUPERELLIPSE: u32 = 2;
+    /// `kind[0]` of an elliptical rounded rectangle's slot.
+    pub(crate) const RRECT_ELLIPTICAL: u32 = 3;
 }
 
 impl GpuStateStack {
@@ -624,10 +629,25 @@ impl GpuStateStack {
     /// The layout is in the shape's LOCAL space and the mapping places it: a
     /// corner a non-uniform CTM makes elliptical stays circular in this space
     /// and the mapping produces the ellipse, which is exact.
-    fn slot(&self, layout: Option<[f32; 8]>, kind: u32, hard: bool) -> ResolvedClip {
-        layout.map_or(ResolvedClip::NONE, |rrect| ResolvedClip {
-            rrect,
-            kind: [kind, 0, u32::from(hard), 0],
+    fn slot(
+        &self,
+        layout: Option<crate::record::clip_geometry::ClipSlotLayout>,
+        kind: u32,
+        hard: bool,
+    ) -> ResolvedClip {
+        layout.map_or(ResolvedClip::NONE, |layout| ResolvedClip {
+            rrect: layout.rrect,
+            radii_y: layout.radii_y,
+            kind: [
+                if layout.elliptical {
+                    ResolvedClip::RRECT_ELLIPTICAL
+                } else {
+                    kind
+                },
+                0,
+                u32::from(hard),
+                0,
+            ],
             device_to_local: Self::device_to_local(self.current_transform()),
         })
     }
@@ -910,24 +930,59 @@ mod tests {
             ("a box without height", FLAT, all(Radius::ZERO), None),
             ("a box without width", THIN, all(Radius::ZERO), None),
         ];
-        for (name, bounds, [tl, tr, br, bl], radii) in rows {
+        for (name, bounds, [tl, tr, br, bl], circular_radii) in rows {
             for hard in [false, true] {
-                let slot = |kind: u32| {
-                    radii.map_or(ResolvedClip::NONE, |[tl, tr, br, bl]| ResolvedClip {
-                        rrect: [
-                            bounds.left() as f32,
-                            bounds.top() as f32,
-                            bounds.width() as f32,
-                            bounds.height() as f32,
-                            tl,
-                            tr,
-                            br,
-                            bl,
-                        ],
-                        kind: [kind, 0, u32::from(hard), 0],
-                        device_to_local: CLIP_INV_IDENTITY,
-                    })
+                let make_slot = |kind: u32, rx: [f32; 4], ry: [f32; 4]| ResolvedClip {
+                    rrect: [
+                        bounds.left() as f32,
+                        bounds.top() as f32,
+                        bounds.width() as f32,
+                        bounds.height() as f32,
+                        rx[0],
+                        rx[1],
+                        rx[2],
+                        rx[3],
+                    ],
+                    radii_y: ry,
+                    kind: [kind, 0, u32::from(hard), 0],
+                    device_to_local: CLIP_INV_IDENTITY,
                 };
+                let rrect = RRect::from_rect_and_corners(bounds, tl, tr, br, bl);
+                let expected_rrect_slot = if bounds.width() > 0.0 && bounds.height() > 0.0 {
+                    let norm = rrect.normalized();
+                    let norm_corners = [
+                        norm.top_left,
+                        norm.top_right,
+                        norm.bottom_right,
+                        norm.bottom_left,
+                    ]
+                    .map(|c| {
+                        if c.x > 0.0 && c.y > 0.0 {
+                            c
+                        } else {
+                            Radius::ZERO
+                        }
+                    });
+                    let rx = norm_corners.map(|c| c.x as f32);
+                    let ry = norm_corners.map(|c| c.y as f32);
+                    let half = 0.5 * (bounds.width() as f32).min(bounds.height() as f32);
+                    let is_circular = rx.into_iter().zip(ry).all(|(x, y)| x == y && x <= half);
+                    make_slot(
+                        if is_circular {
+                            ResolvedClip::RRECT
+                        } else {
+                            ResolvedClip::RRECT_ELLIPTICAL
+                        },
+                        rx,
+                        ry,
+                    )
+                } else {
+                    ResolvedClip::NONE
+                };
+                let expected_rrect_has_slot = expected_rrect_slot != ResolvedClip::NONE;
+                let expected_squircle_slot = circular_radii.map_or(ResolvedClip::NONE, |r| {
+                    make_slot(ResolvedClip::RSUPERELLIPSE, r, r)
+                });
                 // Every pixel the box touches.
                 let scissor = Some(RootRect::new(
                     bounds.left().floor() as i64,
@@ -937,7 +992,6 @@ mod tests {
                 ));
                 let what = format!("{name}, hard {hard}");
 
-                let rrect = RRect::from_rect_and_corners(bounds, tl, tr, br, bl);
                 let clipped = |op: ClipOp, under: Option<Rect<f64>>| {
                     let mut stack = identity_stack();
                     let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
@@ -958,12 +1012,12 @@ mod tests {
                     stack
                 };
                 let alone = clipped(ClipOp::Intersect, None);
-                assert_eq!(alone.active_clip(), slot(ResolvedClip::RRECT), "{what}");
-                assert_eq!(alone.has_sdf_clip(), radii.is_some(), "{what}");
+                assert_eq!(alone.active_clip(), expected_rrect_slot, "{what}");
+                assert_eq!(alone.has_sdf_clip(), expected_rrect_has_slot, "{what}");
                 assert_eq!(alone.current_scissor(), scissor, "{what}");
                 assert_eq!(
                     alone.clip_chain_ref().is_one_rounded_link(),
-                    radii.is_some(),
+                    expected_rrect_has_slot,
                     "{what}: its chain alone"
                 );
                 assert!(
@@ -988,7 +1042,7 @@ mod tests {
                 );
                 assert_eq!(
                     squircle.active_clip(),
-                    slot(ResolvedClip::RSUPERELLIPSE),
+                    expected_squircle_slot,
                     "{what}: the superellipse"
                 );
                 assert_eq!(

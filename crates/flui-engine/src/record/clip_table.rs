@@ -11,7 +11,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::record::state_stack::ResolvedClip;
 
 /// Maximum number of distinct SDF clip entries in one segment's uniform table
-/// (slot 0 reserved for `NONE`). 64 * 80 B = 5 120 B, well under the 16 KiB
+/// (slot 0 reserved for `NONE`). 64 * 96 B = 6 144 B, well under the 16 KiB
 /// WebGPU/WebGL2 uniform binding floor.
 pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
 
@@ -25,13 +25,15 @@ pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 =
 pub(crate) struct GpuClipEntry {
     /// `[x, y, width, height]` of the clip rounded rect in clip-local space.
     pub bounds: [f32; 4],
-    /// `[tl, tr, br, bl]` corner radii of the clip.
+    /// Horizontal semi-axes `[tl, tr, br, bl]` of the clip.
     pub radii: [f32; 4],
+    /// Vertical semi-axes `[tl, tr, br, bl]` of the clip.
+    pub radii_y: [f32; 4],
     /// Device-to-clip-local 2x2 linear part `[a, b, c, d]`, columns first.
     pub device_to_local: [f32; 4],
     /// Device-to-clip-local translation `[tx, ty, 0, 0]`.
     pub local_origin: [f32; 4],
-    /// `[kind, 0, hard_edge, 0]`: kind 0=none, 1=rrect, 2=rsuperellipse.
+    /// `[kind, 0, hard_edge, 0]`: kind 0=none, 1=rrect, 2=rsuperellipse, 3=elliptical rrect.
     pub kind: [u32; 4],
 }
 
@@ -40,6 +42,7 @@ impl GpuClipEntry {
     pub(crate) const NONE: Self = Self {
         bounds: [0.0; 4],
         radii: [0.0; 4],
+        radii_y: [0.0; 4],
         device_to_local: [1.0, 0.0, 0.0, 1.0],
         local_origin: [0.0; 4],
         kind: [0; 4],
@@ -51,6 +54,7 @@ impl GpuClipEntry {
         Self {
             bounds: [clip.rrect[0], clip.rrect[1], clip.rrect[2], clip.rrect[3]],
             radii: [clip.rrect[4], clip.rrect[5], clip.rrect[6], clip.rrect[7]],
+            radii_y: clip.radii_y,
             device_to_local: [
                 clip.device_to_local[0],
                 clip.device_to_local[1],
@@ -190,8 +194,8 @@ mod tests {
 
     #[test]
     fn gpu_clip_entry_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<GpuClipEntry>(), 80);
-        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 5120);
+        assert_eq!(std::mem::size_of::<GpuClipEntry>(), 96);
+        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 6144);
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
             84
@@ -212,6 +216,7 @@ mod tests {
         assert!(table.is_unclipped_only());
         let unclipped = ResolvedClip {
             rrect: [0.0; 8],
+            radii_y: [0.0; 4],
             kind: [0; 4],
             device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         };
@@ -220,6 +225,7 @@ mod tests {
 
         let clip_a = ResolvedClip {
             rrect: [10.0, 20.0, 100.0, 50.0, 4.0, 4.0, 4.0, 4.0],
+            radii_y: [4.0; 4],
             kind: [1, 0, 0, 0],
             device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         };
@@ -230,6 +236,7 @@ mod tests {
         for i in 2..MAX_SEGMENT_CLIPS {
             let clip = ResolvedClip {
                 rrect: [i as f32, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
+                radii_y: [2.0; 4],
                 kind: [1, 0, 0, 0],
                 device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             };
@@ -238,6 +245,7 @@ mod tests {
 
         let overflow = ResolvedClip {
             rrect: [999.0, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
+            radii_y: [2.0; 4],
             kind: [1, 0, 0, 0],
             device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         };

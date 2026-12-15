@@ -39,9 +39,8 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 /// change per SCREEN pixel via `dpdx`/`dpdy`, so it picks up the mapping's
 /// Jacobian automatically and the band stays ~1 device pixel wide.
 ///
-/// `clip_kind` selects the distance function: 0 = none, 2 = rounded
-/// superellipse, anything else = rounded rect (the safe default for a kind
-/// this shader has not learned about yet).
+/// `clip_kind` selects the distance function: 0 = none, 1 = circular rounded
+/// rect, 2 = rounded superellipse, 3 = elliptical rounded rect.
 ///
 /// The layer's `Clip` mode rides in bit 2 of the same value
 /// ([`CLIP_HARD_BIT`]): clear feathers the boundary (`Clip::AntiAlias`), set
@@ -64,6 +63,7 @@ fn clipAlpha(
     world_pos: vec2<f32>,
     clip_bounds: vec4<f32>,
     clip_radii: vec4<f32>,
+    clip_radii_y: vec4<f32>,
     clip_kind_packed: u32,
     device_to_local: vec4<f32>,
     local_origin: vec4<f32>,
@@ -91,11 +91,17 @@ fn clipAlpha(
     let clip_p = select(vec2<f32>(0.0), local - clip_center, clip_active);
     let clip_half = select(vec2<f32>(1.0), clip_bounds.zw * 0.5, clip_active);
     let radii = select(vec4<f32>(0.0), clip_radii, clip_active);
+    let radii_y = select(vec4<f32>(0.0), clip_radii_y, clip_active);
 
+    let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, radii, radii_y);
     let clip_dist = select(
-        sdRoundedBox(clip_p, clip_half, radii),
-        sdRoundedSuperellipse(clip_p, clip_half, radii),
-        clip_kind == 2u,
+        select(
+            sdRoundedBox(clip_p, clip_half, radii),
+            sdRoundedSuperellipse(clip_p, clip_half, radii),
+            clip_kind == 2u,
+        ),
+        elliptical_field.x,
+        clip_kind == 3u,
     );
 
     // `Clip::HardEdge`: inside or out, no partial coverage. The half-open
@@ -103,9 +109,13 @@ fn clipAlpha(
     // the boundary is inside. `Clip::AntiAlias` feathers the boundary.
     let hard_alpha = select(0.0, 1.0, clip_dist <= 0.0);
     let clip_normal = select(
-        sdRoundedBoxNormal(clip_p, clip_half, radii),
-        sdRoundedSuperellipseNormal(clip_p, clip_half, radii),
-        clip_kind == 2u,
+        select(
+            sdRoundedBoxNormal(clip_p, clip_half, radii),
+            sdRoundedSuperellipseNormal(clip_p, clip_half, radii),
+            clip_kind == 2u,
+        ),
+        elliptical_field.yz,
+        clip_kind == 3u,
     );
     let soft_alpha = sdfToAlpha(clip_dist, clip_p, clip_normal);
     let alpha = select(1.0, select(soft_alpha, hard_alpha, clip_hard), clip_active);

@@ -74,6 +74,14 @@ pub(crate) const RECT_FLAG_SUPERELLIPSE: u32 = 2;
 
 const _: () = assert!(std::mem::size_of::<RectInstance>() == 84);
 
+const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 96);
+
+const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
+
+const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
+
+const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
+
 /// Whether a box and its four corner radii qualify for the direct circular-corner
 /// instanced SDF route (`sdRoundedBox` / `sdRoundedSuperellipse`).
 ///
@@ -306,8 +314,6 @@ pub(crate) struct EllipticalRectInstance {
     pub shape_flags: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 96);
-
 impl EllipticalRectInstance {
     /// A box placed as `placed`, a [`RectInstance`] built for the same box
     /// with zero radii, its colour, clip and flags kept, whose corners are
@@ -534,8 +540,6 @@ pub(crate) struct ArcInstance {
     /// Keeps the instance a whole number of 16-byte rows; always zero.
     pub padding: u32,
 }
-
-const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
 
 impl ArcInstance {
     /// Create an arc instance for the full-affine SDF path.
@@ -941,7 +945,7 @@ impl GlyphInstance {
 // Gradient instances (defined in `record/effects/`, re-exported here)
 // =============================================================================
 
-/// Linear gradient instance data for GPU instancing (96 bytes).
+/// Linear gradient instance data for GPU instancing (112 bytes).
 pub(crate) use crate::record::effects::LinearGradientInstance;
 
 impl LinearGradientInstance {
@@ -951,10 +955,11 @@ impl LinearGradientInstance {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // bounds
             3 => Float32x4, // linear parameter
-            4 => Float32x4, // corner radii
-            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, _pad]
+            4 => Float32x4, // horizontal corner radii
+            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, flags]
             6 => Float32x4, // local-to-device linear part
             7 => Float32x4, // local-to-device translation
+            8 => Float32x4, // vertical corner radii
         ];
 
         wgpu::VertexBufferLayout {
@@ -965,7 +970,7 @@ impl LinearGradientInstance {
     }
 }
 
-/// Radial gradient instance data for GPU instancing (112 bytes).
+/// Radial gradient instance data for GPU instancing (128 bytes).
 pub(crate) use crate::record::effects::RadialGradientInstance;
 
 impl RadialGradientInstance {
@@ -975,11 +980,12 @@ impl RadialGradientInstance {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // bounds
             3 => Float32x4, // radial center, radius, tile mode
-            4 => Float32x4, // corner radii
-            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, _pad]
+            4 => Float32x4, // horizontal corner radii
+            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, flags]
             6 => Float32x4, // local-to-device linear part
             7 => Float32x4, // local-to-device translation
             8 => Float32x4, // focal centre, initial radius, inverse scale
+            9 => Float32x4, // vertical corner radii
         ];
 
         wgpu::VertexBufferLayout {
@@ -990,7 +996,7 @@ impl RadialGradientInstance {
     }
 }
 
-/// Sweep gradient instance data for GPU instancing (96 bytes).
+/// Sweep gradient instance data for GPU instancing (112 bytes).
 pub(crate) use crate::record::effects::SweepGradientInstance;
 
 impl SweepGradientInstance {
@@ -1000,10 +1006,11 @@ impl SweepGradientInstance {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // bounds
             3 => Float32x4, // sweep center and angles
-            4 => Float32x4, // corner radii
-            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, _pad]
+            4 => Float32x4, // horizontal corner radii
+            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, flags]
             6 => Float32x4, // local-to-device linear part
             7 => Float32x4, // local-to-device translation
+            8 => Float32x4, // vertical corner radii
         ];
 
         wgpu::VertexBufferLayout {
@@ -1116,8 +1123,6 @@ pub(crate) struct CompactRoundedRectInstance {
     pub(crate) scissor: [u32; 2],
 }
 
-const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
-
 impl CompactRoundedRectInstance {
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
@@ -1174,8 +1179,6 @@ pub(crate) struct CompactGlyphInstance {
     /// [`pack_texel_scissor`] of the glyph's scissor.
     pub(crate) scissor: [u32; 2],
 }
-
-const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
 
 impl CompactGlyphInstance {
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {

@@ -179,7 +179,7 @@ impl DrawBatcher {
                 state,
                 rect,
                 paint,
-                ShaderGeometry::RoundedBox([0.0; 4]),
+                ShaderGeometry::circular([0.0; 4]),
             )
         {
             return;
@@ -360,18 +360,28 @@ impl DrawBatcher {
         // Shader/gradient fill — dispatch before any opacity or color work.
         // Advanced blend modes are handled inside dispatch_shader.
         if paint.style == PaintStyle::Fill && paint.has_shader() {
-            let corner_radii = [
-                rrect.top_left.x.max(rrect.top_left.y),
-                rrect.top_right.x.max(rrect.top_right.y),
-                rrect.bottom_right.x.max(rrect.bottom_right.y),
-                rrect.bottom_left.x.max(rrect.bottom_left.y),
-            ];
+            let corners = [
+                rrect.top_left,
+                rrect.top_right,
+                rrect.bottom_right,
+                rrect.bottom_left,
+            ]
+            .map(|radius| {
+                if radius.x > 0.0 && radius.y > 0.0 {
+                    radius
+                } else {
+                    flui_foundation::geometry::Radius::ZERO
+                }
+            });
             if Self::dispatch_shader(
                 target,
                 state,
                 rrect.bounding_rect(),
                 paint,
-                ShaderGeometry::RoundedBox(corner_radii.map(|v| v as f32)),
+                ShaderGeometry::RoundedBox {
+                    radii_x: corners.map(|radius| radius.x as f32),
+                    radii_y: corners.map(|radius| radius.y as f32),
+                },
             ) {
                 return;
             }
@@ -678,7 +688,7 @@ impl DrawBatcher {
                 state,
                 bounds,
                 paint,
-                ShaderGeometry::RoundedBox([radius; 4]),
+                ShaderGeometry::circular([radius; 4]),
             ) {
                 return;
             }

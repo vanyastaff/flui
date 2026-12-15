@@ -10,6 +10,7 @@ fn clipAlpha(
     world_pos: vec2<f32>,
     clip_bounds: vec4<f32>,
     clip_radii: vec4<f32>,
+    clip_radii_y: vec4<f32>,
     clip_kind_packed: u32,
     device_to_local: vec4<f32>,
     local_origin: vec4<f32>,

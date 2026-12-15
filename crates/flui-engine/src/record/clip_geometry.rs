@@ -288,17 +288,22 @@ fn validate_radii(radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
     }
 }
 
-/// The rounded box a draw's clip slot carries for a shape of these fitted
-/// `bounds` and `corners` (clockwise from the top left): local bounds and one
-/// radius a corner, `[x, y, w, h, tl, tr, br, bl]`.
-///
-/// The slot's distance function reads one radius a corner and picks the
-/// corner by the quadrant of the box, so a slot is the shape only where every
-/// corner is circular and no wider than half the shorter side, at the slot's
-/// precision. `None` for any other shape, whose draws read the clip chain's
-/// mask, and for a box without area, whose slot the shader reads as no clip
-/// (`clipAlpha` in `shaders/include/clip.wgsl`).
-fn slot_layout(bounds: Rect<f64>, corners: [Radius<f64>; 4]) -> Option<[f32; 8]> {
+/// The local-space geometry a draw's clip slot carries: bounds and horizontal
+/// radii `[x, y, w, h, rx_tl, rx_tr, rx_br, rx_bl]`, vertical radii
+/// `[ry_tl, ry_tr, ry_br, ry_bl]`, and whether any corner is elliptical or
+/// wider than half the shorter side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClipSlotLayout {
+    pub(crate) rrect: [f32; 8],
+    pub(crate) radii_y: [f32; 4],
+    pub(crate) elliptical: bool,
+}
+
+/// The rounded box a draw's clip slot carries for a circular shape of these
+/// fitted `bounds` and `corners` (clockwise from the top left). `None` when
+/// any corner is elliptical or wider than half the shorter side, or when the
+/// box has no area.
+fn circular_slot_layout(bounds: Rect<f64>, corners: [Radius<f64>; 4]) -> Option<ClipSlotLayout> {
     let (width, height) = (bounds.width() as f32, bounds.height() as f32);
     if !(width > 0.0 && height > 0.0) {
         return None;
@@ -308,39 +313,74 @@ fn slot_layout(bounds: Rect<f64>, corners: [Radius<f64>; 4]) -> Option<[f32; 8]>
         let radius = corner.x as f32;
         (radius == corner.y as f32 && radius <= half).then_some(radius)
     });
-    Some([
-        bounds.left() as f32,
-        bounds.top() as f32,
-        width,
-        height,
-        top_left?,
-        top_right?,
-        bottom_right?,
-        bottom_left?,
-    ])
+    let radii = [top_left?, top_right?, bottom_right?, bottom_left?];
+    Some(ClipSlotLayout {
+        rrect: [
+            bounds.left() as f32,
+            bounds.top() as f32,
+            width,
+            height,
+            radii[0],
+            radii[1],
+            radii[2],
+            radii[3],
+        ],
+        radii_y: radii,
+        elliptical: false,
+    })
 }
 
-/// The slot of a rounded rectangle, fitted as hit testing and the mask fit
-/// it ([`RRect::normalized`]), where a slot is that shape ([`slot_layout`]).
-pub(crate) fn rrect_slot(rrect: RRect) -> Option<[f32; 8]> {
+/// The slot of a rounded rectangle, fitted as hit testing and the mask fit it
+/// ([`RRect::normalized`]). Circular corners at most half the shorter side
+/// take the circular slot (`elliptical == false`); elliptical corners or ones
+/// wider than half the shorter side take the elliptical slot. `None` only for
+/// a box without area, whose slot the shader reads as no clip.
+pub(crate) fn rrect_slot(rrect: RRect) -> Option<ClipSlotLayout> {
     let rrect = rrect.normalized();
-    slot_layout(
-        rrect.rect,
-        [
-            rrect.top_left,
-            rrect.top_right,
-            rrect.bottom_right,
-            rrect.bottom_left,
+    let bounds = rrect.rect;
+    let (width, height) = (bounds.width() as f32, bounds.height() as f32);
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let corners = [
+        rrect.top_left,
+        rrect.top_right,
+        rrect.bottom_right,
+        rrect.bottom_left,
+    ]
+    .map(|corner| {
+        if corner.x > 0.0 && corner.y > 0.0 {
+            corner
+        } else {
+            Radius::ZERO
+        }
+    });
+    let rx = corners.map(|corner| corner.x as f32);
+    let ry = corners.map(|corner| corner.y as f32);
+    let half = 0.5 * width.min(height);
+    let circular = rx.into_iter().zip(ry).all(|(x, y)| x == y && x <= half);
+    Some(ClipSlotLayout {
+        rrect: [
+            bounds.left() as f32,
+            bounds.top() as f32,
+            width,
+            height,
+            rx[0],
+            rx[1],
+            rx[2],
+            rx[3],
         ],
-    )
+        radii_y: ry,
+        elliptical: !circular,
+    })
 }
 
 /// The slot of a rounded superellipse, fitted as the mask fits it
-/// ([`RSuperellipse::normalized`]), where a slot is that shape
-/// ([`slot_layout`]).
-pub(crate) fn rsuperellipse_slot(rse: RSuperellipse) -> Option<[f32; 8]> {
+/// ([`RSuperellipse::normalized`]), where a circular slot holds that shape
+/// ([`circular_slot_layout`]).
+pub(crate) fn rsuperellipse_slot(rse: RSuperellipse) -> Option<ClipSlotLayout> {
     let rse = rse.normalized();
-    slot_layout(
+    circular_slot_layout(
         rse.outer_rect(),
         [
             rse.tl_radius(),

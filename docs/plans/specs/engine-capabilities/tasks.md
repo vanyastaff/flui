@@ -26,7 +26,7 @@
 |---|---|---|---|---|
 | T1. Сглаживание контуров | EC1 | новый | не начата | нет |
 | T2. Сборка конвейеров вне кадра | EC2 | новый, частично заменяет ADR-0420 | не начата | нет |
-| T3. Эллиптические углы | EC3 | ADR-0427 | сплошная заливка сделана (`EllipticalRectInstance`, `elliptical_corners_are_ellipse_quarters_under_any_affine`); не сделаны заливка градиентом и изображением, обводка, кольцо `draw_drrect` и маска отсечения | нет |
+| T3. Эллиптические углы | EC3 | ADR-0427 | сделана: сплошная заливка (`EllipticalRectInstance`), градиенты, `ImageShader`, `FragmentProgram`, SDF-слот отсечения `clip_rrect` (`RRECT_ELLIPTICAL`, `clip_masks == 0`), обводка и `draw_drrect` проверены в `elliptical_corners.rs`; строка приближения удалена из `docs/gaps.md` | нет |
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
 | T6. Частичный показ | EC9 | не нужен (запись `docs/gaps.md`) | сделана, прогон на устройстве за строкой паритета | нет |

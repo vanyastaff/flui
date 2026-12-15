@@ -670,6 +670,7 @@ impl GpuReplay {
                 let u = crate::pipelines::fragment_program::ImageShaderUniforms {
                     bounds: op.bounds,
                     corner_radii: op.corner_radii,
+                    corner_radii_y: op.corner_radii_y,
                     transform: op.transform,
                     transform_translate: op.transform_translate,
                     inv_row0,
@@ -752,6 +753,7 @@ impl GpuReplay {
                 let mut host = crate::pipelines::fragment_program::FragmentProgramHostUniforms {
                     bounds: op.bounds,
                     corner_radii: op.corner_radii,
+                    corner_radii_y: op.corner_radii_y,
                     transform: op.transform,
                     transform_translate: op.transform_translate,
                     paint_meta: [op.opacity, 0.0, 0.0, 0.0],

@@ -1064,9 +1064,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### The engine's limits its code does not lift yet
 
-> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, and one that fills elliptical corners with a gradient or an image · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device · **Parity:** none (the engine)
 
-Seven limits of `flui-engine`, each stated where the code holds it:
+Six limits of `flui-engine`, each stated where the code holds it:
 
 - a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
   changes the frame contract and needs its own ADR;
@@ -1075,10 +1075,6 @@ Seven limits of `flui-engine`, each stated where the code holds it:
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, a filter's foreground input
   is not read outside the viewport, and a backdrop takes one filter, not a chain;
-- a gradient or image-shader fill of a rounded rectangle draws each elliptical corner as the
-  circle of its longer radius: `ShaderGeometry::RoundedBox` carries one radius a corner
-  (`crates/flui-engine/src/record/batches/shapes.rs`), where a solid fill takes
-  `EllipticalRectInstance`;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
 ### The engine's goldens hold on one adapter, and cover part of the engine

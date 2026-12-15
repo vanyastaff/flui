@@ -16,6 +16,7 @@ use crate::record::state_stack::ResolvedClip;
 fn same_clip(a: &ResolvedClip, b: &ResolvedClip) -> bool {
     a.kind == b.kind
         && a.rrect.map(f32::to_bits) == b.rrect.map(f32::to_bits)
+        && a.radii_y.map(f32::to_bits) == b.radii_y.map(f32::to_bits)
         && a.device_to_local.map(f32::to_bits) == b.device_to_local.map(f32::to_bits)
 }
 
