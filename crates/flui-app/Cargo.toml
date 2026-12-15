@@ -62,14 +62,6 @@ single-instance = ["flui-native/single-instance"]
 # is absent and the runner keeps no list of host windows.
 native = []
 
-# Additional top-level windows (ADR-0091): `open_window`, `open_secondary_window`
-# and `WindowPolicy`. Off, the application has one window: ADR-0091 §3–§5 are not
-# built (a `Shared` window is refused, an open answers only that it was admitted),
-# so the multi-window surface stays out of the stable API until they are
-# (`docs/gaps.md`). The runner builds the secondary-window machinery regardless;
-# the facade's `unstable-windows` forwards here.
-unstable-windows = []
-
 # The `testing` module (ADR-0243): an application run on the headless platform,
 # driven from the test thread, through the headless host's doubles and
 # controls (`flui-native`'s `scripted`, at `flui_native::testing`), and an
@@ -202,7 +194,7 @@ anyhow = { workspace = true }
 # The `testing` kit, for this crate's integration tests; `http`, so the
 # built-in HTTP provider is tested with the crate; and the multi-window
 # entry points.
-flui-app = { path = ".", features = ["testing", "http", "unstable-windows", "single-instance"] }
+flui-app = { path = ".", features = ["testing", "http", "single-instance"] }
 static_assertions.workspace = true
 # A throwaway data root for the host storage tests.
 tempfile.workspace = true

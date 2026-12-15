@@ -1,397 +1,81 @@
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+//! The runner's side of a window opened through `Windows` (ADR-0446), from
+//! the owner turn that starts its native open until its installation: the
+//! reservation that keeps the loop waiting for the window, the native open
+//! after its placement read, and the completion a later owner turn installs.
+//! `window_host` admits the open and answers its table with the outcome.
+
 use std::{rc::Rc, sync::Arc};
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use flui_foundation::panic::catch;
-
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 use flui_foundation::panic::FirstPanic;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_view::{BoxedView, OpenError};
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 use super::host::{APP_RUNTIME, with_owner_platform};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use super::owner_dispatch::{
-    PresentationDispatcher, close_this_window, install_input_wiring,
-    prepare_presentation_alongside, prepare_ui_runtime_alongside,
-};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use crate::app::AppWindowError;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use crate::app::runtime::WindowPolicy;
+use super::window_host::{RootSlot, TableOpen};
+use crate::app::{AppConfig, AppWindowError, FrameFailureDetail};
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 mod queue;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 pub(in crate::app) use queue::SecondaryWindowQueue;
 
 /// The loop's secondary-window queue, cloned out of a shared borrow of
 /// `APP_RUNTIME` that ends before the caller uses it.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 fn secondary_windows() -> Rc<SecondaryWindowQueue> {
     APP_RUNTIME.with(|slot| Rc::clone(&slot.borrow().secondary_windows))
 }
 
 /// A native window-open failure, retained whole as the typed error's
-/// `source` — the same shape `main_window.rs` gives the primary window's.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn native_error(source: flui_native::OpenWindowError) -> AppWindowError {
+/// `source`: the same shape `main_window.rs` gives the primary window's.
+fn native_error(source: impl std::error::Error + Send + Sync + 'static) -> AppWindowError {
     AppWindowError::Native {
         source: Arc::new(source),
     }
 }
 
-/// A ui_runtime/presentation install failure, retained whole as
-/// [`AppWindowError::Mount`]'s `source`.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn mount_error(source: impl std::error::Error + Send + Sync + 'static) -> AppWindowError {
-    AppWindowError::Mount {
-        source: Arc::new(source),
-    }
-}
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use crate::app::{AppConfig, FrameFailureDetail};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use flui_view::View;
+/// The platform answered a content window's open `Pending`: a content window
+/// installs only a window created at once, on the owner thread.
+#[derive(Debug, thiserror::Error)]
+#[error("the platform deferred the window's creation, which a content window does not wait for")]
+struct CreationDeferred;
 
-// ============================================================================
-// Multi-window embedder seam (`WindowPolicy`)
-// ============================================================================
-
-/// Opens an additional top-level window while the platform loop
-/// `run_app` started is already running — the
-/// embedder-facing seam whose [`WindowPolicy`] governs which
-/// ui_runtime/presentation topology the new window becomes. Must be called from
-/// the owner thread while a loop is live (mirrors `bootstrap_desktop`'s own
-/// `OwnerPlatform` access constraint: reachable only from inside, or after,
-/// `on_ready` — e.g. from the input or close-request route of the FIRST
-/// window).
-///
-/// # [`WindowPolicy::Isolated`]
-///
-/// Opens a fully independent second ui_runtime: its own `UiRuntime`, its own
-/// `GlobalKeyScope`, its own `UpdateScheduler`, prepared for alongside publication.
-/// `two_ui_runtimes_via_isolated_policy_share_nothing` pins
-/// the "share nothing but `SharedEngineServices`" guarantee this policy
-/// claims. Input/close/should-close/focus/visibility/resize dispatch are
-/// wired and addressed to this new UI runtime exactly like the FIRST window's
-/// own dispatch.
-///
-/// # [`WindowPolicy::Shared`]
-///
-/// Installs a second PRESENTATION into the FIRST UI runtime hosted on this
-/// thread (via `prepare_presentation_alongside`) — real forest membership,
-/// a real `WindowRegistry` mapping, real addressed
-/// input/close/should-close/focus/visibility dispatch.
-/// `one_ui_runtime_two_windows_policy_routes_by_presentation` pins that this
-/// really is forest-membership routing, not a second UI runtime in disguise.
-///
-/// # Completion and ownership
-///
-/// Native creation and owner publication can each defer completion. A reservation
-/// holds loop liveness until both finish. Native `Pending` is polled on
-/// window-independent owner turns. Worker completion
-/// wakes that loop through its stamped `PlatformProxy`; no UI runtime scheduler or
-/// visible window is needed. Unwoken futures are not polled on unrelated turns.
-/// An accepted separate-UI runtime request survives closure of its originating ui_runtime.
-/// Shared-UI runtime requests capture the exact target identity at admission and fail
-/// if that UI runtime disappears; they never retarget another UI runtime.
-///
-/// Polling and installation run outside runtime borrows. Installation waits for
-/// any active UI runtime checkout to finish. Quit and loop replacement invalidate
-/// outstanding requests, including a batch currently being polled. Resolved but
-/// uninstalled windows are closed and reservations released on every failure.
-/// Asynchronous creation failures are traced. A failed physical wake releases
-/// the reservation and marks the request failed; owner-local cleanup requires a
-/// subsequent successful owner turn or shutdown. OS posting failure cannot
-/// guarantee progress and is not retried in a busy loop.
-///
-/// # Rendering limitation
-///
-/// These windows have real registry membership and addressed native event
-/// routing, but no mounted widget content or per-window renderer/frame callback.
-/// Rendering secondary windows and exposing a resident root factory remain
-/// separate work; this completion transport does not provide those features.
-///
-/// # Errors
-///
-/// Window creation ([`AppWindowError::Native`]) and (`WindowPolicy::Isolated` only)
-/// `UiRuntime` construction ([`AppWindowError::Mount`]) surface as `Err`
-/// exactly like `bootstrap_desktop`'s own first-window failures — this call
-/// does not tear down or exit the loop on failure, unlike a first-window
-/// bootstrap failure (which propagates out of `Platform::run` and ends the
-/// loop): the caller decides what a failed secondary-window open means for
-/// their app. A call from a thread with no running loop is
-/// [`AppWindowError::NoOwnerLoop`]; one made while the application is
-/// quitting is [`AppWindowError::AdmissionClosed`]; `WindowPolicy::Shared` with no
-/// UI runtime hosted on this thread yet is [`AppWindowError::UnsupportedPolicy`].
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg_attr(
-    not(feature = "unstable-windows"),
-    expect(
-        dead_code,
-        reason = "published only under `unstable-windows` until ADR-0091 §3–§5 are built; its tests turn the feature on"
-    )
-)]
-pub fn open_secondary_window(
-    config: AppConfig,
-    policy: WindowPolicy,
-) -> Result<(), AppWindowError> {
-    open_secondary_window_impl(config, policy).map(|_| ())
-}
-
-/// Opens an additional top-level window with mounted widget content and its
-/// own renderer — the content-bearing companion of
-/// [`open_secondary_window`]'s bare shell.
-///
-/// Must be called from the owner thread while the platform loop is live.
-/// The window becomes a real presentation target: it owns its own render
-/// lane, drives its own frame pump, and accepts input routed to its own
-/// UI runtime — the same contract `run_app`'s primary window satisfies. The
-/// `root` widget is mounted as the new window's root, sharing nothing
-/// widget-visible with any sibling presentation on this host.
-///
-/// # Policy
-///
-/// `WindowPolicy::Isolated` is the only policy that admits content:
-/// each such window owns its own `UiRuntime`, its own widget tree, its own
-/// raster slot. `WindowPolicy::Shared` currently refuses content at
-/// admission with an `Err` — the UI runtime's single-presentation raster contract would
-/// have to be relaxed before a presentation inside one shared UI runtime could
-/// own its own renderer, and that relaxation is deliberately not smuggled
-/// in through this API.
-///
-/// # Errors
-///
-/// The returned `Result` describes admission and native creation. Await the
-/// [`crate::app::WindowRequest`] or poll its `try_result` to observe completed
-/// publication/initialization or a renderer/mount failure. Success identifies
-/// the installed presentation; it does not promise a presented compositor frame.
-/// Dropping the receiver does not cancel an admitted open.
-/// `WindowPolicy::Shared` is refused as [`AppWindowError::UnsupportedPolicy`].
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg_attr(
-    not(feature = "unstable-windows"),
-    expect(
-        dead_code,
-        reason = "published only under `unstable-windows` until ADR-0091 §3–§5 are built; its tests turn the feature on"
-    )
-)]
-pub fn open_window<V>(
-    config: AppConfig,
-    policy: WindowPolicy,
-    root: V,
-) -> Result<crate::app::WindowRequest, AppWindowError>
-where
-    V: View + Clone + 'static,
-{
-    open_window_with_content_impl(config, policy, root)
-}
-
-/// Configuration retained until a secondary window is installed.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// What an installation keeps of the window's admission until it settles.
 struct SecondaryWindowInstallConfig {
+    /// The loop the open was admitted on.
     loop_identity: Arc<()>,
-    policy: WindowPolicy,
-    shared_with: Option<flui_foundation::UiRuntimeId>,
+    /// The window the loop waits for until the installation settles.
     reservation: WindowReservation,
-    close_request_handler: Option<CloseRequestHandler>,
+    /// How the text of an installer's panic is kept.
     frame_failure_detail: FrameFailureDetail,
-    pointer_resampling: flui_runtime::presentation::PointerResampling,
-    motion_override: flui_animation::MotionOverride,
-    error_view_builder: Option<flui_view::ErrorViewBuilder>,
-    input_tap: Option<flui_runtime::InputTapFactory>,
-    dev_tree_observer: Option<crate::app::dev_tree_observer::DevTreeObserver>,
 }
 
-/// Where the outcome of a content window's open goes: the
-/// [`WindowRequest`](crate::app::WindowRequest) [`open_window`] returned, or
-/// the loop's window table's record of an open through `Windows` (ADR-0446).
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[derive(Clone)]
-pub(super) enum Answer {
-    Request(Arc<crate::app::application_control::Reply>),
-    Table(Rc<super::window_host::TableOpen>),
-}
-
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-impl Answer {
-    fn deliver(&self, result: Result<flui_foundation::PresentationAddress, AppWindowError>) {
-        match self {
-            Self::Request(reply) => {
-                let _ = reply.deliver(result);
-            }
-            Self::Table(open) => super::window_host::TableOpen::answer(open, result),
-        }
-    }
-
-    /// Answer an open the loop cancelled because the application quits, or
-    /// a development restart retires it: a request hears
-    /// [`AppWindowError::Cancelled`], a table's record
-    /// [`OpenError::Quitting`](flui_view::OpenError::Quitting).
-    fn cancel(&self) {
-        match self {
-            Self::Request(reply) => {
-                let _ = reply.deliver(Err(AppWindowError::Cancelled));
-            }
-            Self::Table(open) => open.fail(flui_view::OpenError::Quitting),
-        }
-    }
-
-    /// The first frame a window opened through `Windows` answers its open at.
-    fn first_mount(&self) -> Option<Rc<super::window_host::FirstMount>> {
-        match self {
-            Self::Request(_) => None,
-            Self::Table(open) => Some(open.first_mount()),
-        }
-    }
-}
-
-/// A resolved `Pending`-arm window waiting for installation.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// A window whose native open resolved, waiting for an owner turn to install
+/// it and answer its open.
 struct PendingCompletion {
-    reply: Option<Answer>,
+    open: Rc<TableOpen>,
     config: SecondaryWindowInstallConfig,
     window: Rc<dyn flui_native::HostWindow>,
     stage: CompletionStage,
 }
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 enum CompletionStage {
-    Bare,
     Content(SecondaryWindowInstall),
     Publishing(super::installed_host::Installation),
 }
 
-/// A window the open path resolved synchronously: its UI runtime dispatcher and
-/// the platform window it drives. `None` from the open functions means the
-/// window was accepted but its creation is deferred to a later owner turn.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-pub(super) type OpenedWindow = (
-    PresentationDispatcher,
-    Rc<dyn flui_platform::PlatformWindow>,
-);
-
-/// Owns the generic root until preparation and returns its publication receipt.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// Owns the root until preparation and returns its publication receipt.
 type SecondaryWindowInstall = Box<
     dyn FnOnce(
         Rc<dyn flui_native::HostWindow>,
     ) -> Result<super::installed_host::Installation, AppWindowError>,
 >;
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 impl PendingCompletion {
     /// Moves the completion one stage on; a publication still settling goes back
-    /// to `queue`, the drain's own, which is the one queue `AppRuntime` holds
-    /// (a `Bare` completion reaches it through `finish_open_secondary_window`).
+    /// to `queue`, the drain's own, which is the one queue `AppRuntime` holds.
     fn advance(
         self,
         queue: &SecondaryWindowQueue,
     ) -> Result<Option<flui_foundation::PresentationAddress>, AppWindowError> {
         let Self {
-            reply,
+            open,
             config,
             window,
             stage,
@@ -400,11 +84,8 @@ impl PendingCompletion {
             return Err(AppWindowError::Cancelled);
         }
         let receipt = match stage {
-            CompletionStage::Bare => {
-                return finish_open_secondary_window(config, window).map(|_| None);
-            }
             CompletionStage::Content(install) => {
-                if !config.reservation.0.begin_install() {
+                if !config.reservation.begin_install() {
                     return Err(AppWindowError::Cancelled);
                 }
                 install(Rc::clone(&window))?
@@ -417,7 +98,7 @@ impl PendingCompletion {
         match receipt.outcome() {
             None => {
                 queue.push_completion(Self {
-                    reply,
+                    open,
                     config,
                     window,
                     stage: CompletionStage::Publishing(receipt),
@@ -430,132 +111,27 @@ impl PendingCompletion {
     }
 }
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// Where a [`WindowReservation`] stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReservationPhase {
+    /// The window is not installing yet.
+    Waiting,
+    /// The window's installation began.
+    Installing,
+    /// The reservation was released.
+    Settled,
+}
+
 /// A window the loop waits for: while it is held, `ExitPolicy::OnLastWindowClosed`
 /// does not end the loop, and settling it asks the exit policy again.
-pub(super) struct WindowReservation(Arc<PendingRequestState>);
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-enum PendingPhase {
-    Waiting,
-    Installing,
-    Settled,
-    Failed,
-}
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-struct PendingRequestState {
-    state: flui_foundation::sync::CrossThreadMutex<(PendingPhase, bool)>,
+pub(super) struct WindowReservation {
+    phase: std::cell::Cell<ReservationPhase>,
+    /// The loop's `pending_window_reservations`.
     count: Arc<std::sync::atomic::AtomicUsize>,
+    /// The loop's proxy, which a release asks the exit policy through.
     proxy: flui_native::PlatformProxy,
 }
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-impl PendingRequestState {
-    fn release(&self) {
-        let previous = self.count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        debug_assert!(
-            previous > 0,
-            "BUG: pending window reservation released twice"
-        );
-        super::host::reevaluate_exit_policy(&self.proxy);
-    }
-    fn fail(&self) -> bool {
-        let failed = {
-            let mut state = self.state.lock();
-            if state.0 == PendingPhase::Waiting {
-                state.0 = PendingPhase::Failed;
-                true
-            } else {
-                false
-            }
-        };
-        if failed {
-            self.release();
-        }
-        failed
-    }
-    fn settle(&self) {
-        let release = {
-            let mut state = self.state.lock();
-            let release = matches!(state.0, PendingPhase::Waiting | PendingPhase::Installing);
-            state.0 = PendingPhase::Settled;
-            release
-        };
-        if release {
-            self.release();
-        }
-    }
-    fn begin_install(&self) -> bool {
-        let mut state = self.state.lock();
-        if state.0 != PendingPhase::Waiting {
-            return false;
-        }
-        state.0 = PendingPhase::Installing;
-        true
-    }
-    fn mark_ready(&self) -> bool {
-        let mut state = self.state.lock();
-        if state.0 != PendingPhase::Waiting {
-            return false;
-        }
-        state.1 = true;
-        true
-    }
-    fn take_ready(&self) -> bool {
-        let mut state = self.state.lock();
-        state.0 == PendingPhase::Waiting && std::mem::take(&mut state.1)
-    }
-    fn is_ready(&self) -> bool {
-        let state = self.state.lock();
-        state.0 == PendingPhase::Waiting && state.1
-    }
-    fn failed(&self) -> bool {
-        self.state.lock().0 == PendingPhase::Failed
-    }
-}
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-impl Drop for WindowReservation {
-    fn drop(&mut self) {
-        self.0.settle();
-    }
-}
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn reserve_window() -> Result<WindowReservation, AppWindowError> {
-    let proxy = with_owner_platform(flui_native::OwnerPlatform::proxy)
-        .ok_or(AppWindowError::NoOwnerLoop)?;
-    let count = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().pending_window_reservations));
-    Ok(WindowReservation::hold(count, proxy))
-}
-
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 impl WindowReservation {
     /// Count one window the loop waits for in `count`, the loop's
     /// `pending_window_reservations`; its release asks the exit policy again
@@ -565,121 +141,67 @@ impl WindowReservation {
         proxy: flui_native::PlatformProxy,
     ) -> Self {
         count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        Self(Arc::new(PendingRequestState {
-            state: flui_foundation::sync::CrossThreadMutex::new((PendingPhase::Waiting, true)),
+        Self {
+            phase: std::cell::Cell::new(ReservationPhase::Waiting),
             count,
             proxy,
-        }))
+        }
     }
-}
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-struct PendingOpen {
-    request_id: Arc<()>,
-    config: SecondaryWindowInstallConfig,
-    pending: flui_native::PendingWindow,
-    waker: std::task::Waker,
-    /// The handler the window was opened with, adopted once it resolves.
-    routes: std::rc::Rc<super::window_routes::WindowRoutes>,
-}
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-struct PendingOpenWake {
-    proxy: flui_native::PlatformProxy,
-    request: Arc<PendingRequestState>,
-}
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-impl std::task::Wake for PendingOpenWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+
+    /// Mark the installation as begun; `false` when it began or settled
+    /// already.
+    fn begin_install(&self) -> bool {
+        if self.phase.get() != ReservationPhase::Waiting {
+            return false;
+        }
+        self.phase.set(ReservationPhase::Installing);
+        true
     }
-    fn wake_by_ref(self: &Arc<Self>) {
-        if !self.request.mark_ready() {
+
+    /// Release the reservation once, and ask the exit policy again.
+    fn settle(&self) {
+        if self.phase.replace(ReservationPhase::Settled) == ReservationPhase::Settled {
             return;
         }
-        if let Err(error) = self.proxy.wake() {
-            let report = matches!(
-                &error,
-                flui_native::ProxySendError::WakeFailed { .. }
-                    | flui_native::ProxySendError::Unsupported { .. }
-            );
-            if self.request.fail() && report {
-                tracing::error!(%error, "pending window wake failed; request cancelled, native cleanup awaits an owner turn or shutdown");
-            }
-        }
+        let previous = self.count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        debug_assert!(
+            previous > 0,
+            "BUG: pending window reservation released twice"
+        );
+        super::host::reevaluate_exit_policy(&self.proxy);
     }
 }
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn discard_pending_open(mut request: PendingOpen) {
-    if let Some(Ok(window)) = request
-        .pending
-        .try_take()
-        .map(|taken| taken.and_then(super::opened_window))
-    {
-        super::discard_window(window.as_ref(), "an open nobody waits for");
+impl Drop for WindowReservation {
+    fn drop(&mut self) {
+        self.settle();
     }
-    // An unresolved handle is disclaimed; a delivered handle is explicitly
-    // closed above, since dropping an Arc alone need not destroy a native window.
 }
 
-/// Cancel only uninstalled secondary windows; user/native cleanup runs outside
-/// the queue's borrows.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// Cancel the windows still waiting for their installation, and fail the
+/// opens `Windows` admitted that did not start; native and user cleanup runs
+/// outside the queue's borrows.
 pub(super) fn cancel_pending_secondary_windows() {
     cancel_queued_windows(&secondary_windows());
 }
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 fn cancel_queued_windows(queue: &SecondaryWindowQueue) {
-    let tokens = queue.take_opens();
     let completions = queue.take_completions();
     let mut panic = FirstPanic::new();
     // The opens `Windows` admitted that never started fail with them.
     panic.contain(super::window_host::cancel_waiting_opens);
-    for token in tokens {
-        // A pending open's discard is contained; the first failure is kept.
-        panic.contain(|| discard_pending_open(token));
-    }
     for completion in completions {
         // A cancelled open's window discard is contained; first failure kept.
         panic.contain(|| {
             super::discard_window(completion.window.as_ref(), "a cancelled pending open");
         });
-        // A cancelled reply's delivery is contained; the first failure kept.
-        panic.contain(|| {
-            if let Some(reply) = &completion.reply {
-                reply.cancel();
-            }
-        });
+        // The open's answer runs the wakers of its record; contained, the
+        // first failure kept.
+        panic.contain(|| completion.open.fail(OpenError::Quitting));
         // Settle framework liveness before the envelope is destroyed (under
         // containment, after a failure too: ADR-0281 §3). Reservation settling
         // runs contained; the first failure is kept.
-        panic.contain(|| {
-            completion.config.reservation.0.settle();
-        });
+        panic.contain(|| completion.config.reservation.settle());
         // A cancelled completion's drop runs contained; first failure kept.
         panic.contain(|| drop(completion));
     }
@@ -688,11 +210,6 @@ fn cancel_queued_windows(queue: &SecondaryWindowQueue) {
     }
 }
 
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 fn secondary_install_admitted(identity: &Arc<()>) -> bool {
     APP_RUNTIME.with(|slot| {
         let state = slot.borrow();
@@ -701,24 +218,19 @@ fn secondary_install_admitted(identity: &Arc<()>) -> bool {
     })
 }
 
-/// Apply queued native-window completions in request order after runtime
-/// checkout returns. Reentrant polling is suppressed until the current batch
-/// finishes; logical/native publication is admitted through the installed host.
+/// Start the opens `Windows` admitted since the last owner turn, then install
+/// the queued windows in request order after runtime checkout returns.
+/// Reentrant draining is suppressed until the current batch finishes;
+/// logical/native publication is admitted through the installed host.
 ///
-/// Typed installation failures are traced and settle the content window's
-/// request receipt. Callback and installer panics preserve the first failure
-/// while eligible completions and cleanup progress, then propagate it.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// Typed installation failures are traced and answer the window's open.
+/// Callback and installer panics preserve the first failure while eligible
+/// completions and cleanup progress, then propagate it.
 pub(super) fn drain_pending_secondary_window_completions(
     recovery: flui_runtime::owner::RecoveryState,
 ) {
-    use std::future::Future;
-    // Held for the whole drain, so the polls, installers and replies below
-    // run with no `APP_RUNTIME` borrow open.
+    // Held for the whole drain, so the installers and answers below run with
+    // no `APP_RUNTIME` borrow open.
     let queue = secondary_windows();
     if APP_RUNTIME.with(|slot| {
         slot.borrow().quit_notification != crate::app::runtime::QuitNotification::Active
@@ -744,7 +256,6 @@ pub(super) fn drain_pending_secondary_window_completions(
         super::window_host::ask_turn_if_opens_wait();
         return;
     };
-    let pending = queue.take_opens();
     let mut first_panic = FirstPanic::new();
     let mut retry_needed = false;
     // The opens `Windows` admitted since the last turn start here, outside
@@ -754,62 +265,10 @@ pub(super) fn drain_pending_secondary_window_completions(
     } else {
         retry_needed |= super::window_host::opens_waiting();
     }
-    for mut request in pending {
-        if !secondary_install_admitted(&request.config.loop_identity)
-            || request.config.reservation.0.failed()
-        {
-            // A refused open's discard is contained; the first failure is kept.
-            first_panic.contain(|| {
-                discard_pending_open(request);
-            });
-            continue;
-        }
-        if recovery != flui_runtime::owner::RecoveryState::Healthy || first_panic.is_held() {
-            retry_needed |= request.config.reservation.0.is_ready();
-            queue.push_open(request);
-            continue;
-        }
-        if !request.config.reservation.0.take_ready() {
-            queue.push_open(request);
-            continue;
-        }
-        // Polling a pending open is contained; the window is then failed.
-        let result = first_panic.contain(|| {
-            std::pin::Pin::new(&mut request.pending)
-                .poll(&mut std::task::Context::from_waker(&request.waker))
-        });
-        match result {
-            Some(std::task::Poll::Pending)
-                if secondary_install_admitted(&request.config.loop_identity)
-                    && !request.config.reservation.0.failed() =>
-            {
-                queue.push_open(request);
-            }
-            // `None`: the poll panicked, and `first_panic` holds it.
-            Some(std::task::Poll::Pending) | None => {}
-            Some(std::task::Poll::Ready(Ok(opened))) => match super::opened_window(opened) {
-                Ok(window) => {
-                    request.routes.adopt(&window);
-                    queue.push_completion(PendingCompletion {
-                        reply: None,
-                        config: request.config,
-                        window,
-                        stage: CompletionStage::Bare,
-                    });
-                }
-                Err(error) => {
-                    tracing::error!(%error, "pending secondary window creation failed");
-                }
-            },
-            Some(std::task::Poll::Ready(Err(error))) => {
-                tracing::error!(%error, "pending secondary window creation failed");
-            }
-        }
-    }
     let completed = queue.take_completions();
     for completion in completed {
         // Settling an accepted publication releases its reservation even during
-        // recovery. Starting another installer or polling a future must wait.
+        // recovery. Starting another installer must wait.
         if (recovery != flui_runtime::owner::RecoveryState::Healthy || first_panic.is_held())
             && !matches!(completion.stage, CompletionStage::Publishing(_))
         {
@@ -818,13 +277,13 @@ pub(super) fn drain_pending_secondary_window_completions(
             continue;
         }
         let window = Rc::clone(&completion.window);
-        let reply = completion.reply.clone();
+        let open = Rc::clone(&completion.open);
         let detail = completion.config.frame_failure_detail;
-        // A pending completion's panic is caught so its replies still go out.
+        // A pending completion's panic is caught so its answer still goes out.
         let mut advance_failure = FirstPanic::new();
         let result = advance_failure.contain(|| completion.advance(&queue));
         let failed = !matches!(&result, Some(Ok(_)));
-        let (reply_result, error) = match result {
+        let (answer, error) = match result {
             Some(Ok(address)) => (address.map(Ok), FirstPanic::new()),
             Some(Err(error)) => {
                 // A trace subscriber's panic must not hide the install error.
@@ -854,11 +313,10 @@ pub(super) fn drain_pending_secondary_window_completions(
                 super::discard_window(window.as_ref(), "a failed installation");
             });
         }
-        if let (Some(reply), Some(result)) = (reply, reply_result) {
-            // A reply's delivery runs contained; the first failure is kept.
-            first_panic.contain(|| {
-                reply.deliver(result);
-            });
+        if let Some(answer) = answer {
+            // The open's answer runs the wakers of its record; contained, the
+            // first failure kept.
+            first_panic.contain(|| TableOpen::answer(&open, answer));
         }
     }
     if retry_needed {
@@ -875,208 +333,37 @@ pub(super) fn drain_pending_secondary_window_completions(
     }
 }
 
-/// [`open_secondary_window`]'s real body, additionally returning the exact
-/// native window it opened and wired — the public function discards it
-/// (embedders address the window only through dispatched events, never a
-/// held handle); this module's own tests need it to drive a REAL close
-/// (`WindowCommand::Close`) instead of reaching for the internal
-/// `close_this_window`/`request_ui_runtime_uninstall` primitives directly, which
-/// would prove the primitives work without proving THIS function's own
-/// `on_close` wiring calls them.
-///
-/// Returns `Ok(None)` for the `Pending` arm (see
-/// [`spawn_pending_secondary_window_completion`]): `OwnerPlatform::
-/// open_window` resolves synchronously on every native backend; a backend
-/// that defers a call after `on_ready` (the headless test owner does, to
-/// exercise this arm) answers `Pending` — and that is exactly the calling
-/// convention this function documents as its own intended use (from a
-/// callback the FIRST window already registered) — so a caller reachable ONLY through that
-/// convention must handle `None` as "accepted, completing asynchronously",
-/// not assume `Some` unconditionally.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-pub(super) fn open_secondary_window_impl(
-    config: AppConfig,
-    policy: WindowPolicy,
-) -> Result<Option<OpenedWindow>, AppWindowError> {
-    use flui_native::WindowOpen;
-    use flui_platform::WindowOptions;
-    warn_window_storage_dir(&config);
-    let loop_identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
-    if !secondary_install_admitted(&loop_identity) {
-        return Err(AppWindowError::AdmissionClosed);
-    }
-
-    let shared_with = if policy == WindowPolicy::Shared {
-        Some(
-            APP_RUNTIME
-                .with(|slot| {
-                    slot.borrow().installed_host.logical().runtime_ids()
-                        .expect("BUG: window admission runs outside pure publication")
-                        .into_iter().next()
-                })
-                .ok_or(AppWindowError::UnsupportedPolicy {
-                    reason: "WindowPolicy::Shared requires a ui_runtime already hosted on this thread to \
-                             share with",
-                })?,
-        )
-    } else {
-        None
-    };
-    let reservation = reserve_window()?;
-    // Reveal at open (`AppConfig::window_options`' default): a bare secondary
-    // window has no renderer and no frame loop, so nothing here would
-    // ever call `reveal_after_first_frame` — see
-    // `desktop::OpeningWindow::open` for the path that defers.
-    let routes = super::window_routes::WindowRoutes::new();
-    let open = with_owner_platform(|owner| {
-        let options: WindowOptions = config.window_options(owner.display_snapshot().ok().as_ref());
-        owner.open_window(options, routes.clone())
-    })
-    .ok_or(AppWindowError::NoOwnerLoop)?
-    .map_err(native_error)?;
-
-    let install_config = SecondaryWindowInstallConfig {
-        loop_identity,
-        policy,
-        shared_with,
-        reservation,
-        close_request_handler: config.close_request_handler.clone(),
-        frame_failure_detail: config.frame_failure_detail,
-        pointer_resampling: config.pointer_resampling,
-        motion_override: config.motion_override,
-        error_view_builder: config.error_view_builder,
-        input_tap: config.input_tap,
-        dev_tree_observer: config.dev_tree_observer,
-    };
-
-    match open {
-        WindowOpen::Ready(window) => {
-            routes.adopt(&window);
-            finish_open_secondary_window(install_config, window)
-        }
-        WindowOpen::Pending(pending) => {
-            spawn_pending_secondary_window_completion(install_config, pending, routes)?;
-            Ok(None)
-        }
-    }
-}
-
-/// The content-bearing companion of [`open_secondary_window_impl`]:
-/// identical admission and reservation protocol, but the resolved window
-/// is routed to a full `install_desktop_window`-style mount instead of
-/// the bare-shell `finish_open_secondary_window` — the UI runtime owns a widget
-/// tree, a GPU raster slot, and a frame pump.
-///
-/// `WindowPolicy::Shared` is refused at admission, before any window creation
-/// work runs: the UI runtime's raster sink and content renderer are per-UI runtime,
-/// not per-presentation today, so a shared UI runtime presenting N windows
-/// with content would need a sink-per-presentation redesign before this
-/// arm could be honoured.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-pub(super) fn open_window_with_content_impl<V>(
-    config: AppConfig,
-    policy: WindowPolicy,
-    root: V,
-) -> Result<crate::app::WindowRequest, AppWindowError>
-where
-    V: View + Clone + 'static,
-{
-    warn_window_storage_dir(&config);
-
-    if policy == WindowPolicy::Shared {
-        return Err(AppWindowError::UnsupportedPolicy {
-            reason: "open_window with content requires WindowPolicy::Isolated; WindowPolicy::Shared \
-                     would imply a lane-per-presentation raster contract the ui_runtime does not \
-                     provide today",
-        });
-    }
-
-    let (reply, request) = crate::app::WindowRequest::new();
-    admit_content_window(
-        config,
-        policy,
-        Rc::new(std::cell::RefCell::new(Some(root))),
-        None,
-        Answer::Request(reply),
-    )?;
-    Ok(request)
-}
-
 /// Open a content window for a [`Windows`](flui_view::Windows) open
 /// (ADR-0446): the window `config` describes, its root taken from `root` when
-/// its installation begins and its outcome given to `answer`. `reservation`
-/// is the one the open held since its admission, which the window keeps until
-/// it is installed or fails; `None` takes one here.
+/// its installation begins and its outcome given to `open`. The window keeps
+/// `reservation`, the one the open held since its admission, until it is
+/// installed or fails.
+///
+/// The window opens once its placement read settled, and its installation is
+/// queued for a later owner turn, which answers `open`.
 ///
 /// # Errors
 ///
-/// The refusals at admission [`open_window`] returns, after which nothing
-/// answers `answer`.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// A refusal before the window was opened or queued, after which nothing
+/// answers `open`: [`AppWindowError::Cancelled`] when the application quits
+/// or the loop the open was admitted on is gone, and
+/// [`AppWindowError::Native`] when the platform cannot create the window.
 pub(super) fn open_table_window(
     config: AppConfig,
-    root: super::window_host::RootSlot<flui_view::BoxedView>,
-    reservation: Option<WindowReservation>,
-    answer: Answer,
+    root: RootSlot<BoxedView>,
+    reservation: WindowReservation,
+    open: Rc<TableOpen>,
 ) -> Result<(), AppWindowError> {
-    admit_content_window(config, WindowPolicy::Isolated, root, reservation, answer)
-}
-
-/// Admit a content window's open and start it: the window opens once its
-/// placement read settled, and its installation is queued for a later owner
-/// turn, which answers `answer`. The window is counted as one the loop waits
-/// for under `reservation`, or a reservation taken here. A refusal at
-/// admission is returned, and nothing answers `answer` then.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn admit_content_window<V>(
-    config: AppConfig,
-    policy: WindowPolicy,
-    root: super::window_host::RootSlot<V>,
-    reservation: Option<WindowReservation>,
-    answer: Answer,
-) -> Result<(), AppWindowError>
-where
-    V: View + Clone + 'static,
-{
     let loop_identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
     if !secondary_install_admitted(&loop_identity) {
-        return Err(AppWindowError::AdmissionClosed);
+        return Err(AppWindowError::Cancelled);
     }
-
-    let reservation = match reservation {
-        Some(held) => held,
-        None => reserve_window()?,
-    };
     // The placement read starts before the window opens. A read that has not
     // answered yet holds the open until it does or reaches its bound; the
-    // window's failures then reach the answer instead of this return.
+    // window's failures then reach the open instead of this return.
     let mut opening = super::desktop::OpeningWindow::new(&config);
     if opening.recall_settled() {
-        return open_content_window(
-            opening,
-            config,
-            policy,
-            root,
-            loop_identity,
-            reservation,
-            answer,
-        );
+        return open_content_window(opening, config, root, loop_identity, reservation, open);
     }
     super::placement::when_recalled(
         opening,
@@ -1085,17 +372,16 @@ where
                 open_content_window(
                     opening,
                     config,
-                    policy,
                     root,
                     loop_identity,
                     reservation,
-                    answer.clone(),
+                    Rc::clone(&open),
                 )
             } else {
-                Err(AppWindowError::AdmissionClosed)
+                Err(AppWindowError::Cancelled)
             };
             if let Err(error) = result {
-                answer.deliver(Err(error));
+                TableOpen::answer(&open, Err(error));
             }
         }),
     );
@@ -1104,332 +390,151 @@ where
 
 /// Open the content window `opening` describes, whose placement read
 /// settled, and queue its installation for the next owner turn, which answers
-/// `answer`. The installation takes the root out of `root`: one a cancel took
+/// `open`. The installation takes the root out of `root`: one a cancel took
 /// back first fails it as [`AppWindowError::Cancelled`], and the window is
 /// discarded.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn open_content_window<V>(
+fn open_content_window(
     opening: super::desktop::OpeningWindow,
     config: AppConfig,
-    policy: WindowPolicy,
-    root: super::window_host::RootSlot<V>,
+    root: RootSlot<BoxedView>,
     loop_identity: Arc<()>,
     reservation: WindowReservation,
-    answer: Answer,
-) -> Result<(), AppWindowError>
-where
-    V: View + Clone + 'static,
-{
+    open: Rc<TableOpen>,
+) -> Result<(), AppWindowError> {
     use flui_native::WindowOpen;
     // Deferred reveal: the content install below goes through
     // `install_desktop_window`, which performs the reveal.
-    let open = with_owner_platform(|owner| opening.open(&config, owner))
-        .ok_or(AppWindowError::NoOwnerLoop)?
+    let created = with_owner_platform(|owner| opening.open(&config, owner))
+        .ok_or(AppWindowError::Cancelled)?
         .map_err(native_error)?;
 
-    match open {
-        WindowOpen::Ready(window) => {
-            opening.adopt(&window);
-            // Preparation consumes the captured root once. The completion then
-            // retains the native window and liveness reservation until the
-            // owner's publication receipt settles, including when this request
-            // originates inside a widget callback.
-            let install_config = SecondaryWindowInstallConfig {
-                loop_identity: Arc::clone(&loop_identity),
-                policy,
-                shared_with: None,
-                reservation,
-                close_request_handler: config.close_request_handler.clone(),
-                frame_failure_detail: config.frame_failure_detail,
-                pointer_resampling: config.pointer_resampling,
-                motion_override: config.motion_override,
-                error_view_builder: config.error_view_builder,
-                input_tap: config.input_tap.clone(),
-                dev_tree_observer: config.dev_tree_observer.clone(),
-            };
-            // The loop's development reload drives every window it renders,
-            // whatever configuration the application opened the window with.
-            let reload = APP_RUNTIME
-                .with(|slot| {
-                    slot.borrow()
-                        .desktop_loop
-                        .as_ref()
-                        .map(|desktop| desktop.reload.reload())
-                })
-                .unwrap_or_default();
-            let host = APP_RUNTIME.with(|slot| slot.borrow().main_host_lifecycle);
-            let config_for_install = config;
-            let first_mount = answer.first_mount();
-            secondary_windows().push_completion(PendingCompletion {
-                reply: Some(answer),
-                config: install_config,
-                window: Rc::clone(&window),
-                stage: CompletionStage::Content(Box::new(move |window| {
-                    // Taken once the installation begins; a cancel that took
-                    // it back first leaves nothing to install.
-                    let root = root.borrow_mut().take().ok_or(AppWindowError::Cancelled)?;
-                    super::desktop::install_desktop_window(
-                        root,
-                        &config_for_install,
-                        reload,
-                        Rc::clone(&window),
-                        host,
-                        opening,
-                        super::desktop::InstalledWindow::Other(first_mount),
-                    )
-                    .map(|rendered| rendered.installation)
-                })),
-            });
-            // Wake the loop so the next owner turn drains the completion.
-            // The reservation itself does not wake anything: the loop's
-            // drain runs on its regular wake points (see
-            // `drain_pending_secondary_window_completions`'s own callers),
-            // but an idle loop with no other work would never reach one.
-            // Poking the runtime's wake handle is the ordinary "I just
-            // queued background work" signal and matches what
-            // `UiRuntime::request_redraw` already does from
-            // `request_redraw_for`.
-            with_owner_platform(|owner| owner.proxy().wake());
-            Ok(())
-        }
-        WindowOpen::Pending(_) => Err(AppWindowError::UnsupportedPolicy {
-            reason: "open_window with content does not yet support deferred window creation \
-                     (the `Pending` arm); call on the owner thread, where windows resolve Ready",
-        }),
-    }
-}
-
-/// Registers a loop-owned pending request and requests its first owner poll.
-/// No UI runtime or frame is required. Synchronous posting failure returns an error
-/// and removes the request; later errors are traced because the accepting caller
-/// has already returned. A future resident controller may expose completion to
-/// callers, but this existing public entry point remains fire-and-report.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn spawn_pending_secondary_window_completion(
-    config: SecondaryWindowInstallConfig,
-    pending: flui_native::PendingWindow,
-    routes: std::rc::Rc<super::window_routes::WindowRoutes>,
-) -> Result<(), AppWindowError> {
-    let proxy = with_owner_platform(flui_native::OwnerPlatform::proxy)
-        .ok_or(AppWindowError::NoOwnerLoop)?;
-    let waker = std::task::Waker::from(Arc::new(PendingOpenWake {
-        proxy: proxy.clone(),
-        request: Arc::clone(&config.reservation.0),
-    }));
-    let request_id = Arc::new(());
-    let queue = secondary_windows();
-    queue.push_open(PendingOpen {
-        request_id: Arc::clone(&request_id),
-        config,
-        pending,
-        waker,
-        routes,
+    let WindowOpen::Ready(window) = created else {
+        return Err(native_error(CreationDeferred));
+    };
+    opening.adopt(&window);
+    // Preparation consumes the captured root once. The completion then
+    // retains the native window and liveness reservation until the owner's
+    // publication receipt settles, including when this open originates inside
+    // a widget callback.
+    let install_config = SecondaryWindowInstallConfig {
+        loop_identity,
+        reservation,
+        frame_failure_detail: config.frame_failure_detail,
+    };
+    // The loop's development reload drives every window it renders,
+    // whatever configuration the application opened the window with.
+    let reload = APP_RUNTIME
+        .with(|slot| {
+            slot.borrow()
+                .desktop_loop
+                .as_ref()
+                .map(|desktop| desktop.reload.reload())
+        })
+        .unwrap_or_default();
+    let host = APP_RUNTIME.with(|slot| slot.borrow().main_host_lifecycle);
+    let first_mount = open.first_mount();
+    secondary_windows().push_completion(PendingCompletion {
+        open,
+        config: install_config,
+        window: Rc::clone(&window),
+        stage: CompletionStage::Content(Box::new(move |window| {
+            // Taken once the installation begins; a cancel that took it back
+            // first leaves nothing to install.
+            let root = root.borrow_mut().take().ok_or(AppWindowError::Cancelled)?;
+            super::desktop::install_desktop_window(
+                root,
+                &config,
+                reload,
+                Rc::clone(&window),
+                host,
+                opening,
+                super::desktop::InstalledWindow::Opened(first_mount),
+            )
+            .map(|rendered| rendered.installation)
+        })),
     });
-    if let Err(error) = proxy.wake() {
-        let rejected = queue.remove_open(&request_id);
-        drop(rejected);
-        return Err(AppWindowError::Native {
-            source: Arc::new(error),
-        });
-    }
+    // Wake the loop so the next owner turn drains the completion. The
+    // reservation itself does not wake anything: the loop's drain runs on
+    // its regular wake points (see
+    // `drain_pending_secondary_window_completions`'s own callers), but an
+    // idle loop with no other work would never reach one.
+    with_owner_platform(|owner| owner.proxy().wake());
     Ok(())
 }
 
-/// [`open_secondary_window_impl`]'s shared completion path — installs the
-/// ui_runtime/presentation topology [`WindowPolicy`] governs and wires every
-/// per-window callback, for a `window` that already exists (whether
-/// obtained synchronously, `WindowOpen::Ready`, or asynchronously through
-/// [`spawn_pending_secondary_window_completion`]'s own `Pending` resolution)
-/// — so both arms install and wire a window identically, and neither
-/// duplicates the other's bookkeeping.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn finish_open_secondary_window(
-    config: SecondaryWindowInstallConfig,
-    host: Rc<dyn flui_native::HostWindow>,
-) -> Result<Option<OpenedWindow>, AppWindowError> {
-    let window: Rc<dyn flui_platform::PlatformWindow> = Rc::clone(&host) as _;
-    struct Uninstalled(Option<Rc<dyn flui_platform::PlatformWindow>>);
-    impl Drop for Uninstalled {
-        fn drop(&mut self) {
-            if let Some(window) = self.0.take()
-                && let Err(payload) = catch(|| {
-                    super::discard_window(window.as_ref(), "an uninstalled secondary window");
-                })
-            {
-                drop(payload);
-            }
-        }
-    }
-    let mut uninstalled = Uninstalled(Some(Rc::clone(&window)));
-    if !secondary_install_admitted(&config.loop_identity) || !config.reservation.0.begin_install() {
-        return Err(AppWindowError::Cancelled);
-    }
-
-    let policy = config.policy;
-    let shared_with = config.shared_with;
-    let mut installation =
-        match policy {
-            WindowPolicy::Shared => {
-                // Failure detail is ui_runtime-scoped. A secondary presentation
-                // inherits the already-hosted ui_runtime's policy; its window config
-                // must not mutate that policy for existing siblings.
-                let shared_with = APP_RUNTIME
-                .with(|slot| {
-                    let state = slot.borrow();
-                    let ui_runtime_id = shared_with?;
-                    let status = state.installed_host.logical().runtime_status(ui_runtime_id).ok()?;
-                    Some(PresentationDispatcher {
-                        owner_thread: state.loop_thread()?,
-                        address: status.primary,
-                    })
-                })
-                .ok_or(AppWindowError::UnsupportedPolicy {
-                    reason: "WindowPolicy::Shared requires an already-hosted ui_runtime to share \
-                             with; none is installed on this thread",
-                })?;
-                prepare_presentation_alongside(
-                    shared_with,
-                    super::presentation_window(Rc::clone(&host))
-                        .with_pointer_resampling(config.pointer_resampling),
-                )
-                .map_err(mount_error)?
-            }
-            WindowPolicy::Isolated => {
-                let scale_factor =
-                    super::window_install::SurfaceGeometry::of(window.as_ref()).scale;
-                let (ui_runtime, opened) = super::host::build_lending_ui_runtime(
-                    super::presentation_window(Rc::clone(&host))
-                        .with_pointer_resampling(config.pointer_resampling),
-                    scale_factor,
-                    false, // not the run's main window
-                )
-                .map_err(mount_error)?;
-                ui_runtime.set_frame_failure_detail(config.frame_failure_detail);
-                if let Some(factory) = &config.input_tap {
-                    factory
-                        .install_on(&ui_runtime)
-                        .expect("BUG: a fresh runtime issues its first tap registration");
-                }
-                ui_runtime.set_motion_override(config.motion_override);
-                ui_runtime.set_error_view_builder(config.error_view_builder);
-                if let Some(factory) = &config.dev_tree_observer {
-                    factory.install_on(&ui_runtime);
-                }
-                // No frame-failure handler is installed here. Under
-                // `open_secondary_window`'s current contract this ui_runtime has no
-                // root widget or renderer, so secondary handler ownership is
-                // blocked on the documented secondary-window rendering contract.
-                let mut installation = prepare_ui_runtime_alongside(ui_runtime, Rc::clone(&window));
-                installation.lend_opened(opened);
-                installation
-            }
-        };
-    let owner_dispatch = installation.dispatcher();
-
-    tracing::warn!(
-        ?policy,
-        ?owner_dispatch,
-        "open_secondary_window: preparing an addressed window with no widget content and no \
-         renderer -- see this function's own doc for the two named, scoped-out gaps"
-    );
-
-    // Wire this presentation into the close-request seam
-    // through the same single implementation `run_desktop`'s primary window
-    // uses. Unlike the frame-failure handler noted above, this one IS
-    // threaded down from the caller's `AppConfig` -- a secondary window
-    // that could not refuse its own close would leave the veto reachable
-    // for exactly one window per process, and a window's answer is
-    // addressed to its OWN presentation, so it can never affect a
-    // sibling's.
-    installation.close_requests(config.close_request_handler.clone());
-
-    install_input_wiring(owner_dispatch, window.as_ref());
-
-    // Window close -> close THIS window's own presentation, exactly like
-    // `run_desktop`'s primary window (see `close_this_window`'s own doc):
-    // `WindowPolicy::Isolated` reduces to a full uninstall of this new, independent
-    // ui_runtime (its sole presentation); `WindowPolicy::Shared` removes just this
-    // presentation from the shared ui_runtime's forest while the primary (and
-    // any other sibling) survives untouched -- never a blind
-    // `request_ui_runtime_uninstall`, which would tear down the WHOLE shared
-    // ui_runtime out from under a still-open sibling window.
-    //
-    // No quit route here — that is the run's single route, which the FIRST
-    // window's bootstrap already set (`route_quit` replaces, never stacks);
-    // setting another here would silently steal the first window's
-    // Detached-lifecycle notification on process quit instead of adding to
-    // it. The loop-owned quit callback visits every installed ui_runtime once,
-    // including this window's ui_runtime, after any active dispatch restores it.
-    let closing_window_id = window.id();
-    installation.on_close(move || {
-        tracing::info!(?owner_dispatch, "Secondary window closed");
-        let closed = flui_foundation::panic::catch(|| {
-            close_this_window(owner_dispatch);
-        });
-        let released =
-            APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(closing_window_id));
-        drop(released);
-        if let Err(payload) = closed {
-            payload.raise();
-        }
-    });
-    // The prepared close-request wiring publishes its router entry with the
-    // window; its facts reach the presentation from its one snapshot
-    // subscription.
-    installation.observe_window();
-    let receipt = installation.submit();
-    match receipt.outcome() {
-        Some(Err(error)) => return Err(error.into()),
-        Some(Ok(())) => {}
-        None => {
-            secondary_windows().push_completion(PendingCompletion {
-                reply: None,
-                config,
-                window: host,
-                stage: CompletionStage::Publishing(receipt),
-            });
-            uninstalled.0 = None;
-            return Ok(None);
-        }
-    }
-    uninstalled.0 = None;
-    Ok(Some((owner_dispatch, window)))
+/// A window reservation the loop on this thread waits for.
+#[cfg(test)]
+fn reserve_window() -> WindowReservation {
+    let proxy = with_owner_platform(flui_native::OwnerPlatform::proxy)
+        .expect("BUG: the test installed an owner platform");
+    let count = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().pending_window_reservations));
+    WindowReservation::hold(count, proxy)
 }
 
-/// The host has one storage, from the run's configuration; a window's own
-/// `storage_dir` cannot change it, so say so rather than ignore it silently.
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-fn warn_window_storage_dir(config: &AppConfig) {
-    if let Some(name) = &config.storage_dir {
-        tracing::warn!(
-            storage_dir = name.as_str(),
-            "a window's storage_dir is ignored: storage comes from the run's configuration"
-        );
+/// What a test's queued installation keeps of its admission on the loop
+/// this thread runs.
+#[cfg(test)]
+fn install_config() -> SecondaryWindowInstallConfig {
+    SecondaryWindowInstallConfig {
+        loop_identity: APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity)),
+        reservation: reserve_window(),
+        frame_failure_detail: AppConfig::new().frame_failure_detail,
     }
 }
 
-#[cfg(all(
-    test,
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+/// An open through a window table of its own, over a host that answers
+/// nothing itself, and the runner's record of it, which a test's queued
+/// installation answers. The test keeps `table` alive while it reads
+/// `window`.
+#[cfg(test)]
+struct TestOpen {
+    table: Rc<flui_view::__runtime::WindowTable>,
+    host: Rc<flui_view::testing::windows::ScriptedWindowHost>,
+    window: flui_view::OpenWindow,
+    open: Rc<TableOpen>,
+}
+
+#[cfg(test)]
+impl TestOpen {
+    fn new() -> Self {
+        let host = Rc::new(flui_view::testing::windows::ScriptedWindowHost::new());
+        let table = Rc::new(flui_view::__runtime::WindowTable::new(
+            Rc::clone(&host) as Rc<dyn flui_view::__runtime::WindowHost>
+        ));
+        let window = table
+            .windows()
+            .open(
+                flui_view::NewWindow::new(),
+                flui_widgets::SizedBox::new(10.0, 10.0),
+            )
+            .expect("the scripted host admits the open");
+        let open = TableOpen::for_test(&table, host.last_ticket());
+        Self {
+            table,
+            host,
+            window,
+            open,
+        }
+    }
+
+    /// Where the open stands.
+    fn state(&self) -> flui_view::OpenState {
+        self.window.state()
+    }
+}
+
+/// Whether `state` is the failure of an open whose window closed before its
+/// root was installed.
+#[cfg(test)]
+fn closed_while_installed(state: &flui_view::OpenState) -> bool {
+    matches!(
+        state,
+        flui_view::OpenState::Failed(OpenError::Mount(cause))
+            if cause.to_string() == "the window closed before its root was installed"
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::owner_dispatch::{RuntimeTask, dispatch_platform_ui_runtime};
     use super::*;
@@ -1439,6 +544,8 @@ mod tests {
     use flui_native::testing::HeadlessPlatform;
     use flui_runtime::{owner::WindowObservation, ui_runtime::UiRuntime};
     use flui_testing::window_commands::AdmitAndApply as _;
+    use flui_view::OpenState;
+    use flui_view::testing::windows::HostCall;
     use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
     // Inject a renderer through the same completion transport without requiring
@@ -1463,8 +570,8 @@ mod tests {
         installation_case(InstallCase::InitializationPanic);
     }
 
-    fn rendered_secondary_installs_after_receipt_observer_is_dropped() {
-        installation_case(InstallCase::ObserverDropped);
+    fn rendered_secondary_installs_after_its_owner_lets_it_go() {
+        installation_case(InstallCase::OwnerDropped);
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1474,7 +581,9 @@ mod tests {
         ClosedDuringInitialization,
         ClosedDuringInitializationThenPanic,
         InitializationPanic,
-        ObserverDropped,
+        /// The `OpenWindow` is dropped once its installation was queued: the
+        /// open finishes, and then its window is asked to close.
+        OwnerDropped,
     }
 
     fn installation_case(case: InstallCase) {
@@ -1500,29 +609,20 @@ mod tests {
                 let installed_address = Rc::clone(&address);
                 let failures = Rc::new(std::cell::RefCell::new(Vec::new()));
                 let reports = Rc::clone(&failures);
-                let (reply, mut request) = crate::app::WindowRequest::new();
+                let TestOpen {
+                    table: _table,
+                    host,
+                    window: opened,
+                    open,
+                } = TestOpen::new();
                 assert!(
-                    request.try_result().is_none(),
+                    matches!(opened.state(), OpenState::Opening),
                     "admission is not completion"
                 );
-                let mut request = Some(request);
-                let config = SecondaryWindowInstallConfig {
-                    loop_identity: APP_RUNTIME
-                        .with(|slot| Arc::clone(&slot.borrow().loop_identity)),
-                    policy: WindowPolicy::Isolated,
-                    shared_with: None,
-                    reservation: reserve_window().expect("reserve window"),
-                    close_request_handler: None,
-                    frame_failure_detail: AppConfig::new().frame_failure_detail,
-                    pointer_resampling: AppConfig::new().pointer_resampling,
-                    motion_override: AppConfig::new().motion_override,
-                    error_view_builder: None,
-                    input_tap: None,
-                    dev_tree_observer: None,
-                };
+                let mut opened = Some(opened);
                     secondary_windows().push_completion(PendingCompletion {
-                        reply: Some(Answer::Request(reply)),
-                        config,
+                        open,
+                        config: install_config(),
                         window,
                         stage: CompletionStage::Content(Box::new(move |window| {
                             let runtime = UiRuntime::for_test();
@@ -1583,8 +683,8 @@ mod tests {
                             Ok(receipt)
                         })),
                     });
-                if case == InstallCase::ObserverDropped {
-                    drop(request.take());
+                if case == InstallCase::OwnerDropped {
+                    drop(opened.take());
                 }
                 let delivery = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     dispatch_platform_ui_runtime(
@@ -1615,48 +715,57 @@ mod tests {
                     0,
                     "completion releases its reservation"
                 );
+                let installed = address.get().expect("prepared address");
                 let registered = APP_RUNTIME.with(|slot| {
                     slot.borrow()
                         .installed_host
                         .native()
-                        .contains_address(address.get().expect("prepared address"))
+                        .contains_address(installed)
                 });
                 assert_eq!(
                     registered,
-                    matches!(case, InstallCase::Ready | InstallCase::ObserverDropped),
+                    matches!(case, InstallCase::Ready | InstallCase::OwnerDropped),
                     "only a completed installation retains membership"
                 );
                 assert_eq!(
                     *failures.borrow(),
                     if matches!(case, InstallCase::InitializationPanic | InstallCase::ClosedDuringInitializationThenPanic) {
-                        vec![address.get().expect("prepared address")]
+                        vec![installed]
                     } else {
                         Vec::new()
                     },
                     "initialization failure reaches its configured handler exactly once"
                 );
-                if let Some(mut request) = request {
-                    let completion = request
-                        .try_result()
-                        .expect("installation settles its caller's reply");
-                    if case == InstallCase::Ready {
-                        assert_eq!(completion.expect("ready"), address.get().expect("address"));
-                    } else {
-                        assert!(
-                            match case {
-                                InstallCase::Closed | InstallCase::ClosedDuringInitialization => {
-                                    matches!(completion, Err(AppWindowError::Cancelled))
-                                }
-                                InstallCase::Ready
-                                | InstallCase::ClosedDuringInitializationThenPanic
-                                | InstallCase::InitializationPanic
-                                | InstallCase::ObserverDropped => {
-                                    matches!(completion, Err(AppWindowError::Mount { .. }))
-                                }
-                            },
-                            "failure is typed after rollback: {completion:?}"
-                        );
+                match opened {
+                    Some(opened) => {
+                        let state = opened.state();
+                        match case {
+                            InstallCase::Ready => {
+                                assert!(state.is_open(), "{state:?}");
+                                assert_eq!(opened.address(), Some(installed));
+                            }
+                            InstallCase::Closed | InstallCase::ClosedDuringInitialization => {
+                                assert!(
+                                    closed_while_installed(&state),
+                                    "failure is typed after rollback: {state:?}"
+                                );
+                            }
+                            InstallCase::ClosedDuringInitializationThenPanic
+                            | InstallCase::InitializationPanic
+                            | InstallCase::OwnerDropped => {
+                                assert!(
+                                    matches!(state, OpenState::Failed(OpenError::Mount(_)))
+                                        && !closed_while_installed(&state),
+                                    "failure is typed after rollback: {state:?}"
+                                );
+                            }
+                        }
                     }
+                    None => assert!(
+                        host.calls().contains(&HostCall::AskClose(installed)),
+                        "the open its owner let go finishes, then asks its window to close: {:?}",
+                        host.calls()
+                    ),
                 }
                 Ok(())
             }))
@@ -1669,16 +778,12 @@ mod tests {
             "secondary_installation_contract",
             &[
                 (
-                    "bare_secondary_reports_pending_during_owner_delivery",
-                    bare_secondary_reports_pending_during_owner_delivery as fn(),
-                ),
-                (
                     "rendered_secondary_retains_reservation_through_initialization",
                     rendered_secondary_retains_reservation_through_initialization as fn(),
                 ),
                 (
-                    "rendered_secondary_installs_after_receipt_observer_is_dropped",
-                    rendered_secondary_installs_after_receipt_observer_is_dropped as fn(),
+                    "rendered_secondary_installs_after_its_owner_lets_it_go",
+                    rendered_secondary_installs_after_its_owner_lets_it_go as fn(),
                 ),
                 (
                     "rendered_secondary_closed_before_publication_releases_reservation",
@@ -1725,7 +830,7 @@ mod tests {
             .run_raising(crate::app::runner::app_handler(|owner| {
                 super::super::host::install_owner_platform(owner);
                 let closed = Arc::new(AtomicUsize::new(0));
-                let mut requests = Vec::new();
+                let mut opens = Vec::new();
                 for _ in 0..2 {
                     let window = with_owner_platform(|owner| {
                         owner.open_routed(flui_platform::WindowOptions::default())
@@ -1740,32 +845,21 @@ mod tests {
                             observed.fetch_add(1, Ordering::SeqCst);
                         },
                     );
-                    let (reply, request) = crate::app::WindowRequest::new();
-                    requests.push(request);
-                    let config = SecondaryWindowInstallConfig {
-                        loop_identity: APP_RUNTIME
-                            .with(|slot| Arc::clone(&slot.borrow().loop_identity)),
-                        policy: WindowPolicy::Isolated,
-                        shared_with: None,
-                        reservation: reserve_window().expect("reservation"),
-                        close_request_handler: None,
-                        frame_failure_detail: AppConfig::new().frame_failure_detail,
-                        pointer_resampling: AppConfig::new().pointer_resampling,
-                        motion_override: AppConfig::new().motion_override,
-                        error_view_builder: None,
-                        input_tap: None,
-                        dev_tree_observer: None,
-                    };
+                    let test_open = TestOpen::new();
                     secondary_windows().push_completion(PendingCompletion {
-                        reply: Some(Answer::Request(reply)),
-                        config,
+                        open: Rc::clone(&test_open.open),
+                        config: install_config(),
                         window,
-                        stage: CompletionStage::Bare,
+                        stage: CompletionStage::Content(Box::new(|_| {
+                            panic!("BUG: a cancelled completion is never installed")
+                        })),
                     });
+                    opens.push(test_open);
                 }
                 let waker = panicking_waker("cancelled receiver wake");
+                let mut changed = opens[0].window.changed();
                 assert!(matches!(
-                    Pin::new(&mut requests[0]).poll(&mut Context::from_waker(&waker)),
+                    Pin::new(&mut changed).poll(&mut Context::from_waker(&waker)),
                     Poll::Pending
                 ));
                 let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -1781,11 +875,12 @@ mod tests {
                     2,
                     "both native windows close despite a failing receiver"
                 );
-                for request in &mut requests {
-                    assert!(matches!(
-                        request.try_result(),
-                        Some(Err(AppWindowError::Cancelled))
-                    ));
+                for open in &opens {
+                    let state = open.state();
+                    assert!(
+                        matches!(state, OpenState::Failed(OpenError::Quitting)),
+                        "{state:?}"
+                    );
                 }
                 assert_eq!(
                     APP_RUNTIME.with(|slot| slot
@@ -1809,8 +904,8 @@ mod tests {
         let _clear = super::super::host::OwnerHostClearGuard::arm();
         let platform = HeadlessPlatform::new();
         let turns = platform.owner_turns();
-        let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let saved = Rc::clone(&requests);
+        let opens = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let saved = Rc::clone(&opens);
         let calls = Rc::new(Cell::new(0));
         let called = Rc::clone(&calls);
         Box::new(platform)
@@ -1824,20 +919,6 @@ mod tests {
                     .expect("open")
                     .try_ready()
                     .expect("headless ready");
-                    let config = SecondaryWindowInstallConfig {
-                        loop_identity: APP_RUNTIME
-                            .with(|slot| Arc::clone(&slot.borrow().loop_identity)),
-                        policy: WindowPolicy::Isolated,
-                        shared_with: None,
-                        reservation: reserve_window().expect("reservation"),
-                        close_request_handler: None,
-                        frame_failure_detail: AppConfig::new().frame_failure_detail,
-                        pointer_resampling: AppConfig::new().pointer_resampling,
-                        motion_override: AppConfig::new().motion_override,
-                        error_view_builder: None,
-                        input_tap: None,
-                        dev_tree_observer: None,
-                    };
                     let stage = if first {
                         let receipt = super::super::owner_dispatch::prepare_ui_runtime_alongside(
                             UiRuntime::for_test(),
@@ -1857,21 +938,23 @@ mod tests {
                             .submit())
                         }))
                     };
-                    let (reply, mut request) = crate::app::WindowRequest::new();
-                    if first {
+                    let test_open = TestOpen::new();
+                    let changed = first.then(|| {
                         let waker = panicking_waker("installed receiver wake");
+                        let mut changed = test_open.window.changed();
                         assert!(matches!(
-                            Pin::new(&mut request).poll(&mut Context::from_waker(&waker)),
+                            Pin::new(&mut changed).poll(&mut Context::from_waker(&waker)),
                             Poll::Pending
                         ));
-                    }
-                    saved.borrow_mut().push(request);
+                        changed
+                    });
                     secondary_windows().push_completion(PendingCompletion {
-                        reply: Some(Answer::Request(reply)),
-                        config,
+                        open: Rc::clone(&test_open.open),
+                        config: install_config(),
                         window,
                         stage,
                     });
+                    saved.borrow_mut().push((test_open, changed));
                 }
                 with_owner_platform(|owner| owner.proxy().wake())
                     .expect("owner")
@@ -1880,12 +963,12 @@ mod tests {
             }))
             .expect("headless run");
         turns.drive();
-        assert!(matches!(requests.borrow_mut()[0].try_result(), Some(Ok(_))));
+        assert!(opens.borrow()[0].0.state().is_open());
         assert_eq!(calls.get(), 0, "failure defers new construction");
-        assert!(requests.borrow_mut()[1].try_result().is_none());
+        assert!(matches!(opens.borrow()[1].0.state(), OpenState::Opening));
         turns.drive();
         assert_eq!(calls.get(), 1, "the accepted tail posts its own retry");
-        assert!(matches!(requests.borrow_mut()[1].try_result(), Some(Ok(_))));
+        assert!(opens.borrow()[1].0.state().is_open());
         assert_eq!(
             APP_RUNTIME.with(|slot| slot
                 .borrow()
@@ -1921,23 +1004,10 @@ mod tests {
                     .expect("headless ready");
                     let identity =
                         APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
-                    let (reply, mut request) = crate::app::WindowRequest::new();
-                    let config = SecondaryWindowInstallConfig {
-                        loop_identity: Arc::clone(&identity),
-                        policy: WindowPolicy::Isolated,
-                        shared_with: None,
-                        reservation: reserve_window().expect("reservation"),
-                        close_request_handler: None,
-                        frame_failure_detail: AppConfig::new().frame_failure_detail,
-                        pointer_resampling: AppConfig::new().pointer_resampling,
-                        motion_override: AppConfig::new().motion_override,
-                        error_view_builder: None,
-                        input_tap: None,
-                        dev_tree_observer: None,
-                    };
+                    let test_open = TestOpen::new();
                     secondary_windows().push_completion(PendingCompletion {
-                        reply: Some(Answer::Request(reply)),
-                        config,
+                        open: Rc::clone(&test_open.open),
+                        config: install_config(),
                         window,
                         stage: CompletionStage::Content(Box::new(move |window| match failure {
                             Failure::Renderer => Err(AppWindowError::Renderer {
@@ -1967,21 +1037,20 @@ mod tests {
                     }));
                     APP_RUNTIME.with(|slot| slot.borrow_mut().loop_identity = identity);
                     assert_eq!(result.is_err(), failure == Failure::InstallerPanic);
-                    let result = request
-                        .try_result()
-                        .expect("late failure settles its observer");
+                    let state = test_open.state();
                     assert!(
-                        match (failure, result) {
-                            (Failure::Renderer, Err(AppWindowError::Renderer { source })) =>
+                        match (failure, &state) {
+                            (Failure::Renderer, OpenState::Failed(OpenError::Renderer(source))) =>
                                 source.to_string() == "renderer unavailable",
                             (
                                 Failure::InstallerPanic,
-                                Err(AppWindowError::InstallerPanicked { .. }),
+                                OpenState::Failed(OpenError::Panicked(_)),
                             )
-                            | (Failure::OwnerReplacement, Err(AppWindowError::Cancelled)) => true,
+                            | (Failure::OwnerReplacement, OpenState::Failed(OpenError::LoopGone)) =>
+                                true,
                             _ => false,
                         },
-                        "receipt retains the installation failure or accepted-request cancellation"
+                        "the open keeps the installation failure, or that its loop went: {state:?}"
                     );
                     assert_eq!(
                         APP_RUNTIME.with(|slot| slot
@@ -1995,46 +1064,7 @@ mod tests {
                 .expect("headless run");
         }
     }
-
-    fn bare_secondary_reports_pending_during_owner_delivery() {
-        for policy in [WindowPolicy::Isolated, WindowPolicy::Shared] {
-            let _clear = super::super::host::OwnerHostClearGuard::arm();
-            Box::new(HeadlessPlatform::new())
-                .run_raising(crate::app::runner::app_handler(move |owner| {
-                    super::super::host::install_owner_platform(owner);
-                    let outer = super::super::owner_dispatch::install_platform_ui_runtime(
-                        UiRuntime::for_test(),
-                        &crate::app::window_test_support::headless_test_window(),
-                    );
-                    dispatch_platform_ui_runtime(
-                        outer,
-                        RuntimeTask::TestCallback(Box::new(move |_| {
-                            let opened = open_secondary_window_impl(AppConfig::new(), policy)
-                                .expect("admit secondary");
-                            assert!(
-                                opened.is_none(),
-                                "{policy:?}: queued publication cannot return a ready window"
-                            );
-                        })),
-                    )
-                    .expect("finish publication");
-                    let pending = APP_RUNTIME.with(|slot| {
-                        slot.borrow()
-                            .pending_window_reservations
-                            .load(Ordering::Acquire)
-                    });
-                    assert_eq!(pending, 0, "publication completion releases reservation");
-                    Ok(())
-                }))
-                .expect("headless run");
-        }
-    }
 }
 
-#[cfg(all(
-    test,
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
+#[cfg(test)]
 mod pending_tests;

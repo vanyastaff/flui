@@ -3,9 +3,21 @@ use crate::app::application::{DesktopRun, StartupWindow};
 use crate::app::lifecycle::{ServiceDefinition, ServiceLifetime};
 use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
-use crate::app::runtime::{ExitPolicy, WindowPolicy};
+use crate::app::runtime::ExitPolicy;
 use flui_native::testing::HeadlessPlatform;
 use std::sync::atomic::AtomicUsize;
+
+/// Asserts that the loop's state is not borrowed where user code runs, so
+/// the code may reach every capability that borrows it (`window_handle`, a
+/// `Windows` open, the owner platform).
+fn assert_host_free() {
+    APP_RUNTIME.with(|slot| {
+        assert!(
+            slot.try_borrow_mut().is_ok(),
+            "user code runs outside the host borrow"
+        );
+    });
+}
 
 fn service_factory_can_use_owner_window_capabilities() {
     let attempted = Arc::new(AtomicBool::new(false));
@@ -14,14 +26,7 @@ fn service_factory_can_use_owner_window_capabilities() {
         "window-capability",
         ServiceLifetime::StopsWithLastWindow,
         move |_| {
-            let answer = super::super::secondary_window::open_secondary_window(
-                AppConfig::default(),
-                WindowPolicy::Shared,
-            );
-            assert!(
-                matches!(answer, Err(AppWindowError::UnsupportedPolicy { .. })),
-                "no shared runtime exists, so refusal must be typed"
-            );
+            assert_host_free();
             observed.store(true, Ordering::SeqCst);
             Box::pin(async {})
         },
@@ -59,14 +64,7 @@ fn executor_refusal_retires_service_future_outside_host_borrow() {
     }
     impl HostIoPool for Pool {
         fn spawn_future(&self, future: IoFuture) -> Result<(), SpawnError> {
-            let result = super::super::secondary_window::open_secondary_window(
-                AppConfig::new(),
-                WindowPolicy::Shared,
-            );
-            assert!(matches!(
-                result,
-                Err(AppWindowError::UnsupportedPolicy { .. })
-            ));
+            assert_host_free();
             drop(future);
             Err(SpawnError::Saturated)
         }
@@ -78,14 +76,7 @@ fn executor_refusal_retires_service_future_outside_host_borrow() {
     struct Capture(Arc<AtomicBool>);
     impl Drop for Capture {
         fn drop(&mut self) {
-            let result = super::super::secondary_window::open_secondary_window(
-                AppConfig::new(),
-                WindowPolicy::Shared,
-            );
-            assert!(matches!(
-                result,
-                Err(AppWindowError::UnsupportedPolicy { .. })
-            ));
+            assert_host_free();
             self.0.store(true, Ordering::SeqCst);
         }
     }
@@ -371,14 +362,7 @@ fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner
             APP_RUNTIME.with(|slot| {
                 assert!(Arc::ptr_eq(&slot.borrow().loop_identity, &self.owner));
             });
-            let answer = super::super::secondary_window::open_secondary_window(
-                AppConfig::new(),
-                WindowPolicy::Shared,
-            );
-            assert!(matches!(
-                answer,
-                Err(AppWindowError::UnsupportedPolicy { .. })
-            ));
+            assert_host_free();
             self.retired.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -452,7 +436,6 @@ fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner
 ))]
 fn multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a_sibling() {
     use crate::app::Application;
-    use crate::app::runner::secondary_window::open_window_with_content_impl;
     use crate::testing::{HeadlessRun, ScriptedOutcome, ScriptedReload};
     use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision};
     use flui_widgets::SizedBox;
@@ -466,16 +449,22 @@ fn multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a
 
     let reload = ScriptedReload::new();
     let run = HeadlessRun::start(
-        Application::new().config(
-            AppConfig::new()
-                .exit_policy(ExitPolicy::ExplicitQuit)
-                .dev_reload(reload.clone()),
-        ),
+        Application::new()
+            .config(
+                AppConfig::new()
+                    .exit_policy(ExitPolicy::ExplicitQuit)
+                    .dev_reload(reload.clone()),
+            )
+            .on_ready(|_, windows| {
+                windows
+                    .expect("the desktop runner hands on_ready the capability")
+                    .open(flui_view::NewWindow::new(), SizedBox::shrink())
+                    .expect("secondary window open admitted")
+                    .detach();
+            }),
         SizedBox::shrink(),
     );
-    let _secondary =
-        open_window_with_content_impl(AppConfig::new(), WindowPolicy::Isolated, SizedBox::shrink())
-            .expect("secondary window open admitted");
+    run.run_owner_turn();
     run.run_owner_turn();
     assert_eq!(
         run.open_windows().len(),

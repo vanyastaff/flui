@@ -436,14 +436,7 @@ pub(super) fn prepare_ui_runtime_alongside(
     super::window_install::WindowInstall::new(host, prepared, window)
 }
 
-#[cfg(any(
-    all(test, not(target_os = "android"), not(target_arch = "wasm32")),
-    all(
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    )
-))]
+#[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
 pub(super) fn prepare_presentation_alongside(
     dispatcher: PresentationDispatcher,
     window: crate::app::presentation::PresentationWindow,
@@ -471,21 +464,7 @@ pub(super) fn prepare_presentation_alongside(
 /// mean "the UI runtime is fine, but this specific window id collided" —
 /// mislabeling that as `RuntimeUnavailable` (the pre-fix shape) told a caller
 /// the wrong thing about what actually went wrong.
-#[cfg_attr(
-    not(any(
-        all(test, not(target_os = "android"), not(target_arch = "wasm32")),
-        all(
-            not(target_os = "android"),
-            not(target_os = "ios"),
-            not(target_arch = "wasm32")
-        )
-    )),
-    expect(
-        dead_code,
-        reason = "prepare_presentation_alongside (its production caller) is desktop-only -- \
-                  android/wasm32 have no caller outside this module's own tests"
-    )
-)]
+#[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(super) enum InstallPresentationError {
     /// `dispatcher`'s UI runtime no longer exists (a newer UI runtime replaced it, or
@@ -522,11 +501,11 @@ pub(super) enum InstallPresentationError {
     WindowAlreadyMapped(#[from] crate::app::window_registry::RegistryError),
     #[error(transparent)]
     Native(#[from] super::native_bindings::NativeInstallError),
-    #[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
     #[error("presentation initialization did not complete")]
     InitializationFailed,
 }
 
+#[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
 impl From<flui_runtime::owner::PublicationError> for InstallPresentationError {
     fn from(error: flui_runtime::owner::PublicationError) -> Self {
         use flui_runtime::owner::PublicationError;
@@ -580,17 +559,15 @@ fn close_presentation(
     dispatch_platform_ui_runtime(dispatcher, RuntimeTask::ClosePresentation(id))
 }
 
-/// Closes exactly the window `dispatcher` addresses — the single production
-/// `on_close` wiring point for every window this crate opens (`run_desktop`'s
-/// primary, both [`open_secondary_window`](super::secondary_window::open_secondary_window) policies). Routes through
-/// [`close_presentation`], which correctly reduces to a full UI runtime uninstall
-/// when `dispatcher`'s presentation is its UI runtime's ONLY one (a
-/// [`WindowPolicy::Isolated`](crate::app::runtime::WindowPolicy::Isolated) window, or the last surviving
-/// presentation of a [`WindowPolicy::Shared`](crate::app::runtime::WindowPolicy::Shared) group), or removes just
-/// that one presentation while its UI runtime and any sibling presentation
-/// survive otherwise — never `request_ui_runtime_uninstall` directly, which
-/// would tear down an ENTIRE `WindowPolicy::Shared` group out from under a still-open
-/// sibling window.
+/// Closes exactly the window `dispatcher` addresses: the single production
+/// `on_close` wiring point for every window this crate opens (the main
+/// window and each window opened through `Windows`). Routes through
+/// [`close_presentation`], which reduces to a full UI runtime uninstall when
+/// `dispatcher`'s presentation is its UI runtime's only one, as every runner
+/// window's is, and otherwise removes just that one presentation while its UI
+/// runtime and any sibling presentation survive; never
+/// `request_ui_runtime_uninstall` directly, which would tear down every
+/// presentation of the UI runtime.
 pub(super) fn close_this_window(dispatcher: PresentationDispatcher) {
     // A window that closes no longer holds the session end it refused, however
     // the close came: its guard, the user, or `request_presentation_close`.
