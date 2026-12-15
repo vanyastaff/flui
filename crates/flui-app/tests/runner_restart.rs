@@ -237,7 +237,7 @@ fn a_restart_closes_the_windows_the_application_opened_without_asking() {
     let counted = Arc::clone(&asked);
     let application = Application::new()
         .config(development(&hook))
-        .on_ready(move |_| {
+        .on_ready(move |_, _| {
             let counted = Arc::clone(&counted);
             let refuses = CloseRequestHandler::new(move |_| {
                 counted.fetch_add(1, Ordering::SeqCst);
@@ -396,7 +396,7 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
     let kept = Rc::clone(&earlier);
     let application = Application::new()
         .config(development(&hook))
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             kept.borrow_mut().replace(handle.clone());
         });
     let run = running_with(&hook, application, note(&Lives::new()));
@@ -512,7 +512,7 @@ fn a_failed_composition_retires_what_it_built() {
         let later = note(&later);
         hook.entry(move || {
             Application::new()
-                .on_ready(|_| panic!("the later application's ready fails"))
+                .on_ready(|_, _| panic!("the later application's ready fails"))
                 .run(later.clone())
                 .expect("the run hands its application over");
         });
@@ -581,10 +581,12 @@ fn a_resident_application_is_asked_to_exit_by_its_new_policy() {
             })
             .expect("the run hands its application over");
     });
-    let application = Application::new().config(development(&hook)).on_ready(|_| {
-        open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
-            .expect("an isolated window opens on the headless platform");
-    });
+    let application = Application::new()
+        .config(development(&hook))
+        .on_ready(|_, _| {
+            open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
+                .expect("an isolated window opens on the headless platform");
+        });
     let run = HeadlessRun::start_resident(application, |_: &AppHandle| -> flui_widgets::Text {
         panic!("the earlier application opens no main window")
     });
@@ -677,7 +679,7 @@ fn a_loop_without_a_ui_runtime_polls_on_the_wake() {
             let later_ready = Arc::clone(&later_ready);
             Application::new()
                 .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-                .on_ready(move |_| later_ready.store(true, Ordering::SeqCst))
+                .on_ready(move |_, _| later_ready.store(true, Ordering::SeqCst))
                 .run_resident(|_: &AppHandle| -> flui_widgets::Text {
                     panic!("the later application opens no main window")
                 })
@@ -784,9 +786,11 @@ const PROBE_FONT: &[u8] = include_bytes!("../../flui-painting/assets/fonts/probe
 /// §4 step 3: the window stays, and the font registrations, which are the
 /// application's, are made again by the later application.
 fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
-    fn registers(seen: &Arc<CrossThreadMutex<Vec<String>>>) -> impl FnOnce(&AppHandle) + 'static {
+    fn registers(
+        seen: &Arc<CrossThreadMutex<Vec<String>>>,
+    ) -> impl FnOnce(&AppHandle, Option<flui_view::Windows>) + 'static {
         let seen = Arc::clone(seen);
-        move |_| {
+        move |_, _| {
             let outcome = flui_app::register_font(PROBE_FONT);
             seen.lock().push(format!("{outcome:?}"));
         }
@@ -831,9 +835,11 @@ fn a_face_only_the_earlier_application_registered_is_gone() {
 
     let hook = ScriptedReload::new();
     hook.entry(runs(note(&Lives::new())));
-    let application = Application::new().config(development(&hook)).on_ready(|_| {
-        flui_app::register_font(PROBE_MONO).expect("the probe face is accepted");
-    });
+    let application = Application::new()
+        .config(development(&hook))
+        .on_ready(|_, _| {
+            flui_app::register_font(PROBE_MONO).expect("the probe face is accepted");
+        });
     let run = running_with(&hook, application, note(&Lives::new()));
     let earlier = run.font_collection();
     assert!(collection_holds(&earlier, "FLUI Probe Mono"));
@@ -857,9 +863,9 @@ fn opened_files_after_a_restart_reach_the_later_application() {
     fn hears(
         heard: &Arc<CrossThreadMutex<Vec<&'static str>>>,
         who: &'static str,
-    ) -> impl Fn(&[flui_platform::OpenedFile]) + 'static {
+    ) -> impl Fn(&[flui_platform::OpenedFile], Option<flui_view::Windows>) + 'static {
         let heard = Arc::clone(heard);
-        move |files| {
+        move |files, _| {
             heard.lock().extend(files.iter().map(|_| who));
         }
     }

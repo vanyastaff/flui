@@ -135,7 +135,7 @@ pub(crate) fn a_link_goes_to_the_main_window_whichever_window_is_focused() {
     let application = Application::new()
         .declares(DECLARES)
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |_| {
+        .on_ready(move |_, _| {
             drop(
                 flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, secondary)
                     .expect("an isolated window opens on the headless platform"),
@@ -192,7 +192,7 @@ pub(crate) fn opened_files_reach_on_open_files() {
     let built = Built::default();
     let heard = Rc::new(RefCell::new(Vec::new()));
     let files = Rc::clone(&heard);
-    let application = Application::new().on_open_files(move |opened: &[OpenedFile]| {
+    let application = Application::new().on_open_files(move |opened: &[OpenedFile], _| {
         files
             .borrow_mut()
             .extend(opened.iter().map(|file| file.path.clone()));
@@ -461,7 +461,7 @@ pub(crate) fn a_link_for_a_window_nobody_opens_is_refused_and_leaves_the_applica
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -511,7 +511,7 @@ pub(crate) fn a_link_for_a_closed_window_is_refused_as_it_arrives() {
     let application = Application::new()
         .declares(DECLARES)
         .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-        .on_ready(move |_| {
+        .on_ready(move |_, _| {
             drop(
                 flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, secondary)
                     .expect("an isolated window opens on the headless platform"),
@@ -560,7 +560,7 @@ pub(crate) fn a_link_after_the_quit_opens_no_window_and_is_refused_at_the_end() 
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -589,7 +589,7 @@ pub(crate) fn a_panic_in_on_open_files_ends_the_run_and_refuses_the_link() {
     let built = Built::default();
     let run = resident(
         &built,
-        Application::new().on_open_files(|_: &[OpenedFile]| panic!("the files callback panics")),
+        Application::new().on_open_files(|_: &[OpenedFile], _| panic!("the files callback panics")),
     );
     turns(&run, 2);
     let ((), log) = flui_testing::log_capture::capture(|| {
@@ -678,7 +678,7 @@ pub(crate) fn a_link_goes_to_the_main_window_not_a_window_its_files_open() {
     let document_built = Rc::clone(&built);
     let run = resident(
         &built,
-        Application::new().on_open_files(move |_: &[OpenedFile]| {
+        Application::new().on_open_files(move |_: &[OpenedFile], _| {
             // The application opens a document window for the file in the
             // batch the link came in.
             drop(
@@ -753,7 +753,7 @@ pub(crate) fn a_link_goes_to_the_main_window_never_a_hidden_helper() {
     let helper_built = Rc::clone(&built);
     let run = resident(
         &built,
-        Application::new().on_ready(move |_| {
+        Application::new().on_ready(move |_, _| {
             *ready.borrow_mut() = Some(
                 flui_app::open_window(
                     AppConfig::new(),
@@ -807,7 +807,7 @@ pub(crate) fn a_link_restores_the_minimized_window_it_opens_in() {
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -853,7 +853,7 @@ pub(crate) fn a_link_shows_the_hidden_window_it_opens_in() {
     let ready = Rc::clone(&handle);
     let run = resident(
         &built,
-        Application::new().on_ready(move |app: &AppHandle| {
+        Application::new().on_ready(move |app: &AppHandle, _| {
             *ready.borrow_mut() = Some(app.clone());
         }),
     );
@@ -947,7 +947,7 @@ fn reopen_during_a_deferred_quit(resolve: impl FnOnce(PendingClose)) -> (Headles
         Application::new()
             .declares(DECLARES)
             .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-            .on_ready(move |app: &AppHandle| {
+            .on_ready(move |app: &AppHandle, _| {
                 *ready.borrow_mut() = Some(app.clone());
                 let keeps_open_for_a_quit = CloseRequestHandler::new(|request| {
                     if request.reason() == CloseReason::Program {
@@ -1032,7 +1032,7 @@ pub(crate) fn a_link_that_finds_the_main_window_opening_is_refused_when_that_ope
         Application::new()
             .declares(DECLARES)
             .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-            .on_ready(move |app: &AppHandle| {
+            .on_ready(move |app: &AppHandle, _| {
                 *ready.borrow_mut() = Some(app.clone());
             }),
         move |_: &AppHandle| {

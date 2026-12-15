@@ -33,7 +33,7 @@ fn service_factory_can_use_owner_window_capabilities() {
                 .exit_policy(ExitPolicy::ExplicitQuit)
                 .service(service),
         )
-        .on_ready(|handle| handle.request_quit().expect("ordinary quit"));
+        .on_ready(|handle, _| handle.request_quit().expect("ordinary quit"));
     let result = run_with_platform(app, Box::new(HeadlessPlatform::new()));
     assert!(
         result.is_ok(),

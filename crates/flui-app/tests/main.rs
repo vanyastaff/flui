@@ -206,6 +206,49 @@ fn runner_keyboard_traversal() {
 #[path = "runner_open.rs"]
 mod runner_open;
 
+// The same kit, with windows a widget and `on_ready` open through `Windows`.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "runner_windows.rs"]
+mod runner_windows;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn runner_windows() {
+    run_table(
+        "runner_windows",
+        &[
+            (
+                "runner_windows::a_widget_opens_a_window_through_windows",
+                runner_windows::a_widget_opens_a_window_through_windows as fn(),
+            ),
+            (
+                "runner_windows::on_ready_opens_a_window_through_windows",
+                runner_windows::on_ready_opens_a_window_through_windows as fn(),
+            ),
+            (
+                "runner_windows::dropping_the_open_window_closes_it",
+                runner_windows::dropping_the_open_window_closes_it as fn(),
+            ),
+            (
+                "runner_windows::a_window_the_user_closes_reads_closed",
+                runner_windows::a_window_the_user_closes_reads_closed as fn(),
+            ),
+            (
+                "runner_windows::a_quit_ends_an_open_on_ready_asked_for",
+                runner_windows::a_quit_ends_an_open_on_ready_asked_for as fn(),
+            ),
+        ],
+    );
+}
+
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),

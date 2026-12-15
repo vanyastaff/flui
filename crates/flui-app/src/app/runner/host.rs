@@ -415,6 +415,11 @@ pub(super) fn build_lending_ui_runtime(
     let native = Rc::clone(window.window());
     let ui_runtime = crate::app::ui_runtime::UiRuntime::try_new(window, scale_factor, host)?;
     attach_window_control(&ui_runtime, &native);
+    // Before its root mounts, so every window's widgets reach the loop's
+    // window table, the first window's included (ADR-0446).
+    if let Some(windows) = super::loop_windows() {
+        ui_runtime.widgets().set_windows(windows);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     feed_service_lifecycle(&ui_runtime);
     // Before its first presentation can hear an opened URL, and before its
