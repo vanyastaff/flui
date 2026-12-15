@@ -903,7 +903,11 @@ protocol's own type for a row of its method table marked `Agent(window)`, so the
 method list of its own to fall behind the table. The call crosses to the owner as a
 `__runtime::WindowCall`, which carries no lease (the id travels beside it, in `AgentPort::call(lease, call)` and `UiCommand::Agent`), erases the method's types behind its
 `TypeId` and is opened only as the method it was made for, and is answered on a
-`__runtime::Reply` the owner may clone and answer once. Params that address another window are
+`__runtime::Reply` the owner may clone and answer once. `WindowLease::holds` sends the one call
+that is no window method, the ask of `session.holds` through the lease (ADR-0421 §6):
+`WindowCall::holds` makes it with `SessionHolds`' `TypeId` and a `Reply<WindowHolds>`, and the
+owner opens it with `WindowCall::open_holds` before it tries the table's methods, so it is
+still opened only as what it was made for. Params that address another window are
 refused `invalid_argument` before they are sent. Every failure is the protocol's `ErrorObject`, so
 a host relays it as it came. A lease owns one stream (`LeaseStream`, over
 `__runtime::LeaseLines`, 1024 lines), where its subscriptions' events and its recordings' rows go,

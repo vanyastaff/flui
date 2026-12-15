@@ -402,14 +402,15 @@ impl WindowLease {
     }
 
     /// Ask the window what this lease holds in it (`session.holds`, ADR-0421 §6): the owner
-    /// answers at its next drain, after every call the lease sent before this one, from the
-    /// lease's record and the input it holds.
+    /// reads the lease's record and the input it holds once the input jobs and held acts of the
+    /// calls the lease sent before this one are done, so the answer reads what those calls did.
     ///
     /// # Errors
     ///
     /// `gone` (kind `window`) once the window has closed and ended the lease; `busy` when the
     /// owner's inbox is full; `shutting_down` when the owner has gone. The answer is `gone` when
-    /// the window closes before the owner reads the record.
+    /// the window closes or the lease ends before the owner reads the record, `busy` when the
+    /// window keeps as many asks as it may, and `shutting_down` when the owner goes first.
     pub fn holds(&self) -> Result<AgentAnswer<WindowHolds>, ErrorObject> {
         let (call, answer) = WindowCall::holds();
         self.send(call)?;

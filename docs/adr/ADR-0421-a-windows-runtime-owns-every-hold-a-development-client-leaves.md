@@ -109,7 +109,7 @@ The targets, each held by a test of "Confirmation":
 | Inbox places a lease takes; places its end can find taken; leases a runtime admits | 0; 0; 256, the 257th refused `busy` | `a_runtime_admits_as_many_leases_as_it_keeps_end_places_for`; `a_lease_end_is_admitted_into_a_full_inbox`; `a_steady_stream_of_commands_allocates_nothing_in_the_inbox` |
 | What a command's place costs its sender | one atomic compare-and-swap, no allocation | `sending_a_command_allocates_nothing_for_its_place` (`CountingAllocator`) |
 | Lines a front end holds between its socket and its sink | 1, the line in the sink's hands: a sink that blocks stops the reading, and the app closes the conversation at its bound of 1024 | `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound` |
-| Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` | `a_conversation_drops_the_lease_of_a_closed_window` |
+| Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` once the closed window's stream is read out; until then its lease is kept for those lines and asked nothing | `a_conversation_drops_the_lease_of_a_closed_window` |
 | A recording's or a subscription's number | below 2^32, so exact in a JSON reader that holds a double | `a_hold_number_is_minted_below_two_to_the_thirty_two` |
 | Characters a qualifier adds to every handle a front end prints, an outline's included | at most 4, the run's tag of 1 to 3 and a `/`; the run's epoch once, in the outline's or snapshot's first line | `a_qualified_handle_is_at_most_four_characters_longer` |
 | Runs one `flui run` session tells apart by tag | 46 655 (`1` to `zzz`), the next refused | `a_run_tag_counts_from_one_to_zzz_and_is_refused_past_it` |
@@ -260,9 +260,12 @@ lease, so they have one holder, and the release names them beside the fields of 
   conversation passes one that names a window to that window's lease: it keeps no record of a
   recording or a subscription, and a row reaches the lease's stream whether or not its start's
   answer reached the client. A conversation holds one lease for each window it has called,
-  opened with its hello's role on first use, and drops each lease that `is_ended` before it
-  opens another and before it answers `session.holds`, so a window that closed leaves no entry
-  past the next of either. An in-process connection (ADR-0400) holds its leases the same way.
+  opened with its hello's role on first use. Before it opens another and before it asks what its
+  leases hold for `session.holds`, it drops each lease that is spent: ended and its stream read out,
+  so the lines a closed window sent are not lost. A lease that ended with lines still unread stays
+  until the conversation has passed them on, and `session.holds` asks only the leases not ended, so
+  a window that closed leaves no entry past the next open or `session.holds` after its stream is
+  read out. An in-process connection (ADR-0400) holds its leases the same way.
 - **An observer cannot hold input or a clock rate.** The type has no field for either. The
   method table states the same from the other side: a row whose hold is `Input` or `Clock` has
   an effect that changes the app, by a `const` assertion in the table's macro, and
@@ -762,10 +765,17 @@ pub struct WindowHolds {
 }
 ```
 
-The conversation drops each lease that `is_ended`, then asks each window it still has a lease
-on, through the lease, so the answer follows every call sent before it. A lease the close ends
-while it is asked answers `gone` and is left out of the answer, which a window that closed
-never fails. `WindowHolds` is built from the lease's record with every field named. It is the
+The conversation drops each lease that is spent (ended and its stream read out, §1), then asks
+each window whose lease has not ended, through the lease. The window's owner answers once the
+input jobs the lease queued and the acts it holds for actionability are done, so the answer reads
+what every call sent before it did: an `input.inject` or `input.release_actions` whose request
+timed out and is still queued or playing is in it. The conversation's deadline bounds the request
+as a read's: past it the answer is `timeout`, retry `soon`. A window that closes, or whose owner
+goes, while it is asked answers `gone` or `shutting_down` and is left out of the answer, which a
+window that closed never fails; any other failure, `busy` among them, fails the request.
+`WindowHolds` is filled from the lease's record and the input it holds, each read by a
+destructuring that names every field, so a kind of hold added to the record does not compile
+until the answer says what it holds. It is the
 instrument for five claims: what a call that timed out made, set or released (§4), what a test
 left at its end (ADR-0400 §7), what a command or a model holds now, what `change` reads of the
 lease (§3), and what a row leaves (Confirmation). A front end answers the question by calling
