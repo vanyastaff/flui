@@ -40,7 +40,9 @@ type UnknownHook = Rc<dyn Fn(&RoutePath)>;
 /// [`Routable::to_path`], is the current location.
 ///
 /// A `Router` builds a [`Navigator`] and places one [`PageRoute`] on it per
-/// value in its stack, so page transitions, heroes, `PopScope` and local
+/// value in no run of its stack, and one per run of a `#[nest]` variant, whose
+/// [`Outlet`](super::Outlet) shows the run's values (ADR-0443 §2), so page
+/// transitions, heroes, `PopScope` and local
 /// history work as they do on any navigator. Only `R` values enter that
 /// navigator as pages; a dialog or menu is a pageless popup a page pushes
 /// through its [`PageHandle`] (ADR-0330 §2).

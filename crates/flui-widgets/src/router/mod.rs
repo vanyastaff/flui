@@ -8,6 +8,11 @@
 //! stack with values (`push`, `replace`, `pop`) or with a location (`go`), and
 //! reads the location back.
 //!
+//! Consecutive values of one `#[nest]` variant with one printed prefix form a
+//! run, which the Router's navigator shows as one shell page; the [`Outlet`]
+//! the shell places shows the run's values on a navigator of its own
+//! (ADR-0443 §2).
+//!
 //! The navigator stays the page stack underneath (ADR-0330 §4): transitions,
 //! heroes, `PopScope` and local history are properties of the pages the
 //! router places. Its facade refuses pages that are not route values, keeps
