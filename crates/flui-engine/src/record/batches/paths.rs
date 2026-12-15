@@ -887,9 +887,12 @@ impl DrawBatcher {
 
         // Determine whether this path fill should be SSAA-routed.
         //
-        // Closed-form shapes (rect/rrect/circle/oval/arc) never reach `draw_path`
-        // — they go through `batches/shapes.rs` → instanced SDF.  So any Fill
-        // arriving here IS an arbitrary path.
+        // A closed-form shape drawn as itself (rect, rrect, circle, oval,
+        // arc) goes through `batches/shapes.rs` to an instance, and so does
+        // an antialiased `SrcOver` fill of a path made as one
+        // (`FramePainter::draw_path`, `PathShape`). A fill arriving here is a
+        // contour, a rounded shape with a corner the instance does not carry,
+        // or a paint the instance does not take.
         //
         // SSAA eligibility:
         //   1. Fill style (not stroke).

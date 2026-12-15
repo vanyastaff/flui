@@ -5,11 +5,13 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod clip_frames;
 mod command_transform;
 mod external_surface;
 mod frame_graph;
 mod glyph_route;
 mod image_boundary;
+mod path_shape;
 mod projective;
 mod rounded_clip;
 mod solid_shader;

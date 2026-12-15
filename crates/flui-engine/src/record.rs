@@ -13,6 +13,7 @@ pub(crate) mod ctm;
 pub(crate) mod effects;
 pub(crate) mod instancing;
 pub(crate) mod path_cache;
+pub(crate) mod path_shape;
 pub(crate) mod pixel_shift;
 pub(crate) mod plane_map;
 mod recency;

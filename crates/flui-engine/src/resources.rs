@@ -218,6 +218,12 @@ impl GpuResources {
         }
     }
 
+    /// The clip membership work the active frame has admitted so far.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const fn frame_clip_work(&self) -> usize {
+        self.frame_clip_work
+    }
+
     /// Admit cumulative texture sampling work before encoding filter passes.
     pub(crate) fn admit_effect_work(&mut self, work: usize) -> crate::error::Result<()> {
         const LIMIT: usize = 1_000_000_000;

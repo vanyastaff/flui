@@ -496,7 +496,7 @@ impl GpuStateStack {
         budget: &mut crate::record::budget::RecordingBudget,
         surface_size: (u32, u32),
     ) -> Result<(), crate::record::command_ir::RecordError> {
-        let link = self.fit_edges(rect).map_or(rect, |fitted| fitted.local());
+        let link = self.fit_rect_bounds(rect);
         let shape = crate::record::clip_geometry::ValidatedClip::rect(link)
             .map_err(crate::record::command_ir::RecordError::Geometry)?;
         self.append_clip(shape, op, hard, budget)?;
@@ -504,6 +504,13 @@ impl GpuStateStack {
             self.clip_rect(rect, surface_size);
         }
         Ok(())
+    }
+
+    /// `rect` on the device grid, the rectangle a rectangle clip's link
+    /// holds (ADR-0425 §4); as it is off the grid or thinner than a device
+    /// pixel.
+    pub(crate) fn fit_rect_bounds(&self, rect: Rect<f64>) -> Rect<f64> {
+        self.fit_edges(rect).map_or(rect, |fitted| fitted.local())
     }
 
     /// `rrect` with its bounds on the grid and its radii as recorded, the
