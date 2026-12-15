@@ -1,6 +1,7 @@
 //! `session.holds` over the agent's wire (ADR-0421 §6): what each of a connection's leases holds,
-//! window by window, asked through the lease so the answer follows every call sent before it,
-//! and the connection's subscriptions to the app's events beside them.
+//! window by window, asked through the lease and answered once the input and held acts of the
+//! calls sent before it are done, and the connection's subscriptions to the app's events beside
+//! them.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
@@ -11,9 +12,8 @@ use flui_foundation::testing::CountingWaker;
 use flui_protocol::{
     geometry::LogicalPoint, input::ActionSequence, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerButton, input::PointerDevice,
-    input::TrackpadAction,
-    overlay::BuildState, overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
-    record::RecordParams, tree::WindowId,
+    input::TrackpadAction, overlay::BuildState, overlay::BuildStatusParams, overlay::Diagnostic,
+    overlay::Diagnostics, record::RecordParams, tree::WindowId,
 };
 use flui_runtime::agent::{Limits, Session};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -447,8 +447,17 @@ fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
         &json!({}),
         pressed_at,
     ));
-    assert_eq!(input_of(&pressed), (json!(["mouse"]), json!([])), "{pressed}");
+    assert_eq!(
+        input_of(&pressed),
+        (json!(["mouse"]), json!([])),
+        "{pressed}"
+    );
 
+    // The press has played by now, whenever the ask before was answered: the release below is
+    // the one job of the lease queued.
+    for _ in 0..4 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
     let released_at = time_out(
         &mut driver,
         &waker,
@@ -592,7 +601,11 @@ fn session_holds_names_the_gesture_under_way_for_the_lease_that_began_it() {
         "session.holds",
         &json!({}),
     ));
-    assert_eq!(observed["windows"][0]["gesture"], json!(false), "{observed}");
+    assert_eq!(
+        observed["windows"][0]["gesture"],
+        json!(false),
+        "{observed}"
+    );
 }
 
 /// A connection that holds a span in each of two windows lists them in window order, whichever
@@ -644,4 +657,45 @@ fn session_holds_lists_windows_in_window_order() {
         })
         .collect::<Vec<WindowId>>();
     assert_eq!(answered, listed, "{held}");
+}
+
+/// A connection holds a span in a window and asks what it holds; the window's runtime goes before
+/// its owner answers. The answer lists no window and is no error: a lease whose owner went holds
+/// nothing.
+#[test]
+fn session_holds_leaves_out_a_window_whose_owner_went_while_it_was_asked() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let mut session = greeted(&service, Instant::now(), &waker);
+    let window = windows(&mut session, &mut host, &waker)[0];
+    let _ = result_of(ask(
+        &mut session,
+        &mut host,
+        &waker,
+        1,
+        "perf.start",
+        &json!({ "window": window }),
+    ));
+
+    let now = Instant::now();
+    session.receive(
+        &line(&json!({ "id": 2, "method": "session.holds", "params": {} })),
+        now,
+    );
+    session.poll(now, &waker);
+    assert!(
+        transmitted(&mut session).is_empty(),
+        "no owner has answered"
+    );
+    drop(host);
+    session.poll(now, &waker);
+    let answer = transmitted(&mut session)
+        .into_iter()
+        .find(|line| line["id"] == 2)
+        .expect("session.holds is answered once the owner went");
+    assert_eq!(
+        result_of(answer),
+        json!({ "windows": [], "app_subscriptions": [] }),
+    );
 }

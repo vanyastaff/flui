@@ -598,7 +598,10 @@ impl AgentInput {
     /// The asks whose lease has no job here and of which `holds_acts` says it holds no act, in
     /// the order they came, taken out to be answered; the asks nobody awaits any more are let
     /// go.
-    pub(super) fn take_answerable(&mut self, holds_acts: impl Fn(LeaseId) -> bool) -> Vec<HoldsAsk> {
+    pub(super) fn take_answerable(
+        &mut self,
+        holds_acts: impl Fn(LeaseId) -> bool,
+    ) -> Vec<HoldsAsk> {
         let (ready, waiting): (Vec<HoldsAsk>, Vec<HoldsAsk>) = std::mem::take(&mut self.asks)
             .into_iter()
             .filter(|ask| ask.reply.is_awaited())

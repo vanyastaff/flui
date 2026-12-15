@@ -1293,3 +1293,21 @@ impl Held {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::input::keyboard::NamedKey;
+
+    use super::{key_name, key_named};
+
+    /// `key_name` gives back the name `key_named` read, for every W3C key name, a dead key and
+    /// the text a key types: `session.holds` lists a key as the sequence named it.
+    #[test]
+    fn key_name_is_the_inverse_of_key_named() {
+        let names = NamedKey::ALL.iter().map(|named| named.as_str());
+        for name in names.chain(["a", "A", "é", "1", " ", "Dead"]) {
+            let key = key_named(name).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(key_name(&key), name, "{key:?}");
+        }
+    }
+}
