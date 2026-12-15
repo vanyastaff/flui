@@ -169,6 +169,10 @@ fn native_linux() {
                 "native_linux::an_app_whose_window_is_never_drawn_still_quits",
                 native_linux::an_app_whose_window_is_never_drawn_still_quits as fn(),
             ),
+            (
+                "native_linux::an_idle_window_draws_no_frame_and_sleeps",
+                native_linux::an_idle_window_draws_no_frame_and_sleeps as fn(),
+            ),
         ],
     );
 }
@@ -205,6 +209,71 @@ fn runner_keyboard_traversal() {
 ))]
 #[path = "runner_open.rs"]
 mod runner_open;
+
+// The same kit, with windows a widget and `on_ready` open through `Windows`.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "runner_windows.rs"]
+mod runner_windows;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn runner_windows() {
+    run_table(
+        "runner_windows",
+        &[
+            (
+                "runner_windows::a_widget_opens_a_window_through_windows",
+                runner_windows::a_widget_opens_a_window_through_windows as fn(),
+            ),
+            (
+                "runner_windows::on_ready_opens_a_window_through_windows",
+                runner_windows::on_ready_opens_a_window_through_windows as fn(),
+            ),
+            (
+                "runner_windows::dropping_the_open_window_closes_it",
+                runner_windows::dropping_the_open_window_closes_it as fn(),
+            ),
+            (
+                "runner_windows::a_window_the_user_closes_reads_closed",
+                runner_windows::a_window_the_user_closes_reads_closed as fn(),
+            ),
+            (
+                "runner_windows::a_quit_closes_a_window_on_ready_opened",
+                runner_windows::a_quit_closes_a_window_on_ready_opened as fn(),
+            ),
+            (
+                "runner_windows::an_open_from_the_last_window_keeps_the_loop",
+                runner_windows::an_open_from_the_last_window_keeps_the_loop as fn(),
+            ),
+            (
+                "runner_windows::a_root_that_panics_while_mounting_fails_as_panicked",
+                runner_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
+            ),
+            (
+                "runner_windows::dropping_an_opening_window_leaves_no_window",
+                runner_windows::dropping_an_opening_window_leaves_no_window as fn(),
+            ),
+            (
+                "runner_windows::the_application_handler_hears_a_root_panic_of_an_opened_window",
+                runner_windows::the_application_handler_hears_a_root_panic_of_an_opened_window
+                    as fn(),
+            ),
+            (
+                "runner_windows::a_held_window_refuses_its_owner_and_close_now_passes_the_hold",
+                runner_windows::a_held_window_refuses_its_owner_and_close_now_passes_the_hold
+                    as fn(),
+            ),
+        ],
+    );
+}
 
 #[cfg(all(
     not(target_os = "android"),

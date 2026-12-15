@@ -420,3 +420,105 @@ pub(crate) fn a_text_shadow_extent_covers_its_blur() {
         "a non-finite offset records nothing"
     );
 }
+
+/// The bold a run paints on a face that lacks its weight: the bundled
+/// Roboto, which has only Regular, is emboldened from SemiBold up by the
+/// weight it lacks (none at Medium, 200 at SemiBold, 500 at Black), and a
+/// face with a `wght` axis reaches every weight through
+/// its instance and is never emboldened.
+pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
+    use flui_painting::glyphs::Synthesis;
+    use flui_painting::typography::FontWeight;
+
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(include_bytes!("../assets/fonts/probe-variable-wght.ttf"))
+        .expect("the generated variable face loads");
+    let added = |family: Option<&str>, text: &str, weight: FontWeight| -> Vec<u16> {
+        let style = TextStyle {
+            font_family: family.map(Into::into),
+            font_weight: Some(weight),
+            ..base()
+        };
+        let painter = laid_out(
+            &fonts,
+            TextPainter::new().with_text(TextSpan::styled(text, style)),
+            f64::INFINITY,
+        );
+        text_paragraph(&painted(&painter))
+            .runs()
+            .map(|run| run.synthesis().embolden_weight)
+            .collect::<Vec<u16>>()
+    };
+    for (weight, expected) in [
+        (FontWeight::W400, 0),
+        (FontWeight::W500, 0),
+        (FontWeight::W600, 200),
+        (FontWeight::W700, Synthesis::FULL_EMBOLDEN_WEIGHT),
+        (FontWeight::W900, 500),
+    ] {
+        assert_eq!(
+            added(None, "Hamburg", weight),
+            [expected],
+            "Roboto Regular asked for {weight:?}"
+        );
+    }
+    for weight in [FontWeight::W600, FontWeight::W900] {
+        assert_eq!(
+            added(Some("FLUI Probe Variable"), "AA", weight),
+            [0],
+            "the variable face asked for {weight:?}"
+        );
+    }
+}
+
+/// A face whose `OS/2` weight class is not a CSS weight (here 0) has no
+/// weight to compare, so a bold style on it is not emboldened: read as 0 it
+/// would lack the capped 600 and paint at twice the Bold growth.
+pub(crate) fn a_face_with_no_css_weight_class_is_not_emboldened() {
+    use flui_painting::typography::FontWeight;
+
+    let mut bytes = include_bytes!("../assets/fonts/probe-sans-400.ttf").to_vec();
+    set_weight_class(&mut bytes, 0);
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(bytes)
+        .expect("the probe face with a patched weight class loads");
+    let style = TextStyle {
+        font_family: Some("FLUI Probe Sans".into()),
+        font_weight: Some(FontWeight::W700),
+        ..base()
+    };
+    let painter = laid_out(
+        &fonts,
+        TextPainter::new().with_text(TextSpan::styled("A", style)),
+        f64::INFINITY,
+    );
+    let paragraph = text_paragraph(&painted(&painter));
+    let runs = paragraph
+        .runs()
+        .map(|run| run.synthesis().embolden_weight)
+        .collect::<Vec<u16>>();
+    assert_eq!(runs, [0], "a bold style on a face of weight class 0");
+}
+
+/// Writes `class` into the `OS/2` table's `usWeightClass` (offset 4) of the
+/// single-face font `bytes`.
+fn set_weight_class(bytes: &mut [u8], class: u16) {
+    let read_u16 = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let tables = usize::from(read_u16(4));
+    let os2 = (0..tables)
+        .map(|index| 12 + 16 * index)
+        .find(|&record| &bytes[record..record + 4] == b"OS/2")
+        .map(|record| {
+            u32::from_be_bytes([
+                bytes[record + 8],
+                bytes[record + 9],
+                bytes[record + 10],
+                bytes[record + 11],
+            ])
+        })
+        .expect("the probe face has an OS/2 table");
+    let at = usize::try_from(os2).expect("a table offset fits usize") + 4;
+    bytes[at..at + 2].copy_from_slice(&class.to_be_bytes());
+}

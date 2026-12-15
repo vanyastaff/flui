@@ -36,7 +36,7 @@ use super::host::{APP_RUNTIME, MainWindow, ReopenAnswer};
 use crate::app::window_registry::{OpenDestination, WindowRegistry};
 
 /// The callback an application hears its opened files with.
-pub(crate) type OpenFilesCallback = Rc<dyn Fn(&[OpenedFile])>;
+pub(crate) type OpenFilesCallback = Rc<dyn Fn(&[OpenedFile], Option<flui_view::Windows>)>;
 
 /// What an [`Application`](crate::Application) set about what the operating
 /// system opens it with.
@@ -515,7 +515,7 @@ impl OpenRouting {
         }
         let callback = self.on_open_files.borrow().clone();
         if let Some(callback) = callback {
-            first.contain(|| callback(&files));
+            first.contain(|| callback(&files, super::loop_windows()));
         } else {
             tracing::info!(
                 files = files.len(),
