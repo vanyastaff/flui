@@ -19,4 +19,4 @@
   from the version that has it, and `NotOnThisDevice` below it: the window material on iOS, on
   Android (API 31, where the device blurs across windows) and on an AppKit window off the main
   lane; the macOS frame-rate hint (macOS 14); the pointer's shape on Android (API 24) and on an
-  iPad (iOS 13.4); a `Win32Window` value newer than the host.
+  iPad; a `Win32Window` value newer than the host.

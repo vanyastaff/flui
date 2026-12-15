@@ -3,9 +3,11 @@
 //! the locale's language, the system cascade list for that language as the
 //! common list, and the face it picks for an emoji.
 //!
-//! `CTFontCreateForStringWithLanguage` is macOS 10.15 and iOS 13; FLUI's
-//! macOS floor is 10.13, so it is looked up by name at run time and, where
-//! the system lacks it, `CTFontCreateForString` (no language) answers. A
+//! `CTFontCreateForStringWithLanguage` is macOS 10.15 and iOS 13, below both
+//! floors, so a linked call would serve as well
+//! (`docs/gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices`);
+//! it is looked up by name at run time and, where the lookup finds nothing,
+//! `CTFontCreateForString` (no language) answers. A
 //! font in a collection file (`.ttc`) is named by its family, since CoreText
 //! gives a face's file but not its index in the file.
 

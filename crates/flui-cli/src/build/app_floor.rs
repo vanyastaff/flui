@@ -215,12 +215,10 @@ impl PlatformsConfig {
                     floors.android = Some(level);
                 }
                 "macos" => {
-                    // The lower of the two architectures' floors: each build
-                    // still takes the higher of this and its own.
                     floors.macos = Some(at_least(
                         "macos",
                         release("macos", stated)?,
-                        AppleRelease::from_parts(platform_floor::MACOS_X86_64),
+                        AppleRelease::from_parts(platform_floor::MACOS),
                         stated,
                     )?);
                 }
@@ -313,13 +311,9 @@ impl AppFloors {
         self.ios.map_or(floor, |app| app.max(floor))
     }
 
-    /// The macOS release a build for `triple`'s architecture states.
-    pub(crate) fn macos(&self, triple: &str) -> AppleRelease {
-        let floor = AppleRelease::from_parts(if triple.starts_with("aarch64") {
-            platform_floor::MACOS_AARCH64
-        } else {
-            platform_floor::MACOS_X86_64
-        });
+    /// The macOS release the bundle and the binary state.
+    pub(crate) fn macos(&self) -> AppleRelease {
+        let floor = AppleRelease::from_parts(platform_floor::MACOS);
         self.macos.map_or(floor, |app| app.max(floor))
     }
 
@@ -348,7 +342,7 @@ impl AppFloors {
                 env.push(("FLUI_APP_MIN_IOS", app.to_string()));
             }
         } else if triple.contains("-apple-darwin") {
-            env.push(("MACOSX_DEPLOYMENT_TARGET", self.macos(triple).to_string()));
+            env.push(("MACOSX_DEPLOYMENT_TARGET", self.macos().to_string()));
             if let Some(app) = self.macos {
                 env.push(("FLUI_APP_MIN_MACOS", app.to_string()));
             }
@@ -367,16 +361,12 @@ impl AppFloors {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppFloorError, AppFloors, AppleRelease, PlatformsConfig};
+    use super::{AppFloorError, AppFloors, PlatformsConfig};
 
     fn floors(toml: &str) -> Result<AppFloors, AppFloorError> {
         toml::from_str::<PlatformsConfig>(toml)
             .expect("the tables parse")
             .floors()
-    }
-
-    fn release(text: &str) -> AppleRelease {
-        text.parse().expect("a release")
     }
 
     /// A `min` at or above FLUI's floor raises it; below it, for the web or
@@ -392,13 +382,18 @@ mod tests {
             ),
             (
                 "[ios]\nmin = \"12.4\"",
-                "flui.toml: [platforms.ios] min = \"12.4\" is below FLUI's floor for ios, 13.0; \
+                "flui.toml: [platforms.ios] min = \"12.4\" is below FLUI's floor for ios, 15.0; \
                  raise it, or remove the table to use FLUI's floor",
             ),
             (
-                "[macos]\nmin = \"10.12\"",
-                "flui.toml: [platforms.macos] min = \"10.12\" is below FLUI's floor for macos, \
-                 10.13; raise it, or remove the table to use FLUI's floor",
+                "[ios]\nmin = \"14.8\"",
+                "flui.toml: [platforms.ios] min = \"14.8\" is below FLUI's floor for ios, 15.0; \
+                 raise it, or remove the table to use FLUI's floor",
+            ),
+            (
+                "[macos]\nmin = \"10.15\"",
+                "flui.toml: [platforms.macos] min = \"10.15\" is below FLUI's floor for macos, \
+                 11.0; raise it, or remove the table to use FLUI's floor",
             ),
             (
                 "[windows]\nmin = 9600",
@@ -462,39 +457,18 @@ mod tests {
         for (label, found, expected) in [
             ("android raised", raised.android_api().to_string(), "26"),
             ("ios raised", raised.ios().to_string(), "15.4.1"),
-            (
-                "macos raised",
-                raised.macos("aarch64-apple-darwin").to_string(),
-                "12.0",
-            ),
+            ("macos raised", raised.macos().to_string(), "12.0"),
             (
                 "android inherited",
                 inherited.android_api().to_string(),
                 "23",
             ),
-            ("ios inherited", inherited.ios().to_string(), "13.0"),
-            (
-                "macos arm64",
-                inherited.macos("aarch64-apple-darwin").to_string(),
-                "11.0",
-            ),
-            (
-                "macos intel",
-                inherited.macos("x86_64-apple-darwin").to_string(),
-                "10.13",
-            ),
+            ("ios inherited", inherited.ios().to_string(), "15.0"),
+            ("macos inherited", inherited.macos().to_string(), "11.0"),
         ] {
             if found != expected {
                 failures.push(format!("{label}: {found}"));
             }
-        }
-        // 10.15 is above the Intel floor but below the arm64 one: each build
-        // takes the higher of the two.
-        let between = floors("[macos]\nmin = \"10.15\"").expect("above the lower floor");
-        if between.macos("aarch64-apple-darwin") != release("11.0")
-            || between.macos("x86_64-apple-darwin") != release("10.15")
-        {
-            failures.push(format!("macos between the floors: {between:?}"));
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }
@@ -503,26 +477,31 @@ mod tests {
     /// value goes to the build only when `flui.toml` states one.
     #[test]
     fn cargo_env_carries_the_deployment_target_and_the_app_floor() {
-        let raised = floors("[ios]\nmin = \"15.0\"\n[windows]\nmin = 19041").expect("raised");
+        let raised = floors("[ios]\nmin = \"16.4\"\n[windows]\nmin = 19041").expect("raised");
         let inherited = AppFloors::default();
         let cases = [
             (
                 &raised,
                 "aarch64-apple-ios",
                 vec![
-                    ("IPHONEOS_DEPLOYMENT_TARGET", "15.0"),
-                    ("FLUI_APP_MIN_IOS", "15.0"),
+                    ("IPHONEOS_DEPLOYMENT_TARGET", "16.4"),
+                    ("FLUI_APP_MIN_IOS", "16.4"),
                 ],
             ),
             (
                 &inherited,
                 "aarch64-apple-ios-sim",
-                vec![("IPHONEOS_DEPLOYMENT_TARGET", "13.0")],
+                vec![("IPHONEOS_DEPLOYMENT_TARGET", "15.0")],
             ),
             (
                 &inherited,
                 "x86_64-apple-darwin",
-                vec![("MACOSX_DEPLOYMENT_TARGET", "10.13")],
+                vec![("MACOSX_DEPLOYMENT_TARGET", "11.0")],
+            ),
+            (
+                &inherited,
+                "aarch64-apple-darwin",
+                vec![("MACOSX_DEPLOYMENT_TARGET", "11.0")],
             ),
             (
                 &raised,

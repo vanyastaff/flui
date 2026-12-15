@@ -271,7 +271,7 @@ impl DesktopBuilder {
             bundle,
             numbers: &numbers,
             executable: &exe_name,
-            minimum: &ctx.floors.macos(&triple).to_string(),
+            minimum: &ctx.floors.macos().to_string(),
             declarations: &declarations,
         });
 

@@ -2,10 +2,7 @@
 //! acquiring widget's window.
 //!
 //! A filter becomes what the panel allows (ADR-0360 §3, §4), as
-//! `apple::content_types` maps it. From macOS 11 that is its allowed
-//! content types; below macOS 11, on an Intel Mac, it is the allowed file
-//! types, the extensions' last parts, and a filter with a MIME type answers
-//! `NotOnThisDevice`.
+//! `apple::content_types` maps it: the panel's allowed content types.
 //!
 //! macOS admits a file whose type conforms to an allowed one (`.swift` under
 //! `txt`, `.docx` under `zip`) and derives a type from the last part of a
@@ -162,10 +159,9 @@ mod appkit {
     use super::{ABORTED, PanelPick, open_answer, save_answer, with_grants};
     use crate::apple::bookmark::bookmark;
     use crate::apple::content_types::{
-        ContentFilter, HasContentTypes, Judged, NameRule, content_filter, unsupported, ut_type,
+        ContentFilter, Judged, NameRule, content_filter, unsupported, ut_type,
     };
     use crate::apple::modal::Pending;
-    use crate::apple::version::MacOSVersion;
     use crate::apple::{file_url, url_path};
     use crate::dialog::{
         DialogError, DialogHold, FileDialogBackend, OpenRequest, OpenResult, SaveRequest,
@@ -239,7 +235,7 @@ mod appkit {
         /// file gone since it was listed, a volume that stopped answering).
         #[expect(
             deprecated,
-            reason = "its successor, NSURLContentTypeKey, is macOS 11 and a symbol the floor's Foundation lacks"
+            reason = "NameRule::conforms takes the identifier; its successor, NSURLContentTypeKey, is not read yet (docs/gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices)"
         )]
         fn read(item: &NSURL) -> Option<Self> {
             // SAFETY: Foundation's resource key constants live for the
@@ -358,63 +354,30 @@ mod appkit {
     /// [`FileDialogBackend`] over the open and save panels.
     pub(crate) struct MacDialogs {
         mtm: MainThreadMarker,
-        content_types: Option<HasContentTypes>,
         panels: Panels,
         /// Where an open that keeps access makes its picks' bookmarks.
         queue: Rc<OffOwner>,
     }
 
     impl MacDialogs {
-        pub(crate) fn new(
-            mtm: MainThreadMarker,
-            version: MacOSVersion,
-            queue: Rc<OffOwner>,
-        ) -> Self {
-            Self::with_panels(mtm, version, APPKIT_PANELS, queue)
+        pub(crate) fn new(mtm: MainThreadMarker, queue: Rc<OffOwner>) -> Self {
+            Self::with_panels(mtm, APPKIT_PANELS, queue)
         }
 
-        fn with_panels(
-            mtm: MainThreadMarker,
-            version: MacOSVersion,
-            panels: Panels,
-            queue: Rc<OffOwner>,
-        ) -> Self {
-            Self {
-                mtm,
-                content_types: HasContentTypes::on(version),
-                panels,
-                queue,
-            }
+        fn with_panels(mtm: MainThreadMarker, panels: Panels, queue: Rc<OffOwner>) -> Self {
+            Self { mtm, panels, queue }
         }
 
-        /// Allow `filter` on `panel`: its content types from macOS 11, its
-        /// extensions' last parts as file types below it. A type the system
-        /// does not know, or a MIME pattern below macOS 11, refuses the
-        /// request. A filter that names a file exactly is checked the same
-        /// and then leaves the panel allowing every file, since no type
-        /// expresses a name.
-        fn allow(&self, panel: &NSSavePanel, filter: &ContentFilter) -> Result<(), DialogError> {
+        /// Allow `filter`'s content types on `panel`. A type the system does
+        /// not know refuses the request. A filter that names a file exactly
+        /// is checked the same and then leaves the panel allowing every
+        /// file, since no type expresses a name.
+        fn allow(panel: &NSSavePanel, filter: &ContentFilter) -> Result<(), DialogError> {
             let refused = || unsupported(UnsupportedReason::NotOnThisDevice);
-            let Some(proof) = self.content_types else {
-                let names = filter.file_types().ok_or_else(refused)?;
-                if !filter.restricts_by_type() {
-                    return Ok(());
-                }
-                let names = names
-                    .iter()
-                    .map(|name| NSString::from_str(name))
-                    .collect::<Vec<Retained<NSString>>>();
-                #[expect(
-                    deprecated,
-                    reason = "the content types replacing it are macOS 11, above this Mac"
-                )]
-                panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&names)));
-                return Ok(());
-            };
             let types = filter
                 .types
                 .iter()
-                .map(|content_type| ut_type(proof, content_type))
+                .map(ut_type)
                 .collect::<Option<Vec<Retained<AnyObject>>>>()
                 .ok_or_else(refused)?;
             if !filter.restricts_by_type() {
@@ -523,8 +486,8 @@ mod appkit {
             let mut rule = None;
             let filtered = content_filter(&request.filters).and_then(|filter| match filter {
                 Some(filter) => {
-                    self.allow(&panel, &filter)?;
-                    rule = Some(Rc::new(NameRule::new(self.content_types, &filter)));
+                    Self::allow(&panel, &filter)?;
+                    rule = Some(Rc::new(NameRule::new(&filter)));
                     Ok(())
                 }
                 None => Ok(()),
@@ -620,7 +583,7 @@ mod appkit {
                 panel.setNameFieldStringValue(&NSString::from_str(name));
             }
             let filtered = content_filter(&request.filters).and_then(|filter| match filter {
-                Some(filter) => self.allow(&panel, &filter),
+                Some(filter) => Self::allow(&panel, &filter),
                 None => Ok(()),
             });
             if let Err(refusal) = filtered {
@@ -668,7 +631,6 @@ mod appkit {
         use objc2_app_kit::{NSOpenPanel, NSSavePanel};
 
         use super::{MacDialogs, Panels};
-        use crate::apple::version::MacOSVersion;
         use crate::dialog::{
             DialogError, FileDialogCapability, FileDialogs, OpenRequest, OpenResult, SaveRequest,
             SaveResult,
@@ -712,7 +674,7 @@ mod appkit {
             let owner = TestOwner::new();
             let (window, _closer) = window();
             let dialogs = FileDialogs::try_new(
-                MacDialogs::with_panels(mtm, MacOSVersion::new(14, 0, 0), NO_PANELS, Rc::default()),
+                MacDialogs::with_panels(mtm, NO_PANELS, Rc::default()),
                 &owner.ctx(Some(window)),
             )
             .expect("a window has dialogs");

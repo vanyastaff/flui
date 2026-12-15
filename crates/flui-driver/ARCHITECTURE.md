@@ -322,8 +322,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   tap, takes an event for the lane's only with the private state, the tag and the driver's
   process id together, and a tap the system turned off ends the run.
 - **A privacy permission is asked, never awaited.** Before every event, release and read that
-  needs Accessibility, Input Monitoring or Screen Recording, the macOS lane preflights it (from
-  macOS 10.15, the release that brought them) and refuses with `not_supported` naming
+  needs Accessibility, Input Monitoring or Screen Recording, the macOS lane preflights it and
+  refuses with `not_supported` naming
   `macos_permission_<name>`, since the person can take one back mid-run and an event posted
   without it is dropped with no word; a release refused so leaves its key or button held and
   named (`Error::ReleaseFailed`). It never shows or waits on a prompt.

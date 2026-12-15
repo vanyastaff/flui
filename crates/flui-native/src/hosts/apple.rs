@@ -169,10 +169,11 @@ static_assertions::assert_not_impl_any!(MacOSPlatform: Send, Sync);
 /// application delegate and attaches each scene's window from the scene
 /// delegate (`owner::apple::ios`); a `CADisplayLink` paces the frames.
 ///
-/// The target is iOS 13. `objc2`'s bindings span later releases, so a call
-/// the SDK marks newer than 13 takes the proof a version gate hands out
-/// (`version::gate`, ADR-0244): `CADisplayLink.preferredFrameRateRange` (iOS
-/// 15) is one, and before iOS 15 the link gets `preferredFramesPerSecond`.
+/// The target is the iOS floor (`platform-support.toml`). `objc2`'s bindings
+/// span later releases, so a call the SDK marks newer than the floor takes the
+/// proof a version gate hands out (`version::gate`, ADR-0244):
+/// `UIScreen.potentialEDRHeadroom` (iOS 16) is one, and before iOS 16 a screen
+/// reports no extended-range headroom.
 #[cfg(target_os = "ios")]
 pub type IOSPlatform = HostPlatform<Apple>;
 

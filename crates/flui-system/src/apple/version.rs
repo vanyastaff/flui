@@ -11,9 +11,7 @@
 //! errors. A version that could not be read unlocks nothing.
 //!
 //! Each system has its own version type (`MacOSVersion`, `IOSVersion`),
-//! so a gate written for one is never asked of the other. The macOS floor
-//! differs by architecture (`MACOS_FLOOR`), so a gate between its two
-//! floors exists on x86_64 only.
+//! so a gate written for one is never asked of the other.
 
 use std::fmt;
 use std::marker::PhantomData;

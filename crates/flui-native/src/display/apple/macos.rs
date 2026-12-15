@@ -48,8 +48,6 @@ use objc2_foundation::{
 
 use flui_platform::{DisplayDescription, DisplayId, DisplayKey, DisplaySnapshot};
 
-#[cfg(not(target_arch = "aarch64"))]
-use super::screen::MacosPotentialHeadroom;
 use super::screen::screen_bounds;
 use super::screen::{macos_display_key, macos_display_persistent_key, screen_color};
 use super::screen_cadence::{self, CvTime, Panel, PowerMode, ProcessPowerState};
@@ -319,15 +317,8 @@ impl MacosDisplays {
                 display_id.map_or(Panel::External, panel_of),
                 power,
             );
-            // Every arm64 Mac runs macOS 11 or later, which has the report;
-            // x86_64 reaches back to 10.13 and asks the gate.
-            #[cfg(target_arch = "aarch64")]
+            // The report came with macOS 10.15, below the floor.
             let potential = Some(screen.maximumPotentialExtendedDynamicRangeColorComponentValue());
-            #[cfg(not(target_arch = "aarch64"))]
-            let potential = self
-                .version
-                .since::<MacosPotentialHeadroom>()
-                .map(|_| screen.maximumPotentialExtendedDynamicRangeColorComponentValue());
             display = display.with_color(Ok(screen_color(
                 screen.canRepresentDisplayGamut(NSDisplayGamut::P3),
                 potential,

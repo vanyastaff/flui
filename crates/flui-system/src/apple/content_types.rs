@@ -23,8 +23,9 @@
 //! the dialog allowing every type ([`ContentFilter::restricts_by_type`]) and
 //! each item to the contract's rule (ADR-0374).
 //!
-//! `UTType` is macOS 11 and iOS 14, in a framework the floors lack, so the
-//! class is looked up at run time behind `HasContentTypes`, never linked.
+//! `UTType` is macOS 11 and iOS 14, below both floors. The class is looked up
+//! at run time, never linked
+//! (`docs/gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices`).
 
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -53,22 +54,9 @@ pub(crate) struct ContentFilter {
 }
 
 impl ContentFilter {
-    /// The file types a macOS panel without content types allows: the
-    /// extensions' last parts, or `None` when a MIME pattern needs a type.
-    #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn file_types(&self) -> Option<Vec<String>> {
-        self.types
-            .iter()
-            .map(|content_type| match content_type {
-                ContentType::Extension(extension) => Some(extension.clone()),
-                ContentType::Mime(_) | ContentType::Identifier(_) => None,
-            })
-            .collect::<Option<Vec<String>>>()
-    }
-
     /// Whether the dialog itself can be told what to allow: not when a
-    /// filter names a file exactly, which no content type and no file type
-    /// expresses (ADR-0374). The dialog then allows every file, and what the
+    /// filter names a file exactly, which no content type expresses
+    /// (ADR-0374). The dialog then allows every file, and what the
     /// request means is left to the rule each item is judged by.
     pub(crate) fn restricts_by_type(&self) -> bool {
         self.filters
@@ -160,33 +148,8 @@ pub(crate) fn judge_item(
     }
 }
 
-/// `UTType` and the panels' content types, macOS 11: below it a filter is
-/// the panel's allowed file types, and one with a MIME type answers
-/// `NotOnThisDevice`. On arm64 the floor is 11, and the types are always
-/// there.
-#[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
-pub(crate) enum ContentTypesOnMacOS {}
-
-#[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
-impl super::version::Gate for ContentTypesOnMacOS {
-    type System = super::version::OnMacOS;
-    const SINCE: (u32, u32, u32) = (11, 0, 0);
-}
-
-/// `UTType` and the document picker's initializers that take content
-/// types, iOS 14: below it an open without filters shows the picker of
-/// every document, and one with filters answers `NotOnThisDevice`.
-#[cfg(any(target_os = "ios", test))]
-pub(crate) enum ContentTypesOnIOS {}
-
-#[cfg(any(target_os = "ios", test))]
-impl super::version::Gate for ContentTypesOnIOS {
-    type System = super::version::OnIOS;
-    const SINCE: (u32, u32, u32) = (14, 0, 0);
-}
-
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) use foundation::{HasContentTypes, NameRule, ut_type};
+pub(crate) use foundation::{NameRule, ut_type};
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[expect(unsafe_code, reason = "UTType through the runtime")]
@@ -200,50 +163,10 @@ mod foundation {
     use super::{ContentFilter, ContentType, Judged, judge_item};
     use crate::dialog::FileFilter;
 
-    /// Evidence that the running system has `UTType` and its dialogs'
-    /// content types; made from the system's version alone.
-    #[derive(Clone, Copy, Debug)]
-    pub(crate) struct HasContentTypes(());
-
-    #[cfg(target_os = "macos")]
-    impl HasContentTypes {
-        /// The evidence on macOS at `version`.
-        #[cfg(target_arch = "aarch64")]
-        #[expect(
-            clippy::unnecessary_wraps,
-            reason = "the x86_64 build of the same function answers None below macOS 11"
-        )]
-        pub(crate) fn on(_version: super::super::version::MacOSVersion) -> Option<Self> {
-            Some(Self(()))
-        }
-
-        /// The evidence on macOS at `version`.
-        #[cfg(not(target_arch = "aarch64"))]
-        pub(crate) fn on(version: super::super::version::MacOSVersion) -> Option<Self> {
-            version
-                .since::<super::ContentTypesOnMacOS>()
-                .map(|_| Self(()))
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    impl HasContentTypes {
-        /// The evidence on iOS at `version`.
-        pub(crate) fn on(version: super::super::version::IOSVersion) -> Option<Self> {
-            version
-                .since::<super::ContentTypesOnIOS>()
-                .map(|_| Self(()))
-        }
-    }
-
     /// The `UTType` `content_type` names, looked up at run time: the class
-    /// is in UniformTypeIdentifiers, which AppKit and UIKit load on the
-    /// systems the evidence is made on. `None` for a type the system does
-    /// not know. The class answers on any thread.
-    pub(crate) fn ut_type(
-        _: HasContentTypes,
-        content_type: &ContentType,
-    ) -> Option<Retained<AnyObject>> {
+    /// is in UniformTypeIdentifiers, which AppKit and UIKit load. `None` for
+    /// a type the system does not know. The class answers on any thread.
+    pub(crate) fn ut_type(content_type: &ContentType) -> Option<Retained<AnyObject>> {
         let class = AnyClass::get(c"UTType")?;
         // SAFETY: each is a class method of `UTType` taking an `NSString`
         // and returning a nullable, autoreleased `UTType`.
@@ -265,25 +188,21 @@ mod foundation {
 
     /// The contract's rule for the items of a filtered dialog: the
     /// request's extensions, matched by name, and the types of its MIME
-    /// patterns (none without the evidence, where such a request is
-    /// refused).
+    /// patterns.
     pub(crate) struct NameRule {
         filters: Vec<FileFilter>,
         mime_types: Vec<Retained<AnyObject>>,
     }
 
     impl NameRule {
-        /// The rule of `filter`, on a system with `content_types` or
-        /// without.
-        pub(crate) fn new(content_types: Option<HasContentTypes>, filter: &ContentFilter) -> Self {
-            let mime_types = content_types.map_or_else(Vec::new, |proof| {
-                filter
-                    .types
-                    .iter()
-                    .filter(|content_type| !matches!(content_type, ContentType::Extension(_)))
-                    .filter_map(|content_type| ut_type(proof, content_type))
-                    .collect::<Vec<Retained<AnyObject>>>()
-            });
+        /// The rule of `filter`.
+        pub(crate) fn new(filter: &ContentFilter) -> Self {
+            let mime_types = filter
+                .types
+                .iter()
+                .filter(|content_type| !matches!(content_type, ContentType::Extension(_)))
+                .filter_map(ut_type)
+                .collect::<Vec<Retained<AnyObject>>>();
             Self {
                 filters: filter.filters.clone(),
                 mime_types,
@@ -344,7 +263,7 @@ mod foundation {
         #[cfg(target_os = "ios")]
         #[expect(
             deprecated,
-            reason = "its successor, NSURLContentTypeKey, is iOS 14 and a symbol the floor's Foundation lacks"
+            reason = "NameRule::conforms takes the identifier; its successor, NSURLContentTypeKey, is not read yet (docs/gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices)"
         )]
         pub(crate) fn type_conforms(&self, item: &NSURL) -> Option<bool> {
             if self.mime_types.is_empty() {
@@ -370,12 +289,6 @@ mod tests {
 
     use super::{ContentType, Judged, content_filter, judge_item};
     use crate::dialog::{DialogError, FileDialogCapability, FileFilter};
-
-    fn extensions(list: &[&str]) -> Vec<String> {
-        list.iter()
-            .map(|extension| (*extension).to_owned())
-            .collect()
-    }
 
     #[test]
     fn a_filter_allows_each_type_once_and_a_several_part_extension_by_its_last_part() {
@@ -405,16 +318,6 @@ mod tests {
         assert_eq!(
             filter.filters, filters,
             "a pick's name is held to the request's own filters"
-        );
-        assert_eq!(filter.file_types(), None, "a MIME pattern needs a type");
-
-        let plain = content_filter(&[FileFilter::new("Archives").extension("tar.gz")])
-            .expect("maps")
-            .expect("given");
-        assert_eq!(
-            plain.file_types(),
-            Some(extensions(&["gz"])),
-            "below macOS 11 a panel allows the last part, and the delegate checks the name"
         );
         assert_eq!(content_filter(&[]), Ok(None), "no filter allows every file");
     }
@@ -455,8 +358,11 @@ mod tests {
                 .restricts_by_type()
         );
         assert_eq!(
-            build.file_types(),
-            Some(extensions(&["txt", "mk"])),
+            build.types,
+            [
+                ContentType::Extension("txt".to_owned()),
+                ContentType::Extension("mk".to_owned()),
+            ],
             "its types are still made, so one the system does not know still refuses the request"
         );
         for (name, admitted) in [
@@ -562,40 +468,5 @@ mod tests {
                 "{name:?} {conforms:?}"
             );
         }
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    #[test]
-    fn content_types_are_there_from_macos_11_on() {
-        use super::super::version::MacOSVersion;
-        use super::ContentTypesOnMacOS;
-
-        assert!(
-            MacOSVersion::new(10, 15, 7)
-                .since::<ContentTypesOnMacOS>()
-                .is_none()
-        );
-        assert!(
-            MacOSVersion::new(11, 0, 0)
-                .since::<ContentTypesOnMacOS>()
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn content_types_are_there_from_ios_14_on() {
-        use super::super::version::IOSVersion;
-        use super::ContentTypesOnIOS;
-
-        assert!(
-            IOSVersion::new(13, 7, 0)
-                .since::<ContentTypesOnIOS>()
-                .is_none()
-        );
-        assert!(
-            IOSVersion::new(14, 0, 0)
-                .since::<ContentTypesOnIOS>()
-                .is_some()
-        );
     }
 }

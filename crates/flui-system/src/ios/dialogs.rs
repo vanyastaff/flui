@@ -33,10 +33,7 @@
 //! its window closed) is dismissed by the hold and answers nobody; one that
 //! other code dismisses is released by UIKit with its delegate, and the
 //! caller's resolver with it, so the dialog ends unanswered rather than
-//! waiting for good. `UTType` and the initializers that take content types
-//! are iOS 14: below it an open without filters shows the picker of every
-//! document, one with filters answers `NotOnThisDevice`, and an export is
-//! shown by the initializer iOS 13 has.
+//! waiting for good.
 
 use std::sync::Arc;
 
@@ -83,16 +80,6 @@ pub(super) fn exported(placed_as: Option<&str>, contents: &Arc<[u8]>) -> SaveRes
     Ok(Some(SaveLocation::new(file, None)))
 }
 
-/// The picker's export initializer, iOS 14: below it an export is shown by
-/// the initializer that takes a mode, which copies the file instead of
-/// moving it.
-pub(super) enum ExportInitializer {}
-
-impl crate::apple::version::Gate for ExportInitializer {
-    type System = crate::apple::version::OnIOS;
-    const SINCE: (u32, u32, u32) = (14, 0, 0);
-}
-
 #[cfg(target_os = "ios")]
 pub(crate) use uikit::IOSDialogs;
 
@@ -111,7 +98,7 @@ mod uikit {
     use objc2::rc::{Retained, Weak};
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_foundation::{NSArray, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSURL};
     use objc2_ui_kit::{
         UIAdaptivePresentationControllerDelegate, UIDocumentPickerDelegate,
         UIDocumentPickerViewController, UIPresentationController, UIViewController,
@@ -120,13 +107,12 @@ mod uikit {
     use super::super::document_access::read_picks;
     use super::super::export::{ExportFile, keep_while_shown};
     use super::super::presenter::{Refusal, dismiss, guarded, present, when_presentable};
-    use super::{ExportInitializer, export_of, exported, refused_open};
+    use super::{export_of, exported, refused_open};
     use crate::apple::content_types::{
-        ContentFilter, ContentType, HasContentTypes, content_filter, unsupported, ut_type,
+        ContentFilter, ContentType, content_filter, unsupported, ut_type,
     };
     use crate::apple::file_url;
     use crate::apple::modal::{Pending, WeakPending};
-    use crate::apple::version::{IOSVersion, Since};
     use crate::dialog::{
         DialogError, DialogHold, FileDialogBackend, FileDialogCapability, OpenRequest, OpenResult,
         SaveRequest, SaveResult,
@@ -294,8 +280,6 @@ mod uikit {
     /// [`FileDialogBackend`] over the document picker.
     pub(crate) struct IOSDialogs {
         mtm: MainThreadMarker,
-        content_types: Option<HasContentTypes>,
-        export_initializer: Option<Since<ExportInitializer>>,
         queue: Rc<OffOwner>,
         completions: CompletionSource,
     }
@@ -318,14 +302,11 @@ mod uikit {
     impl IOSDialogs {
         pub(crate) fn new(
             mtm: MainThreadMarker,
-            version: IOSVersion,
             queue: Rc<OffOwner>,
             completions: CompletionSource,
         ) -> Self {
             Self {
                 mtm,
-                content_types: HasContentTypes::on(version),
-                export_initializer: version.since::<ExportInitializer>(),
                 queue,
                 completions,
             }
@@ -333,48 +314,29 @@ mod uikit {
 
         /// A picker that opens documents in place, of `filter`'s types or
         /// of every type.
-        #[expect(
-            deprecated,
-            reason = "iOS 13 has only the picker that takes type identifiers and a mode"
-        )]
         fn opening_picker(
             &self,
             filter: Option<&ContentFilter>,
         ) -> Result<Retained<UIDocumentPickerViewController>, DialogError> {
             let not_here = || unsupported(UnsupportedReason::NotOnThisDevice);
-            let Some(proof) = self.content_types else {
-                if filter.is_some() {
-                    return Err(not_here());
-                }
-                let every = NSArray::from_retained_slice(&[NSString::from_str(EVERY_DOCUMENT)]);
-                return guarded("making a document picker", || {
-                    UIDocumentPickerViewController::initWithDocumentTypes_inMode(
-                        UIDocumentPickerViewController::alloc(self.mtm),
-                        &every,
-                        objc2_ui_kit::UIDocumentPickerMode::Open,
-                    )
-                })
-                .map_err(not_presented);
-            };
             let every = [ContentType::Identifier(EVERY_DOCUMENT)];
             let mut types = filter
                 .map_or(&every[..], |filter| filter.types.as_slice())
                 .iter()
-                .map(|content_type| ut_type(proof, content_type))
+                .map(ut_type)
                 .collect::<Option<Vec<Retained<AnyObject>>>>()
                 .ok_or_else(not_here)?;
             if filter.is_some_and(|filter| !filter.restricts_by_type()) {
                 // A file named exactly has no type: every document is
                 // shown, and each pick is held to the request's rule.
-                types = vec![ut_type(proof, &every[0]).ok_or_else(not_here)?];
+                types = vec![ut_type(&every[0]).ok_or_else(not_here)?];
             }
             let types = NSArray::from_retained_slice(&types);
             let picker: Option<Retained<UIDocumentPickerViewController>> =
                 guarded("making a document picker", || {
                     // SAFETY: `initForOpeningContentTypes:asCopy:` takes an array
-                    // of `UTType`s, which `types` is, on a system that has it, as
-                    // the proof says, and answers the picker or nil; the picker
-                    // is made on the main thread.
+                    // of `UTType`s, which `types` is, and answers the picker or
+                    // nil; the picker is made on the main thread.
                     unsafe {
                         msg_send![
                             UIDocumentPickerViewController::alloc(self.mtm),
@@ -390,31 +352,18 @@ mod uikit {
         }
     }
 
-    /// A picker that puts the file at `file` where the user chooses: moved
-    /// there by the export initializer where the system has it, copied by
-    /// the export mode below it.
-    #[expect(
-        deprecated,
-        reason = "iOS 13 has only the picker that exports by a mode"
-    )]
+    /// A picker that moves the file at `file` where the user chooses.
     fn exporting_picker(
         mtm: MainThreadMarker,
-        export_initializer: Option<Since<ExportInitializer>>,
         file: &NSURL,
     ) -> Result<Retained<UIDocumentPickerViewController>, Refusal> {
         let files = NSArray::from_slice(&[file]);
         guarded("making an export picker", || {
-            let picker = UIDocumentPickerViewController::alloc(mtm);
-            match export_initializer {
-                Some(_proof) => UIDocumentPickerViewController::initForExportingURLs_asCopy(
-                    picker, &files, false,
-                ),
-                None => UIDocumentPickerViewController::initWithURLs_inMode(
-                    picker,
-                    &files,
-                    objc2_ui_kit::UIDocumentPickerMode::ExportToService,
-                ),
-            }
+            UIDocumentPickerViewController::initForExportingURLs_asCopy(
+                UIDocumentPickerViewController::alloc(mtm),
+                &files,
+                false,
+            )
         })
     }
 
@@ -455,7 +404,6 @@ mod uikit {
             let pending = Pending::new(answer);
             let ended = pending.clone();
             let queue = Rc::clone(&self.queue);
-            let content_types = self.content_types;
             let limit = request.max_bytes;
             let keep_access = request.keep_access;
             let delegate = PickerDelegate::new(self.mtm, move |end| match end {
@@ -469,7 +417,7 @@ mod uikit {
                     let busy = Err(unsupported(UnsupportedReason::Unavailable));
                     let filter = filter.clone();
                     queue.dispatch(answer, busy, move || {
-                        read_picks(urls, filter.as_ref(), content_types, limit, keep_access)
+                        read_picks(urls, filter.as_ref(), limit, keep_access)
                     });
                 }
             });
@@ -519,7 +467,6 @@ mod uikit {
             };
             let shown = Rc::clone(&hold.shown);
             let mtm = self.mtm;
-            let export_initializer = self.export_initializer;
             let window = window.clone();
             let directory = request.directory;
             // Until the picker is up, this closure is what keeps the
@@ -546,7 +493,7 @@ mod uikit {
                     return pending
                         .answer(|| Err(DialogError::Failed(SystemFailure::MalformedAnswer)));
                 };
-                let picker = match exporting_picker(mtm, export_initializer, &file) {
+                let picker = match exporting_picker(mtm, &file) {
                     Ok(picker) => picker,
                     Err(refusal) => return pending.answer(|| Err(not_presented(refusal))),
                 };
@@ -597,8 +544,7 @@ mod tests {
 
     use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
-    use super::{ExportInitializer, export_of, exported, refused_open};
-    use crate::apple::version::IOSVersion;
+    use super::{export_of, exported, refused_open};
     use crate::dialog::{
         DialogError, FileDialogCapability, FileFilter, OpenRequest, PickedForm, SaveRequest,
     };
@@ -653,20 +599,6 @@ mod tests {
             exported(None, &contents),
             Err(DialogError::Failed(SystemFailure::MalformedAnswer)),
             "an export placed nowhere"
-        );
-    }
-
-    #[test]
-    fn the_export_initializer_is_there_from_ios_14_on() {
-        assert!(
-            IOSVersion::new(13, 7, 0)
-                .since::<ExportInitializer>()
-                .is_none()
-        );
-        assert!(
-            IOSVersion::new(14, 0, 0)
-                .since::<ExportInitializer>()
-                .is_some()
         );
     }
 }

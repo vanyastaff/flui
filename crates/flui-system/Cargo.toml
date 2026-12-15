@@ -123,9 +123,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSWindow",
     "NSWorkspace",
 ] }
-# No `UTType` binding crate: it links UniformTypeIdentifiers, which macOS
-# 10.13 to 10.15 do not have, so a binary linking it would not start there.
-# The class is looked up at run time, behind its gate
+# No `UTType` binding crate: the class is looked up at run time
 # (`apple::content_types`).
 objc2-service-management = { workspace = true, features = [
     "std",
@@ -169,9 +167,8 @@ objc2-foundation = { workspace = true, features = [
     # A picked document's declared size, an `NSNumber`.
     "NSValue",
 ] }
-# No `UTType` binding crate: it links UniformTypeIdentifiers, which iOS 13
-# does not have, so a binary linking it would not start there. The class is
-# looked up at run time, behind its gate (`apple::content_types`).
+# No `UTType` binding crate: the class is looked up at run time
+# (`apple::content_types`).
 objc2-ui-kit = { workspace = true, features = [
     "std",
     "block2",

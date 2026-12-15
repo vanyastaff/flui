@@ -1626,8 +1626,6 @@ fn a_release_is_read_by_its_version_and_gates_its_calls() {
     for (text, expected) in rows {
         assert_eq!(MacosVersion::parse(text), *expected, "{text:?}");
     }
-    assert!(!MacosVersion::new(10, 14).has_privacy_preflight());
-    assert!(MacosVersion::new(10, 15).has_privacy_preflight());
     assert!(!MacosVersion::new(13, 6).has_window_screenshot());
     assert!(MacosVersion::new(14, 0).has_window_screenshot());
 }

@@ -982,19 +982,18 @@ mod tests {
             "build 10240",
         ));
         failures.extend(case(
-            AppleVersion::new(12, 5, 7),
+            AppleVersion::new(14, 8, 1),
             AppleVersion::UNKNOWN,
             Environment::iOS,
-            "12.5.7",
-            "13.0.0",
+            "14.8.1",
+            "15.0.0",
         ));
         failures.extend(case(
-            MacOSVersion::new(10, 12, 6),
+            MacOSVersion::new(10, 15, 7),
             MacOSVersion::UNKNOWN,
             Environment::MacOS,
-            "10.12.6",
-            // 10.13 on x86_64, 11.0 on arm64.
-            &MacOSVersion::FLOOR_RELEASE.to_string(),
+            "10.15.7",
+            "11.0.0",
         ));
         failures.extend(case(
             AndroidApi::from_level(22),

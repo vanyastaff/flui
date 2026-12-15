@@ -156,7 +156,7 @@ mod foundation {
 
     use super::{ReadBudget, admit_judged, admit_sizes, io_failure, picked, read_within};
     use crate::apple::bookmark::bookmark;
-    use crate::apple::content_types::{ContentFilter, HasContentTypes, Judged, NameRule};
+    use crate::apple::content_types::{ContentFilter, Judged, NameRule};
     use crate::apple::{error_code, failure, url_path};
     use crate::dialog::{DialogError, OpenResult, PickedFile, Picks};
     use flui_foundation::panic::{AfterPanic, os_entry};
@@ -285,7 +285,6 @@ mod foundation {
     pub(in crate::ios) fn read_picks(
         urls: Vec<Retained<NSURL>>,
         filter: Option<&ContentFilter>,
-        content_types: Option<HasContentTypes>,
         limit: u64,
         keep_access: bool,
     ) -> OpenResult {
@@ -294,7 +293,7 @@ mod foundation {
             .map(ScopedAccess::start)
             .collect::<Vec<ScopedAccess>>();
         if let Some(filter) = filter {
-            let rule = NameRule::new(content_types, filter);
+            let rule = NameRule::new(filter);
             admit_judged(accesses.iter().map(|access| access.judge(&rule)))?;
         }
         admit_sizes(accesses.iter().map(ScopedAccess::declared_size), limit)?;

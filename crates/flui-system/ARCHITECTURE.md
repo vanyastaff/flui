@@ -230,23 +230,20 @@ check) keeps its ivars in `ContainedIvars`, as in
 
 A feature newer than the floor is behind a gate of `apple::version` (ADR-0244 §4): a marker with its
 `SINCE`, a `Since` proof the call takes, and a compile error for a gate at or below the floor, which
-`apple/floor.rs` states, generated from `platform-support.toml` by the `platform_floor` test of `flui-cli`. The
-floor is 10.13 on x86_64 and 11.0 on arm64, so a gate between them exists on x86_64 only. macOS and
-iOS each have a version type and a floor of their own, so a gate written for one is never asked of
-the other. A class
-above the floor is looked up at run time, never linked: `UTType` (macOS 11, in a framework 10.15
-lacks) through `AnyClass::get`, `SMAppService` (macOS 13) through objc2's lookup behind the proof.
+`apple/floor.rs` states, generated from `platform-support.toml` by the `platform_floor` test of `flui-cli`.
+macOS and iOS each have a version type and a floor of their own, so a gate written for one is never
+asked of the other. `UTType` is looked up at run time through `AnyClass::get`, never linked, and
+`SMAppService` (macOS 13) through objc2's lookup behind the proof.
 
 A dialog and the alert are sheets on the acquiring widget's window (`beginSheetModalForWindow:`),
 and a window with no AppKit window answers `NoWindow`. The sheet's completion handler and the
 dialog's hold share the caller's resolver (`apple::modal::Pending`): the first to come takes it, so
 a hold dropped while the sheet is up (the caller let go, the window closed, the runtime retired)
 ends the sheet (`endSheet:returnCode:`), and the handler that ending runs answers nobody
-(ADR-0344). A filter is what the panel allows: from macOS 11 its content types (an extension the
+(ADR-0344). A filter is what the panel allows: its content types (an extension the
 `UTType` of its last part, a MIME type its type, a MIME family, `image/*`, `audio/*`, `video/*`,
 `text/*` or `font/*`, the family's system type; another family is refused `NotOnThisPlatform`
-rather than widened); below macOS 11, on an Intel Mac, its file types, the extensions' last parts,
-and a filter with a MIME type answers `NotOnThisDevice`. macOS admits what conforms to an allowed
+rather than widened). macOS admits what conforms to an allowed
 type (`.swift` under `txt`) and derives a type from a name's last part, so an open panel with a
 filter holds every item to the contract's rule through its delegate (`panel:shouldEnableURL:`): a
 folder to browse, or a file whose name ends in an extension, which reads nothing of the file, or
@@ -390,9 +387,8 @@ caller out of its block when it runs, so that is dropped inside the panic bounda
 UIKit disposes of the block.
 
 An open is `UIDocumentPickerViewController` opening documents in place, filtered by content type
-as on macOS from iOS 14 (`UTType`, looked up at run time; a type the application's bundle declares
-is found by its extension, ADR-0361); below it an open without filters shows every document and
-one with filters answers `NotOnThisDevice`. A filter of every file, or one that names a file
+as on macOS (`UTType`, looked up at run time; a type the application's bundle declares
+is found by its extension, ADR-0361). A filter of every file, or one that names a file
 exactly, which no type expresses, shows every document (ADR-0374 §4). The picker shows no title,
 no accept label and has no option for hidden files. Nothing
 is read, and nothing downloaded, for an answer the request will not get: under the picks'

@@ -90,14 +90,7 @@ mod appkit {
             }),
             file_dialogs: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<FileDialogCapability>()?;
-                FileDialogs::try_new(
-                    super::dialogs::MacDialogs::new(
-                        mtm,
-                        ctx.runtime_local::<RunningVersion<OnMacOS>>().0,
-                        OffOwner::of(ctx),
-                    ),
-                    ctx,
-                )
+                FileDialogs::try_new(super::dialogs::MacDialogs::new(mtm, OffOwner::of(ctx)), ctx)
             }),
             message_boxes: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<MessageBoxCapability>()?;

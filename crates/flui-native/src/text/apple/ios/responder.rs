@@ -1010,7 +1010,7 @@ impl TextInputView {
         } else {
             #[expect(
                 deprecated,
-                reason = "UIMenuController is the edit menu below iOS 16, the floor being 13"
+                reason = "UIMenuController is the edit menu below iOS 16, and the floor is below it"
             )]
             objc2_ui_kit::UIMenuController::sharedMenuController(self.mtm()).hideMenu();
         }

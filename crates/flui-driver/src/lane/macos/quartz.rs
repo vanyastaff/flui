@@ -38,8 +38,8 @@ pub(super) fn lane_error(message: impl Into<String>) -> Error {
     }
 }
 
-/// The release this process runs on; `None` when the system does not say (before 10.13.4, the
-/// `kern.osproductversion` sysctl did not exist, which is below every gate the lane has).
+/// The release this process runs on, from the `kern.osproductversion` sysctl; `None` when the
+/// system does not say, which opens no gate.
 pub(super) fn os_version() -> Option<MacosVersion> {
     let mut buffer = [0_u8; 32];
     let mut length = buffer.len();
@@ -64,11 +64,6 @@ pub(super) fn os_version() -> Option<MacosVersion> {
 /// Whether the system grants this process `permission`, asked without a prompt: a refusal never
 /// waits on the person.
 pub(super) fn granted(permission: Permission) -> bool {
-    if !os_version().is_some_and(MacosVersion::has_privacy_preflight) {
-        // Before 10.15, posting events needed only the accessibility trust, and no permission
-        // guarded listening or capture.
-        return permission != Permission::Accessibility || super::ax::trusted();
-    }
     match permission {
         Permission::Accessibility => CGPreflightPostEventAccess(),
         Permission::InputMonitoring => CGPreflightListenEventAccess(),
