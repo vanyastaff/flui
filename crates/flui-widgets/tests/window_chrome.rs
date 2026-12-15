@@ -9,7 +9,13 @@ use flui_platform::input::regions::{
 };
 use flui_platform::{AppTitleBar, PlatformWindow as _, WindowCommand, WindowFrame, WindowMode};
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_view::{EventContext, IntoView, View};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use flui_view::{
+    BuildContext, CloseGuard, CloseHold, CloseReason, EventContext, IntoView, LifecycleContext,
+    StatefulView, View, ViewState,
+};
 use flui_widgets::{
     ColoredBox, GestureDetector, MouseRegion, Positioned, SizedBox, Stack, WindowCaptionButton,
     WindowMovePassThrough, WindowResizeArea, WindowTitleBar,
@@ -189,6 +195,59 @@ pub(crate) fn the_close_button_asks_to_close() {
     assert!(
         laid.is_closed(),
         "nothing holds the close, so the host's turn carried it out"
+    );
+}
+
+/// Holds the presentation's close open and keeps its guard, so the close a press asks for
+/// is recorded and its reason read.
+#[derive(Clone)]
+struct HeldClose {
+    guard: Rc<RefCell<Option<CloseGuard>>>,
+    holds: Rc<RefCell<Vec<CloseHold>>>,
+}
+
+impl StatefulView for HeldClose {
+    type State = Self;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        self.clone()
+    }
+}
+
+impl View for HeldClose {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+impl ViewState<HeldClose> for HeldClose {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let guard = ctx
+            .close_guard()
+            .expect("a hosted presentation has a guard");
+        self.holds.borrow_mut().push(guard.hold());
+        self.guard.replace(Some(guard));
+    }
+
+    fn build(&self, _view: &HeldClose, _ctx: &dyn BuildContext) -> impl IntoView {
+        caption(WindowCaptionButton::close(SizedBox::new(20.0, 20.0)))
+    }
+}
+
+pub(crate) fn the_close_button_asks_as_the_user() {
+    let held = HeldClose {
+        guard: Rc::default(),
+        holds: Rc::default(),
+    };
+    let mut laid = lay_out(held.clone(), tight(200.0, 200.0));
+    tap(&mut laid);
+    laid.pump();
+    let guard = held.guard.borrow().clone().expect("the guard was acquired");
+    assert!(!laid.is_closed(), "the hold refuses the close");
+    assert_eq!(
+        guard.pending().map(|pending| pending.reason()),
+        Some(CloseReason::User),
+        "a press on the drawn button is the user's close"
     );
 }
 

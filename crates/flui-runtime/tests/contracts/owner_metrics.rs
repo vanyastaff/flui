@@ -2325,7 +2325,7 @@ impl flui_platform::WindowControl for SharedControl {
         command.admit(&self.0.capabilities).map(drop)?;
         Ok(())
     }
-    fn request_close(&self) {}
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {}
 }
 
 /// Input regions survive a failing backend: a frame whose hand-off panics

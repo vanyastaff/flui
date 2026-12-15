@@ -335,7 +335,7 @@ fn press(window: &WindowHandle, button: CaptionButton) {
             };
             window.set_mode(mode).err().map(|e| e.to_string())
         }
-        CaptionButton::Close | _ => window.request_close().err().map(|e| e.to_string()),
+        CaptionButton::Close | _ => window.request_user_close().err().map(|e| e.to_string()),
     };
     if let Some(refused) = refused {
         tracing::warn!(?button, %refused, "window caption button: the window refused");

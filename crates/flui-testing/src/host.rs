@@ -978,7 +978,7 @@ impl HeadlessWindowId {
 
 /// The closes the windows' widgets asked for since the host's last turn, in
 /// order, which the turn carries out as a runner's window queue does.
-type CloseAsks = Rc<std::cell::RefCell<Vec<PresentationId>>>;
+type CloseAsks = Rc<std::cell::RefCell<Vec<(PresentationId, flui_platform::CloseAsker)>>>;
 
 /// A window of a [`HeadlessHost`]: its presentation and what the host plays
 /// for it.
