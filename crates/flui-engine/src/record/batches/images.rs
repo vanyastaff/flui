@@ -12,7 +12,7 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::{
     paint::BlendMode,
     paint::Paint,
-    paint::{ColorFilter, Image, ImageRepeat},
+    paint::{ColorFilter, FilterQuality, Image, ImageRepeat},
     styling::Color,
 };
 
@@ -171,18 +171,62 @@ impl ImageQuad {
         original_image_uv: [f32; 4],
         tint: Color,
         clip_id: u32,
-        hardware_sampled: bool,
+        sampling: ImageSampling,
     ) -> crate::record::instancing::TextureInstance {
         let base = crate::record::instancing::TextureInstance::with_uv(self.bounds, uv, tint)
             .with_quad(self.origin, self.x, self.y)
             .with_original_image_uv(original_image_uv)
             .with_clip_id(clip_id);
-        if hardware_sampled {
-            base.with_hardware_straight_source()
-        } else {
-            base.with_linear_straight_source()
+        match sampling {
+            ImageSampling::Nearest => base.with_nearest_straight_source(),
+            ImageSampling::Bilinear => base.with_linear_straight_source(),
+            ImageSampling::Hardware => base.with_hardware_straight_source(),
         }
     }
+}
+
+/// How a draw reads its image's texels.
+#[derive(Clone, Copy)]
+enum ImageSampling {
+    /// The nearest texel of level zero.
+    Nearest,
+    /// Four texels of level zero, premultiplied before they are interpolated.
+    Bilinear,
+    /// The sampler, through every level the texture has.
+    Hardware,
+}
+
+/// A loaded image draw: the texture's key, the image's UV rectangle within it and how its
+/// texels are read.
+struct LoadedImage {
+    key: TextureKey,
+    atlas: [f32; 4],
+    sampling: ImageSampling,
+}
+
+/// Loads `image` for a draw with `paint`. `FilterQuality::Medium` and `High` load the
+/// image's mip chain, which the cache generates on the first such draw and keeps; `Low`
+/// and `None` load its one level, so an image never drawn above `Low` pays for no chain.
+fn load_image(
+    cache: &mut TextureCache,
+    image: &Image,
+    paint: Option<&Paint>,
+) -> Result<LoadedImage, String> {
+    let quality = paint.map_or(FilterQuality::Low, |paint| paint.filter_quality);
+    let mip_chain = matches!(quality, FilterQuality::Medium | FilterQuality::High);
+    let cached = cache.load_image_with_options(image, mip_chain)?;
+    let sampling = if quality == FilterQuality::None {
+        ImageSampling::Nearest
+    } else if cached.hardware_sampled {
+        ImageSampling::Hardware
+    } else {
+        ImageSampling::Bilinear
+    };
+    Ok(LoadedImage {
+        key: TextureKey::with_options(image, mip_chain),
+        atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+        sampling,
+    })
 }
 fn valid_affine(matrix: Matrix4) -> bool {
     matrix.m.into_iter().all(f64::is_finite)
@@ -331,14 +375,14 @@ impl DrawBatcher {
             }
             None => None,
         };
-        let key = TextureKey::from_image(image);
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let tint = paint.map_or(Color::WHITE, |paint| paint.color);
-        let (atlas, hardware_sampled) = match cache.load_image(image) {
-            Ok(cached) => (
-                cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                cached.hardware_sampled,
-            ),
+        let LoadedImage {
+            key,
+            atlas,
+            sampling,
+        } = match load_image(cache, image, paint) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 tracing::error!("Failed to load image texture: {error}");
                 return;
@@ -358,7 +402,7 @@ impl DrawBatcher {
                 append_image(
                     target.segment,
                     key,
-                    quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                    quad.instance(uv, atlas, tint, clip_id, sampling),
                     state,
                     mode,
                     filter,
@@ -477,7 +521,7 @@ impl DrawBatcher {
                     if !append_image(
                         target.segment,
                         key.clone(),
-                        quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                        quad.instance(uv, atlas, tint, clip_id, sampling),
                         state,
                         mode,
                         filter,
@@ -500,7 +544,7 @@ impl DrawBatcher {
                 if !append_image(
                     content,
                     key,
-                    quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
+                    quad.instance(uv, atlas, tint, content_clip_id, sampling),
                     state,
                     mode,
                     filter,
@@ -586,7 +630,7 @@ impl DrawBatcher {
                         if !append_image(
                             content,
                             key.clone(),
-                            quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
+                            quad.instance(uv, atlas, tint, content_clip_id, sampling),
                             state,
                             mode,
                             filter,
@@ -691,12 +735,12 @@ impl DrawBatcher {
         }
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
         let tint = paint.map_or(Color::WHITE, |p| p.color);
-        let key = TextureKey::from_image(image);
-        let (atlas, hardware_sampled) = match cache.load_image(image) {
-            Ok(c) => (
-                c.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                c.hardware_sampled,
-            ),
+        let LoadedImage {
+            key,
+            atlas,
+            sampling,
+        } = match load_image(cache, image, paint) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 tracing::error!("Failed to load slice texture: {error}");
                 return;
@@ -760,7 +804,7 @@ impl DrawBatcher {
                 if !append_image(
                     target.segment,
                     key.clone(),
-                    quad.instance(*uv, atlas, tint, clip_id, hardware_sampled),
+                    quad.instance(*uv, atlas, tint, clip_id, sampling),
                     state,
                     mode,
                     None,
@@ -778,7 +822,7 @@ impl DrawBatcher {
                 if !append_image(
                     content,
                     key.clone(),
-                    quad.instance(*uv, atlas, tint, content_clip_id, hardware_sampled),
+                    quad.instance(*uv, atlas, tint, content_clip_id, sampling),
                     state,
                     mode,
                     None,
@@ -814,12 +858,12 @@ impl DrawBatcher {
         {
             return;
         }
-        let key = TextureKey::from_image(image);
-        let (atlas, hardware_sampled) = match cache.load_image(image) {
-            Ok(c) => (
-                c.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                c.hardware_sampled,
-            ),
+        let LoadedImage {
+            key,
+            atlas,
+            sampling,
+        } = match load_image(cache, image, paint) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 tracing::error!("Failed to load atlas image: {error}");
                 return;
@@ -867,7 +911,7 @@ impl DrawBatcher {
                 if !append_image(
                     target.segment,
                     key.clone(),
-                    quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                    quad.instance(uv, atlas, tint, clip_id, sampling),
                     state,
                     mode,
                     None,
@@ -896,7 +940,7 @@ impl DrawBatcher {
                 if !append_image(
                     content,
                     key.clone(),
-                    quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
+                    quad.instance(uv, atlas, tint, content_clip_id, sampling),
                     state,
                     mode,
                     None,

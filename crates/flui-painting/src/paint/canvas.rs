@@ -42,20 +42,24 @@ pub enum FilterQuality {
     /// Fastest, but lowest quality. Good for pixel art.
     None,
 
-    /// Bilinear interpolation.
+    /// Bilinear interpolation of the image's one level.
     ///
-    /// A reasonable quality/performance trade-off; the default.
+    /// A reasonable quality/performance trade-off; the default. An image drawn
+    /// at less than half its pixels aliases.
     #[default]
     Low,
 
     /// Bicubic interpolation.
     ///
-    /// Higher quality, slower than bilinear.
+    /// Higher quality, slower than bilinear. A decoded image is sampled through
+    /// a mip chain the engine builds on its first draw at this quality, which
+    /// adds a third to its texture memory.
     Medium,
 
     /// Best available quality.
     ///
-    /// Slowest, but highest quality. Use for high-quality image rendering.
+    /// Slowest, but highest quality. Use for high-quality image rendering. Reads
+    /// the same mip chain as [`Medium`](Self::Medium).
     High,
 }
 

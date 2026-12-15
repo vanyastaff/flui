@@ -15,7 +15,6 @@ use flui_foundation::geometry::Size;
 #[derive(Clone, Debug)]
 struct ImageInner {
     data: Vec<u8>,
-    mipmapped: bool,
     ktx2: Option<Arc<Ktx2Image>>,
 }
 
@@ -41,7 +40,7 @@ pub struct Image {
     /// The height of the image in pixels.
     height: u32,
 
-    /// Shared pixel buffer, mipmap policy, and optional `KTX2` payload (`16` bytes total for `Image`).
+    /// Shared pixel buffer and optional `KTX2` payload (`16` bytes total for `Image`).
     inner: Arc<ImageInner>,
 }
 
@@ -118,7 +117,6 @@ impl Default for Image {
             height: 0,
             inner: Arc::new(ImageInner {
                 data: Vec::new(),
-                mipmapped: false,
                 ktx2: None,
             }),
         }
@@ -179,11 +177,7 @@ impl Image {
         Ok(Self {
             width,
             height,
-            inner: Arc::new(ImageInner {
-                data,
-                mipmapped: false,
-                ktx2: None,
-            }),
+            inner: Arc::new(ImageInner { data, ktx2: None }),
         })
     }
 
@@ -192,12 +186,14 @@ impl Image {
     ///
     /// Decodes mip 0 on the CPU once so `Image::data()` remains populated for
     /// software fallbacks, while retaining the `KTX2` blocks and mip pyramid for
-    /// zero-copy GPU upload on adapters with matching compression support.
+    /// zero-copy GPU upload on adapters with matching compression support. A
+    /// decoded image has no levels of its own: the engine builds its chain when
+    /// a paint asks for [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium)
+    /// or higher.
     #[must_use]
     pub fn from_ktx2(ktx2: Ktx2Image) -> Self {
         let width = ktx2.width();
         let height = ktx2.height();
-        let mipmapped = ktx2.levels().len() > 1;
         let rgba0 = ktx2
             .decode_level_rgba8(0)
             .unwrap_or_else(|| vec![0u8; (width as usize) * (height as usize) * 4]);
@@ -206,7 +202,6 @@ impl Image {
             height,
             inner: Arc::new(ImageInner {
                 data: rgba0,
-                mipmapped,
                 ktx2: Some(Arc::new(ktx2)),
             }),
         }
@@ -218,22 +213,6 @@ impl Image {
     /// Returns [`Ktx2Error`] when `bytes` is not a valid `KTX 2.0` 2D image.
     pub fn from_ktx2_bytes(bytes: &[u8]) -> Result<Self, Ktx2Error> {
         Ok(Self::from_ktx2(Ktx2Image::parse(bytes)?))
-    }
-
-    /// Requests GPU mipmap generation and trilinear filtering when uploaded to
-    /// the texture cache.
-    #[must_use]
-    #[inline]
-    pub fn with_mipmaps(mut self) -> Self {
-        Arc::make_mut(&mut self.inner).mipmapped = true;
-        self
-    }
-
-    /// Whether this image requests a GPU mipmap pyramid.
-    #[must_use]
-    #[inline]
-    pub fn wants_mipmaps(&self) -> bool {
-        self.inner.mipmapped
     }
 
     /// The `KTX 2.0` compressed / pre-mipmapped payload, when constructed from one.

@@ -631,8 +631,10 @@ pub(crate) struct TextureInstance {
 
     /// `[clip_id, source_mode]` where `clip_id` indexes `@group(2)` `clip_table`
     /// (`0` = unclipped) and `source_mode` is `0` (premultiplied/default), `1` (opaque),
-    /// `2` (premultiply straight mip-0 texels before software bilinear filtering), or
-    /// `3` (hardware trilinear/compressed straight-alpha texels premultiplied post-fetch).
+    /// `2` (premultiply straight mip-0 texels before software bilinear filtering),
+    /// `3` (hardware trilinear/compressed straight-alpha texels premultiplied post-fetch,
+    /// level zero through mode `2` where the draw magnifies) or `4` (the nearest straight
+    /// mip-0 texel, premultiplied).
     pub clip_and_mode: [u32; 2],
 
     /// Original decoded image region in texture UVs, independent of source crop.
@@ -686,8 +688,15 @@ impl TextureInstance {
         self.with_straight_source(3)
     }
 
+    /// Straight sources read at their nearest level-zero texel
+    /// (`FilterQuality::None`), premultiplied like the bilinear taps.
+    #[must_use]
+    pub(crate) fn with_nearest_straight_source(self) -> Self {
+        self.with_straight_source(4)
+    }
+
     pub(crate) fn filters_straight_as_premultiplied(&self) -> bool {
-        matches!(self.clip_and_mode[1], 2 | 3)
+        matches!(self.clip_and_mode[1], 2..=4)
     }
 
     /// Create a simple textured quad instance.

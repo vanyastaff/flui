@@ -154,9 +154,23 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     if (in.source_mode == 2u) {
         tex_color = filter_straight_coverage(in.uv, in.original_image_uv);
     } else if (in.source_mode == 3u) {
-        tex_color = filterSourceTexel(
-            textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy),
-        );
+        // A footprint of at most one texel reads level zero through the
+        // premultiplied taps: the sampler interpolates straight texels, which
+        // darkens an opaque texel beside a transparent one. A wider footprint
+        // reads the chain, whose levels the generator averaged premultiplied.
+        let texels = vec2<f32>(textureDimensions(texture_view, 0));
+        let footprint = max(length(uv_dx * texels), length(uv_dy * texels));
+        if (footprint <= 1.0) {
+            tex_color = filter_straight_coverage(in.uv, in.original_image_uv);
+        } else {
+            tex_color = filterSourceTexel(
+                textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy),
+            );
+        }
+    } else if (in.source_mode == 4u) {
+        let size = vec2<i32>(textureDimensions(texture_view, 0));
+        let texel = vec2<i32>(floor(in.uv * vec2<f32>(size)));
+        tex_color = load_filtered_premultiplied_texel(texel, size, in.original_image_uv);
     } else {
         // Preserve hardware sampling and LOD for premultiplied and external image paths.
         tex_color = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy);

@@ -441,7 +441,7 @@ fn parse_embedded_images(
                 }
                 #[cfg(feature = "decode")]
                 if let Ok(img) = Image::decode(slice) {
-                    return Some(img.with_mipmaps());
+                    return Some(img);
                 }
                 None
             });

@@ -307,6 +307,7 @@ impl<S: Sink> Fingerprint<S> {
             stroke_join,
             blend_mode,
             anti_alias,
+            filter_quality,
             shader,
             dash_pattern,
         } = paint;
@@ -317,6 +318,7 @@ impl<S: Sink> Fingerprint<S> {
         self.tag(stroke_join);
         self.tag(blend_mode);
         self.bool(*anti_alias);
+        self.tag(filter_quality);
         self.tag(shader);
         if let Some(shader) = shader {
             self.shader(shader);
@@ -438,12 +440,11 @@ impl<S: Sink> Fingerprint<S> {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
         if S::COMPARES {
-            // The allocation holds the pixels, the mipmap policy and the KTX2
-            // payload, none of which change once the image is built.
+            // The allocation holds the pixels and the KTX2 payload, neither of
+            // which changes once the image is built.
             self.0.write_usize(image.data_ptr());
             return;
         }
-        self.bool(image.wants_mipmaps());
         self.bytes(image.data());
         self.tag(&image.ktx2());
         if let Some(ktx2) = image.ktx2() {

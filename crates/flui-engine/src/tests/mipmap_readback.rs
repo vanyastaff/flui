@@ -38,10 +38,7 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
             checker_4x4.extend_from_slice(&[v, v, v, 255]);
         }
     }
-    let unmipmapped = Image::from_rgba8(64, 64, checker_4x4.clone());
-    let mipmapped = Image::from_rgba8(64, 64, checker_4x4).with_mipmaps();
-    assert!(!unmipmapped.wants_mipmaps());
-    assert!(mipmapped.wants_mipmaps());
+    let checker = Image::from_rgba8(64, 64, checker_4x4);
 
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();
@@ -49,22 +46,22 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
         Rect::from_xywh(0.0, 0.0, 48.0, 16.0),
         &Paint::fill(Color::BLACK),
     );
-    // 1. Control without mipmaps: mip 0 bilinear at the white block's centre reads pure white.
+    // 1. Control at `FilterQuality::Low`: mip 0 bilinear at the white block's centre reads pure white.
     canvas.draw_image_region(
-        unmipmapped,
+        checker.clone(),
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
         None,
     );
-    // 2. Mipmapped `draw_image_region` at the identical alignment reads ~128 grey.
+    // 2. The same image's `draw_image_region` at `FilterQuality::High` reads ~128 grey.
     canvas.draw_image_region(
-        mipmapped.clone(),
+        checker.clone(),
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         Rect::from_xywh(20.0, 4.0, 8.0, 8.0),
-        None,
+        Some(&Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High)),
     );
     // 3. Mipmapped `Shader::Image` with `FilterQuality::High` at the identical alignment.
-    let img_shader = ImageShader::from_image(mipmapped, TileMode::Repeat, TileMode::Repeat)
+    let img_shader = ImageShader::from_image(checker, TileMode::Repeat, TileMode::Repeat)
         .with_filter_quality(FilterQuality::High)
         .with_transform([[0.125, 0.0, 36.25], [0.0, 0.125, 4.25], [0.0, 0.0, 1.0]]);
     canvas.draw_rect(
@@ -115,7 +112,8 @@ fn gpu_mipmap_pyramid_premultiplies_alpha_and_eliminates_dark_halos_at_transpare
             }
         }
     }
-    let mipmapped = Image::from_rgba8(64, 64, white_transparent).with_mipmaps();
+    let mipmapped = Image::from_rgba8(64, 64, white_transparent);
+    let chain = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High);
 
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();
@@ -132,7 +130,7 @@ fn gpu_mipmap_pyramid_premultiplies_alpha_and_eliminates_dark_halos_at_transpare
         mipmapped.clone(),
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
-        None,
+        Some(&chain),
     );
     // Also draw through `Shader::Image` (`FilterQuality::High`) over white at `(4..12, 4..12)` shifted to `(36..44, 4..12)`,
     // and draw a 50%-translucent red `[255, 0, 0, 128]` mipmapped image over black at `(52..60, 4..12)`.
@@ -151,26 +149,27 @@ fn gpu_mipmap_pyramid_premultiplies_alpha_and_eliminates_dark_halos_at_transpare
         Rect::from_xywh(48.0, 0.0, 16.0, 16.0),
         &Paint::fill(Color::BLACK),
     );
-    let translucent_red =
-        Image::from_rgba8(16, 16, [255u8, 0, 0, 128].repeat(16 * 16)).with_mipmaps();
+    let translucent_red = Image::from_rgba8(16, 16, [255u8, 0, 0, 128].repeat(16 * 16));
     canvas.draw_image_region(
         translucent_red,
         Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
         Rect::from_xywh(49.0, 4.0, 6.0, 8.0),
-        None,
+        Some(&chain),
     );
-    let opaque_green = Image::from_rgba8(16, 16, [0u8, 255, 0, 255].repeat(16 * 16)).with_mipmaps();
+    let opaque_green = Image::from_rgba8(16, 16, [0u8, 255, 0, 255].repeat(16 * 16));
     canvas.draw_image_region(
         opaque_green,
         Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
         Rect::from_xywh(57.0, 4.0, 6.0, 8.0),
-        Some(&Paint::fill(Color::rgba(255, 255, 255, 128))),
+        Some(
+            &Paint::fill(Color::rgba(255, 255, 255, 128)).with_filter_quality(FilterQuality::High),
+        ),
     );
     canvas.draw_image_region(
         mipmapped,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         Rect::from_xywh(20.0, 4.0, 8.0, 8.0),
-        None,
+        Some(&chain),
     );
     builder.add_picture(canvas.finish());
 
