@@ -2028,7 +2028,7 @@ fn window_frame(
 /// owing nothing presents again.
 #[cfg(feature = "testing")]
 #[test]
-fn a_window_frame_draws_into_its_acquired_texture_and_presents_it_once() {
+fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
     use crate::{executor::PresentOutcome, testing::ScriptedAcquire};
 
     let (mut context, slot, shown) = noop_context_with_a_scripted_window(ScriptedAcquire::Success);
@@ -2046,8 +2046,8 @@ fn a_window_frame_draws_into_its_acquired_texture_and_presents_it_once() {
     assert_eq!(shown.presents_announced(), 1, "one pass, one present");
     let counters = counters.expect("a presented frame committed a pass");
     assert!(
-        counters.nodes_entered > 0,
-        "the pass walked the scene: {counters:?}"
+        counters.nodes_entered > 0 && counters.gpu.draws > 0,
+        "the pass walked the scene and drew it: {counters:?}"
     );
     assert_eq!(
         counters.region_passes, 0,
