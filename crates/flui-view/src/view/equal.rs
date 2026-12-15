@@ -507,6 +507,21 @@ mod tests {
                 "a border radius that differs at corner {corner} alone"
             );
         }
+        let pixels = flui_painting::paint::Image::from_rgba8(1, 1, vec![0, 0, 0, 255]);
+        assert_eq!(
+            (&&Field(&pixels, &pixels.clone())).same(),
+            Some(true),
+            "one pixel buffer handed on"
+        );
+        assert_eq!(
+            (&&Field(
+                &pixels,
+                &flui_painting::paint::Image::from_rgba8(1, 1, vec![0, 0, 0, 255])
+            ))
+                .same(),
+            Some(false),
+            "two buffers of equal pixels are two images"
+        );
         fn is_view_value<T: ViewValue + ?Sized>() {}
         is_view_value::<flui_foundation::TextDirection>();
         is_view_value::<flui_painting::AlignmentDirectional>();
