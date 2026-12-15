@@ -240,10 +240,11 @@ statistics has none (`surface::present`).
   starts from `VK_IMAGE_LAYOUT_UNDEFINED` without a foreign-queue acquire, which Mesa's drivers
   keep the contents across for an image without auxiliary surfaces; a compressed modifier may
   not, and a producer exports a linear or plainly tiled one until a run shows otherwise.
-- **Windows, DX12, not built.** A `DxgiSharedHandle` holds the NT handle of
+- **Windows, DX12, built.** A `DxgiSharedHandle` holds the NT handle of
   `IDXGIResource1::CreateSharedHandle` as an `OwnedHandle`. The import is
   `ID3D12Device::OpenSharedHandle`, `hal::dx12::Device::texture_from_raw` and
-  `create_texture_from_hal`, with NV12 as one resource and two plane views. D3D12 has no keyed
+  `create_texture_from_hal`, with NV12 as one multi-planar resource and two plane views
+  (`Plane0` `R8Unorm`, `Plane1` `Rg8Unorm`). D3D12 has no keyed
   mutex: a producer on D3D11 shares an `ID3D11Fence` and waits for it, per §3.
 - **macOS and iOS, Metal, not built.** An `IoSurface` holds the send right of
   `IOSurfaceCreateMachPort`, an integer the raster thread turns back into the surface

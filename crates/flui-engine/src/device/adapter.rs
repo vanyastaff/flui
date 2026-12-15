@@ -220,6 +220,9 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     // keeps between runs; wgpu offers it on Vulkan alone.
     features |= capabilities.features & wgpu::Features::PIPELINE_CACHE;
 
+    // Multi-planar NV12 sampling for zero-copy external surfaces (ADR-0444 §7).
+    features |= capabilities.features & wgpu::Features::TEXTURE_FORMAT_NV12;
+
     // Hardware block-compressed texture formats (`KTX2` zero-copy upload),
     // negotiated opportunistically wherever the adapter advertises them.
     if capabilities.supports_bc_compression() {

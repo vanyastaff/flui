@@ -107,8 +107,10 @@ impl ExternalTextureDescriptor {
 struct ExternalAllocation {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// The chroma plane of a two-plane allocation and its view.
-    chroma: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// The chroma plane of a two-plane allocation and its view; for a single
+    /// multi-planar NV12 resource the texture is `None` and the view reads
+    /// `TextureAspect::Plane1` of `_texture`.
+    chroma: Option<(Option<wgpu::Texture>, wgpu::TextureView)>,
     descriptor: ExternalTextureDescriptor,
     size: (u32, u32),
     format: wgpu::TextureFormat,
@@ -474,10 +476,24 @@ impl ExternalTextureRegistry {
                 format,
                 wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
             ),
-            ExternalColorEncoding::Nv12(_) => format == wgpu::TextureFormat::R8Unorm,
+            ExternalColorEncoding::Nv12(_) => matches!(
+                format,
+                wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::NV12
+            ),
         };
         if !supported {
             return Err(ExternalTextureError::UnsupportedFormat { format }.into());
+        }
+        // Single multi-planar NV12 resource carries both planes in one texture.
+        if format == wgpu::TextureFormat::NV12 {
+            if chroma.is_some() {
+                return Err(ExternalTextureError::InvalidChromaPlane {
+                    expected: None,
+                    actual: chroma.map(|plane| (plane.width(), plane.height())),
+                }
+                .into());
+            }
+            return Ok(());
         }
         // 4:2:0 chroma: half the luma plane in each direction, rounded up.
         let expected = matches!(color, ExternalColorEncoding::Nv12(_))
@@ -554,13 +570,15 @@ impl ExternalTextureRegistry {
         let size = (texture.width(), texture.height());
         let format = texture.format();
         let usage = texture.usage();
-        let plane_view = |plane: &wgpu::Texture| {
+        let plane_view = |plane: &wgpu::Texture,
+                          view_format: wgpu::TextureFormat,
+                          aspect: wgpu::TextureAspect| {
             plane.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("FLUI validated external mip-zero view"),
-                format: Some(plane.format()),
+                format: Some(view_format),
                 dimension: Some(wgpu::TextureViewDimension::D2),
                 usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
-                aspect: wgpu::TextureAspect::All,
+                aspect,
                 base_mip_level: 0,
                 mip_level_count: Some(1),
                 base_array_layer: 0,
@@ -568,11 +586,26 @@ impl ExternalTextureRegistry {
                 swizzle: wgpu::TextureComponentSwizzle::default(),
             })
         };
-        let view = plane_view(&texture);
-        let chroma = chroma.map(|plane| {
-            let view = plane_view(&plane);
-            (plane, view)
-        });
+        let (view, chroma) = if format == wgpu::TextureFormat::NV12 {
+            let luma_view = plane_view(
+                &texture,
+                wgpu::TextureFormat::R8Unorm,
+                wgpu::TextureAspect::Plane0,
+            );
+            let chroma_view = plane_view(
+                &texture,
+                wgpu::TextureFormat::Rg8Unorm,
+                wgpu::TextureAspect::Plane1,
+            );
+            (luma_view, Some((None, chroma_view)))
+        } else {
+            let view = plane_view(&texture, texture.format(), wgpu::TextureAspect::All);
+            let chroma = chroma.map(|plane| {
+                let view = plane_view(&plane, plane.format(), wgpu::TextureAspect::All);
+                (Some(plane), view)
+            });
+            (view, chroma)
+        };
         let lease = ExternalAllocationLease(Arc::new(ExternalAllocation {
             _texture: texture,
             view,
@@ -1284,5 +1317,54 @@ mod tests {
                 "a row of eight RGBA texels is 32 bytes"
             );
         }
+    }
+
+    /// A Windows NT handle that is not a DXGI shared surface never becomes a
+    /// texture: zero or oversized dimensions refuse `Size`, a non-DX12 device
+    /// refuses `Unsupported`, and a DX12 device hands the handle to D3D12,
+    /// which refuses `Driver`.
+    #[cfg(windows)]
+    #[test]
+    fn a_handle_that_is_no_dxgi_surface_is_refused_by_the_device() {
+        use flui_layer::{DxgiSharedHandle, SurfaceEnd, SurfaceMemory};
+        let Some((device, _queue)) = crate::tests::support::try_test_device_and_queue(
+            "a_handle_that_is_no_dxgi_surface_is_refused_by_the_device",
+        ) else {
+            return;
+        };
+        let refusal_of = |size: (u32, u32), format: SurfaceFormat| {
+            let ends = Ends::default();
+            let log = Arc::clone(&ends);
+            let file = std::fs::File::open("NUL").expect("the NUL device opens");
+            let handle = std::os::windows::io::OwnedHandle::from(file);
+            let access = SurfaceAccess::begin(
+                flui_layer::ExternalSurface::new(
+                    size,
+                    format,
+                    SurfaceMemory::DxgiSharedHandle(DxgiSharedHandle::new(handle)),
+                )
+                .ended(move |end| log.lock().push(end)),
+            );
+            let refused = import::import_surface(&device, &access)
+                .expect_err("the NUL device is no DXGI shared surface");
+            access.refuse(refused);
+            drop(access);
+            assert_eq!(*ends.lock(), [SurfaceEnd::Refused(refused)]);
+            refused
+        };
+        let rgba = SurfaceFormat::Rgba8(SurfaceAlpha::Opaque);
+        let bgra = SurfaceFormat::Bgra8(SurfaceAlpha::Premultiplied);
+        let max_dim = device.limits().max_texture_dimension_2d;
+        assert_eq!(refusal_of((0, 8), rgba), SurfaceRefusal::Size);
+        assert_eq!(refusal_of((max_dim + 1, 8), rgba), SurfaceRefusal::Size);
+
+        let is_dx12 = device.adapter_info().backend == wgpu::Backend::Dx12;
+        let expected = if is_dx12 {
+            SurfaceRefusal::Driver
+        } else {
+            SurfaceRefusal::Unsupported
+        };
+        assert_eq!(refusal_of((8, 8), rgba), expected);
+        assert_eq!(refusal_of((8, 8), bgra), expected);
     }
 }
