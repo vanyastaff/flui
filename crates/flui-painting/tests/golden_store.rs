@@ -7,6 +7,7 @@ use std::path::Path;
 
 use flui_painting::pixels::{
     AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore, try_compare_rgba8,
+    write_png,
 };
 
 const SIDE: u32 = 4;
@@ -345,4 +346,31 @@ pub(crate) fn a_reference_that_does_not_decode_is_an_error() {
         store.compare(&canonical(), &frame("cards", &rgba)),
         Err(GoldenError::Reference { .. })
     ));
+}
+
+pub(crate) fn a_png_is_written_at_its_size_or_refused() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let store = store_in(dir.path(), 0);
+    // A 4 x 2 frame: a swapped width and height reads back as a frame of another size.
+    let rgba: Vec<u8> = pixels().into_iter().take(4 * 2 * 4).collect();
+    write_png(&store.reference_path("wide"), &rgba, 4, 2).expect("the PNG is written");
+    let held = GoldenFrame::try_new("wide", 4, 2, &rgba).expect("a valid frame");
+    assert!(matches!(
+        store.compare(&canonical(), &held),
+        Ok(GoldenOutcome::Matches {
+            max_channel_diff: 0
+        })
+    ));
+
+    for (width, height, len) in [(4, 2, 31), (0, 2, 0), (4097, 1, 4097 * 4)] {
+        let bytes = vec![0; len];
+        assert!(
+            matches!(
+                write_png(&dir.path().join("refused.png"), &bytes, width, height),
+                Err(GoldenError::FrameSize { .. })
+            ),
+            "{width} x {height} with {len} bytes"
+        );
+    }
+    assert!(!dir.path().join("refused.png").exists());
 }

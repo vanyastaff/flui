@@ -29,7 +29,7 @@
    brightness) ∘ Directionality ∘ Overlay ∘ wrapper ∘ build()
         ├── window: `flui preview`, the reload of `flui run`, `--agent` as `flui run --agent`
         └── capture: `flui preview --capture`, one `Headless` tester per cell, rasterised
-            through ADR-0400 §6's `Rasterize` seam once it is on main, PNGs and `index.json`
+            through ADR-0400 §6's `Rasterize` seam (`Settled::screenshot`), PNGs and `index.json`
 ```
 
 ## Options considered
