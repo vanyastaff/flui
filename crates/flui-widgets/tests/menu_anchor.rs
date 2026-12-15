@@ -1,0 +1,437 @@
+//! `MenuAnchor`: a menu that hangs from the button its builder returns. Where
+//! it opens, what choosing an item performs, what closes it, what its
+//! builder sees of that, what its style sets, and that opening it costs the
+//! same over a page of 30 rows and of 3000: it rebuilds the anchor and builds
+//! the menu, and nothing of the page.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_foundation::geometry::{EdgeInsets, Offset};
+use flui_painting::styling::{BoxDecoration, Color};
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::locator::Locator;
+use flui_protocol::wire::Role;
+use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
+use flui_testing::widgets::SharedSignal;
+use flui_view::BoxedView;
+use flui_view::prelude::*;
+use flui_widgets::{
+    Actions, CallbackAction, Column, Expanded, GestureCommand, Intent, MenuAnchor, MenuStyle,
+    Padding, RawButton, SingleChildScrollView, SizedBox, Text, WidgetsApp,
+};
+
+/// Export the page as CSV.
+#[derive(Clone, Copy, Debug)]
+struct ExportCsv;
+impl Intent for ExportCsv {}
+
+/// Export the page as PDF.
+#[derive(Clone, Copy, Debug)]
+struct ExportPdf;
+impl Intent for ExportPdf {}
+
+const CSV: &str = "Export CSV";
+const PDF: &str = "Export PDF";
+/// The button's top-left corner in the window, and its size.
+const BUTTON: (f64, f64, f64, f64) = (20.0, 20.0, 100.0, 40.0);
+
+/// What the commands did, in order.
+type Log = Rc<RefCell<Vec<&'static str>>>;
+
+/// One row of the page, counting its builds.
+#[derive(Clone, StatelessView)]
+struct CountedRow {
+    builds: Rc<Cell<usize>>,
+}
+
+impl PartialEq for CountedRow {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.builds, &other.builds)
+    }
+}
+
+impl StatelessView for CountedRow {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        SizedBox::new(200.0, 2.0)
+    }
+}
+
+/// How a scene is built.
+#[derive(Clone)]
+struct Scene {
+    rows: usize,
+    style: Option<MenuStyle>,
+    offset: Offset<f64>,
+    shown: SharedSignal<bool>,
+}
+
+impl Scene {
+    fn new() -> Self {
+        Self {
+            rows: 3,
+            style: None,
+            offset: Offset::ZERO,
+            shown: SharedSignal::new(true),
+        }
+    }
+
+    fn rows(mut self, rows: usize) -> Self {
+        self.rows = rows;
+        self
+    }
+
+    fn style(mut self, style: MenuStyle) -> Self {
+        self.style = Some(style);
+        self
+    }
+
+    fn offset(mut self, dx: f64, dy: f64) -> Self {
+        self.offset = Offset::new(dx, dy);
+        self
+    }
+
+    /// The scene mounted in a 400 × 300 window: the export button with its
+    /// menu over a page of counted rows.
+    fn mount(self) -> Live {
+        let log: Log = Rc::default();
+        let builds = Rc::new(Cell::new(0));
+        let seen: Rc<Cell<Option<bool>>> = Rc::default();
+        let saw = Rc::clone(&seen);
+        let mut anchor = MenuAnchor::new(move |menu, _ctx| {
+            saw.set(Some(menu.is_open()));
+            SizedBox::new(BUTTON.2, BUTTON.3)
+                .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
+        })
+        .item(GestureCommand::new(CSV, ExportCsv))
+        .item(GestureCommand::new(PDF, ExportPdf))
+        .offset(self.offset);
+        if let Some(style) = self.style.clone() {
+            anchor = anchor.style(style);
+        }
+        let rows = (0..self.rows)
+            .map(|_| {
+                CountedRow {
+                    builds: Rc::clone(&builds),
+                }
+                .boxed()
+            })
+            .collect::<Vec<_>>();
+        let (csv, pdf) = (Rc::clone(&log), Rc::clone(&log));
+        let shown = self.shown.clone();
+        let page = Actions::new(Column::new((
+            Padding::new(EdgeInsets::new(BUTTON.1, 0.0, 0.0, BUTTON.0)).child(Shown {
+                shown,
+                child: anchor.boxed(),
+            }),
+            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))),
+        )))
+        .action(CallbackAction::new(move |_ctx, _: &ExportCsv| {
+            csv.borrow_mut().push(CSV);
+        }))
+        .action(CallbackAction::new(move |_ctx, _: &ExportPdf| {
+            pdf.borrow_mut().push(PDF);
+        }));
+        let t = Tester::mount_in(
+            WidgetsApp::new(page),
+            TestWindow::new(WindowSpec::new(400, 300)),
+        );
+        let mut live = Live {
+            t,
+            log,
+            builds,
+            seen,
+        };
+        live.settle();
+        live
+    }
+}
+
+/// The anchor while `shown` holds true.
+#[derive(Clone, StatefulView)]
+struct Shown {
+    shown: SharedSignal<bool>,
+    child: BoxedView,
+}
+
+struct ShownState {
+    shown: Signal<bool>,
+}
+
+impl StatefulView for Shown {
+    type State = ShownState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ShownState {
+            shown: self.shown.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Shown> for ShownState {
+    fn build(&self, view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+        if self.shown.get(ctx) {
+            view.child.clone()
+        } else {
+            SizedBox::shrink().boxed()
+        }
+    }
+}
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Shown")
+    }
+}
+
+impl std::fmt::Debug for ShownState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ShownState")
+    }
+}
+
+/// A mounted scene.
+struct Live {
+    t: Tester,
+    log: Log,
+    /// How many times the page's rows built, together.
+    builds: Rc<Cell<usize>>,
+    /// Whether the menu was open when the anchor's builder last ran.
+    seen: Rc<Cell<Option<bool>>>,
+}
+
+impl Live {
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.t.pump_for(Duration::from_millis(16));
+        }
+    }
+
+    fn click(&mut self, at: LogicalPoint) {
+        let mouse = HeldPointer::mouse();
+        mouse.press(&mut self.t, at);
+        self.t.pump_for(Duration::from_millis(16));
+        mouse.release(&mut self.t);
+        self.settle();
+    }
+
+    fn press_export(&mut self) {
+        self.t.tap(&find::button("Export"));
+        self.settle();
+    }
+
+    fn menu(&mut self) -> Option<LogicalRect> {
+        let menu = find::role(Role::Menu);
+        if self.t.find_all(&menu.clone().all()).is_empty() {
+            return None;
+        }
+        Some(self.t.rect(&menu))
+    }
+
+    fn item(&mut self, label: &str) -> LogicalRect {
+        self.t.rect(&Find::from_locator(
+            Locator::role(Role::MenuItem).name(label),
+        ))
+    }
+
+    /// Whether the anchor's builder last saw the menu open.
+    fn builder_saw_open(&self) -> Option<bool> {
+        self.seen.get()
+    }
+}
+
+fn center(rect: LogicalRect) -> LogicalPoint {
+    LogicalPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+}
+
+/// A press on the button opens the menu below it, its leading edge under
+/// the button's, moved by the anchor's offset; a second press (on the
+/// barrier over the button) closes it.
+///
+/// Red-check: drop the offset from the placement (the second row's menu
+/// stands at the button's bottom).
+#[test]
+fn a_press_on_the_button_opens_the_menu_below_it() {
+    for (name, scene, dx, dy) in [
+        ("no offset", Scene::new(), 0.0, 0.0),
+        ("an offset", Scene::new().offset(6.0, 4.0), 6.0, 4.0),
+    ] {
+        let mut live = scene.mount();
+        assert!(live.menu().is_none(), "{name}: the menu starts closed");
+        // The page below an open menu is hidden from assistive technology,
+        // the button with it.
+        let button = live.t.rect(&find::button("Export"));
+        live.press_export();
+        let menu = live.menu().expect("the press opened the menu");
+        assert!(
+            (menu.x - (button.x + dx)).abs() < 0.5,
+            "{name}: the menu's left edge is under the button's: {menu:?} {button:?}"
+        );
+        assert!(
+            (menu.y - (button.y + button.height + dy)).abs() < 0.5,
+            "{name}: the menu hangs from the button's bottom: {menu:?} {button:?}"
+        );
+        live.click(center(button));
+        assert!(
+            live.menu().is_none(),
+            "{name}: the second press closed the menu"
+        );
+        assert!(live.log.borrow().is_empty(), "{name}: no command ran");
+    }
+}
+
+/// Choosing an item closes the menu and performs its command through the
+/// actions where the anchor is mounted.
+///
+/// Red-check: perform the item's command through no chain (the log stays
+/// empty).
+#[test]
+fn choosing_an_item_closes_the_menu_and_performs_its_command() {
+    let mut live = Scene::new().mount();
+    live.press_export();
+    let pdf = live.item(PDF);
+    live.click(center(pdf));
+    assert_eq!(*live.log.borrow(), vec![PDF]);
+    assert!(live.menu().is_none(), "the choice closed the menu");
+}
+
+/// The builder reads whether the menu is open, and reads it again however
+/// the menu closed: a choice, Escape, a tap outside.
+///
+/// Red-check: stop the session rebuilding its anchor on a change (the text
+/// builder last saw the menu open after Escape).
+#[test]
+fn the_builder_sees_the_menu_open_and_closed_however_it_closed() {
+    let mut live = Scene::new().mount();
+    assert_eq!(live.builder_saw_open(), Some(false));
+    live.press_export();
+    assert_eq!(
+        live.builder_saw_open(),
+        Some(true),
+        "opening rebuilt the anchor"
+    );
+
+    live.t.press_keys(&["Escape"]);
+    live.settle();
+    assert!(live.menu().is_none(), "Escape closed the menu");
+    assert_eq!(
+        live.builder_saw_open(),
+        Some(false),
+        "Escape rebuilt the anchor"
+    );
+
+    live.press_export();
+    live.click(LogicalPoint::new(350.0, 280.0));
+    assert!(live.menu().is_none(), "a tap outside closed the menu");
+    assert_eq!(
+        live.builder_saw_open(),
+        Some(false),
+        "the tap outside rebuilt the anchor"
+    );
+
+    live.press_export();
+    let csv = live.item(CSV);
+    live.click(center(csv));
+    assert_eq!(
+        live.builder_saw_open(),
+        Some(false),
+        "the choice rebuilt the anchor"
+    );
+    assert_eq!(*live.log.borrow(), vec![CSV]);
+}
+
+/// The style's width and item height size the menu, and its padding
+/// surrounds the items.
+///
+/// Red-check: ignore the style's width (the menu is as wide as its widest
+/// label).
+#[test]
+fn the_style_sizes_the_menu_and_its_items() {
+    let style = MenuStyle::new()
+        .surface(BoxDecoration::with_color(Color::rgb(250, 250, 250)))
+        .padding(EdgeInsets::all(4.0))
+        .width(160.0)
+        .item_height(36.0)
+        .hover(Color::rgb(240, 240, 240));
+    let mut live = Scene::new().style(style).mount();
+    live.press_export();
+    let menu = live.menu().expect("the press opened the menu");
+    assert!((menu.width - 160.0).abs() < 0.5, "{menu:?}");
+    assert!(
+        (menu.height - (2.0 * 4.0 + 2.0 * 36.0)).abs() < 0.5,
+        "{menu:?}"
+    );
+    let csv = live.item(CSV);
+    assert!((csv.height - 36.0).abs() < 0.5, "{csv:?}");
+    assert!((csv.y - (menu.y + 4.0)).abs() < 0.5, "{csv:?} {menu:?}");
+}
+
+/// Unmounting the anchor closes its menu.
+///
+/// Red-check: leave the session alone in the anchor's dispose (the menu
+/// stays).
+#[test]
+fn unmounting_the_anchor_closes_its_menu() {
+    let scene = Scene::new();
+    let shown = scene.shown.clone();
+    let mut live = scene.mount();
+    live.press_export();
+    assert!(live.menu().is_some());
+    shown.set(false);
+    live.settle();
+    assert!(live.menu().is_none(), "the anchor took its menu with it");
+}
+
+/// Opening the menu builds no row of the page, and costs the same over 30
+/// rows as over 3000: it rebuilds the anchor and builds the menu.
+///
+/// Red-check: open the menu by rebuilding the page around it (the rows
+/// build again and the large page costs more).
+#[test]
+fn opening_the_menu_costs_the_same_over_any_page() {
+    let mut costs = Vec::new();
+    for rows in [30, 3000] {
+        let mut live = Scene::new().rows(rows).mount();
+        let built = live.builds.get();
+        let measured = live.t.measure(|t| {
+            t.tap(&find::button("Export"));
+            for _ in 0..4 {
+                t.pump_for(Duration::from_millis(16));
+            }
+        });
+        assert!(live.menu().is_some(), "{rows} rows: the menu opened");
+        assert_eq!(
+            live.builds.get(),
+            built,
+            "{rows} rows: opening the menu built no row of the page"
+        );
+        let report = measured
+            .report()
+            .expect("a headless window reads its totals")
+            .clone();
+        costs.push((rows, report));
+    }
+    let (small, large) = (&costs[0].1, &costs[1].1);
+    assert!(
+        small.build.builds_run > 0 && small.pipeline.nodes_laid_out > 0,
+        "the window measured the opening: {small:#?}"
+    );
+    assert_eq!(
+        small.build.builds_run, large.build.builds_run,
+        "builds: {small:#?} {large:#?}"
+    );
+    assert_eq!(
+        small.build.elements_built, large.build.elements_built,
+        "elements: {small:#?} {large:#?}"
+    );
+    assert_eq!(
+        small.pipeline.nodes_laid_out, large.pipeline.nodes_laid_out,
+        "layout: {small:#?} {large:#?}"
+    );
+    assert_eq!(
+        small.pipeline.nodes_painted, large.pipeline.nodes_painted,
+        "paint: {small:#?} {large:#?}"
+    );
+}
