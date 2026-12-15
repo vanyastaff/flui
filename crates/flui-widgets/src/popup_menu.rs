@@ -4,10 +4,11 @@
 //! Escape and a tap outside as dismissal (and, where the screen reader dismisses
 //! through the barrier, its button named by the localized "Dismiss menu"), and
 //! the page below hidden from assistive technology while it is open.
-//! [`ContextMenuArea`](crate::ContextMenuArea) presents its menu through it.
+//! [`ContextMenuArea`](crate::ContextMenuArea), [`MenuAnchor`](crate::MenuAnchor)
+//! and the selection popup present their menus through it.
 //!
-//! The menu is plain: a white panel of rows, one per command, each labelled
-//! by its command. The design packages style it.
+//! The menu is a panel of rows, one per command, each labelled by its
+//! command, drawn as a [`MenuStyle`] says: plain unless the caller gives one.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -56,7 +57,7 @@ pub(crate) struct MenuSession {
     open: RefCell<Option<Rc<OpenMenu>>>,
     /// The element that shows whether a menu is open, rebuilt each time a
     /// menu opens or closes, however it closed.
-    watcher: RefCell<Option<RebuildHandle>>,
+    watcher: Option<RebuildHandle>,
 }
 
 /// One shown menu: the navigator it is a route of, and that route.
@@ -66,10 +67,12 @@ struct OpenMenu {
 }
 
 impl MenuSession {
-    /// Rebuild `watcher` each time a menu opens or closes.
-    pub(crate) fn watch(&self, watcher: RebuildHandle) {
-        let outgoing = self.watcher.replace(Some(watcher));
-        drop(outgoing);
+    /// A session that rebuilds `watcher` each time a menu opens or closes.
+    pub(crate) fn watched_by(watcher: RebuildHandle) -> Self {
+        Self {
+            open: RefCell::default(),
+            watcher: Some(watcher),
+        }
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -83,7 +86,7 @@ impl MenuSession {
         let now_open = next.is_some();
         let outgoing = self.open.replace(next);
         if was_open != now_open
-            && let Some(watcher) = &*self.watcher.borrow()
+            && let Some(watcher) = &self.watcher
         {
             watcher.schedule(RebuildReason::StateChange);
         }
@@ -133,8 +136,8 @@ pub(crate) struct Presenter {
     pub(crate) direction: TextDirection,
     /// How the menu looks; `None` for the theme-free look.
     pub(crate) style: Option<Rc<MenuStyle>>,
-    /// How far the menu moves from where it would hang, the horizontal
-    /// part towards the reading direction's trailing side.
+    /// How the menu stands off its anchor: `dx` along the reading
+    /// direction, `dy` the gap on whichever side it opens.
     pub(crate) offset: Offset<f64>,
     /// The route's name, for diagnostics.
     pub(crate) name: &'static str,
@@ -151,17 +154,11 @@ impl Presenter {
         };
         self.session.close_current();
         let anchor = self.anchor_in_overlay(&navigator, request.position());
-        let shift = match self.direction {
-            TextDirection::Ltr => self.offset.dx,
-            TextDirection::Rtl => -self.offset.dx,
-        };
-        let anchor = anchor.translate_offset(Offset::new(shift, self.offset.dy));
+        let anchor = self.offset_anchor(anchor);
         let menu = Rc::new(OpenMenu {
             navigator: navigator.clone(),
             route: Cell::new(None),
         });
-        let outgoing = self.session.replace(Some(Rc::clone(&menu)));
-        drop(outgoing);
         let panel = MenuPanel {
             items: request.items().into(),
             anchor,
@@ -184,10 +181,38 @@ impl Presenter {
                 .transition_duration(Duration::ZERO)
                 .reverse_transition_duration(Duration::ZERO)
                 .named(self.name);
-        match navigator.push_identified(route) {
-            Some(route) => menu.route.set(Some(route)),
-            None => self.session.closed(&menu),
+        // The session takes the menu once its route is pushed: a push that
+        // panics or is refused leaves no open menu behind, and a close that
+        // runs during the push finds none to close.
+        if let Some(route) = navigator.push_identified(route) {
+            menu.route.set(Some(route));
+            let outgoing = self.session.replace(Some(menu));
+            drop(outgoing);
         }
+    }
+
+    /// The anchor the menu hangs from, `offset` applied: moved by `dx`
+    /// towards the reading direction's trailing side, and `dy` away from
+    /// it on both sides, so the gap is the same whether the menu opens
+    /// below or flips above. A negative `dy` that would turn the rectangle
+    /// inside out leaves a line through its middle.
+    fn offset_anchor(&self, anchor: Rect) -> Rect {
+        let dx = match self.direction {
+            TextDirection::Ltr => self.offset.dx,
+            TextDirection::Rtl => -self.offset.dx,
+        };
+        let shifted = anchor.translate_offset(Offset::new(dx, 0.0));
+        let (top, bottom) = (
+            shifted.top() - self.offset.dy,
+            shifted.bottom() + self.offset.dy,
+        );
+        let (top, bottom) = if top <= bottom {
+            (top, bottom)
+        } else {
+            let middle = f64::midpoint(shifted.top(), shifted.bottom());
+            (middle, middle)
+        };
+        Rect::from_ltwh(shifted.left(), top, shifted.width(), bottom - top)
     }
 
     /// Where the menu hangs from, in the navigator overlay's space: the
@@ -298,10 +323,11 @@ impl MenuStyle {
         self
     }
 
-    /// The room between the surface's edge and the items.
+    /// The room between the surface's edge and the items. A side that is
+    /// not finite and positive is none.
     #[must_use]
     pub fn padding(mut self, padding: EdgeInsets) -> Self {
-        self.padding = padding;
+        self.padding = room(padding);
         self
     }
 
@@ -313,18 +339,21 @@ impl MenuStyle {
         self
     }
 
-    /// Each item's height, in place of the touch target's minimum. A height
-    /// that is not finite and positive is ignored.
+    /// Each item's height, in place of the touch target's minimum: rows
+    /// shorter than that are harder to hit by touch, and a label taller
+    /// than the row overflows it. A height that is not finite and positive
+    /// is ignored.
     #[must_use]
     pub fn item_height(mut self, height: f64) -> Self {
         self.item_height = (height.is_finite() && height > 0.0).then_some(height);
         self
     }
 
-    /// The room between an item's edge and its label.
+    /// The room between an item's edge and its label. A side that is not
+    /// finite and positive is none.
     #[must_use]
     pub fn item_padding(mut self, padding: EdgeInsets) -> Self {
-        self.item_padding = padding;
+        self.item_padding = room(padding);
         self
     }
 
@@ -354,6 +383,17 @@ impl MenuStyle {
         };
         self
     }
+}
+
+/// `insets` with each side that is not finite and positive made zero.
+fn room(insets: EdgeInsets) -> EdgeInsets {
+    insets.map(|side| {
+        if side.is_finite() && *side > 0.0 {
+            *side
+        } else {
+            0.0
+        }
+    })
 }
 
 /// The menu's page: the panel of items, placed.

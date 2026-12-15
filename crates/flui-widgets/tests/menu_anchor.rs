@@ -8,7 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset};
+use flui_objects::CrossAxisAlignment;
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
@@ -18,8 +20,8 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Actions, CallbackAction, Column, Expanded, GestureCommand, Intent, MenuAnchor, MenuStyle,
-    Padding, RawButton, SingleChildScrollView, SizedBox, Text, WidgetsApp,
+    Actions, CallbackAction, Column, Directionality, Expanded, GestureCommand, Intent, MenuAnchor,
+    MenuStyle, Padding, RawButton, SingleChildScrollView, SizedBox, Text, WidgetsApp,
 };
 
 /// Export the page as CSV.
@@ -34,7 +36,7 @@ impl Intent for ExportPdf {}
 
 const CSV: &str = "Export CSV";
 const PDF: &str = "Export PDF";
-/// The button's top-left corner in the window, and its size.
+/// The button's leading and top insets in the window, and its size.
 const BUTTON: (f64, f64, f64, f64) = (20.0, 20.0, 100.0, 40.0);
 
 /// What the commands did, in order.
@@ -48,7 +50,9 @@ struct CountedRow {
 
 impl PartialEq for CountedRow {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.builds, &other.builds)
+        // Never equal, so any rebuild above a row rebuilds the row.
+        let _ = (self, other);
+        false
     }
 }
 
@@ -65,6 +69,11 @@ struct Scene {
     rows: usize,
     style: Option<MenuStyle>,
     offset: Offset<f64>,
+    /// The button's top in the window.
+    top: f64,
+    direction: TextDirection,
+    /// Whether the menu has its two items.
+    items: bool,
     shown: SharedSignal<bool>,
 }
 
@@ -74,8 +83,26 @@ impl Scene {
             rows: 3,
             style: None,
             offset: Offset::ZERO,
+            top: BUTTON.1,
+            direction: TextDirection::Ltr,
+            items: true,
             shown: SharedSignal::new(true),
         }
+    }
+
+    fn top(mut self, top: f64) -> Self {
+        self.top = top;
+        self
+    }
+
+    fn no_items(mut self) -> Self {
+        self.items = false;
+        self
+    }
+
+    fn rtl(mut self) -> Self {
+        self.direction = TextDirection::Rtl;
+        self
     }
 
     fn rows(mut self, rows: usize) -> Self {
@@ -105,9 +132,12 @@ impl Scene {
             SizedBox::new(BUTTON.2, BUTTON.3)
                 .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
         })
-        .item(GestureCommand::new(CSV, ExportCsv))
-        .item(GestureCommand::new(PDF, ExportPdf))
         .offset(self.offset);
+        if self.items {
+            anchor = anchor
+                .item(GestureCommand::new(CSV, ExportCsv))
+                .item(GestureCommand::new(PDF, ExportPdf));
+        }
         if let Some(style) = self.style.clone() {
             anchor = anchor.style(style);
         }
@@ -121,13 +151,22 @@ impl Scene {
             .collect::<Vec<_>>();
         let (csv, pdf) = (Rc::clone(&log), Rc::clone(&log));
         let shown = self.shown;
-        let page = Actions::new(Column::new((
-            Padding::new(EdgeInsets::new(BUTTON.1, 0.0, 0.0, BUTTON.0)).child(Shown {
-                shown,
-                child: anchor.boxed(),
-            }),
-            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))),
-        )))
+        let direction = self.direction;
+        let page = Actions::new(Directionality::new(
+            direction,
+            Column::new((
+                Padding::new(match direction {
+                    TextDirection::Ltr => EdgeInsets::new(self.top, 0.0, 0.0, BUTTON.0),
+                    TextDirection::Rtl => EdgeInsets::new(self.top, BUTTON.0, 0.0, 0.0),
+                })
+                .child(Shown {
+                    shown,
+                    child: anchor.boxed(),
+                }),
+                Expanded::new(SingleChildScrollView::new().child(Column::new(rows))),
+            ))
+            .cross_axis_alignment(CrossAxisAlignment::Start),
+        ))
         .action(CallbackAction::new(move |_ctx, _: &ExportCsv| {
             csv.borrow_mut().push(CSV);
         }))
@@ -300,7 +339,7 @@ fn choosing_an_item_closes_the_menu_and_performs_its_command() {
 /// The builder reads whether the menu is open, and reads it again however
 /// the menu closed: a choice, Escape, a tap outside.
 ///
-/// Red-check: stop the session rebuilding its anchor on a change (the text
+/// Red-check: stop the session rebuilding its anchor on a change (the
 /// builder last saw the menu open after Escape).
 #[test]
 fn the_builder_sees_the_menu_open_and_closed_however_it_closed() {
@@ -434,4 +473,54 @@ fn opening_the_menu_costs_the_same_over_any_page() {
         small.pipeline.nodes_painted, large.pipeline.nodes_painted,
         "paint: {small:#?} {large:#?}"
     );
+}
+
+/// A menu with no room below its button flips above it and keeps the
+/// offset's gap there, as it does below.
+///
+/// Red-check: translate the anchor by the offset instead of widening it
+/// (the flipped menu overlaps the button by the gap).
+#[test]
+fn a_flipped_menu_keeps_its_gap_above_the_button() {
+    let mut live = Scene::new().top(240.0).offset(0.0, 4.0).mount();
+    let button = live.t.rect(&find::button("Export"));
+    live.press_export();
+    let menu = live.menu().expect("the press opened the menu");
+    assert!(
+        (menu.y + menu.height - (button.y - 4.0)).abs() < 0.5,
+        "the menu stands 4 above the button: {menu:?} {button:?}"
+    );
+}
+
+/// Right to left, the menu starts at the button's right edge and the
+/// offset's `dx` moves it to the left.
+///
+/// Red-check: apply `dx` the same way in both directions (the menu moves
+/// right, past the button's edge).
+#[test]
+fn the_offset_follows_the_reading_direction() {
+    let mut live = Scene::new().rtl().offset(6.0, 4.0).mount();
+    let button = live.t.rect(&find::button("Export"));
+    live.press_export();
+    let menu = live.menu().expect("the press opened the menu");
+    assert!(
+        (menu.x + menu.width - (button.x + button.width - 6.0)).abs() < 0.5,
+        "the menu's right edge is 6 left of the button's: {menu:?} {button:?}"
+    );
+    assert!(
+        (menu.y - (button.y + button.height + 4.0)).abs() < 0.5,
+        "{menu:?} {button:?}"
+    );
+}
+
+/// An anchor with no items opens nothing, and its builder keeps seeing it
+/// closed.
+///
+/// Red-check: drop the check for an empty menu (an empty panel opens).
+#[test]
+fn a_menu_with_no_items_does_not_open() {
+    let mut live = Scene::new().no_items().mount();
+    live.press_export();
+    assert!(live.menu().is_none(), "no menu opened");
+    assert_eq!(live.builder_saw_open(), Some(false));
 }

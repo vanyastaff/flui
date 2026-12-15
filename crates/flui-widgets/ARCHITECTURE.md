@@ -54,7 +54,7 @@ that owns each name. The layers, bottom to top:
 7. `controls`
 8. `text`, `scroll`, `navigator`
 9. `popup_menu`
-10. `router`, `context_menu`
+10. `router`, `context_menu`, `menu_anchor`
 11. `swipe`, `reorderable`
 12. `icon`, `app`, `form`
 13. `__test_access`
@@ -88,7 +88,9 @@ they serve.
 
 `context_menu` shares that layer: `ContextMenuArea` mounts the
 `GestureAlternatives` of `interaction` and shows its menu as a `PopupRoute`
-of `navigator`.
+of `navigator`. So does `menu_anchor`: `MenuAnchor` opens the same menu
+(`popup_menu`) from the handle its builder gets, as a `PopupRoute` of
+`navigator`.
 
 `swipe` sits in a layer of its own above them: `Dismissible` and
 `SwipeActions` drag their content with `AnchoredDrag` (`scroll`), and a swipe

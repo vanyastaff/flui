@@ -11,8 +11,8 @@
 //!   `menuChildren` are free widgets with their own `onPressed`.
 //! - The [`MenuHandle`] exists only inside the anchor's builder, so there is
 //!   no controller to open before it is attached (Flutter's
-//!   `MenuController.open` asserts on an unattached controller and does
-//!   nothing in release, `raw_menu_anchor.dart:1050`).
+//!   `MenuController.open` asserts on an unattached controller in debug and
+//!   throws a null-check error in release, `raw_menu_anchor.dart:1050`).
 //! - Opening and closing rebuild the anchor alone, however the menu closed
 //!   (a choice, Escape, a tap outside, the navigator removing it), so a
 //!   builder that reads [`MenuHandle::is_open`] is never stale; Flutter's
@@ -61,11 +61,15 @@ type AnchorBuilder = Rc<dyn Fn(MenuHandle, &dyn BuildContext) -> BoxedView>;
 /// rebuilds the anchor, and nothing else of the page. Choosing an item
 /// closes the menu and performs its command's intent through the
 /// [`Actions`](crate::Actions) chain where the anchor is mounted. Escape or
-/// a tap outside closes it, and the tap does not reach what is under it.
+/// a tap outside closes it, and the tap does not reach what is under it
+/// (the route's barrier; Flutter's `consumeOutsideTaps` is off by default,
+/// and ADR-0424 §5's outside form, which would let it through, is not
+/// built yet).
 /// Unmounting the anchor closes its menu.
 ///
 /// The anchor's position is read when the menu opens: a menu open while its
-/// anchor moves stays where it opened.
+/// anchor moves stays where it opened, and an anchor rebuilt with other
+/// items, style or offset shows them from the next opening.
 #[derive(Clone, StatefulView)]
 pub struct MenuAnchor {
     builder: AnchorBuilder,
@@ -97,7 +101,7 @@ impl MenuAnchor {
     pub fn item(mut self, command: GestureCommand) -> Self {
         let mut commands = self.commands.to_vec();
         commands.push(command);
-        self.commands = commands.into();
+        self.commands = Rc::<[GestureCommand]>::from(commands);
         self
     }
 
@@ -108,12 +112,17 @@ impl MenuAnchor {
         self
     }
 
-    /// Move the menu by `offset` from where it would hang: `dx` towards the
-    /// reading direction's trailing side, `dy` down. Flutter's
-    /// `alignmentOffset`.
+    /// Stand the menu off its anchor: `dx` towards the reading direction's
+    /// trailing side, `dy` the gap between the anchor and the menu on the
+    /// side it opens, below or, flipped, above. Flutter's `alignmentOffset`
+    /// drops its `dy` when the menu flips, so a flipped menu touches its
+    /// anchor (`menu_anchor.dart:3527`). An offset that is not finite is
+    /// ignored.
     #[must_use]
     pub fn offset(mut self, offset: Offset<f64>) -> Self {
-        self.offset = offset;
+        if offset.dx.is_finite() && offset.dy.is_finite() {
+            self.offset = offset;
+        }
         self
     }
 }
@@ -157,12 +166,10 @@ impl MenuHandle {
         self.shared.session.is_open()
     }
 
-    /// Open the menu, unless it is open, has no items or the anchor is gone.
+    /// Open the menu, unless it has no items or the anchor is gone. A menu
+    /// already open opens again from where the anchor is now.
     /// The event context is what proves the call is not part of a build.
     pub fn open(&self, _ctx: &mut EventContext<'_>) {
-        if self.is_open() {
-            return;
-        }
         // The request leaves the cell before it is shown: showing pushes a
         // route, whose page reads nothing of the anchor.
         let request = self
@@ -206,14 +213,14 @@ impl fmt::Debug for MenuHandle {
 impl StatefulView for MenuAnchor {
     type State = MenuAnchorState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         MenuAnchorState {
             anchor: SubtreeAnchor::new(),
             shared: Rc::new(AnchorShared {
-                session: Rc::new(MenuSession::default()),
+                session: Rc::new(MenuSession::watched_by(ctx.rebuild_handle())),
                 request: RefCell::new(None),
             }),
-            owner: None,
+            owner: ctx.pipeline_owner(),
         }
     }
 }
@@ -234,11 +241,6 @@ impl fmt::Debug for MenuAnchorState {
 }
 
 impl ViewState<MenuAnchor> for MenuAnchorState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.owner = ctx.pipeline_owner();
-        self.shared.session.watch(ctx.rebuild_handle());
-    }
-
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.owner = ctx.pipeline_owner();
     }
