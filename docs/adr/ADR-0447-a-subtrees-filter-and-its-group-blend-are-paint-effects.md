@@ -174,8 +174,8 @@ impl PaintEffects {
 pub struct PaintFilter { /* the filter, shared; the pivot: private */ }
 
 impl PaintFilter {
-    pub fn color(filter: ColorFilter) -> Self;
-    pub fn image(filter: ImageFilter) -> Self;
+    pub fn color(filter: ColorFilter) -> Normalized<Self>;
+    pub fn image(filter: ImageFilter) -> Normalized<Self>;
     /// The same filter with its transform stages stated about `pivot`, a point of the node's
     /// box.
     #[must_use]
@@ -184,7 +184,9 @@ impl PaintFilter {
 ```
 
 `PaintFilter` has no public field and two constructors, so every value the scene receives went
-through them (§8). It shares its filter: the object builds the value once, in the setter that
+through them, and neither returns a filter for a parameter that is not finite: the answer is
+`Normalized::Hidden`, which is no `PaintFilter` and which the node's `skip_paint` reads (§8).
+It shares its filter: the object builds the value once, in the setter that
 takes the filter, and `paint_effects` clones a reference count, as it does for a path clip and
 a track. A coordinate query that builds the value to read `transform` allocates nothing.
 
@@ -294,6 +296,9 @@ impl GroupComposite {
     /// The group shows nothing and leaves the target as it is, whatever it holds: alpha 0
     /// under a mode that keeps the destination under a transparent source.
     pub const fn is_hidden(self) -> bool;
+    /// The content reaches the target with the pixels it was drawn with: alpha 1 and
+    /// source-over, isolated or not.
+    pub const fn draws_as_recorded(self) -> bool;
     /// The composite can change a pixel the content did not ink: the mode does not keep the
     /// destination under a transparent source.
     pub const fn reaches_past_its_content(self) -> bool;
@@ -335,8 +340,10 @@ composites both in one pass, and the scene already knows that a mode which does 
 destination under a transparent source reaches every pixel the clips allow. The layer gains the
 isolation: a group at alpha 1 and source-over that is still drawn into a target of its own.
 
-**Isolation has one owner, the layer.** The engine's `force_isolation` and
-`force_current_layer_isolation` are deleted, and the shader mask's group is saved with an
+**Isolation has one owner, the layer.** The engine's `SavedLayer::force_isolation`
+(`crates/flui-engine/src/record/command_ir.rs`) and
+`LayerCompositor::force_current_layer_isolation` (`layers/compositor.rs`), which sets it, are
+deleted, and the shader mask's group is saved with an
 isolated composite. `composites` takes the `GroupComposite` in place of an alpha and a mode, so
 the three decisions the engine makes from it read the isolation at the time they are made:
 
@@ -357,7 +364,8 @@ becomes:
 | `PaintContext::with_opacity` skips the scope when `alpha() == 1.0`, so a `DstIn` scope at alpha 1 would record nothing | `opacity.composite().is_identity()` |
 | `opacity_is_identity` (`layer_scope.rs`), read by `enter_layer` and `exit_layer` | deleted. Both read `layer.composite_at(tick).is_identity()`, the sampled alpha of a tracked layer included |
 | `composites` (`compositor.rs`), and through it `save_layer_impl` and `pop_layer` | takes the `GroupComposite` |
-| The contrast audit's `alpha() >= 1.0 && blend() == SrcOver` (`audit/backdrop.rs`) | `!composite.is_identity()` marks the group's children unresolved, an isolated group's included. A group whose mode is not source-over also pushes `UnresolvedEffect` over the region it composites, as the `SaveLayer` arm of the same walk does for a command with that mode |
+| The contrast audit's `alpha() >= 1.0 && blend() == SrcOver` (`audit/backdrop.rs`) | `!composite.draws_as_recorded()` marks the group's children unresolved. An isolated group at alpha 1 and source-over marks nothing: its target is composited as drawn, so text in it has the backdrop it would have without the group. A group whose mode is not source-over also pushes `UnresolvedEffect` over the region it composites, as the `SaveLayer` arm of the same walk does for a command with that mode, which is what marks text in a mask's content (§4) |
+| `Layer`'s `Inspect` prints an opacity layer's `alpha`, `blend` and `offset` (`crates/flui-layer/src/inspect.rs`) | prints `isolated` beside them, so two trees that differ in an isolation do not print alike |
 | `RenderOpacity::paint_effects` and `skip_paint`, and their sliver twins, compare the alpha with 0 and 1 | `is_identity()` and `is_hidden()` of the composite they would state |
 | `PaintedChild` records a scope's `alpha()` (`paint.rs`), and `presented_nodes` multiplies a node's own `alpha()` | `shown_alpha()` in both |
 | `OpacityLayer::is_opaque`, with no caller outside its documentation | deleted |
@@ -382,7 +390,8 @@ the node is painted and states the field. A producer chooses what it states at a
 - `RenderBlendGroup` states its composite at every alpha and mode. A change of the alpha or
   the mode is `COMPOSITED_LAYER_UPDATE`, except a change into or out of `is_hidden()`, which is
   a `PAINT`: a skipped node recorded nothing to patch.
-- A filter producer keeps its field at an identity value (§1).
+- A filter producer keeps its field at an identity value (§1). A change into or out of a
+  hidden filter (§8) is a `PAINT`, for the reason a hidden composite's is.
 
 A patch that raises an effect's class of reach is refused by the walk, whatever the setter
 reported (§6).
@@ -884,21 +893,54 @@ Three rules follow:
 - **A parameter is normalised in one place for each type.** `GroupComposite::new` makes an
   alpha that is below zero or not a number 0 and one above one 1, as `PaintOpacity::new` does
   on `main`, and `unit_alpha`, which shows a subtree whose alpha is not a number, is deleted.
-  A filter is normalised by a function of `flui-painting`:
+  A filter is normalised by a function of `flui-painting`, whose answer is a filter or the
+  statement that nothing is shown:
 
   ```rust
-  impl ColorFilter { #[must_use] pub fn normalized(self) -> Self; }
-  impl ImageFilter { #[must_use] pub fn normalized(self) -> Self; }
+  // crates/flui-painting/src/paint/effects.rs
+  /// A filter whose parameters are in range, or `Hidden`: a parameter was not finite, and
+  /// the node that states the filter paints nothing.
+  #[derive(Debug, Clone, PartialEq)]
+  #[must_use]
+  #[expect(
+      clippy::exhaustive_enums,
+      reason = "a filter is drawn or its node is skipped: a third answer is a third paint rule"
+  )]
+  pub enum Normalized<F> { Filter(F), Hidden }
+
+  impl<F> Normalized<F> {
+      pub const fn is_hidden(&self) -> bool;
+      pub const fn filter(&self) -> Option<&F>;
+  }
+  impl ColorFilter { pub fn normalized(self) -> Normalized<Self>; }
+  impl ImageFilter { pub fn normalized(self) -> Normalized<Self>; }
   ```
 
   A sigma or a radius below zero becomes zero: an animation that overshoots zero filters
-  nothing. A filter with any parameter that is not finite, in either sigma, a radius, a matrix,
-  an adjustment or a stage of a composition, becomes the filter of its kind that draws
-  nothing, a colour matrix of zeros: the subtree is hidden, as a subtree whose alpha is not a
-  number is. A blur used to hide what is under it does not show it for one bad value. The
-  hidden filter keeps its layer kind, so the patch arm serves it. `PaintFilter::color` and
-  `PaintFilter::image` call it, and so does `PaintContext::with_backdrop_filter`, so the two
-  filters answer a bad value alike.
+  nothing. A parameter that is not finite, in either sigma, a radius, a matrix, an adjustment
+  or a stage of a composition, gives `Hidden`.
+- **A hidden filter hides its node by the rule that hides an alpha of 0 (§3).** No filter
+  stands in for it: no layer is recorded, so no matrix of zeros reaches a lowering, and the
+  backdrop filter's, which takes a blur or a transform and no other filter (`backdrop.rs`),
+  is never asked for one.
+  - `RenderColorFiltered`, `RenderImageFiltered` and `RenderBackdropFilter` keep the
+    `Normalized` value their constructor and their filter setter build. While the producer is
+    enabled, `skip_paint` answers its `is_hidden()`, and the walk records nothing of the node
+    or below it and returns `Reach::Pinned`, as for a node at alpha 0. A disabled producer
+    applies no filter and paints its child, whatever the filter holds.
+  - `paint_effects` states the field from `Normalized::filter()`, so a skipped node states
+    none and the scene never holds a hidden filter.
+  - A setter reports `PAINT` for a change between `Filter` and `Hidden`: a skipped node
+    recorded nothing to patch. `RenderBackdropFilter::set_filter` reports `PAINT` for every
+    change already.
+  - `PaintContext::with_backdrop_filter` normalises the filter it is given. For `Hidden` it
+    opens no scope and does not run its closure, so a render object that calls it without
+    the proxy follows the same rule.
+  - A hidden backdrop filter paints no child and filters nothing: what is behind it shows
+    unfiltered. A hidden subtree filter shows nothing of its subtree. A blur over a subtree,
+    used to hide it, does not show it for one bad value. A backdrop blur used to hide what
+    is behind it has no such answer, since nothing this node records can cover a backdrop
+    another node painted.
 - **The engine still checks what it is given.** `validate_image_filter_parameters` and
   `ImageFilterSpec::validate` refuse a negative or not finite length in a layer tree the
   engine did not get from these constructors, and a length an `f32` cannot hold once §5 has
@@ -1038,7 +1080,8 @@ Two changes build this record, the filter first.
 
 - **The filter field** builds §1, §2, §5, §6, §7's region and §8's filter rules: the field
   and its lowering, the two producers and their widgets, `is_identity` and the engine's guard,
-  `normalized`, `device_sigma` with its three callers and the report of a kernel that is not
+  `normalized` and the hidden rule of the three producers that read it, `device_sigma` with
+  its three callers and the report of a kernel that is not
   exact, `local_reach` with the stored bound, the closures and the differ's filter arms,
   `EffectReach` in the walk, and the closing of `ColorFilter` ("Confirmation").
 - **The blend group** builds §3, §4 and the rest of §8: `GroupComposite` and every reader of
@@ -1085,6 +1128,8 @@ identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives
   is recorded in `docs/gaps.md` with the walk's edge under a scale below 1.
 - Bad, because a blur whose tile mode is not `Decal` is never left out by the cull, and
   damage that meets it takes all its clips allow.
+- Bad, because a backdrop blur whose sigma is not a number leaves what is behind it sharp and
+  drops its child (§8): the rule hides the node, and a backdrop is not the node's to hide.
 - Bad, because a transform stage of a filter moves pixels and nothing else: hit testing,
   semantics bounds and the presented rect stay the layout's, as under Flutter's
   `ImageFiltered` and a CSS `filter`. A node that is to be hit where it is drawn states the
@@ -1098,9 +1143,10 @@ identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives
 - Bad, because a mask costs two groups, and a destructive mode on a node reaches every pixel
   the clips above it allow and is never left out by the cull.
 - Neutral, because the contrast audit answers `UnresolvedEffect` for text inside a filter or a
-  group that is not the identity, and for text a group of another mode than source-over
-  composites over, once its `Layer::Opacity` arm reads the composite (§3). On `main` it marks
-  the children of a group only, so text under a mask's content would read as resolved.
+  group that changes its content's pixels, and for text a group of another mode than
+  source-over composites over, once its `Layer::Opacity` arm reads the composite (§3). Text in
+  a group that is isolated and nothing else stays resolved. On `main` the arm marks the
+  children of a group only, so text under a mask's content would read as resolved.
 - Neutral, because a node with effects is still no repaint boundary: its layers live in the
   enclosing boundary's content (ADR-0253).
 
@@ -1135,17 +1181,21 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_filtered_subtree_at_an_offset_paints_at_that_offset` and
   `a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge`, which compares a
   partial frame with a full one.
-- **§3**, one test for each reader of the composite, each on a group at alpha 1 and
-  source-over that is isolated, which every copy on `main` reads as the identity:
+- **§3**, one test for each reader of the composite. Those that read the identity run on a
+  group at alpha 1 and source-over that is isolated, which every copy on `main` reads as the
+  identity:
   `with_opacity_records_an_isolated_scope` and
   `with_opacity_records_a_dst_in_scope_at_full_alpha` (`flui-rendering`),
   `an_isolated_group_opens_a_target` and `an_isolated_group_of_disjoint_draws_is_not_elided`
   (`flui-engine`, over `GpuWork`),
   `a_partial_frame_inside_an_isolated_group_matches_a_full_frame` (the scissor decision of
-  `save_layer_impl`), `text_inside_an_isolated_group_is_unresolved` and
-  `text_under_a_multiply_group_is_unresolved` (the audit), and
-  `a_child_drawn_in_a_dst_in_scope_is_presented_at_zero`. In `flui-layer`:
-  `a_composite_is_the_identity_only_at_full_alpha_source_over_and_not_isolated` and
+  `save_layer_impl`), and `a_child_drawn_in_a_dst_in_scope_is_presented_at_zero`. The audit:
+  `text_inside_an_isolated_group_at_full_alpha_is_resolved`,
+  `text_under_a_multiply_group_is_unresolved` and `text_in_a_masks_content_is_unresolved`.
+  In `flui-layer`:
+  `a_composite_is_the_identity_only_at_full_alpha_source_over_and_not_isolated`,
+  `an_isolated_composite_at_full_alpha_draws_as_recorded`,
+  `an_opacity_layers_inspection_prints_its_isolation` and
   `an_alpha_that_is_not_a_number_hides`. Readbacks:
   `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
   `a_half_transparent_blend_group_composites_once_against_the_page`, which also records one
@@ -1219,11 +1269,18 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_destructive_group_keeps_the_clip_as_its_region` (`flui-engine`, over the frame graph's
   targets), the `effect_groups` rows of the `offscreen_resource_cache` bench, and the blend
   group's perf scenario under `flui_testing::perf::Baselines`.
-- **§8**, in `flui-painting`: `a_filter_parameter_that_is_not_finite_draws_nothing`, a table
-  with a row for one sigma of two, a radius, a matrix cell, an adjustment and a stage of a
-  composition, and `a_negative_length_filters_nothing`. As a readback:
-  `a_blur_whose_sigma_is_not_a_number_hides_its_subtree`, for a subtree filter and a backdrop
-  filter.
+- **§8**, in `flui-painting`: `a_filter_parameter_that_is_not_finite_normalises_to_hidden`, a
+  table with a row for one sigma of two, a radius, a matrix cell, an adjustment and a stage
+  of a composition, each asserting `Normalized::Hidden`, and
+  `a_negative_length_filters_nothing`. In `flui-objects`: `a_hidden_filter_records_no_layer`,
+  with a row for `RenderColorFiltered`, `RenderImageFiltered` and `RenderBackdropFilter`,
+  which asserts that the scene holds no layer and no backdrop scope of the node and no
+  picture of its child, that the disabled producer paints its child, and that the setter
+  reports `PAINT` across the change. As a readback:
+  `a_blur_whose_sigma_is_not_a_number_hides_its_subtree`, with a row for a subtree filter
+  and a row for a backdrop filter: in each the child's pixels are absent and the frame is
+  presented, and in the backdrop row the pixels behind the node equal those of a frame
+  without it.
 - **§9**: `an_inverted_tinted_image_inverts_after_the_tint`, which also records no offscreen
   group.
 - **Hit testing**: `a_filtered_subtree_is_hit_where_it_is_laid_out`, with a row for a filter
