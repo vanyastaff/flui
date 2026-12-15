@@ -2,6 +2,10 @@
 // pass 2: no affine matrix multiply, hardware early-Z depth test
 // (`LessEqual`); its clip slot and scissor ride in the instance (ADR-0427 §3).
 
+// The distance range, in texels, every MSDF slot is generated with:
+// `GlyphContent::MSDF_PX_RANGE` (`msdf_px_range_matches_the_atlas`).
+const MSDF_PX_RANGE: f32 = 4.0;
+
 struct VertexInput {
     @location(0) position: vec2<f32>,
 }
@@ -103,7 +107,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if (in.page == 3u) {
         let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);
         let sd = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
-        let unit_range = vec2<f32>(4.0) / vec2<f32>(textureDimensions(color_page));
+        let unit_range = vec2<f32>(MSDF_PX_RANGE) / vec2<f32>(textureDimensions(color_page));
         let screen_tex_size = vec2<f32>(1.0) / max(uv_fwidth, vec2<f32>(1e-6));
         let screen_px_range = max(0.5 * dot(unit_range, screen_tex_size), 1.0);
         let coverage = clamp(sd * screen_px_range + 0.5, 0.0, 1.0);
