@@ -980,8 +980,9 @@ Router alive, and a registration removes only its own entry when it drops. Its
 it, so the owner may register, leave or navigate again.
 
 The slot also holds the presentation's one Back root (ADR-0443 §3), registered
-by `register_back_root`: the Router that owns the URL, or with none the home
-navigator of `WidgetsApp`. It answers `handles_back` and `pop_back` through the
+by `register_back_root`: in `flui-widgets`, the navigator built under no page,
+such as the URL-owning Router's or the home navigator of `WidgetsApp`. It
+answers `handles_back` and `pop_back` through the
 oldest live root only; a second root is warned about and waits until the first
 leaves. The slot holds the root weakly and the returned `BackRootRegistration`
 owns it, so the root lives exactly as long as its registration. Which nested

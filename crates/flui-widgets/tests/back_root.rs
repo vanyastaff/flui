@@ -248,7 +248,7 @@ fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
                         side(&inner, false),
                         SizedBox::new(10.0, 10.0).boxed(),
                     ])
-                    .index(Some(if shown.get() { 0 } else { 1 }))
+                    .index(Some(usize::from(!shown.get())))
                     .boxed(),
                 },
             )
@@ -326,7 +326,7 @@ fn selecting_a_tab_activates_its_local_router() {
                         side_on_second(&left),
                         SizedBox::new(10.0, 10.0).boxed(),
                     ])
-                    .index(Some(if selected.get() { 0 } else { 1 }))
+                    .index(Some(usize::from(!selected.get())))
                     .boxed();
                     let field = Focus::new(SizedBox::new(200.0, 400.0))
                         .focus_node(Rc::clone(&field))
@@ -371,8 +371,8 @@ fn a_home_navigator_moved_by_the_app_builder_stays_the_back_root() {
                 move || {
                     // Unkeyed and matched at neither end, so the sidebar
                     // swapping sides moves the home navigator to a new
-                    // element over the same handle, mounted before the old
-                    // one is disposed.
+                    // element over the same handle; the old one is disposed
+                    // before the new one mounts.
                     let side = SizedBox::new(10.0, 10.0).boxed();
                     let row = if wide.get() {
                         vec![side, child.clone()]

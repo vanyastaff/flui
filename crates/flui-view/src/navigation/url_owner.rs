@@ -45,9 +45,9 @@ struct SlotInner {
 }
 
 /// A presentation's Back root: the route stack every system Back, Back key
-/// and `NavigationOp::Pop` descends from (ADR-0443 §3). The outermost
-/// `Router` that owns the URL is one, and so is the root navigator of a
-/// `WidgetsApp` built with a home page; every other stack is reached through
+/// and `NavigationOp::Pop` descends from (ADR-0443 §3): the navigator built
+/// under no page, such as the one of the `Router` that owns the URL or the
+/// home navigator of a `WidgetsApp`; every other stack is reached through
 /// the root's descent, never through the slot.
 pub trait BackParticipant: 'static {
     /// Whether a Back now would pop a page or be refused by a scope

@@ -170,10 +170,27 @@ pub(super) fn place(
         (None, None) => BackPlace::Unplaced,
     };
     *back.place.borrow_mut() = placed;
-    // A new place is a mount for the descent: the stamp is drawn from the
-    // mint of the root it now sits under, so it never compares against
-    // stamps of another root.
+    // A new place is a mount for the descent: the stamps of this navigator
+    // and of every stack it hosts are drawn again from the mint of the root
+    // it now sits under, so none compares against stamps of another root.
+    restamp(navigator);
+}
+
+/// Stamp `navigator`, then the stacks built in its pages, each level in the
+/// order its old stamps gave, so a move keeps their order among themselves.
+fn restamp(navigator: &NavigatorHandle) {
     activate(navigator);
+    let mut hosted: Vec<NavigatorHandle> = navigator
+        .back()
+        .inner
+        .borrow()
+        .iter()
+        .filter_map(|entry| entry.stack.upgrade())
+        .collect();
+    hosted.sort_by_key(|stack| stack.back().activated.get());
+    for stack in hosted {
+        restamp(&stack);
+    }
 }
 
 /// Record whether a hidden scope covers `navigator`; being shown again
