@@ -978,7 +978,7 @@ By tests of `flui-rendering`, which owns the demand:
 | §2 item 5 | `an_unwired_pass_commits_nothing` |
 | §2 item 6 | `a_pass_past_its_cap_answers_deferred_and_records_nothing`, which asks key 1,001 and one more after it |
 | §2, the box context | `a_box_layout_states_a_demand` |
-| §4, the parent data | `a_lazy_slot_is_read_back_from_the_parent_data_it_was_stamped_into`, for an index and for a cell |
+| §4, the parent data | `lazy_slot_of_reads_an_index_and_a_cell_from_their_parent_data`, and `None` from any other parent data |
 | The first target | `a_demand_pass_records_keys_without_the_heap`, in a target whose allocator is `CountingAllocator` |
 
 By tests of `flui-view`, which owns the map:
