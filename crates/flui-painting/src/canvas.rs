@@ -598,6 +598,7 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
         stroke_join,
         blend_mode,
         anti_alias,
+        filter_quality,
         shader,
         dash_pattern,
     } = paint;
@@ -608,6 +609,7 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
     mem::discriminant(stroke_join).hash(hasher);
     mem::discriminant(blend_mode).hash(hasher);
     hasher.write_u8(u8::from(*anti_alias));
+    mem::discriminant(filter_quality).hash(hasher);
     if let Some(shader) = shader {
         hasher.write_u8(1);
         hash_shader_bucket(hasher, shader);

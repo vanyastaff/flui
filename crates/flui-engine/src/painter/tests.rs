@@ -11,6 +11,7 @@ mod external_surface;
 mod frame_graph;
 mod glyph_route;
 mod image_boundary;
+mod image_mip_chain;
 mod projective;
 mod rounded_clip;
 mod solid_shader;

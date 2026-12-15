@@ -98,7 +98,7 @@ impl PartialEq for SurfacePicture {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SurfaceContent {
-    /// Decoded RGBA8, mipmapped, or `KTX2` GPU-compressed [`Image`].
+    /// Decoded RGBA8 or `KTX2` GPU-compressed [`Image`], sampled through a mip chain.
     Image(Image),
     /// A captured 2D [`DisplayList`] rendered into an offscreen attachment before 3D sampling.
     Picture {

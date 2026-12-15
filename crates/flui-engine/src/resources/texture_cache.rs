@@ -4,8 +4,11 @@
 //!
 //! Small uncompressed non-mipmapped images (`<= 256x256`) pack into a
 //! multi-page dynamic `etagere::AtlasAllocator` (`atlas_pages`) with individual
-//! slot deallocation on eviction. Mipmapped images generate their mip pyramid
-//! on the GPU via [`GpuMipmapGenerator`], and `KTX 2.0` images upload native
+//! slot deallocation on eviction. A decoded image drawn at `FilterQuality::Medium`
+//! or `High` gets a standalone texture whose mip chain [`GpuMipmapGenerator`]
+//! generates once, charged to the cache's budget at four thirds of its level
+//! zero; a cache rebuilt for a new device generates it again on the next such
+//! draw. `KTX 2.0` images upload their own levels, native
 //! `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4` blocks directly to VRAM when the
 //! device advertises the corresponding compression feature, falling back to
 //! decoded `RGBA8` mips otherwise.
@@ -49,14 +52,21 @@ impl std::hash::Hash for TextureKey {
 }
 
 impl TextureKey {
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn from_image(image: &Image) -> Self {
         Self::with_options(image, false)
     }
 
-    pub(crate) fn with_options(image: &Image, force_mipmaps: bool) -> Self {
+    /// The key of `image`'s texture: a `KTX2` image has one texture, with the
+    /// levels it carries; a decoded image has a one-level texture and, once
+    /// `mip_chain` asks for it, a separate texture with a generated chain.
+    pub(crate) fn with_options(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
-            mipmapped: image.wants_mipmaps() || force_mipmaps,
+            mipmapped: match image.ktx2() {
+                Some(ktx2) => ktx2.levels().len() > 1,
+                None => mip_chain,
+            },
         }
     }
 }
@@ -155,6 +165,8 @@ pub(crate) struct TextureCache {
     bind_group_epoch: u64,
     mip_generator: Option<GpuMipmapGenerator>,
     pending_mipmaps: Vec<(wgpu::Texture, u32)>,
+    /// Mip chains encoded since the cache was built: one per chained texture.
+    mip_chains_encoded: usize,
 }
 
 impl TextureCache {
@@ -176,6 +188,7 @@ impl TextureCache {
             bind_group_epoch: 0,
             mip_generator,
             pending_mipmaps: Vec::new(),
+            mip_chains_encoded: 0,
         }
     }
 
@@ -191,6 +204,7 @@ impl TextureCache {
         if let Some(generator) = &self.mip_generator {
             for (texture, mip_count) in self.pending_mipmaps.drain(..) {
                 generator.encode(&self.device, encoder, &texture, mip_count);
+                self.mip_chains_encoded = self.mip_chains_encoded.saturating_add(1);
             }
         } else {
             self.pending_mipmaps.clear();
@@ -208,6 +222,11 @@ impl TextureCache {
     }
 
     #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn mip_chains_encoded(&self) -> usize {
+        self.mip_chains_encoded
+    }
+
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn set_max_memory_bytes(&mut self, max_bytes: usize) {
         self.max_memory_bytes = max_bytes;
     }
@@ -217,17 +236,20 @@ impl TextureCache {
         self.textures.contains_key(id)
     }
 
-    /// Loads `image` into the GPU texture cache, using its `KTX2` payload or
-    /// mipmap request when present (or when `force_mipmaps` asks for a standalone
-    /// texture / mip pyramid, keyed separately from any 2D atlas entry so both
-    /// representations can coexist within one frame and across `RecordingCache`).
+    /// Loads `image` into the GPU texture cache: a `KTX2` image with its own
+    /// levels, a decoded one as one level or, when `mip_chain` asks for it, as
+    /// a standalone texture whose chain [`Self::encode_pending_mipmaps`]
+    /// generates once. The chained texture is keyed apart from the one-level
+    /// entry ([`TextureKey::with_options`]), so an image drawn only without the
+    /// chain never pays for it, and both can coexist within one frame and across
+    /// `RecordingCache`.
     pub(crate) fn load_image_with_options(
         &mut self,
         image: &Image,
-        force_mipmaps: bool,
+        mip_chain: bool,
     ) -> Result<&CachedTexture, String> {
-        let wants_mipmaps = image.wants_mipmaps() || force_mipmaps;
-        let key = TextureKey::with_options(image, force_mipmaps);
+        let key = TextureKey::with_options(image, mip_chain);
+        let wants_mipmaps = key.mipmapped;
 
         if self.textures.contains_key(&key) {
             self.cache_hits += 1;
@@ -254,6 +276,7 @@ impl TextureCache {
         self.load_from_rgba(key, image.width(), image.height(), image.data())
     }
 
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn load_image(&mut self, image: &Image) -> Result<&CachedTexture, String> {
         self.load_image_with_options(image, false)
     }

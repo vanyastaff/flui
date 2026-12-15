@@ -4,7 +4,7 @@
 //! for controlling how shapes and paths are rendered.
 
 use crate::{
-    paint::{BlendMode, Shader, StrokeCap, StrokeJoin},
+    paint::{BlendMode, FilterQuality, Shader, StrokeCap, StrokeJoin},
     styling::Color,
 };
 
@@ -96,6 +96,14 @@ pub struct Paint {
     /// Anti-aliasing enabled.
     pub anti_alias: bool,
 
+    /// How an image this paint draws is sampled: [`FilterQuality::None`]
+    /// reads the nearest texel, [`FilterQuality::Low`] filters bilinearly,
+    /// and [`FilterQuality::Medium`] and [`FilterQuality::High`] read a mip
+    /// chain the engine builds once per image, so an image drawn smaller than
+    /// its pixels does not alias. An image shader samples by its own
+    /// [`ImageShader::filter_quality`](crate::paint::ImageShader::filter_quality).
+    pub filter_quality: FilterQuality,
+
     /// Optional shader (gradient, image pattern, etc.).
     pub shader: Option<Shader>,
 
@@ -119,6 +127,7 @@ impl Paint {
             stroke_join: StrokeJoin::Miter,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            filter_quality: FilterQuality::Low,
             shader: None,
             dash_pattern: None,
         }
@@ -140,6 +149,7 @@ impl Paint {
             stroke_join: StrokeJoin::Miter,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            filter_quality: FilterQuality::Low,
             shader: None,
             dash_pattern: None,
         }
@@ -209,6 +219,14 @@ impl Paint {
     #[inline]
     pub const fn with_anti_alias(mut self, aa: bool) -> Self {
         self.anti_alias = aa;
+        self
+    }
+
+    /// Sets how an image this paint draws is sampled.
+    #[must_use]
+    #[inline]
+    pub const fn with_filter_quality(mut self, quality: FilterQuality) -> Self {
+        self.filter_quality = quality;
         self
     }
 

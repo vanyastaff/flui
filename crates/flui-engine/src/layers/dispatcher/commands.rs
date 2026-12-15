@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_painting::{
-    paint::{BlendMode, Image, Paint, Path, PointMode},
+    paint::{BlendMode, FilterQuality, Image, Paint, Path, PointMode},
     styling::Color,
 };
 
@@ -236,7 +236,9 @@ impl LayerDispatcher<'_> {
         paint: Option<&Paint>,
         transform: &Matrix4,
     ) {
-        let tint = Paint::fill(paint.map_or(Color::WHITE, |p| p.color)).with_blend_mode(blend_mode);
+        let tint = Paint::fill(paint.map_or(Color::WHITE, |p| p.color))
+            .with_blend_mode(blend_mode)
+            .with_filter_quality(paint.map_or(FilterQuality::Low, |p| p.filter_quality));
         self.with_transform(transform, |painter| {
             painter.draw_atlas_painted(image, sprites, transforms, colors, Some(&tint));
         });

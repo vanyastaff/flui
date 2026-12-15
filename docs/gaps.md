@@ -617,13 +617,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The lane belongs on Web workers: a worker pool that runs a `ComputeJob` needs shared memory (`SharedArrayBuffer`, which needs cross-origin isolation headers) or a job shape that crosses `postMessage` by value.
 - The check is a browser run of a large image decode started through `Background::compute` with the frame clock showing no frame longer than its budget.
 
-### Decoded images upload without mipmaps
-
-> **Environments:** all · **Who it hurts:** Apps that draw an image far smaller than its decode · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A decoded image uploads as one texture level (`mipmapped: false`, `crates/flui-painting/src/paint/image.rs`), so an image drawn at less than half its decoded size is filtered by the engine's sampler alone and aliases. An image decodes at the size its layout can show, and its cache entry keeps the largest decode any `Image` asked for (ADR-0422), so a thumbnail drawn after a larger view of the same source still samples the larger texture.
-- The check is a readback of a one-pixel stripe image drawn at a quarter of its size, whose samples hold the stripes' mean.
-
 ### Images decode on the UI thread without background lanes
 
 > **Environments:** hosts without `BackgroundCapability` · **Who it hurts:** Embedders whose host registers no background lanes · **Parity:** [Quality bar](platform-parity.md#quality-bar)
