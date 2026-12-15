@@ -3558,6 +3558,7 @@ page gives the focus back to the element that opened it
 location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
 writes and a hand-written impl leaves at their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
+in no run (below)
 is a `PageRoute<()>` named with the value's path, on a `Navigator` the router
 builds, so transitions, heroes and `PopScope` are unchanged. The router's build
 places a private inherited `RouterScope<R>` above that navigator, and
@@ -3601,6 +3602,50 @@ location nobody took.
 **Pinned by:** the `url_owner::` rows of `router_and_widgets_app`
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
+
+### A nested route is a run of the one stack, shown by an `Outlet`
+
+**Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
+entry carries an `EntryKey` and the `RunKey`s of the runs that hold it
+(`src/router/run.rs`), minted by the Router's `IdMint`s: a run is a maximal
+sequence of consecutive entries of one `#[nest]` variant with one printed
+prefix, so two equal values are two entries and two equal runs are two runs.
+An entry added next to a run of its variant and prefix takes that run's key;
+one that starts a run mints a key and a `RunRecord`, which holds the
+variant's `NestSite` and, once one registers, the run's `Outlet`. The Router's
+state owns the one map of what each page shows, `pages: RouteId -> Shown`
+(`Entry(EntryKey)` or `Shell(RunKey)`), for its own navigator and every
+`Outlet`'s; an `Outlet` holds its navigator, its page function and its
+transitions and no copy of the stack.
+
+The outer navigator places one page per entry in no run and one shell per
+run, built from the run's bottom entry by the Router's page function under a
+crate-private inherited `RunScope`. An `Outlet<C>` reads the nearest
+`RunScope` in `did_change_dependencies`, checks the run's child type against
+`C` (a mismatch, no scope or a second `Outlet` for one run shows nothing and
+is reported once with `tracing::error!`), and registers; the Router then
+seeds one page per entry of the run on the `Outlet`'s navigator before it
+mounts, so a deep link opens every level in one frame.
+
+An edit commits the entries, then brings each navigator to what they say it
+shows (`src/router/placement.rs`): the pages shared from the bottom stay, one
+added on top is pushed, a replaced top page is replaced, pages above the
+shared part pop, and any other change replaces the tail. A push that
+continues the top run is a page of the run's `Outlet`, and the shell stays.
+A pop a navigator makes reaches the stack through the Router's observer on
+that navigator: an `Entry` page forgets its entry, a `Shell` page every entry
+of its run. A Back descends into the `Outlet`'s navigator as into any
+navigator built in a page, so it pops the run's top entry first and the
+shell with the run's last.
+
+**Pinned by:** `tests/outlet.rs`:
+`a_run_shows_one_shell_on_the_outer_navigator_and_its_entries_in_the_outlet`,
+`pushing_a_value_that_continues_the_top_run_adds_an_inner_page`,
+`pushing_another_variant_starts_a_new_outer_page`,
+`a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame`,
+`popping_an_inner_page_forgets_its_entry`, `back_pops_the_run_top_entry` and
+`an_outlet_of_another_child_type_shows_nothing`. Replacing and `go` across a
+run's edge: **Unasserted:** no test pins this.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
 

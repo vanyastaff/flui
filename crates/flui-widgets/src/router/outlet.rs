@@ -206,20 +206,9 @@ impl<C: Routable> OutletState<C> {
         }
     }
 
-    /// Report once why this outlet shows nothing.
-    fn report(&self, reason: fmt::Arguments<'_>) {
-        if self.reported.replace(true) {
-            return;
-        }
-        tracing::error!(outlet = type_name::<C>(), "{reason}");
-    }
-}
-
-impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
-    /// Find the run through the shell's scope and register for it: the
-    /// Router seeds the run's pages on this outlet's navigator before it
-    /// mounts, so a deep link opens every level in one frame.
-    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+    /// Register for the run the nearest `RunScope` names, after leaving the
+    /// one this outlet was registered for when the scope changed.
+    fn attach(&mut self, ctx: &dyn LifecycleContext) {
         let scope = ctx.depend_on::<RunScope, _>(|scope| Rc::clone(&scope.data));
         let Some(scope) = scope else {
             self.unregister();
@@ -265,6 +254,28 @@ impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
             )),
             Err(OutletRefusal::NoRun) => {}
         }
+    }
+
+    /// Report once why this outlet shows nothing.
+    fn report(&self, reason: fmt::Arguments<'_>) {
+        if self.reported.replace(true) {
+            return;
+        }
+        tracing::error!(outlet = type_name::<C>(), "{reason}");
+    }
+}
+
+impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
+    /// Find the run through the shell's scope and register for it: the
+    /// Router seeds the run's pages on this outlet's navigator before it
+    /// mounts, so a deep link opens every level in one frame.
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.attach(ctx);
+    }
+
+    /// Follow the scope if the outlet moved under another shell.
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.attach(ctx);
     }
 
     fn build(&self, _view: &Outlet<C>, _ctx: &dyn BuildContext) -> impl IntoView {
