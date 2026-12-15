@@ -1,5 +1,6 @@
 //! Per-instance GPU data for the instanced pipelines: `RectInstance`,
-//! `CircleInstance`, `ArcInstance`, `TextureInstance` and `GlyphInstance`, and
+//! `EllipticalRectInstance`, `CircleInstance`, `ArcInstance`,
+//! `TextureInstance` and `GlyphInstance`, and
 //! `InstanceBatch<T>`, the growable run of one kind that a segment holds.
 //!
 //! Each primitive kind draws N instances of one shared unit quad in a single
@@ -146,52 +147,24 @@ impl RectInstance {
         self
     }
 
-    /// A rounded rectangle whose bounds are on the device grid, with
-    /// per-corner radii in the local units of `scale`, the device scale of
-    /// each axis, clamped to the fitted size (ADR-0425 §4). Under one scale on
-    /// both axes the bounds and radii are baked in device pixels; under two,
-    /// the instance keeps local bounds under a diagonal linear part, so an
-    /// elliptical corner stays elliptical.
+    /// A rounded rectangle whose bounds are on the device grid at `placement`,
+    /// with per-corner radii in local units, clamped to the fitted size
+    /// (ADR-0425 §4).
     #[must_use]
     pub(crate) fn rounded_rect_corners(
-        fitted: &Fitted,
-        scale: [f64; 2],
+        placement: &FittedPlacement,
         color: Color,
         radii: [f32; 4],
     ) -> Self {
-        let device = fitted.device();
-        let (bounds, transform, transform_translate, radius_scale) = if scale[0] == scale[1] {
-            (
-                [
-                    device.left() as f32,
-                    device.top() as f32,
-                    device.width() as f32,
-                    device.height() as f32,
-                ],
-                [1.0, 0.0, 0.0, 1.0],
-                [0.0; 2],
-                scale[0] as f32,
-            )
-        } else {
-            (
-                [
-                    0.0,
-                    0.0,
-                    (device.width() / scale[0]) as f32,
-                    (device.height() / scale[1]) as f32,
-                ],
-                [scale[0] as f32, 0.0, 0.0, scale[1] as f32],
-                [device.left() as f32, device.top() as f32],
-                1.0,
-            )
-        };
+        let bounds = placement.bounds;
         let half = bounds[2].min(bounds[3]) * 0.5;
         Self {
             bounds,
             color: color.to_rgba_f32_array(),
-            corner_radii: radii.map(|radius| (radius * radius_scale).min(half)),
-            transform,
-            transform_translate,
+            corner_radii: radii
+                .map(|radius| ((f64::from(radius) * placement.radius_scale) as f32).min(half)),
+            transform: placement.transform,
+            transform_translate: placement.translate,
             clip_id: 0,
             shape_flags: 0,
             stroke_width: 0.0,
@@ -235,6 +208,150 @@ impl RectInstance {
             7 => Uint32,
             8 => Uint32,
             9 => Float32,
+        ];
+
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: ATTRIBUTES,
+        }
+    }
+}
+
+/// Where a rounded box whose bounds are on the device grid stands: under one
+/// device scale on both axes its bounds and radii are baked in device pixels
+/// under the identity, under two it keeps local bounds under a diagonal linear
+/// part, so an elliptical corner stays elliptical (ADR-0425 §4).
+pub(crate) struct FittedPlacement {
+    bounds: [f32; 4],
+    transform: [f32; 4],
+    translate: [f32; 2],
+    /// From a recorded radius to the units of `bounds`.
+    radius_scale: f64,
+}
+
+impl FittedPlacement {
+    #[must_use]
+    pub(crate) fn new(fitted: &Fitted, scale: [f64; 2]) -> Self {
+        let device = fitted.device();
+        if scale[0] == scale[1] {
+            Self {
+                bounds: [
+                    device.left() as f32,
+                    device.top() as f32,
+                    device.width() as f32,
+                    device.height() as f32,
+                ],
+                transform: [1.0, 0.0, 0.0, 1.0],
+                translate: [0.0; 2],
+                radius_scale: scale[0],
+            }
+        } else {
+            Self {
+                bounds: [
+                    0.0,
+                    0.0,
+                    (device.width() / scale[0]) as f32,
+                    (device.height() / scale[1]) as f32,
+                ],
+                transform: [scale[0] as f32, 0.0, 0.0, scale[1] as f32],
+                translate: [device.left() as f32, device.top() as f32],
+                radius_scale: 1.0,
+            }
+        }
+    }
+
+    /// The factor that takes a recorded local length to the units of this
+    /// placement's bounds.
+    #[must_use]
+    pub(crate) const fn radius_scale(&self) -> f64 {
+        self.radius_scale
+    }
+}
+
+/// Instance data for a rounded box whose corners are ellipses: the light
+/// variant beside [`RectInstance`] (ADR-0427 §1), so that a box with circular
+/// corners keeps its 84 bytes and its one-radius field. `rect_elliptical.wgsl`
+/// intersects the box with each corner's ellipse wherever a point lies in that
+/// corner's radius box.
+///
+/// The placement is [`RectInstance`]'s: `bounds` in local units under the
+/// affine `device = M * local + t`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub(crate) struct EllipticalRectInstance {
+    /// Local-space bounding box `[x, y, width, height]`.
+    pub bounds: [f32; 4],
+
+    /// Color `[r, g, b, a]` in linear 0-1 range.
+    pub color: [f32; 4],
+
+    /// Horizontal semi-axis of each corner `[top_left, top_right, bottom_right, bottom_left]`,
+    /// in the units of `bounds`.
+    pub radii_x: [f32; 4],
+
+    /// Vertical semi-axis of each corner, in the order and units of `radii_x`.
+    pub radii_y: [f32; 4],
+
+    /// 2x2 linear part of the affine transform, column-major `[a, b, c, d]`.
+    pub transform: [f32; 4],
+
+    /// Translation part of the affine transform: `[tx, ty]`.
+    pub transform_translate: [f32; 2],
+
+    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
+    pub clip_id: u32,
+
+    /// [`RECT_FLAG_ALIASED`] or zero.
+    pub shape_flags: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 96);
+
+impl EllipticalRectInstance {
+    /// A box placed as `placed`, a [`RectInstance`] built for the same box
+    /// with zero radii, its colour, clip and flags kept, whose corners are
+    /// `x` and `y` in recorded units, which `radius_scale` takes to the units
+    /// of its bounds. A radius longer than its side is cut to the side.
+    #[must_use]
+    pub(crate) fn placed_as(
+        placed: &RectInstance,
+        radius_scale: f64,
+        x: [f64; 4],
+        y: [f64; 4],
+    ) -> Self {
+        let [_, _, width, height] = placed.bounds;
+        Self {
+            bounds: placed.bounds,
+            color: placed.color,
+            radii_x: x.map(|radius| ((radius * radius_scale) as f32).min(width)),
+            radii_y: y.map(|radius| ((radius * radius_scale) as f32).min(height)),
+            transform: placed.transform,
+            transform_translate: placed.transform_translate,
+            clip_id: placed.clip_id,
+            shape_flags: placed.shape_flags & RECT_FLAG_ALIASED,
+        }
+    }
+
+    /// Attaches a segment `ClipTable` slot index (`0` = unclipped).
+    #[must_use]
+    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
+        self.clip_id = clip_id;
+        self
+    }
+
+    /// Get wgpu vertex buffer layout for instance data (96 bytes).
+    #[must_use]
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            2 => Float32x4,
+            3 => Float32x4,
+            4 => Float32x4,
+            5 => Float32x4,
+            6 => Float32x4,
+            7 => Float32x2,
+            8 => Uint32,
+            9 => Uint32,
         ];
 
         wgpu::VertexBufferLayout {

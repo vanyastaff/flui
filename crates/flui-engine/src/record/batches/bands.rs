@@ -142,18 +142,11 @@ impl DrawBatcher {
                 {
                     return false;
                 }
-                // Under one scale the instance is baked in device pixels,
-                // under two it keeps local units (`rounded_rect_corners`).
-                let band_units = if scale[0] == scale[1] {
-                    fitted_width * scale[0]
-                } else {
-                    fitted_width
-                };
+                let placement =
+                    crate::record::instancing::FittedPlacement::new(&fitted_outer, scale);
+                let band_units = fitted_width * placement.radius_scale();
                 crate::record::instancing::RectInstance::rounded_rect_corners(
-                    &fitted_outer,
-                    scale,
-                    color,
-                    radii,
+                    &placement, color, radii,
                 )
                 .band(band_units as f32)
             }

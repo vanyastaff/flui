@@ -71,6 +71,22 @@ fn sdRoundedSuperellipseNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2
     return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
 }
 
+/// Distance and unit outward normal `(d, n.x, n.y)` of the ellipse with semi-axes `r`
+/// centred at the origin, at `q` in its positive quadrant (`q > 0`, `r > 0`): the implicit
+/// `|q / r| - 1` over the length of its gradient, zero exactly on the ellipse and the
+/// distance to first order beside it. The larger of `q / r` is factored out so that a far
+/// `q` does not overflow. A shadow's elliptical corner (`effects/shadow.wgsl`) and an
+/// elliptical rounded box (`rect_elliptical.wgsl`) both evaluate it.
+fn ellipseQuadrantField(q: vec2<f32>, r: vec2<f32>) -> vec3<f32> {
+    let u = q / r;
+    let m = max(u.x, u.y);
+    let v = u / m;
+    let lv = max(length(v), 1e-20);
+    let grad = vec2<f32>(v.x / r.x, v.y / r.y) / lv;
+    let grad_len = max(length(grad), 1e-20);
+    return vec3<f32>((m * lv - 1.0) / grad_len, grad / grad_len);
+}
+
 /// The signed distance to the band `-width <= d <= 0` of a shape whose exact
 /// distance is `d`: the ring between the shape and the shape deflated by
 /// `width` (ADR-0427 §1). A width of zero or less returns `d`, the fill.

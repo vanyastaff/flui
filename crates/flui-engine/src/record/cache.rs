@@ -771,6 +771,7 @@ mod tests {
     fn recording(bytes: usize) -> ChunkRecording {
         ChunkRecording {
             rects: Vec::new(),
+            elliptical_rects: Vec::new(),
             circles: Vec::new(),
             arcs: Vec::new(),
             shadows: Vec::new(),
@@ -787,6 +788,7 @@ mod tests {
             first_batch_grew: false,
             glyph_scissors: Vec::new(),
             rect_scissors: Vec::new(),
+            elliptical_rect_scissors: Vec::new(),
             circle_scissors: Vec::new(),
             arc_scissors: Vec::new(),
             shadow_scissors: Vec::new(),

@@ -78,61 +78,76 @@ impl ShapeHint {
     /// rectangle / rounded superellipse the GPU fills and shadows from its hint without
     /// reading curves.
     ///
-    /// That shape runs left to right and top to bottom, and each corner is circular with
-    /// a radius between zero and half its shorter side: the shapes `flui-engine`'s direct
-    /// instanced SDF fill accepts. Any other shape is drawn from its curves, so it builds
-    /// them at once and its clones share them. Every coordinate is within
-    /// `DEFERRED_LIMIT`, so the curves built later are finite, as the path's flag already
-    /// says, and stay inside [`Self::bounds`], whose widening is still above a coordinate's
-    /// rounding there.
+    /// That shape runs left to right and top to bottom. A rounded rectangle's radii fit
+    /// its box as they are given: each non-negative, a corner zero on one axis zero on
+    /// both, and the two radii along each side no longer than it, so its corners may be
+    /// elliptical. A rounded superellipse's corners are circular, each radius between zero
+    /// and half its shorter side. These are the shapes `flui-engine`'s direct instanced SDF
+    /// fill accepts. Any other shape is drawn from its curves, so it builds them at once
+    /// and its clones share them. Every coordinate is within `DEFERRED_LIMIT`, so the
+    /// curves built later are finite, as the path's flag already says, and stay inside
+    /// [`Self::bounds`], whose widening is still above a coordinate's rounding there.
     fn may_defer(self) -> bool {
         /// Far beyond any coordinate a frame lays out, and low enough that a coordinate's
         /// rounding (about 1e-7 at this size) stays far below [`CURVE_TOLERANCE`].
         const DEFERRED_LIMIT: f64 = 1e9;
         let small = |value: f64| value.is_finite() && value.abs() <= DEFERRED_LIMIT;
-        let defer_box = |bounds: Rect<f64>, radii: [flui_foundation::geometry::Radius<f64>; 4]| {
+        let extent = |bounds: Rect<f64>| {
             let (width, height) = (
                 bounds.right() - bounds.left(),
                 bounds.bottom() - bounds.top(),
             );
-            let fits = width.min(height) * 0.5;
-            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+            ([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
                 .into_iter()
                 .all(small)
                 && width >= 0.0
-                && height >= 0.0
-                && radii
-                    .into_iter()
-                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
+                && height >= 0.0)
+                .then_some((width, height))
         };
         match self {
             Self::None => true,
             Self::Rect(_) | Self::Oval(_) => false,
-            Self::RRect(rrect) => defer_box(
-                rrect.bounding_rect(),
-                [
+            Self::RRect(rrect) => {
+                let Some((width, height)) = extent(rrect.bounding_rect()) else {
+                    return false;
+                };
+                let (top_left, top_right, bottom_right, bottom_left) = (
                     rrect.top_left,
                     rrect.top_right,
                     rrect.bottom_right,
                     rrect.bottom_left,
-                ],
-            ),
-            Self::RSuperellipse(rse) => defer_box(
-                rse.outer_rect(),
+                );
+                [top_left, top_right, bottom_right, bottom_left]
+                    .into_iter()
+                    .all(|radius| {
+                        radius.x >= 0.0 && radius.y >= 0.0 && (radius.x > 0.0) == (radius.y > 0.0)
+                    })
+                    && top_left.x + top_right.x <= width
+                    && bottom_left.x + bottom_right.x <= width
+                    && top_left.y + bottom_left.y <= height
+                    && top_right.y + bottom_right.y <= height
+            }
+            Self::RSuperellipse(rse) => {
+                let Some((width, height)) = extent(rse.outer_rect()) else {
+                    return false;
+                };
+                let fits = width.min(height) * 0.5;
                 [
                     rse.tl_radius(),
                     rse.tr_radius(),
                     rse.br_radius(),
                     rse.bl_radius(),
-                ],
-            ),
+                ]
+                .into_iter()
+                .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
+            }
         }
     }
 
     /// Bounds that hold the curves built for the shape: the box widened by
     /// [`CURVE_TOLERANCE`], the most its corner curves stray outside the true outline.
-    /// Only a circular-corner rounded rectangle, circular-corner rounded superellipse, or
-    /// empty path leaves its curves unbuilt ([`Self::may_defer`]).
+    /// Only a rounded rectangle whose radii fit its box, a circular-corner rounded
+    /// superellipse, or an empty path leaves its curves unbuilt ([`Self::may_defer`]).
     fn bounds(self) -> Rect<f64> {
         match self {
             Self::RRect(rrect) => rrect.bounding_rect().expand(CURVE_TOLERANCE),
@@ -151,7 +166,7 @@ impl ShapeHint {
 /// display list or a clip is a pointer-sized handle, not a copy.
 ///
 /// A rounded rectangle or rounded superellipse made by its constructor that the GPU fills
-/// from its hint (circular corners that fit, see `ShapeHint::may_defer`), and an empty path,
+/// from its hint (radii that fit, see `ShapeHint::may_defer`), and an empty path,
 /// leave their curves unbuilt until something reads them ([`Self::commands`],
 /// [`Self::contains`], a stroke or an edit), and a [`Self::translate`] of such a path only
 /// records the move, even once the original has built its curves: the moved copy builds its

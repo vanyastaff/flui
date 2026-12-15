@@ -50,6 +50,7 @@ use crate::{
 };
 
 mod bands;
+pub(crate) mod corners;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;

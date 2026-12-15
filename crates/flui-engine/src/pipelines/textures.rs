@@ -547,6 +547,6 @@ mod tests {
         }
 
         let on_frame = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
-        assert_eq!(on_frame.take_pipeline_builds(), 36);
+        assert_eq!(on_frame.take_pipeline_builds(), 37);
     }
 }

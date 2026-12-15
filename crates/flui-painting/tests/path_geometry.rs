@@ -972,11 +972,9 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
         "a clone shares the built curves"
     );
     let wide = Rect::from_ltrb(0.0, 0.0, 10.0, 40.0);
-    for drawn_from_curves in [
-        Path::oval(rrect.rect),
-        Path::rectangle(rrect.rect),
-        // Elliptical corners, and a corner wider than half the shorter side, fill through
-        // the path route.
+    // Elliptical corners, and a corner wider than half the shorter side, whose radii fit
+    // their sides, fill from the hint: each clone builds its own curves.
+    for drawn_from_hint in [
         Path::from_rrect(RRect::from_rect_xy(rrect.rect, 8.0, 4.0)),
         Path::from_rrect(RRect::from_rect_and_corners(
             wide,
@@ -984,6 +982,27 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
             Radius::circular(8.0),
             Radius::circular(0.0),
             Radius::circular(0.0),
+        )),
+    ] {
+        assert!(
+            !drawn_from_hint
+                .clone()
+                .shares_commands_with(&drawn_from_hint),
+            "a rounded rectangle whose radii fit its sides is left unbuilt"
+        );
+    }
+    for drawn_from_curves in [
+        Path::oval(rrect.rect),
+        Path::rectangle(rrect.rect),
+        // Two radii along the top longer than it, and a corner zero on one axis only, are
+        // fitted or squared by the path, which the hint does not repeat.
+        Path::from_rrect(RRect::from_rect_xy(rrect.rect, 80.0, 4.0)),
+        Path::from_rrect(RRect::from_rect_and_corners(
+            rrect.rect,
+            Radius::elliptical(8.0, 0.0),
+            Radius::circular(8.0),
+            Radius::circular(8.0),
+            Radius::circular(8.0),
         )),
     ] {
         assert!(

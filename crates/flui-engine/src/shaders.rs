@@ -228,6 +228,12 @@ shader_texts! {
         clip_unclipped_prelude!(),
         wgsl_source!("rect_instanced.wgsl")
     );
+    /// Instanced rounded box with four elliptical corners (ADR-0427 §1).
+    RECT_ELLIPTICAL = concat!(
+        clip_prelude!(),
+        wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("rect_elliptical.wgsl")
+    );
     /// Strictly-opaque axis-aligned rectangle shader for Early-Z front-to-back pass.
     RECT_OPAQUE_Z = wgsl_source!("rect_opaque_z.wgsl");
     /// Compact 68-byte axis-aligned rounded box or band for early-Z pass 2

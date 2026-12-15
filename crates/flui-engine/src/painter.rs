@@ -1342,6 +1342,18 @@ impl FramePainter {
         &self.current_segment.glyph_batch.instances
     }
 
+    /// How many rounded boxes the open segment holds: those with circular
+    /// corners (`RectInstance`), those with elliptical ones
+    /// (`EllipticalRectInstance`), and the tessellated vertices beside them.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn current_rounded_box_counts(&self) -> (usize, usize, usize) {
+        (
+            self.current_segment.rect_batch.len(),
+            self.current_segment.elliptical_rect_batch.len(),
+            self.current_segment.vertices.len(),
+        )
+    }
+
     /// The clip slot each arc recorded so far in the open segment names.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn current_arc_clip_ids(&self) -> Vec<u32> {

@@ -27,7 +27,7 @@ with a cold cache. A frame has 8.3 ms at 120 Hz, so one pipeline built by a fram
 frame.
 
 `flui-engine` builds a `PipelineSet` per target format. ADR-0305 §1 moved the set a first frame
-draws with (36 pipelines) to a worker thread. Everything else a frame can ask a set for was built
+draws with (37 pipelines) to a worker thread. Everything else a frame can ask a set for was built
 by the frame that first drew with it:
 
 | Built on first use | Pipelines | Counted in `RasterCounters::pipeline_builds` |
@@ -92,7 +92,7 @@ visible?
 ## Decision
 
 Chosen option: 3, with option 1's count as its first section, because it is the only one that
-meets the first, second and eighth drivers together: the first frame waits for 36 pipelines as
+meets the first, second and eighth drivers together: the first frame waits for 37 pipelines as
 before, the other 115 are built while the application builds and shows its first frames, and a
 draw that outruns the worker is still drawn, by a build the frame makes and reports. The key
 space is small enough to build whole: 2.4 s of one background thread on lavapipe, where the first
@@ -303,7 +303,7 @@ Failure paths:
 - Bad, because a frame that draws a deferred pipeline before the worker reaches it still builds
   it. The list's order (clip masks, isolation, `Plus`) puts the likeliest first by judgement,
   and a draw through the isolated path could stand in for a blend mode not yet built (option 5).
-- Bad, because the first frame of a format waits for all 36 pipelines of its first set, where
+- Bad, because the first frame of a format waits for all 37 pipelines of its first set, where
   Impeller's waits for the ones it draws with (option 3), and that wait is in no counter.
 - Bad, because the worker is one more thread compiling during the application's start, at the
   default priority and on every native target, with no switch a host can turn. On a device with
@@ -401,7 +401,7 @@ Failure paths:
   advances).
 - Bad, because a set crosses back several times and is merged; the merge has to name every
   cache, which the destructuring holds.
-- Bad, because the first set is one value: the first frame waits for all 36 of its pipelines.
+- Bad, because the first set is one value: the first frame waits for all 37 of its pipelines.
   Impeller's frame waits per pipeline (`GetPipeline` calls `WaitAndGet` on the one it asked for,
   `content_context.cc:204-212`). Readiness per pipeline inside FLUI's first set is not built and
   its gain is not measured (`docs/gaps.md`).

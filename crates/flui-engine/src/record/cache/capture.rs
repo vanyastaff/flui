@@ -7,8 +7,8 @@ use crate::record::command_ir::{
 };
 use crate::record::effects::GradientStop;
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, GlyphInstance, LinearGradientInstance, RadialGradientInstance,
-    RectInstance, ShadowInstance, SweepGradientInstance,
+    ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, LinearGradientInstance,
+    RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::pixel_shift::{GridExtent, PixelOrigin};
 use crate::record::state_stack::ResolvedClip;
@@ -28,6 +28,7 @@ pub(super) struct Tail {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SegmentMark {
     pub(super) rects: usize,
+    pub(super) elliptical_rects: usize,
     pub(super) circles: usize,
     pub(super) arcs: usize,
     pub(super) shadows: usize,
@@ -43,6 +44,7 @@ pub(crate) struct SegmentMark {
     pub(super) tess_batches: Tail,
     pub(super) glyph_scissors: Tail,
     pub(super) rect_scissors: Tail,
+    pub(super) elliptical_rect_scissors: Tail,
     pub(super) circle_scissors: Tail,
     pub(super) arc_scissors: Tail,
     pub(super) shadow_scissors: Tail,
@@ -58,6 +60,7 @@ pub(crate) struct SegmentMark {
 #[derive(Debug)]
 pub(crate) struct ChunkRecording {
     pub(super) rects: Vec<RectInstance>,
+    pub(super) elliptical_rects: Vec<EllipticalRectInstance>,
     pub(super) circles: Vec<CircleInstance>,
     pub(super) arcs: Vec<ArcInstance>,
     pub(super) shadows: Vec<ShadowInstance>,
@@ -76,6 +79,7 @@ pub(crate) struct ChunkRecording {
     pub(super) first_batch_grew: bool,
     pub(super) glyph_scissors: Vec<ScissorRegion>,
     pub(super) rect_scissors: Vec<ScissorRegion>,
+    pub(super) elliptical_rect_scissors: Vec<ScissorRegion>,
     pub(super) circle_scissors: Vec<ScissorRegion>,
     pub(super) arc_scissors: Vec<ScissorRegion>,
     pub(super) shadow_scissors: Vec<ScissorRegion>,
@@ -109,6 +113,7 @@ impl ChunkRecording {
 #[derive(Clone, Copy)]
 pub(super) struct ArenaBases {
     pub(super) rects: usize,
+    pub(super) elliptical_rects: usize,
     pub(super) circles: usize,
     pub(super) arcs: usize,
     pub(super) shadows: usize,
@@ -126,6 +131,7 @@ impl ArenaBases {
     pub(super) fn of(&self, run: &DrawRun) -> usize {
         match run {
             DrawRun::Rect(_) => self.rects,
+            DrawRun::EllipticalRect(_) => self.elliptical_rects,
             DrawRun::Circle(_) => self.circles,
             DrawRun::Arc(_) => self.arcs,
             DrawRun::Shadow(_) => self.shadows,
@@ -143,6 +149,7 @@ impl ArenaBases {
 pub(super) fn range(run: &DrawRun) -> std::ops::Range<usize> {
     match run {
         DrawRun::Rect(range)
+        | DrawRun::EllipticalRect(range)
         | DrawRun::Circle(range)
         | DrawRun::Arc(range)
         | DrawRun::Shadow(range)
@@ -159,6 +166,7 @@ pub(super) fn range(run: &DrawRun) -> std::ops::Range<usize> {
 pub(super) fn with_range(run: &DrawRun, range: std::ops::Range<usize>) -> DrawRun {
     match run {
         DrawRun::Rect(_) => DrawRun::Rect(range),
+        DrawRun::EllipticalRect(_) => DrawRun::EllipticalRect(range),
         DrawRun::Circle(_) => DrawRun::Circle(range),
         DrawRun::Arc(_) => DrawRun::Arc(range),
         DrawRun::Shadow(_) => DrawRun::Shadow(range),
@@ -318,6 +326,7 @@ impl DrawSegment {
         let Self {
             budget: _,
             rect_batch,
+            elliptical_rect_batch,
             circle_batch,
             arc_batch,
             shadow_batch,
@@ -333,6 +342,7 @@ impl DrawSegment {
             glyph_batch,
             glyph_scissors,
             rect_scissors,
+            elliptical_rect_scissors,
             circle_scissors,
             arc_scissors,
             shadow_scissors,
@@ -348,6 +358,7 @@ impl DrawSegment {
         } = self;
         SegmentMark {
             rects: rect_batch.instances.len(),
+            elliptical_rects: elliptical_rect_batch.instances.len(),
             circles: circle_batch.instances.len(),
             arcs: arc_batch.instances.len(),
             shadows: shadow_batch.instances.len(),
@@ -366,6 +377,7 @@ impl DrawSegment {
             },
             glyph_scissors: region_tail(glyph_scissors),
             rect_scissors: region_tail(rect_scissors),
+            elliptical_rect_scissors: region_tail(elliptical_rect_scissors),
             circle_scissors: region_tail(circle_scissors),
             arc_scissors: region_tail(arc_scissors),
             shadow_scissors: region_tail(shadow_scissors),
@@ -395,6 +407,7 @@ impl DrawSegment {
         let Self {
             budget: _,
             rect_batch,
+            elliptical_rect_batch,
             circle_batch,
             arc_batch,
             shadow_batch,
@@ -410,6 +423,7 @@ impl DrawSegment {
             glyph_batch,
             glyph_scissors,
             rect_scissors,
+            elliptical_rect_scissors,
             circle_scissors,
             arc_scissors,
             shadow_scissors,
@@ -499,6 +513,7 @@ impl DrawSegment {
         // batch is the growth of the batch before the mark when that grew.
         let bases = ArenaBases {
             rects: mark.rects,
+            elliptical_rects: mark.elliptical_rects,
             circles: mark.circles,
             arcs: mark.arcs,
             shadows: mark.shadows,
@@ -532,6 +547,10 @@ impl DrawSegment {
 
         let mut recording = ChunkRecording {
             rects: rect_batch.instances.get(mark.rects..)?.to_vec(),
+            elliptical_rects: elliptical_rect_batch
+                .instances
+                .get(mark.elliptical_rects..)?
+                .to_vec(),
             circles: circle_batch.instances.get(mark.circles..)?.to_vec(),
             arcs: arc_batch.instances.get(mark.arcs..)?.to_vec(),
             shadows: shadow_batch.instances.get(mark.shadows..)?.to_vec(),
@@ -548,6 +567,11 @@ impl DrawSegment {
             first_batch_grew,
             glyph_scissors: capture_regions(glyph_scissors, mark.glyph_scissors, mark.glyphs)?,
             rect_scissors: capture_regions(rect_scissors, mark.rect_scissors, mark.rects)?,
+            elliptical_rect_scissors: capture_regions(
+                elliptical_rect_scissors,
+                mark.elliptical_rect_scissors,
+                mark.elliptical_rects,
+            )?,
             circle_scissors: capture_regions(circle_scissors, mark.circle_scissors, mark.circles)?,
             arc_scissors: capture_regions(arc_scissors, mark.arc_scissors, mark.arcs)?,
             shadow_scissors: capture_regions(shadow_scissors, mark.shadow_scissors, mark.shadows)?,
@@ -652,6 +676,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
     // By capacity, which `shrink_to_fit` brings to the length at capture.
     let ChunkRecording {
         rects,
+        elliptical_rects,
         circles,
         arcs,
         shadows,
@@ -668,6 +693,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         first_batch_grew: _,
         glyph_scissors,
         rect_scissors,
+        elliptical_rect_scissors,
         circle_scissors,
         arc_scissors,
         shadow_scissors,
@@ -684,6 +710,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
     } = recording;
     std::mem::size_of::<ChunkRecording>()
         + held(rects)
+        + held(elliptical_rects)
         + held(circles)
         + held(arcs)
         + held(shadows)
@@ -699,6 +726,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(tess_batches)
         + held(glyph_scissors)
         + held(rect_scissors)
+        + held(elliptical_rect_scissors)
         + held(circle_scissors)
         + held(arc_scissors)
         + held(shadow_scissors)
@@ -719,6 +747,7 @@ fn held<T>(values: &Vec<T>) -> usize {
 fn shrink_to_fit(recording: &mut ChunkRecording) {
     let ChunkRecording {
         rects,
+        elliptical_rects,
         circles,
         arcs,
         shadows,
@@ -735,6 +764,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         first_batch_grew: _,
         glyph_scissors,
         rect_scissors,
+        elliptical_rect_scissors,
         circle_scissors,
         arc_scissors,
         shadow_scissors,
@@ -750,6 +780,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         bytes: _,
     } = recording;
     rects.shrink_to_fit();
+    elliptical_rects.shrink_to_fit();
     circles.shrink_to_fit();
     arcs.shrink_to_fit();
     shadows.shrink_to_fit();
@@ -765,6 +796,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     tess_batches.shrink_to_fit();
     glyph_scissors.shrink_to_fit();
     rect_scissors.shrink_to_fit();
+    elliptical_rect_scissors.shrink_to_fit();
     circle_scissors.shrink_to_fit();
     arc_scissors.shrink_to_fit();
     shadow_scissors.shrink_to_fit();
@@ -785,6 +817,7 @@ impl DrawSegment {
         let Self {
             budget: _,
             rect_batch,
+            elliptical_rect_batch,
             circle_batch,
             arc_batch,
             shadow_batch,
@@ -800,6 +833,7 @@ impl DrawSegment {
             glyph_batch,
             glyph_scissors,
             rect_scissors,
+            elliptical_rect_scissors,
             circle_scissors,
             arc_scissors,
             shadow_scissors,
@@ -816,6 +850,7 @@ impl DrawSegment {
         out.extend_from_slice(clip_table.as_bytes());
         for bytes in [
             bytemuck::cast_slice::<RectInstance, u8>(&rect_batch.instances),
+            bytemuck::cast_slice(&elliptical_rect_batch.instances),
             bytemuck::cast_slice(&circle_batch.instances),
             bytemuck::cast_slice(&arc_batch.instances),
             bytemuck::cast_slice(&shadow_batch.instances),
@@ -835,10 +870,11 @@ impl DrawSegment {
         // By their elements: what a recording charged its budget follows
         // the arenas' growth, which is not the IR.
         let text = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
             &tess_batches[..],
             &glyph_scissors[..],
             &rect_scissors[..],
+            &elliptical_rect_scissors[..],
             &circle_scissors[..],
             &arc_scissors[..],
             &shadow_scissors[..],

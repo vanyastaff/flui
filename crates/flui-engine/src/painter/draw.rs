@@ -50,11 +50,12 @@ impl super::FramePainter {
 
     /// Draw a filled or stroked rounded rectangle.
     ///
-    /// `rrect` carries the axis-aligned bounds and per-corner radii.  The
-    /// shape is batched as a `RectInstance` with the corner radii encoded;
-    /// the SDF evaluator in `rect_instanced.wgsl` clips to the rounded
-    /// boundary in the fragment shader, so no tessellation is needed for
-    /// simple rounded rects.
+    /// `rrect` carries the axis-aligned bounds and per-corner radii. A solid
+    /// `SrcOver` fill is batched as a `RectInstance` when its corners are
+    /// circular and no longer than half the shorter side, and as an
+    /// `EllipticalRectInstance` otherwise; the SDF evaluator in
+    /// `rect_instanced.wgsl` or `rect_elliptical.wgsl` cuts the rounded
+    /// boundary in the fragment shader, so no tessellation is needed.
     pub(crate) fn draw_rrect(
         &mut self,
         rrect: flui_foundation::geometry::RRect,
@@ -332,9 +333,10 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// Known rounded rectangles and rounded superellipses with circular corners
-    /// use the direct SDF shape route for antialiased `SrcOver` fills without
-    /// shaders. Other geometry and paint semantics retain the path route below.
+    /// Known rounded rectangles whose radii fit their box, and rounded
+    /// superellipses with circular corners, use the direct SDF shape route for
+    /// antialiased `SrcOver` fills without shaders. Other geometry and paint
+    /// semantics retain the path route below.
     ///
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
@@ -352,19 +354,20 @@ impl super::FramePainter {
         // Material surfaces retain their exact rounded-rectangle source in
         // Path. Keep that geometry on the direct shape route instead of
         // creating a supersampled attachment, resolve and composite per card.
-        // Elliptical corners stay on the path route: the direct shape shader
-        // currently uses circular radii. Strokes and other Paint semantics
-        // likewise retain their existing path implementation. `Path` leaves exactly the
-        // shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep them in step. A
-        // stroke, another paint or a clip of such a shape reads its curves, which each
-        // recorded clone then builds for itself.
+        // A rounded rectangle whose radii fit its box as given takes it with
+        // circular or elliptical corners (`BoxCorners::of_unbuilt`); a rounded
+        // superellipse only with circular ones. Strokes and other Paint
+        // semantics retain their path implementation. `Path` leaves exactly
+        // the shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep
+        // them in step. A stroke, another paint or a clip of such a shape reads
+        // its curves, which each recorded clone then builds for itself.
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
             && !paint.has_shader()
         {
             if let Some(rrect) = path.rrect_hint()
-                && crate::record::instancing::is_direct_circular_box(
+                && crate::record::batches::corners::BoxCorners::of_unbuilt(
                     rrect.bounding_rect(),
                     [
                         rrect.top_left,
@@ -373,6 +376,7 @@ impl super::FramePainter {
                         rrect.bottom_left,
                     ],
                 )
+                .is_some()
             {
                 self.draw_rrect(rrect, paint);
                 return;

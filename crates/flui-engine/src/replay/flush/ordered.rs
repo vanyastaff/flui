@@ -24,6 +24,8 @@ struct QuadReplayState {
     secondary: Option<u8>,
     instanced_pipeline: Option<u8>,
     gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode)>,
+    /// What slot 1 holds: `0..=8` the typed arena of that index, `9` the
+    /// external images' instances, `10` the cached images'.
     vertex_slot: Option<usize>,
     /// Slot 0 and the index buffer hold a gradient mesh, not the unit quad.
     mesh_bound: bool,
@@ -245,6 +247,7 @@ fn scissor_covers_clip(run: &DrawRun) -> bool {
     matches!(
         run,
         DrawRun::Rect(_)
+            | DrawRun::EllipticalRect(_)
             | DrawRun::Circle(_)
             | DrawRun::Arc(_)
             | DrawRun::Glyph(_)
@@ -364,7 +367,7 @@ impl super::GpuReplay {
         };
         // Upload each typed arena once. Runs address the complete arena, so
         // alternating pipeline families neither copy nor re-upload instances.
-        let arenas: [&[u8]; 8] = [
+        let arenas: [&[u8]; 9] = [
             bytemuck::cast_slice(&segment.rect_batch.instances),
             bytemuck::cast_slice(&segment.circle_batch.instances),
             bytemuck::cast_slice(&segment.arc_batch.instances),
@@ -373,6 +376,7 @@ impl super::GpuReplay {
             bytemuck::cast_slice(&segment.radial_gradient_batch.instances),
             bytemuck::cast_slice(&segment.sweep_gradient_batch.instances),
             bytemuck::cast_slice(&segment.glyph_batch.instances),
+            bytemuck::cast_slice(&segment.elliptical_rect_batch.instances),
         ];
         let buffers = arenas.map(|bytes| {
             (!bytes.is_empty()).then(|| {
@@ -712,12 +716,12 @@ impl super::GpuReplay {
                                         );
                                         state.mesh_bound = false;
                                     }
-                                    if state.vertex_slot != Some(8) {
+                                    if state.vertex_slot != Some(10) {
                                         pass.set_vertex_buffer(
                                             1,
                                             prepared_images.instance_buffer.slice(..),
                                         );
-                                        state.vertex_slot = Some(8);
+                                        state.vertex_slot = Some(10);
                                     }
                                     if state.clip_table_family != Some(4) {
                                         pass.set_bind_group(2, &effective_clip_table, &[]);
@@ -780,6 +784,7 @@ impl super::GpuReplay {
                                 DrawRun::RadialGradient(_) => (5, Some(GradientKind::Radial)),
                                 DrawRun::SweepGradient(_) => (6, Some(GradientKind::Sweep)),
                                 DrawRun::Glyph(_) => (7, None),
+                                DrawRun::EllipticalRect(_) => (8, None),
                                 _ => break,
                             };
                             if let Some(buffer) = &buffers[slot] {
@@ -895,6 +900,12 @@ impl super::GpuReplay {
             (DrawRun::Circle(r), false) => {
                 (2, &pipelines.instanced_circle, &segment.circle_scissors, r)
             }
+            (DrawRun::EllipticalRect(r), _) => (
+                6,
+                &pipelines.instanced_elliptical_rect,
+                &segment.elliptical_rect_scissors,
+                r,
+            ),
             (DrawRun::Arc(r), _) => (3, &pipelines.instanced_arc, &segment.arc_scissors, r),
             (DrawRun::Shadow(r), _) => (4, &pipelines.shadow, &segment.shadow_scissors, r),
             (DrawRun::Glyph(r), true) => (
@@ -914,7 +925,8 @@ impl super::GpuReplay {
             state.gradient_pipeline = None;
         }
         let target_family = match (run, unclipped) {
-            (DrawRun::Rect(_) | DrawRun::Circle(_), false) | (DrawRun::Arc(_), _) => Some(1),
+            (DrawRun::Rect(_) | DrawRun::Circle(_), false)
+            | (DrawRun::Arc(_) | DrawRun::EllipticalRect(_), _) => Some(1),
             (DrawRun::Glyph(_), false) => Some(2),
             _ => None,
         };
