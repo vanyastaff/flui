@@ -1,5 +1,5 @@
 //! `Tester` drives an application through its window's agent: it finds by
-//! locator, acts through the input lease, and fails with what the window shows.
+//! locator, acts through the driver lease, and fails with what the window shows.
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -89,7 +89,10 @@ fn started(peer: &mut Peer) -> Value {
     let (id, method, params) = peer.request();
     assert_eq!(method, "recording.start");
     let header: Value = serde_json::from_str(HEADER).expect("header");
-    peer.answer(&id, &json!({ "recording": 7, "header": header }));
+    peer.answer(
+        &id,
+        &json!({ "window": "w1", "recording": 7, "header": header }),
+    );
     params
 }
 
@@ -97,7 +100,7 @@ fn started(peer: &mut Peer) -> Value {
 fn stopped(peer: &mut Peer, rows: &[Value], summary: &Value) {
     let (id, method, params) = peer.request();
     assert_eq!(method, "recording.stop");
-    assert_eq!(params, json!({ "recording": 7 }));
+    assert_eq!(params, json!({ "window": "w1", "recording": 7 }));
     for value in rows {
         peer.send(&row(7, value));
     }
@@ -183,11 +186,7 @@ fn a_recording_the_app_ends_is_written_whole_and_counted() {
     for value in &played[1..] {
         peer.send(&row(7, value));
     }
-    stopped(
-        &mut peer,
-        &[],
-        &json!({ "rows": 2, "lost_rows": 2, "complete": true }),
-    );
+    // The app ended the recording: its lease went with it, so no `recording.stop` follows.
 
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
@@ -329,14 +328,9 @@ fn a_native_recording_writes_each_stream_with_the_devices_its_rows_read() {
     peer.send(&native(7, 0, &gap));
     // A stream whose header never came has no file to place its rows in.
     peer.send(&native(7, 2, &json!({ "row": reading(3, "mouse", 9) })));
-    peer.send(&row(7, &json!({ "end": { "lost_rows": 0 } })));
-    // Admitted before the end, sent after it.
     peer.send(&native(7, 0, &json!({ "row": reading(2, "pen", 11) })));
-    stopped(
-        &mut peer,
-        &[],
-        &json!({ "rows": 0, "lost_rows": 0, "native_lost_rows": 4, "complete": true }),
-    );
+    // The app ended the recording: its lease went with it, so no `recording.stop` follows.
+    peer.send(&row(7, &json!({ "end": { "lost_rows": 0 } })));
 
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
@@ -397,11 +391,6 @@ fn native_session(send: impl FnOnce(&mut dyn FnMut(&Value))) -> (TempDir, Value,
     started(&mut peer);
     send(&mut |line| peer.send(&native(7, 0, line)));
     peer.send(&row(7, &json!({ "end": { "lost_rows": 0 } })));
-    stopped(
-        &mut peer,
-        &[],
-        &json!({ "rows": 0, "lost_rows": 0, "complete": true }),
-    );
     let output = child.wait_with_output().expect("flui record ends");
     assert!(output.status.success(), "{}", stderr(&output));
     let index = std::fs::read_to_string(tmp.path().join("native/index.json")).expect("the index");

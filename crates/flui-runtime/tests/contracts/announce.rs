@@ -1,6 +1,7 @@
 //! A mounted widget announces through its presentation (ADR-0204 §4), and a
 //! presentation builds what assistive technology reads only while it listens.
 
+use flui_protocol::session::ClientRole;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -178,7 +179,15 @@ fn an_idle_presentation_speaks_an_announcement() {
     let agent = runtime
         .dev_agent_window(runtime.presentation_id())
         .expect("the runtime hosts its primary presentation");
-    let mut reply = agent
+    let mut asked = agent
+        .lease(ClientRole::Observer)
+        .expect("the inbox has room");
+    let _ = runtime.drain_commands();
+    let lease = asked
+        .try_take()
+        .expect("the drain delivers the lease")
+        .expect("the window admits an observer");
+    let mut reply = lease
         .call::<flui_protocol::method::WindowAnnouncements>(
             flui_protocol::events::AnnouncementsParams::new(agent.id()),
         )

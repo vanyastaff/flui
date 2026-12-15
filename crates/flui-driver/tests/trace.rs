@@ -1216,6 +1216,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
                 Reply::ResultThenLines {
                     result: json!({
                         "recording": 1,
+                        "window": "w1",
                         "header": { "flui_recording": 6, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 2.0 }] },
                     }),
                     lines: vec![

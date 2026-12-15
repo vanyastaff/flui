@@ -369,6 +369,13 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
         rig.clock.advance(INTERVAL);
         let ended = rig.executor.step();
         assert_eq!((ended.ticks, ended.next_tick), (0, None), "{ending:?}");
+        assert!(
+            !rig.backend
+                .calls()
+                .iter()
+                .any(|call| matches!(call, flui_engine::testing::SlotCall::NotPresented(_))),
+            "{ending:?}: a tick tells the window nothing, since the owner's frame may be on its way"
+        );
         let failure = rig.sender.take_failure(rig.slot);
         let woken = rig.wakes.load(Ordering::SeqCst) - wakes;
         match ending {

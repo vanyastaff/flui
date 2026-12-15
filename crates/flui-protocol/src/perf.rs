@@ -9,11 +9,10 @@ use crate::verdict::Verdict;
 
 /// `perf.start`: begin keeping frame samples for a window.
 ///
-/// A span is its caller's, one per connection on a window: another connection's span never
+/// A span is a hold of its caller's lease (ADR-0421 §1), one per lease: another lease's span never
 /// refuses this one's `perf.start` and never ends with this one's `perf.stop`. A `perf.start`
-/// while the caller's own span runs is refused `invalid_argument`, and so is a `perf.stop` with
-/// none running; a window that keeps as many spans as it admits answers `busy`. A span whose
-/// connection has gone is dropped.
+/// while the lease's own span runs is refused `invalid_argument`, and so is a `perf.stop` with
+/// none running. A span ends with its lease.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

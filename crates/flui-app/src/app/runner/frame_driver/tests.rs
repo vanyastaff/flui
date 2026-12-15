@@ -1189,6 +1189,14 @@ fn installed_frame_driver_contract() {
                 a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame
                     as fn(),
             ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
+                "a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present",
+                a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present as fn(),
+            ),
             #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
             (
                 "agent_notification_follows_live_native_initialization",
@@ -1410,7 +1418,7 @@ fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
     );
     let _previous = LoopRasterHost::swap_in(&shared);
     let (hidden, shown) = (installed[1].0.address, installed[0].0.address);
-    attach_a_window(&shared, shown, 1);
+    let _window = attach_a_window(&shared, shown, 1);
     let owed = owe_a_surface(&shared, &slots, hidden, 2);
     let earliest = || super::super::host::APP_RUNTIME.with(|slot| slot.borrow().next_wake());
     let lifecycle = |state| {
@@ -1824,7 +1832,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         let mut installation =
             super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
         let dispatcher = installation.dispatcher();
-        attach_a_window(&shared, dispatcher.address, 1);
+        let _window = attach_a_window(&shared, dispatcher.address, 1);
         let first_reveal = Rc::new(FirstReveal::new());
         let first_mount = Rc::new(super::super::window_host::FirstMount::default());
         let frame = installation
@@ -1893,6 +1901,111 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
 
         assert_eq!(seen, expected, "{case:?}");
     }
+}
+
+/// A desktop window's wake tells the window's host once no frame of it is on
+/// its way to a present, and not while a raster thread still holds one
+/// (`SurfaceTarget::frames_settled_notify`): a Wayland window holds a
+/// configure back for the frame under way until one or the other.
+///
+/// Red-check: take the `notify_if_settled` call out of
+/// `DesktopFrameDriver::wake` and the window is never told; let
+/// `RasterHost::settled_target` ignore the frames the thread holds and it is
+/// told while the thread renders.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
+    use flui_engine::testing::ScriptedSlots;
+
+    use super::super::{
+        desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
+        first_reveal::FirstReveal,
+        frame_pacing::FallbackWake,
+        raster_host::{
+            RasterFactory, RasterSlot, SharedRasterHost,
+            tests::{THREAD_WAIT, attach_a_window},
+        },
+    };
+    use crate::app::hot_reload::CodeReload;
+
+    const SIZE: (u32, u32) = (20, 30);
+    let _clear = OwnerHostClearGuard::arm();
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        flui_engine::RasterPlacement::Threaded,
+    );
+    let _previous = LoopRasterHost::swap_in(&shared);
+    let runtime = UiRuntime::for_test();
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
+        .expect("the root attaches");
+    let window = crate::app::window_test_support::headless_test_window();
+    let reload =
+        CodeReload::from_config(&crate::app::AppConfig::new()).register_ui_runtime(&runtime);
+    let mut installation =
+        super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
+    let dispatcher = installation.dispatcher();
+    let target = attach_a_window(&shared, dispatcher.address, 1);
+    let frame = installation
+        .frame_driver(FrameDriver::Desktop(DesktopFrameDriver {
+            deadlines: Rc::new(DesktopWakeDeadlines {
+                fallback: Rc::new(FallbackWake::new()),
+                first_reveal: Rc::new(FirstReveal::new()),
+            }),
+            raster: RasterSlot {
+                host: shared,
+                address: dispatcher.address,
+                size: SIZE,
+                device: flui_engine::device::DeviceHealth::Healthy,
+                renderer_dead: false,
+            },
+            scene_plugin: reload.scene_plugin(),
+            code_reload: reload,
+            reveal_window: Rc::downgrade(&window),
+            device_retry: None,
+            first_mount: None,
+        }))
+        .expect("the desktop driver");
+    installation
+        .submit()
+        .outcome()
+        .expect("settled")
+        .expect("installed");
+
+    // The window's first frame stays on the thread.
+    let render = slots.hold_next_render();
+    let before = target.frames_settled();
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    let rendering = render.has_begun_within(THREAD_WAIT);
+    let told_while_rendering = target.frames_settled() - before;
+    render.release();
+    // Once the thread settled it, the window's next wake, which has no work
+    // of its own, tells the host.
+    let started = std::time::Instant::now();
+    while target.frames_settled() == before + told_while_rendering
+        && started.elapsed() < THREAD_WAIT
+    {
+        let _outcome =
+            dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let told_after = target.frames_settled() - before;
+
+    // Everything the row installed goes before it asserts, so a failed
+    // assertion leaves the table's later rows the loop they expect.
+    close_this_window(dispatcher);
+    teardown_platform_ui_runtime();
+
+    assert!(rendering, "the thread renders the first frame");
+    assert_eq!(
+        told_while_rendering, 0,
+        "a frame on the raster thread may still present"
+    );
+    assert!(told_after > 0, "the settled frame holds nothing back");
 }
 
 fn unpublished_window_retires_native_resources_independently() {

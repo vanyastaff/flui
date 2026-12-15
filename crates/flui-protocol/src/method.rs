@@ -118,6 +118,34 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// The kinds of state a call leaves in a window after its answer: each is a hold of the
+    /// caller's lease, which the window's runtime keeps and lets go when the lease ends
+    /// (ADR-0421 §1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(
+        feature = "serde",
+        derive(serde::Serialize, serde::Deserialize),
+        serde(rename_all = "snake_case")
+    )]
+    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+    pub enum Hold {
+        /// Contacts down, keys pressed, the gesture under way (ADR-0410), and with them the
+        /// injections queued and the acts held for actionability.
+        Input => "input",
+        /// A rate of the animation clock other than the presentation's own.
+        Clock => "clock",
+        /// A perf span.
+        Span => "span",
+        /// A recording's tap.
+        Recording => "recording",
+        /// An event subscription.
+        Subscription => "subscription",
+        /// What the development tools draw over the window: the build status.
+        Overlay => "overlay",
+    }
+}
+
 /// The most methods [`Tier::Core`] may hold: the set MCP lists by default (ADR-0238 §9).
 pub const MAX_CORE: usize = 13;
 
@@ -248,7 +276,43 @@ addressed_by_window_field!(
     crate::tree::ReadParams,
     crate::wait::FramesParams,
     crate::wait::SettledParams,
+    crate::record::RecordStopParams,
 );
+
+/// A subscription's filters name the window whose events it selects (ADR-0421 §1): the window
+/// of the first filter that names one. A filter that names none is resolved, as the
+/// subscription is made, to the window the request is routed to.
+impl Addressed for crate::events::SubscribeParams {
+    fn window(&self) -> Option<WindowId> {
+        self.events.iter().find_map(|filter| filter.window)
+    }
+
+    fn address(&mut self, window: WindowId) {
+        for filter in &mut self.events {
+            filter.window.get_or_insert(window);
+        }
+    }
+}
+
+impl Addressed for crate::events::Subscription {
+    fn window(&self) -> Option<WindowId> {
+        self.window
+    }
+
+    fn address(&mut self, window: WindowId) {
+        self.window.get_or_insert(window);
+    }
+}
+
+impl Addressed for crate::record::RecordParams {
+    fn window(&self) -> Option<WindowId> {
+        self.window
+    }
+
+    fn address(&mut self, window: WindowId) {
+        self.window.get_or_insert(window);
+    }
+}
 
 impl Addressed for crate::input::InputParams {
     fn window(&self) -> Option<WindowId> {
@@ -564,10 +628,10 @@ macro_rules! __method_table {
             ElementTypeText = "element.type_text", Agent(window), Acts, Core,
                 $crate::input::TypeTextParams => $crate::act::ActOutcome;
             /// Stream events.
-            EventsSubscribe = "events.subscribe", Agent, ReadOnly, Record,
+            EventsSubscribe = "events.subscribe", Agent(window), ReadOnly, Record,
                 $crate::events::SubscribeParams => $crate::events::Subscription;
             /// Stop a stream.
-            EventsUnsubscribe = "events.unsubscribe", Agent, ReadOnly, Record,
+            EventsUnsubscribe = "events.unsubscribe", Agent(window), ReadOnly, Record,
                 $crate::events::Subscription => $crate::session::Empty;
             /// Synthetic input into the window's own input path.
             InputInject = "input.inject", Agent(window), Acts, Input,
@@ -605,10 +669,10 @@ macro_rules! __method_table {
                 $crate::session::WindowParams => $crate::perf::PerfReport;
             /// Record what a window's UI runtime applies, sent row by row as `recording.row`
             /// events.
-            RecordingStart = "recording.start", Agent, ReadOnly, Record,
+            RecordingStart = "recording.start", Agent(window), ReadOnly, Record,
                 $crate::record::RecordParams => $crate::record::Recording;
             /// End a recording, once its `end` row was sent.
-            RecordingStop = "recording.stop", Agent, ReadOnly, Record,
+            RecordingStop = "recording.stop", Agent(window), ReadOnly, Record,
                 $crate::record::RecordStopParams => $crate::record::RecordSummary;
             /// Connect to an app already running with the agent.
             SessionAttach = "session.attach", Driver, Acts, Control,

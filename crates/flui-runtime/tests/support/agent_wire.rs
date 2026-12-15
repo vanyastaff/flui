@@ -311,3 +311,33 @@ impl<'de> serde::de::Visitor<'de> for ObjectId {
         Ok(self)
     }
 }
+
+/// Open `session`'s lease on its one window, as its first call there does: the owner turn that
+/// delivers a lease comes before the one that serves a call through it (ADR-0421 §2), so a test
+/// that counts owner turns starts from a conversation that holds its lease.
+#[allow(
+    dead_code,
+    reason = "the fuzz example shares this module and opens no lease ahead of its input"
+)]
+pub(crate) fn leased(session: &mut Session, host: &mut HeadlessHost, now: Instant, waker: &Waker) {
+    let window = listed_window(session, host, now, waker);
+    session.receive(
+        &line(&json!({
+            "id": "lease",
+            "method": "input.journal",
+            "params": { "window": window },
+        })),
+        now,
+    );
+    let mut lines = Vec::new();
+    for _ in 0..4 {
+        session.poll(now, waker);
+        let _ = host.pump(Duration::ZERO);
+        session.poll(now, waker);
+        lines.extend(transmitted(session));
+        if lines.iter().any(|line| line["id"] == "lease") {
+            return;
+        }
+    }
+    panic!("the lease's first call is not answered: {lines:?}");
+}

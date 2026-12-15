@@ -14,10 +14,10 @@
 //!
 //! [`Gesture::try_build`] refuses a pointer press the gesture does not release, and a release
 //! of a press it did not make: a gesture is one whole stroke, and a contact it left down would
-//! stay with the window's input lease into the next step. Keys may stay down, as a modifier held
+//! stay with the window's driver lease into the next step. Keys may stay down, as a modifier held
 //! across steps does. What happens to held input depends on the depth:
 //!
-//! - With an agent ([`Observed`](super::Observed)), the window's input lease keeps it: a chord
+//! - With an agent ([`Observed`](super::Observed)), the window's driver lease keeps it: a chord
 //!   that names a key it holds sends no second press, and a [`HeldPointer`](super::HeldPointer)
 //!   holds a contact across steps, as the protocol's `input.inject` does, until a
 //!   later sequence lifts it or the end of the test releases it, which cancels it.
@@ -452,7 +452,7 @@ impl Trackpad {
 /// Flutter 3.50.1's `TestPointer.scroll`, which carry a delta alone.
 ///
 /// A phase is passed on as written. One that opens a scroll gesture (`began`, `changed` and
-/// the momentum phases before `momentum_ended`) leaves it the input lease's until a phase
+/// the momentum phases before `momentum_ended`) leaves it the driver lease's until a phase
 /// closes it, so one tester step may open a gesture and a later one close it, and the end of
 /// the test takes back one left open, with a `cancelled` scroll the window is told once the root
 /// is unmounted, so no widget of the test hears it. A tester with no agent has no
