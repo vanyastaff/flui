@@ -204,8 +204,9 @@ static_assertions::assert_not_impl_any!(CloseChanged: Send, Sync);
 // The owner-notify channel is what an IO thread signals through.
 static_assertions::assert_impl_all!(OwnerNotify: Send, Sync, Clone);
 
-const EVERY_REASON: [CloseReason; 3] = [
+const EVERY_REASON: [CloseReason; 4] = [
     CloseReason::User,
+    CloseReason::Owner,
     CloseReason::Program,
     CloseReason::SessionEnd,
 ];
@@ -307,6 +308,7 @@ pub(crate) fn a_hold_and_a_decision_refuse_by_reason() {
         refusals(CloseGuard::hold),
         [
             (CloseReason::User, true),
+            (CloseReason::Owner, true),
             (CloseReason::Program, true),
             (CloseReason::SessionEnd, false),
         ],
@@ -316,6 +318,7 @@ pub(crate) fn a_hold_and_a_decision_refuse_by_reason() {
         refusals(CloseGuard::require_decision),
         [
             (CloseReason::User, true),
+            (CloseReason::Owner, true),
             (CloseReason::Program, true),
             (CloseReason::SessionEnd, true),
         ],
@@ -466,24 +469,31 @@ pub(crate) fn a_change_taken_across_the_release_wakes_on_the_owner_turn() {
     assert_eq!(after_settle, 0, "settle wakes nothing itself");
 }
 
-/// Discarding a recorded close makes it due: the owner is signalled, its
-/// settle returns the reason, and the record is gone.
+/// Discarding a recorded close of the window, the user's or its owner's,
+/// makes it due: the owner is signalled, its settle returns the reason, and
+/// the record is gone.
 pub(crate) fn discarding_a_recorded_close_makes_it_due() {
-    let (source, signals) = desktop_close_guard(true);
-    let guard = source.guard();
-    let _unsaved = guard.require_decision();
-    let _ = source.refuses(CloseReason::User);
+    for reason in [CloseReason::User, CloseReason::Owner] {
+        let (source, signals) = desktop_close_guard(true);
+        let guard = source.guard();
+        let _unsaved = guard.require_decision();
+        let refused = source.refuses(reason);
+        let pending = guard.pending();
+        let recorded = pending.as_ref().map(PendingClose::reason);
 
-    let discarded = guard.pending().map(PendingClose::discard_and_close);
+        let discarded = pending.map(PendingClose::discard_and_close);
 
-    assert_eq!(discarded, Some(Ok(())), "the recorded close is discarded");
-    assert_eq!(due_signals(&signals), 1, "the owner is signalled once");
-    assert_eq!(
-        source.settle().close,
-        Some(CloseReason::User),
-        "settle returns the discarded close for the owner to carry out"
-    );
-    assert!(guard.pending().is_none(), "the record is gone");
+        assert!(refused, "{reason:?}: the decision refuses the close");
+        assert_eq!(recorded, Some(reason), "{reason:?}: recorded as asked");
+        assert_eq!(discarded, Some(Ok(())), "{reason:?}: discarded");
+        assert_eq!(due_signals(&signals), 1, "{reason:?}: signalled once");
+        assert_eq!(
+            source.settle().close,
+            Some(reason),
+            "{reason:?}: settle returns the discarded close for the owner to carry out"
+        );
+        assert!(guard.pending().is_none(), "{reason:?}: the record is gone");
+    }
 }
 
 /// A resolution through an older record of a reason never touches a newer
@@ -510,31 +520,36 @@ pub(crate) fn an_older_resolution_leaves_a_newer_record() {
 }
 
 /// A close the application's handler kept open is recorded without a hold;
-/// carried out alongside a recorded quit, the window's own close is the one
-/// due, and a quit resolved by staying open is reported as declined.
+/// carried out alongside a recorded quit, the window's own close (the
+/// user's or its owner's) is the one due, and a quit resolved by staying
+/// open is reported as declined.
 pub(crate) fn a_window_close_outranks_a_recorded_quit() {
+    for window_close in [CloseReason::User, CloseReason::Owner] {
+        let (source, _signals) = desktop_close_guard(true);
+        let guard = source.guard();
+        source.record(CloseReason::Program);
+        source.record(window_close);
+        source.record(CloseReason::Program);
+        assert!(source.is_recorded(CloseReason::Program), "{window_close:?}");
+
+        let quit = guard.pending().expect("the quit is recorded first");
+        assert_eq!(quit.reason(), CloseReason::Program, "{window_close:?}");
+        assert_eq!(quit.discard_and_close(), Ok(()), "{window_close:?}");
+        let settled = source.settle();
+        assert_eq!(
+            settled.close,
+            Some(window_close),
+            "the window's own close is carried out, consenting to the quit"
+        );
+        assert_eq!(settled.declined, [], "{window_close:?}");
+        assert!(
+            guard.pending().is_none(),
+            "{window_close:?}: one close carries every record out"
+        );
+    }
+
     let (source, _signals) = desktop_close_guard(true);
     let guard = source.guard();
-    source.record(CloseReason::Program);
-    source.record(CloseReason::User);
-    source.record(CloseReason::Program);
-    assert!(source.is_recorded(CloseReason::Program));
-
-    let quit = guard.pending().expect("the quit is recorded first");
-    assert_eq!(quit.reason(), CloseReason::Program);
-    assert_eq!(quit.discard_and_close(), Ok(()));
-    let settled = source.settle();
-    assert_eq!(
-        settled.close,
-        Some(CloseReason::User),
-        "the window's own close is carried out, consenting to the quit"
-    );
-    assert_eq!(settled.declined, []);
-    assert!(
-        guard.pending().is_none(),
-        "one close carries every record out"
-    );
-
     source.record(CloseReason::Program);
     let kept = guard.pending().map(PendingClose::stay_open);
     assert_eq!(kept, Some(Ok(())));
@@ -542,4 +557,43 @@ pub(crate) fn a_window_close_outranks_a_recorded_quit() {
     assert_eq!(settled.close, None, "staying open carries nothing out");
     assert_eq!(settled.declined, [CloseReason::Program]);
     assert_eq!(source.settle().declined, [], "reported once");
+}
+
+/// A close the window's owner asked for is a record of its own, apart from
+/// a quit's: it does not answer a quit's question, a quit asked after it
+/// records its own close, and keeping the window open for the owner is
+/// declined as the owner's close alone, leaving the quit's record waiting.
+///
+/// Fails against a guard that records the owner's close as the program's:
+/// the quit finds its question answered by the owner's record, and staying
+/// open for the owner declines the quit.
+pub(crate) fn an_owners_close_is_a_record_apart_from_a_quit() {
+    let (source, _signals) = desktop_close_guard(true);
+    let guard = source.guard();
+    let _saving = guard.hold();
+
+    let owner_refused = source.refuses(CloseReason::Owner);
+    let quit_answered_early = source.is_recorded(CloseReason::Program);
+    let quit_refused = source.refuses(CloseReason::Program);
+    let owners = guard.pending().expect("the owner's close is recorded");
+    assert_eq!(owners.reason(), CloseReason::Owner, "recorded first");
+    assert_eq!(owners.stay_open(), Ok(()));
+    let settled = source.settle();
+
+    assert!(owner_refused && quit_refused, "a hold refuses both");
+    assert!(
+        !quit_answered_early,
+        "the owner's record does not answer the quit"
+    );
+    assert_eq!(settled.close, None, "staying open carries nothing out");
+    assert_eq!(
+        settled.declined,
+        [CloseReason::Owner],
+        "only the owner's close is declined"
+    );
+    assert_eq!(
+        guard.pending().map(|pending| pending.reason()),
+        Some(CloseReason::Program),
+        "the quit's record still waits"
+    );
 }

@@ -51,8 +51,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   through a `SessionEnd`, the types a runner's turn uses; the closes the
   window's platform lets the application refuse are `close_vetoes`'. A close a
   widget asks for through its window's handle is queued and carried out at the
-  next turn after the router is asked as for the program's close (a runner's
-  window queue); what the guards let through is routed by `settled_steps` and
+  next turn after the router is asked as for its owner's close
+  (`CloseReason::Owner`, as a runner's window queue asks); what the guards let through is routed by `settled_steps` and
   carried out contained, the first panic resumed after the rest; a quit asks
   every window through a `QuitConsultation`, which cancels a quit whose
   consultation panicked, and the turn resumes that panic contained like its

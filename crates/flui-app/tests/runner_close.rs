@@ -63,6 +63,8 @@ struct Observed {
     closed_from_build: Rc<RefCell<Vec<bool>>>,
     /// Opens the load's gate: the future completes once this is set.
     gate: Rc<Gate>,
+    /// The handle of the root's window, once the root is mounted.
+    window: Rc<RefCell<Option<flui_view::WindowHandle>>>,
     /// The presentation's close guard, once the root is mounted.
     guard: Rc<RefCell<Option<CloseGuard>>>,
     /// The device rebuild each frame dropped on a lost device reported.
@@ -226,6 +228,7 @@ impl ViewState<ObservedRoot> for ObservedRootState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.observed.rebuild.replace(Some(ctx.rebuild_handle()));
         self.observed.guard.replace(ctx.close_guard());
+        self.observed.window.replace(ctx.window());
     }
 
     fn build(&self, _view: &ObservedRoot, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -898,6 +901,91 @@ fn pass_to(clock: &ManualClock, deadline: Instant) {
 /// The device rebuilds the dropped frames of `observed` reported, in order.
 fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
     observed.device_reports.lock().clone()
+}
+
+/// A close the application asks for through its window's handle is the
+/// owner's close (ADR-0446): refused by the handler or by a hold, it
+/// disposes nothing and is recorded for `CloseReason::Owner`. A quit asked
+/// after it still asks the window as the program's close and waits on that
+/// record; keeping the window open for its owner neither cancels nor carries
+/// out the quit, which goes ahead once its own record is carried out.
+///
+/// Red-check: ask the handle's close as `CloseReason::Program` in the
+/// window queue; the record reads `Program`, and staying open for it
+/// abandons the quit.
+pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
+    for veto in [Veto::Handler, Veto::Hold] {
+        let observed = Observed::default();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let counted = Rc::clone(&asked);
+        let handler = matches!(veto, Veto::Handler).then(|| {
+            CloseRequestHandler::new(move |request| {
+                counted.borrow_mut().push(request.reason());
+                CloseResponse::KeepOpen
+            })
+        });
+        let started = start_with(&observed, handler);
+        let hold = matches!(veto, Veto::Hold).then(|| observed.guard().hold());
+        let pending_reason = || observed.pending().map(|pending| pending.reason());
+
+        observed
+            .window
+            .borrow()
+            .as_ref()
+            .expect("the root mounted with its window's handle")
+            .request_close()
+            .expect("the window is open");
+        started.run.run_owner_turn();
+        started.run.run_owner_turn();
+        assert_nothing_disposed(&observed, &started, &format!("{veto:?}"));
+        assert_eq!(
+            pending_reason(),
+            Some(CloseReason::Owner),
+            "{veto:?}: recorded as the owner's close"
+        );
+
+        ask_quit(&started, QuitFrom::Application);
+        started.run.run_owner_turn();
+        started.run.run_owner_turn();
+        assert_nothing_disposed(&observed, &started, &format!("{veto:?} quit"));
+        if matches!(veto, Veto::Handler) {
+            assert_eq!(
+                *asked.borrow(),
+                [CloseReason::Owner, CloseReason::Program],
+                "the quit asked the window for itself"
+            );
+        }
+
+        observed
+            .pending()
+            .expect("the owner's close waits")
+            .stay_open()
+            .expect("the record is the current one");
+        for _ in 0..3 {
+            started.run.run_owner_turn();
+        }
+        assert_nothing_disposed(&observed, &started, &format!("{veto:?} kept open"));
+        assert_eq!(
+            pending_reason(),
+            Some(CloseReason::Program),
+            "{veto:?}: the quit's own record still waits"
+        );
+
+        match hold {
+            Some(hold) => drop(hold),
+            None => observed
+                .pending()
+                .expect("the quit's close waits")
+                .discard_and_close()
+                .expect("the record is the current one"),
+        }
+        turn_until_stopped(&started.run, 4);
+        assert!(
+            !started.run.is_running(),
+            "{veto:?}: the deferred quit went ahead"
+        );
+        join_ok(started.run);
+    }
 }
 
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,
@@ -1664,6 +1752,10 @@ fn runner_close() {
             (
                 "a_quit_the_window_stays_open_for_is_cancelled",
                 a_quit_the_window_stays_open_for_is_cancelled,
+            ),
+            (
+                "a_handle_close_is_the_owners_and_holds_no_quit",
+                a_handle_close_is_the_owners_and_holds_no_quit,
             ),
             (
                 "a_lost_device_waits_out_its_rebuild_backoff",
