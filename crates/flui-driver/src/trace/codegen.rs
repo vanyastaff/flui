@@ -37,9 +37,11 @@ impl CodegenOptions {
 ///   its locator a builder when it names only an identifier and text matches, and the gesture's
 ///   own arguments (text, keys) as written.
 /// - A wait for a locator's name or value, its count or its absence becomes an `expect`.
-/// - Any other command that acts is sent as recorded, through `Driver::call_value`, its strings as
-///   Rust literals; the file's header then says it needs `serde_json`.
-/// - Reads are left out: they change nothing, and the test reads what it asserts.
+/// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
+///   recording, a span or a subscription) is sent as recorded, through `Driver::call_value`, its
+///   strings as Rust literals; the file's header then says it needs `serde_json`.
+/// - A command that repeats (a read, a build status) is left out: it leaves no hold, and the test
+///   reads what it asserts.
 /// - A command codegen cannot write (one not in the protocol's method table yet, a pixel check
 ///   among them; a session's start or end) is a `// not generated:` line where it was sent, and
 ///   the header counts them, so the reader sees what the test leaves out. A replay skips the same
@@ -139,7 +141,8 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
 
 /// What a command becomes in the test.
 enum Statement {
-    /// Nothing: a read or an annotation changes nothing of the app.
+    /// Nothing: a call that repeats (ADR-0421 §4) leaves no hold and changes nothing of the app
+    /// that a later step reads back.
     Read,
     /// A statement, and whether it uses `expect`.
     Code { line: String, expects: bool },
@@ -163,7 +166,7 @@ fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
                 expects: true,
             };
         }
-    } else if !row.effect.changes_app() {
+    } else if crate::connection::call_repeats(row.name, &command.params) {
         return Statement::Read;
     } else if crate::compose::begins_or_ends_session(row.name) {
         return Statement::NotGenerated("it begins or ends a session, which the test holds");

@@ -593,6 +593,8 @@ impl Connection for Headless<Observed> {
     fn call<M: WindowMethod>(&mut self, mut params: M::Params) -> Result<M::Output, CallError> {
         params.address(self.window);
         let holds = params.holds_for();
+        // A call that does not repeat may have run when its answer does not come (ADR-0421 §4).
+        let repeats = M::repeats(&params);
         let lease = self.attached.lease.as_ref().ok_or_else(ended)?;
         let mut answer: AgentAnswer<M::Output> =
             lease.call::<M>(params).map_err(CallError::failed)?;
@@ -609,7 +611,7 @@ impl Connection for Headless<Observed> {
         });
         match answered {
             Some(answered) => answered.map_err(CallError::failed),
-            None => Err(self.unanswered(M::EFFECT.changes_app())),
+            None => Err(self.unanswered(!repeats)),
         }
     }
 

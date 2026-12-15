@@ -30,7 +30,7 @@ use web_time::Instant;
 
 use crate::agent_wire::{
     Counter, Served, TOKEN, client_bytes_are_answered_or_refused_in_whole_lines, greeted,
-    greeted_as, hello_as, leased, line, service, shown, transmitted,
+    greeted_as, hello_as, leased, line, listed_window, service, shown, transmitted,
 };
 
 fn hello(token: &str) -> Vec<u8> {
@@ -392,6 +392,115 @@ fn a_report_past_its_deadline_may_be_sent_again() {
         "an annotation is resent, not read back: {answer:?}"
     );
     let _ = host.pump(Duration::ZERO);
+}
+
+/// The span `session`'s lease holds in `window`, read with `session.holds` as request `id`.
+fn holds_a_span(
+    session: &mut Session,
+    host: &mut HeadlessHost,
+    id: u64,
+    now: Instant,
+    waker: &Waker,
+) -> bool {
+    session.receive(
+        &line(&json!({ "id": id, "method": "session.holds", "params": {} })),
+        now,
+    );
+    let lines = exchange(session, host, now, waker);
+    let holds = &answer_of(&lines, id)["result"]["windows"];
+    assert_eq!(holds.as_array().map(Vec::len), Some(1), "{lines:?}");
+    holds[0]["span"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("a lease's holds say whether a span runs: {lines:?}"))
+}
+
+/// A `perf.start` the window has not answered by its deadline answers `timeout` with retry
+/// `never` and `may_have_run`: it is still queued and makes its span at the owner's next drain,
+/// so a resend would make a second, which the window refuses (ADR-0421 §4).
+#[test]
+fn a_start_past_its_deadline_is_not_retried() {
+    let limits = Limits {
+        reply_timeout: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let service = service(limits, None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
+    session.receive(
+        &line(&json!({ "id": 1, "method": "perf.start", "params": { "window": window } })),
+        now,
+    );
+    session.poll(now, &waker);
+    let deadline = session
+        .next_deadline()
+        .expect("a request sent to its window has a deadline");
+    session.poll(deadline, &waker);
+    let answer = transmitted(&mut session);
+    assert_eq!(answer.len(), 1, "{answer:?}");
+    assert_eq!(answer[0]["error"]["code"], "timeout", "{answer:?}");
+    assert_eq!(answer[0]["error"]["retry"], "never", "{answer:?}");
+    assert_eq!(
+        answer[0]["error"]["effect"]["kind"], "may_have_run",
+        "{answer:?}"
+    );
+
+    assert!(
+        holds_a_span(&mut session, &mut host, 2, deadline, &waker),
+        "the start ran at the owner's next drain"
+    );
+}
+
+/// A `perf.stop` the window has not answered by its deadline answers `timeout` with retry
+/// `never` and `may_have_run`: it ends the span at the owner's next drain, and a resend would
+/// find none and lose the report the first one made (ADR-0421 §4).
+#[test]
+fn a_stop_past_its_deadline_keeps_its_report() {
+    let limits = Limits {
+        reply_timeout: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let service = service(limits, None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    session.receive(
+        &line(&json!({ "id": 1, "method": "perf.start", "params": { "window": window } })),
+        now,
+    );
+    let started = exchange(&mut session, &mut host, now, &waker);
+    assert!(
+        answer_of(&started, 1).get("result").is_some(),
+        "{started:?}"
+    );
+
+    session.receive(
+        &line(&json!({ "id": 2, "method": "perf.stop", "params": { "window": window } })),
+        now,
+    );
+    session.poll(now, &waker);
+    let deadline = session
+        .next_deadline()
+        .expect("a request sent to its window has a deadline");
+    session.poll(deadline, &waker);
+    let answer = transmitted(&mut session);
+    assert_eq!(answer.len(), 1, "{answer:?}");
+    assert_eq!(answer[0]["error"]["code"], "timeout", "{answer:?}");
+    assert_eq!(answer[0]["error"]["retry"], "never", "{answer:?}");
+    assert_eq!(
+        answer[0]["error"]["effect"]["kind"], "may_have_run",
+        "{answer:?}"
+    );
+
+    assert!(
+        !holds_a_span(&mut session, &mut host, 3, deadline, &waker),
+        "the stop ran at the owner's next drain, so a resend would find no span"
+    );
 }
 
 /// The driver's end runs the obligation, once, and an observer's does not; after it the app is

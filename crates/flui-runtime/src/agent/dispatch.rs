@@ -120,6 +120,8 @@ pub(super) struct Running {
     /// comes goes out before the answer, so a recording's `end` row precedes the answer to the
     /// `recording.stop` that wrote it.
     pub(super) window: Option<WindowId>,
+    /// Whether the call may be sent again when its answer does not arrive ([`Method::repeats`]).
+    repeats: bool,
     work: Work,
 }
 
@@ -164,30 +166,29 @@ impl Running {
             }
             // Dropping the work drops its answers: the owner forgets a request it holds.
             self.work = Work::Done(None);
-            return Some(Err(timed_out(self.method, sent)));
+            return Some(Err(timed_out(sent, self.repeats)));
         }
         None
     }
 }
 
-/// What a timeout answers. A request still waiting for its window's lease was never sent: it is
-/// not run, and is retried `soon`. One sent answers the `may_have_run` effect for a method that
-/// changes the app, which is still queued, and retry `soon` for one that only reads or only
-/// annotates.
+/// What a timeout answers (ADR-0421 §4). A request still waiting for its window's lease was never
+/// sent: it is not run, and is retried `soon`. One sent is still queued and runs at the owner's
+/// next drain: a call that [repeats](Method::repeats) is retried `soon`, and any other answers the
+/// `may_have_run` effect with retry `never`, so a start is not made twice and a stop's report is
+/// not lost to a repeat that finds nothing to stop.
 ///
-/// An annotating method is answered as a read: it is still queued and runs at the owner's next
-/// drain, and a resend runs it once more, which shows what it showed. The window keeps only the
-/// last annotation it took (`overlay.show_build_status` replaces the report shown), and the
-/// conversation runs its requests in order, so the resend cannot put an older report over a
-/// newer one the client sends after it.
-fn timed_out(method: &MethodRow, sent: bool) -> ErrorObject {
+/// A build status repeats: the window keeps only the last report it took for the lease
+/// (`overlay.show_build_status` sets it), and the conversation runs its requests in order, so the
+/// resend cannot put an older report over a newer one the client sends after it.
+fn timed_out(sent: bool, repeats: bool) -> ErrorObject {
     if !sent {
         ErrorObject::new(
             ErrorCode::Timeout,
             "the window did not open the connection's lease in time; the request was not sent",
         )
         .retry(Retry::Soon)
-    } else if method.effect.changes_app() {
+    } else if !repeats {
         ErrorObject::new(
             ErrorCode::Timeout,
             "the window did not answer in time; the request is still queued",
@@ -218,6 +219,7 @@ pub(super) fn start(
                 work: Work::Holds(HoldsAsked::new(app, leases)),
                 holds_for: Duration::ZERO,
                 window: None,
+                repeats: SessionHolds::repeats(&Empty {}),
             },
             Err(error) => Routed::done(Err(error)),
         },
@@ -246,6 +248,7 @@ pub(super) fn start(
         started: now,
         deadline,
         window: routed.window,
+        repeats: routed.repeats,
         work: routed.work,
     }
 }
@@ -256,6 +259,9 @@ struct Routed {
     /// How long the window may hold it past the reply timeout.
     holds_for: Duration,
     window: Option<WindowId>,
+    /// Whether the call it asks repeats ([`Method::repeats`]); a request answered as it starts
+    /// never reaches its deadline.
+    repeats: bool,
 }
 
 impl Routed {
@@ -264,6 +270,7 @@ impl Routed {
             work: Work::Done(Some(outcome)),
             holds_for: Duration::ZERO,
             window: None,
+            repeats: true,
         }
     }
 }
@@ -340,6 +347,7 @@ where
         Err(error) => return Routed::done(Err(error)),
     };
     let holds_for = params.holds_for();
+    let repeats = M::repeats(&params);
     if let Err(error) = leases.open(&window, role) {
         return Routed::done(Err(error));
     }
@@ -352,6 +360,7 @@ where
         })),
         holds_for,
         window: Some(window.id()),
+        repeats,
     }
 }
 

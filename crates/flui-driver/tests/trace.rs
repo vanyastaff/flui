@@ -702,7 +702,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
     );
     assert!(
         !plain.contains("overlay.show_build_status"),
-        "an annotation, which leaves the app as it was, is left out: {plain}"
+        "a build status, which repeats, is left out: {plain}"
     );
     assert!(
         !plain.contains("serde_json"),
@@ -802,6 +802,42 @@ fn a_trace_records_the_apps_layers_only_when_asked() {
     assert_eq!(
         trace.header().layers,
         [flui_driver::protocol::record::RecordLayer::Input]
+    );
+}
+
+/// Codegen writes a call that does not repeat and leaves out one that does (ADR-0421 §4): a
+/// `recording.start`, which makes a recording a later stop names, is sent as recorded, and the
+/// read before it is left out.
+#[test]
+fn codegen_writes_a_call_that_does_not_repeat() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "starts");
+    std::fs::create_dir_all(&dir).expect("the directory");
+    let header = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"headless","os":"any","app":"counter"},"isolation":"in_process","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"keep_text"}"#;
+    let rows = [
+        serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "window.list", "params": {} } }),
+        serde_json::json!({ "result": { "seq": 1, "t_ms": 0, "ok": { "windows": ["w5"] } } }),
+        serde_json::json!({ "command": { "seq": 2, "t_ms": 0, "method": "recording.start", "params": { "window": "w5", "layers": ["input"] } } }),
+        serde_json::json!({ "result": { "seq": 2, "t_ms": 0, "ok": {} } }),
+    ];
+    let mut text = format!("{header}\n");
+    for row in &rows {
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    std::fs::write(dir.join("trace.jsonl"), text).expect("the rows");
+    let test = trace::codegen(
+        &Trace::open(&dir).expect("it reads"),
+        &CodegenOptions::new("generated", "Launch::headless(app)"),
+    )
+    .expect("a test");
+    assert!(
+        test.contains("driver.call_value(\"recording.start\""),
+        "a start, which does not repeat, is written: {test}"
+    );
+    assert!(
+        !test.contains("window.list"),
+        "a read, which repeats, is left out: {test}"
     );
 }
 

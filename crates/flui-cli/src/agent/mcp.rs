@@ -505,7 +505,7 @@ impl Agent for Live {
         // Once more when the connection broke: the app may have restarted
         // since the last call and left a dead socket behind. A request that
         // never reached it goes again; one that did, only when it `may_resend`.
-        let may_resend = resendable(method);
+        let may_resend = resendable(method, &params);
         for attempt in 0..2 {
             if slot.is_none() {
                 *slot = Some(connect(session, to_run)?);
@@ -549,16 +549,16 @@ fn connect(session: Option<&Path>, to_run: bool) -> Result<Connection, Failure> 
     })
 }
 
-/// Whether a call of `method` that reached the app before its connection broke may go again on a
-/// new one: only when the method leaves the app as it was (a read or an annotation, ADR-0395
-/// §4), since one that changes it may have run. A method outside the protocol's table does not.
-fn resendable(method: &str) -> bool {
-    flui_protocol::method::find(method).is_some_and(|info| !info.effect.changes_app())
+/// Whether a call of `method` with `params` that reached the app before its connection broke may
+/// go again on a new one: only when it repeats (`flui_driver::call_repeats`, ADR-0421 §4), since
+/// one that does not may have run, and its repeat would make a second hold or find none to end.
+/// A method outside the protocol's table does not.
+fn resendable(method: &str, params: &Value) -> bool {
+    flui_driver::call_repeats(method, params)
 }
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::method::MethodEffect;
     use flui_protocol::wait::WaitParams;
 
     use super::*;
@@ -635,7 +635,7 @@ mod tests {
     }
 
     /// A call that reached the app before its connection broke goes again on a new connection
-    /// only when its method leaves the app as it was: an annotation does, an act does not.
+    /// only when it repeats: a build status does, an act does not.
     /// Fails if `overlay.show_build_status` is not resent or an act is.
     #[cfg(unix)]
     #[test]
@@ -658,29 +658,34 @@ mod tests {
         assert_eq!(asked, ["element.tap"]);
     }
 
-    /// Which methods [`resendable`] lets go again, over the protocol's table: exactly those that
-    /// leave the app as it was, an annotation included.
+    /// Which calls [`resendable`] lets go again: exactly those that repeat, a read and a build
+    /// status, never a start, a stop or an act.
     #[test]
     fn a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was() {
-        for row in flui_protocol::method::METHODS {
-            let again = matches!(row.effect, MethodEffect::ReadOnly | MethodEffect::Annotates);
-            assert_eq!(
-                resendable(row.name),
-                again,
-                "{} ({:?})",
-                row.name,
-                row.effect
-            );
+        let window = json!("w1");
+        let cases = [
+            ("window.snapshot", json!({ "window": window }), true),
+            (
+                "overlay.show_build_status",
+                json!({ "window": window, "state": "building" }),
+                true,
+            ),
+            ("perf.start", json!({ "window": window }), false),
+            (
+                "recording.stop",
+                json!({ "window": window, "recording": 1 }),
+                false,
+            ),
+            (
+                "element.tap",
+                json!({ "target": { "locator": { "identifier": "go" } } }),
+                false,
+            ),
+            ("no.such_method", json!({}), false),
+        ];
+        for (method, params, again) in cases {
+            assert_eq!(resendable(method, &params), again, "{method}");
         }
-        assert!(
-            resendable("overlay.show_build_status"),
-            "an annotation goes again"
-        );
-        assert!(!resendable("element.tap"), "an act does not");
-        assert!(
-            !resendable("no.such_method"),
-            "nor what the table does not know"
-        );
     }
 
     /// `window_log` reads the window's log after the cursor it is given, in the

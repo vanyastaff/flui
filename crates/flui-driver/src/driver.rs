@@ -12,7 +12,7 @@ use std::time::Duration;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input::{InputPath, InputPolicy, PointerDevice};
-use flui_protocol::method::{self, Method, MethodEffect, ServedBy};
+use flui_protocol::method::{self, Method, ServedBy};
 use flui_protocol::session::{AppDescription, Capabilities, Closed, Empty, HelloReply, Isolation};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::ProtocolVersion;
@@ -453,7 +453,8 @@ impl Driver {
                     ));
                 }
                 let holds = holds_for(row.name, &params);
-                self.agent_value(row.name, row.effect, params, holds)
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_value(row.name, repeats, params, holds)
             }
             ServedBy::Driver => crate::compose::call(self, row.name, params),
             ServedBy::Supervisor => Err(Error::not_supported(
@@ -471,17 +472,19 @@ impl Driver {
         }
     }
 
-    /// Send `method` to the app's agent. A process that went answers with its exit code.
+    /// Send `method` to the app's agent. A call whose answer does not arrive is reported
+    /// `may_have_run` unless it `repeats` ([`Method::repeats`]). A process that went answers with
+    /// its exit code.
     pub(crate) fn agent_value(
         &mut self,
         method: &'static str,
-        effect: MethodEffect,
+        repeats: bool,
         params: Value,
         holds: Duration,
     ) -> Result<Value> {
         let call = Call {
             method,
-            effect,
+            repeats,
             params,
             budget: self.reply_budget.saturating_add(holds),
         };
@@ -500,6 +503,7 @@ impl Driver {
         M::Params: Serialize,
         M::Output: DeserializeOwned,
     {
+        let repeats = M::repeats(&params);
         let params = serde_json::to_value(params).map_err(|error| {
             Error::invalid_argument(format!(
                 "the parameters of `{}` did not serialize: {error}",
@@ -513,7 +517,7 @@ impl Driver {
                     format!("the app's agent does not serve `{}`", M::NAME),
                 ));
             }
-            driver.agent_value(M::NAME, M::EFFECT, params, holds)
+            driver.agent_value(M::NAME, repeats, params, holds)
         })?;
         decode(M::NAME, output)
     }
