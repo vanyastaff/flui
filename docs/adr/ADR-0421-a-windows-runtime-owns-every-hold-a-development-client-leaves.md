@@ -506,13 +506,13 @@ A row of the table gains two words after its effect, `leaves nothing`, `plays <H
 `touches <Hold>` or `makes <Hold>`, and `needs <Authority>` where it needs one. The macro
 writes `change` for a row that leaves nothing or plays (`Passes`); a row that touches
 implements `Touching::touch`, whose return type `Touch` has `Passes`, `Sets` and `Releases`
-and no `Makes`; a row that makes implements `Making::change`. A row not declared to make a
+and no `Makes`; a row that makes implements `Making::made`. A row not declared to make a
 hold cannot say that a call made one. Where the code spells a row otherwise, its spelling is
 in parentheses.
 
 | Row | Leaves | `change` |
 |---|---|---|
-| `input.inject`, `input.perform_actions` (`input.perform`) | makes `input` | `Passes` when the sequence leaves the pointers and keys `held` lists as it found them, else `Makes` |
+| `input.inject`, `input.perform_actions` (`input.perform`) | makes `input` | `Passes` when the sequence, read tick by tick as it plays, leaves the pointers, keys and gesture `held` lists as it found them, else `Makes`: any pointer's cancel takes the gesture back, and a gesture step of a second source while another's is under way makes |
 | `input.release_actions` (`input.release`) | touches `input` | `Sets`, to none: a repeat finds nothing held and says so |
 | the gestures that play input: `element.tap`, `double_tap`, `long_press`, `drag_to`, `fling`, `swipe`, `pinch`, `press_keys`, `type_text`, `scroll_until_visible` | plays `input` | `Passes`: a gesture that stops part of the way lets go at once of what it pressed, and what the lease held before it stays held (`ui_runtime/agent_input.rs:28`) |
 | `clock.set` (`motion.set`) | touches `clock` | `Sets` with a rate, the presentation's own rate setting none; `Passes` with a step or neither |
