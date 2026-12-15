@@ -169,6 +169,13 @@ impl HeadlessSink {
         .as_ref()
     }
 
+    /// The size in device pixels of the surface the frames are presented into: the primary
+    /// window's, as of its last resize or change of scale.
+    #[cfg(feature = "golden")]
+    pub(crate) fn device_size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// The last version submitted.
     #[must_use]
     pub fn version(&self) -> Option<&SceneVersion> {

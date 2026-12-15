@@ -1862,63 +1862,102 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
     );
 }
 
-/// A window surface still lost after a reconfigure is dropped, not made
-/// again: the executor may not be on the thread the window system serves,
-/// so the frame answers `SurfaceReplacementNeeded` for the owner to make a
-/// new surface with its factory, and the slot's next frame finds it
-/// released (ADR-0305 §2, §8).
+/// What a window frame answers when its acquisition hands out no texture,
+/// and what becomes of the slot's surface. The answer is the acquire seam's.
+/// The slot drops only a surface still lost after its reconfigure, and makes
+/// none: the executor may not be on the thread the window system serves, so
+/// the owner makes the replacement with its factory and the slot's next frame
+/// finds it released (ADR-0305 §2, §8). Every other surface is kept and asked
+/// again. An occluded window's frame owed the screen its damage, so it is
+/// `NotShown`, never `NoDamage`, and the caller keeps the frame owed
+/// (ADR-0068 §1).
 ///
-/// Red-check: drop the released-surface check from `WindowSlot::present`
-/// and the frame answers `Ok(NotShown)`: the owner never hears that it
-/// owes a surface.
+/// Red-check: drop the surface for every error in `WindowSlot::present` and
+/// the timeout, outdated and validation rows find their slot released; keep
+/// it for every error and the lost row's second frame asks the lost surface
+/// again; answer `Acquired::Occluded` as `Ok(NoDamage)` and the occluded
+/// row's frame reports nothing owed.
 #[cfg(feature = "testing")]
 #[test]
-fn a_lost_window_surface_is_left_for_its_owner_to_replace() {
+fn a_window_frame_without_a_texture_answers_its_acquisition() {
     use std::sync::Arc;
 
-    use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
+    use crate::{executor::PresentOutcome, surface::slot::WindowSlot, testing::ScriptedAcquire};
 
-    let (mut context, factory) = noop_context();
-    let surface = factory
-        .create(Arc::new(crate::testing::FakeWindow::new(7)))
-        .expect("the no-op backend makes a surface for any window");
-    let window =
-        WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Lost);
-    let (_executor, sender) = RasterExecutor::new(
-        crate::testing::ScriptedSlots::new(),
-        std::rc::Rc::new(flui_foundation::SystemClock),
-        || {},
-        || {},
-    );
-    let slot = sender.mint_slot().expect("a slot id is left");
-    context
-        .insert(slot, super::ContextSlot::Window(Box::new(window)))
-        .expect("the slot's index is free");
-    let scene = square_and_glyph();
-    let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
-    assert!(matches!(
-        context.render_window(
-            slot,
-            drawn_frame(),
-            &scene,
-            full,
-            flui_layer::TrackTime::REST
+    /// What a frame answered, with each error named, since `Error` does not
+    /// compare.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Answer {
+        NotShown,
+        Timeout,
+        SurfaceLost,
+        SurfaceValidation,
+        SurfaceReplacementNeeded,
+    }
+
+    for (acquire, answer, keeps_surface) in [
+        (ScriptedAcquire::Timeout, Answer::Timeout, true),
+        (ScriptedAcquire::Occluded, Answer::NotShown, true),
+        (ScriptedAcquire::Outdated, Answer::SurfaceLost, true),
+        (ScriptedAcquire::Validation, Answer::SurfaceValidation, true),
+        (
+            ScriptedAcquire::Lost,
+            Answer::SurfaceReplacementNeeded,
+            false,
         ),
-        Err(Error::SurfaceReplacementNeeded)
-    ));
-    assert!(
-        matches!(
-            context.render_window(
+    ] {
+        let (mut context, factory) = noop_context();
+        let surface = factory
+            .create(Arc::new(crate::testing::FakeWindow::new(7)))
+            .expect("the no-op backend makes a surface for any window");
+        let window = WindowSlot::configured_without_capabilities(surface, (32, 16), acquire);
+        let slot = crate::executor::SlotMint::default()
+            .mint()
+            .expect("a slot id");
+        context
+            .insert(slot, super::ContextSlot::Window(Box::new(window)))
+            .expect("the slot's index is free");
+        let scene = square_and_glyph();
+        let mut frame = || {
+            let rendered = context.render_window(
                 slot,
                 drawn_frame(),
                 &scene,
-                full,
-                flui_layer::TrackTime::REST
-            ),
-            Ok(crate::executor::PresentOutcome::NotShown)
-        ),
-        "the slot holds no surface until its owner restores one"
-    );
+                DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                flui_layer::TrackTime::REST,
+            );
+            let answered = match rendered {
+                Ok(PresentOutcome::NotShown) => Answer::NotShown,
+                Err(Error::Timeout) => Answer::Timeout,
+                Err(Error::SurfaceLost) => Answer::SurfaceLost,
+                Err(Error::SurfaceValidation) => Answer::SurfaceValidation,
+                Err(Error::SurfaceReplacementNeeded) => Answer::SurfaceReplacementNeeded,
+                other => panic!("{acquire:?}: a frame without a texture answered {other:?}"),
+            };
+            let holds_surface = match context.slots.get(slot).map(|record| &record.target) {
+                Some(super::ContextSlot::Window(window)) => window.target_format().is_some(),
+                Some(super::ContextSlot::Offscreen(_)) | None => false,
+            };
+            (answered, holds_surface)
+        };
+        assert_eq!(
+            frame(),
+            (answer, keeps_surface),
+            "{acquire:?}: the first frame's answer, and whether the slot still holds its surface"
+        );
+        // A kept surface is asked again and answers the same; a slot without
+        // one shows nothing until its owner restores a surface.
+        let next = if keeps_surface {
+            answer
+        } else {
+            Answer::NotShown
+        };
+        assert_eq!(
+            frame(),
+            (next, keeps_surface),
+            "{acquire:?}: the second frame"
+        );
+    }
 }
 
 /// A device the owner probed for a retry is on another instance than

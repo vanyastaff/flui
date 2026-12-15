@@ -365,6 +365,10 @@ struct SharedStates {
     /// Whether the contact a recognizer of the writing control tracks is
     /// down: the other source of `Pressed`.
     contact: Cell<bool>,
+    /// How many disposals of the controls that write here are writing it
+    /// now ([`WidgetStatesController::while_disposing`]). Nested at most once
+    /// per control of one controller, so it sits in the padding too.
+    disposing: Cell<u8>,
 }
 
 impl WidgetStatesController {
@@ -379,6 +383,7 @@ impl WidgetStatesController {
                 pointers_inside: Cell::new(0),
                 holds: Cell::new(0),
                 contact: Cell::new(false),
+                disposing: Cell::new(0),
             }),
         }
     }
@@ -418,6 +423,38 @@ impl WidgetStatesController {
         if after != before {
             self.shared.notifier.notify_listeners();
         }
+    }
+
+    /// Whether a control that writes here is disposing and the change being
+    /// delivered comes from its teardown (a cancelled contact, the last clear
+    /// of what it held): no interaction moved the states, and the control
+    /// around it may be going too. A listener that resolves application code
+    /// for a change (a style's resolvers) leaves it to its next build.
+    #[must_use]
+    pub fn is_disposing(&self) -> bool {
+        self.shared.disposing.get() > 0
+    }
+
+    /// Runs `writes`, the writes a control makes here as it disposes, with
+    /// [`is_disposing`](Self::is_disposing) set for the listeners they run:
+    /// the interactive node runs its whole teardown this way when it goes.
+    pub(crate) fn while_disposing<R>(&self, writes: impl FnOnce() -> R) -> R {
+        /// Ends the scope on unwind too.
+        struct Disposing<'a>(&'a Cell<u8>);
+        impl Drop for Disposing<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get().saturating_sub(1));
+            }
+        }
+        let depth = &self.shared.disposing;
+        depth.set(
+            depth
+                .get()
+                .checked_add(1)
+                .expect("BUG: a controller's controls dispose far fewer than u8::MAX deep"),
+        );
+        let _disposing = Disposing(depth);
+        writes()
     }
 }
 

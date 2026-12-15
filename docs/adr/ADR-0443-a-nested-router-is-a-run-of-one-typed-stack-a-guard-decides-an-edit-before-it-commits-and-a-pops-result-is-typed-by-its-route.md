@@ -53,7 +53,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 
 | Target | Bar | Held by |
 |--------|-----|---------|
-| Parse a location three `#[nest]` levels deep | no heap allocation beyond the route value's own fields: 0 for a location of unit variants, against 1 `RoutePath` per level for a child parsed from a copied suffix | `a_nested_location_allocates_only_its_values` (`crates/flui-widgets/tests/routable_derive.rs`, `CountingAllocator`) |
+| Parse a location three `#[nest]` levels deep | no heap allocation beyond the route value's own fields and the decoded copy of an escaped segment that fills one: 0 for a location of unit variants with no query, escaped and non-ASCII literals included (each `#[query]` field reads the query pairs decoded), against 1 `RoutePath` per level for a child parsed from a copied suffix | `a_nested_location_allocates_only_its_values` (`crates/flui-widgets/tests/routable_derive.rs`, `CountingAllocator`) |
 | The nested round trip | `from_path(&r.to_path()) == Ok(r)` for 10 000 generated values over two nest levels, a prefix parameter and query fields | `nested_routable_round_trips` |
 | One child type under two nests | two variants that nest one child type under two prefixes compile, parse and print by their own prefix, and their runs edit through their own variant | trybuild `routable_ui/pass/one_child_type_under_two_nests.rs`; `two_nests_of_one_child_type_round_trip`, `two_nests_of_one_child_type_edit_their_own_runs` |
 | A push inside a run | allocates what the same push on a Router with no nest allocates | `perf_a_nested_push_allocates_what_a_flat_push_does` (`tests/perf/navigation.rs`, `Baselines::hold`) |
@@ -190,8 +190,13 @@ enum SettingsRoute {
 ```
 
 - **`Nested<C: Routable>`** (`flui_widgets::router`) is a newtype over the child value: `new`,
-  `into_inner`, `Deref<Target = C>`, `Clone`, `PartialEq`, `Debug`. It is the only field type that
-  marks the child, so a `#[nest]` variant names its child by type, not by an attribute. `new` is
+  `into_inner`, `Deref<Target = C>`, and `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash` and `Debug`
+  each where `C` has it: a parent route derives what its other fields allow, and a route value is
+  compared and used as a key (a run's map, §2), which a wrapper without `Eq` and `Hash` would
+  forbid. It is the only field type that marks the child, so a `#[nest]` variant names its child
+  by type, not by an attribute. The derive recognizes it by the last segment of the field's type,
+  `Nested<…>`, whatever path precedes it, so an application's own type named `Nested` in a route
+  variant is read as the child field. `new` is
   public, since a push of a nest variant with prefix parameters builds one
   (`AppRoute::Org { org, route: Nested::new(OrgRoute::Members) }`). No view takes a `Nested<C>`:
   an `Outlet` (§2) shows the run its page belongs to, and a value handed to it would be one it
@@ -203,10 +208,12 @@ enum SettingsRoute {
   ADR-0330 §1 gives, then the `#[nest]` prefixes, more segments first and a literal above a
   parameter. A prefix that matches hands the rest of the path, with the query, to `C`. A child's
   `NoMatch` lets the next candidate try; the first `Param` failure is kept. The child reads a
-  borrowed view of the suffix (`RoutePath::suffix_after(segments) -> RoutePathRef<'_>`, a `&str`
-  slice of the same buffer), through a `#[doc(hidden)]` `Routable::__from_ref` the derive
-  implements and the default of which copies the suffix for a hand-written impl. So a nested parse
-  allocates what the values need and nothing per level.
+  borrowed view of the suffix (`RoutePathRef::suffix_after(segments) -> RoutePathRef<'_>`, `&str`
+  slices of the same buffer), through a `#[doc(hidden)]` `Routable::__from_ref` the derive
+  implements and the default of which copies the suffix for a hand-written impl. Each level reads
+  its segments as the canonical text spells them (`RouteSegment`): a literal is compared with the
+  escapes decoded byte by byte, and a segment is decoded into a `Cow` only to fill a field. So a
+  nested parse allocates what the values need and nothing per level, escaped segments included.
 - **The round trip** of ADR-0330 §1 holds through every level, with the same qualification: a
   value whose printed path a pattern tried before its own also matches parses as that pattern's
   value.
@@ -216,7 +223,8 @@ enum SettingsRoute {
 - **Generated items.** Per nest variant, a `#[doc(hidden)]` zero-sized marker type `M` and
   `#[doc(hidden)] impl __derive::Nest<M> for R` with `type Child = C`, `child(&self) ->
   Option<&C>`, `with_child(&self, child: C) -> Option<Self>` (same variant, same prefix
-  parameters) and `prefix(&self) -> Option<RoutePathRef<'_>>`. The trait is keyed by the
+  parameters) and `prefix(&self) -> Option<RoutePath>` (the prefix with its parameters filled,
+  printed, since a parameter's text exists only once printed). The trait is keyed by the
   variant's marker, not by `C`: `#[nest("/a")] A(Nested<C>)` and `#[nest("/b")] B(Nested<C>)` give
   two impls for two markers, where a trait keyed by the child would give `impl Nest<C> for R`
   twice, which coherence rejects (E0119). One child type under two prefixes is a shape an
@@ -224,16 +232,27 @@ enum SettingsRoute {
   application copy the child type once per prefix, so the derive accepts it. Code that holds a
   route value and no marker reaches its variant through `#[doc(hidden)]
   Routable::__nest_site(&self) -> Option<NestSite<Self>>`, a `match` the derive writes, whose
-  answer carries the variant, the child's `TypeId` and a function, monomorphized per marker, that
-  builds the child level's handle core (§2); a hand-written impl answers `None`. `impl From<C> for
-  R` is generated when exactly one nest variant holds `Nested<C>` and it has no prefix parameter,
-  so a widget writes `AppRoute::from(SettingsRoute::Privacy)`; with two, a push and a guard's
-  `map` name the variant (`AppRoute::Admin(Nested::new(c))`). `result_type` (§6) delegates to the
-  child.
-- **Compile-time rejections**, each with a `routable_ui/fail/` case: `#[nest]` on a variant without
-  exactly one `Nested<_>` field; a tuple variant that is not `#[nest]`; a `Nested<_>` field in a
-  `#[route]` variant; `#[query]` or `returns` on a nest variant; a prefix that ends in `/` other
-  than `/` itself; a prefix parameter without its field; two nest prefixes of the same shape; a
+  answer carries the variant's discriminant and name, the child's `TypeId` and type name, and the
+  variant's `Nest::prefix`, a function monomorphized per marker; §2 adds beside them the function
+  that builds the child level's handle core. A hand-written impl answers `None`.
+- **`From<C>`.** `impl From<C> for R` is generated for a nest variant with no prefix parameter
+  when no other nest variant's child type has the same name, so a widget writes
+  `AppRoute::from(SettingsRoute::Privacy)`; otherwise a push and a guard's `map` name the variant
+  (`AppRoute::Admin(Nested::new(c))`). A macro sees spellings, not types, so the name is the last
+  path segment of the child's spelling with its generic arguments: `SettingsRoute` and
+  `crate::SettingsRoute` are one name, and neither variant gets `From`; two types of one name from
+  two modules get none either. Known limits: one type spelled under two names (an alias, or
+  `Nested<Page<a::T>>` beside `Nested<Page<T>>`) gives two `From` impls of one type, which rustc
+  refuses (E0119) at the second field, and the author spells both the same way
+  (`routable_ui/fail/one_child_type_spelled_two_ways.rs`); an application's own
+  `impl From<C> for R` conflicts with the generated one the same way. `result_type` (§6) delegates
+  to the child.
+- **Compile-time rejections**, each with a `routable_ui/fail/` case or a row of
+  `every_refusal_of_a_nest_variant_is_reported_once` (`crates/flui-macros`): `#[nest]` on a
+  variant without exactly one `Nested<_>` field; a tuple variant that is not `#[nest]`; a
+  `Nested<_>` field in a `#[route]` variant; `#[query]` on any field of a nest variant, the
+  child's included, or `returns` after its prefix; a prefix that ends in `/` other than `/`
+  itself; a prefix parameter without its field; two nest prefixes of the same shape; a
   `Nested<C>` whose `C` is not `Routable` (a bound on the generated impl, reported on the field).
 
 ### §2. A nested router is a run of the outer stack, shown by an `Outlet`
@@ -792,13 +811,16 @@ pub enum PopOutcome { Popped, Refused }
 - §1, `crates/flui-widgets/tests/routable_derive.rs`: `nested_routable_round_trips` (property),
   `a_nested_location_parses_through_each_level`, `own_routes_rank_above_a_nest_prefix`,
   `a_child_no_match_lets_the_next_prefix_try`, `a_nested_location_allocates_only_its_values`,
-  `two_nests_of_one_child_type_round_trip`;
+  `two_nests_of_one_child_type_round_trip`, `nest_variants_of_every_shape_print_and_parse`,
+  `a_hand_written_child_failures_reach_the_parent_by_kind`; `crates/flui-view/tests/route_path.rs`
+  for `join_path`, `suffix_after` and `RouteSegment`;
   `routable_ui/pass/nest.rs`, `routable_ui/pass/one_child_type_under_two_nests.rs` and
   `routable_ui/fail/`: `nest_without_nested_field.rs`,
   `nest_with_two_nested_fields.rs`, `tuple_variant_that_is_not_a_nest.rs`,
   `nested_field_in_a_route_variant.rs`, `query_on_a_nest_variant.rs`,
   `returns_on_a_nest_variant.rs`, `nest_prefix_with_trailing_slash.rs`,
   `two_nest_prefixes_of_one_shape.rs`, `nested_type_not_routable.rs`,
+  `one_child_type_spelled_two_ways.rs`, `a_type_of_its_own_named_nested.rs`,
   `outlet_of_a_type_that_is_not_routable.rs`, `branch_that_is_not_a_nest.rs`.
 - §2, `crates/flui-widgets/tests/nested_router.rs` (a module of the crate's `tests/main.rs`
   table): `a_deep_link_opens_the_shell_and_its_inner_stack`,
@@ -1054,7 +1076,8 @@ so headless runs it; and the supersession of ADR-0255 decision 19 and option 13.
 The order of building, one pull request each, each with its tests and the records it rewrites:
 
 1. `#[nest]` and `Nested<C>` in the derive, the per-variant `Nest` markers and `NestSite`,
-   `RoutePathRef`, the round trip and the compile-time rejections; no runtime change.
+   `RoutePathRef` and `RouteSegment`, the round trip and the compile-time rejections; no runtime
+   change.
 2. Runs: `EntryKey`, `RunKey` and `RunPath`, the Router's `pages` and `runs` maps, `RunScope`,
    `Outlet` (a page function, no route value), the erased `RouterHandle` core with each nested
    handle's run edits and `RouterError::NotCurrent`, the shell's local-history rule at every level,
@@ -1076,8 +1099,7 @@ The order of building, one pull request each, each with its tests and the record
    (`crates/flui-widgets/tests/router.rs`, `packages/flui-material/tests/app_bar.rs`,
    `tests/fixtures/acceptance_app/app.rs`, `RouterHandle::stack`'s doc in
    `crates/flui-widgets/src/router/handle.rs`) and the records that teach it: ADR-0262 §6 gets
-   `Superseded-by:` for its constructor, the restoration bullet of ADR-0093, and
-   `docs/plans/specs/persistence/` while that spec is open.
+   `Superseded-by:` for its constructor, and the restoration bullet of ADR-0093.
 4. Typed results: `returns`, `ResultType`, the refusals before the edit, `maybe_pop_with` with
    `RefusedPop`, `PoppedByScope` and `Busy`, the delivering mark, `PopScope<T>`,
    `Route::on_pop_invoked`'s new shape, and the deletion of `RouteResultError`. It rewrites

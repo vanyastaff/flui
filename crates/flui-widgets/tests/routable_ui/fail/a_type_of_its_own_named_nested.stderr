@@ -1,0 +1,5 @@
+error: `Nested<_>` holds the child route of a `#[nest("/prefix")]` variant; `Pair` is a `#[route]` variant
+  --> tests/routable_ui/fail/a_type_of_its_own_named_nested.rs:15:18
+   |
+15 |     Pair { pair: Nested<u8> },
+   |                  ^^^^^^^^^^

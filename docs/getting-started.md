@@ -89,8 +89,52 @@ The facade turns no design system on by default: to use `flui::material` or
 `flui::cupertino`, add `features = ["material"]` (or `"cupertino"`) to the `flui`
 dependency in the generated `Cargo.toml`.
 
+### Choosing features
+
+The `flui` facade turns **nothing on by default**: an application names the catalog it uses.
+The base surface (the widget catalog, the View/Element layer, animation, and `run_app`) needs no
+feature.
+
+```toml
+# The Material catalog.
+flui = { path = "…", features = ["material"] }
+
+# Cupertino only, no Material compiled.
+flui = { path = "…", features = ["cupertino"] }
+
+# Both catalogs.
+flui = { path = "…", features = ["material", "cupertino"] }
+
+# Catalog-free: still gets widgets, navigation, focus, and media information.
+flui = { path = "…" }
+```
+
+| Feature | Default | Enables |
+|---|---|---|
+| `material` | off | `flui::material` and the Material half of `flui::prelude` |
+| `cupertino` | off | `flui::cupertino` |
+| `material-icons` | off | the Material Icons face, for an application that draws `"Material Icons"` with `Icon` and no `material` catalog (which brings it) |
+| `cupertino-icons` | off | the Cupertino Icons face, for an application that draws `"CupertinoIcons"` with `Icon`; the `cupertino` catalog does not bring it |
+| `localizations` | off | nothing: deprecated and empty; the global widgets localizations are in `flui::widgets` |
+| `testing` | off | `flui::testing` for headless application tests; add it to the development dependency, as the counter template does |
+| `serde` | off | serialization for supported geometry, painting, locale, layout, interaction, and animation values |
+| `animation-diagnostics` | off | structured animation transition events and CPU spans through `tracing`; devtools `profiling` also enables them |
+| `native` | off | `flui::native`, the escape hatch: `with_window` and what one operating system's windows offer beyond the window contract (`flui::native::windows`, `flui::native::macos`, Liquid Glass among it); Evolving, not Stable |
+
+Native accessibility needs no feature: on Windows, macOS and Linux the AccessKit adapters hand
+the semantics tree to Narrator, VoiceOver and Orca in every build.
+
+A module whose feature is off is *absent*, not empty. Every supported combination is compiled in
+isolation by CI's `feature-matrix` job, so a combination cannot pass only because a sibling crate
+happened to enable a feature.
+
+### Hot reload
+
 `flui run` reloads the generated application on Linux, macOS and Windows with
 its `State` kept, with nothing in the project for it ([hot reload](hot-reload.md)).
+
+### More options
+
 See the [CLI guide](../crates/flui-cli/README.md) for
 template and build options. What each platform has and has not been run on is
 tracked in [`platform-parity.md`](platform-parity.md); release requirements are in the

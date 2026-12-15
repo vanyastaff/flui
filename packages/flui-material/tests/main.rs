@@ -46,6 +46,9 @@ mod divider;
 #[path = "drawer.rs"]
 mod drawer;
 
+#[path = "button_states_at_paint.rs"]
+mod button_states_at_paint;
+
 #[path = "elevated_button.rs"]
 mod elevated_button;
 
@@ -176,6 +179,26 @@ mod theme_fields;
 #[test]
 fn action_component_contracts() {
     common::run_cases(&[
+        (
+            "button_states_at_paint::hovering and pressing a button repaints without building",
+            button_states_at_paint::hovering_and_pressing_a_button_repaints_without_building,
+        ),
+        (
+            "button_states_at_paint::a state that changes the padding rebuilds the button",
+            button_states_at_paint::a_state_that_changes_the_padding_rebuilds_the_button,
+        ),
+        (
+            "button_states_at_paint::a resolver that panics on hover reaches the error view",
+            button_states_at_paint::a_resolver_that_panics_on_hover_reaches_the_error_view,
+        ),
+        (
+            "button_states_at_paint::a style or theme change with no state change repaints",
+            button_states_at_paint::a_style_or_theme_change_with_no_state_change_repaints,
+        ),
+        (
+            "button_states_at_paint::a button removed while pressed resolves nothing as it goes",
+            button_states_at_paint::a_button_removed_while_pressed_resolves_nothing_as_it_goes,
+        ),
         (
             "elevated_button::a button rebuilt under another theme takes its defaults",
             elevated_button::a_button_rebuilt_under_another_theme_takes_its_defaults,
