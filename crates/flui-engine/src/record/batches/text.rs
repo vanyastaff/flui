@@ -14,7 +14,7 @@ mod route;
 
 use flui_foundation::geometry::Point;
 use flui_painting::ShapedParagraph;
-use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin};
+use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin, Synthesis};
 use flui_painting::styling::Color;
 
 pub(crate) use self::route::field_quad_bounds;
@@ -168,6 +168,7 @@ impl DrawBatcher {
                     let affine_linear = linear.map(|v| v * ratio);
                     let run_color = run.color();
                     let synthesis = run.synthesis();
+                    let edge_bias = field_edge_bias(synthesis, font_size, linear);
                     let baseline = run.baseline();
 
                     for glyph in run.glyphs() {
@@ -199,12 +200,9 @@ impl DrawBatcher {
                         }
                         let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
                         let mut instance = match slot.kind {
-                            GlyphSlotKind::Msdf => GlyphInstance::with_msdf(
-                                dst_rect,
-                                slot.texel,
-                                GlyphContent::MSDF_PX_RANGE,
-                                fill_rgba,
-                            ),
+                            GlyphSlotKind::Msdf => {
+                                GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, fill_rgba)
+                            }
                             GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
                                 dst_rect,
                                 slot.texel,
@@ -261,6 +259,25 @@ pub(crate) enum GlyphCull {
     /// Kept: a chunk captured for the recording cache is spliced under
     /// other scissors, and the splice culls against each (ADR-0306 §2).
     None,
+}
+
+/// The texels a field glyph's outline grows by on each side, at the field's
+/// canonical size, so that its synthetic bold is the grid's at the run's
+/// device size (painting ARCHITECTURE, mapping decision 10). The slot was
+/// emboldened at the canonical size, where the fake-bold ratio is 1/32; a
+/// run drawn smaller grows by the ratio at its own size, up to 1/24, and the
+/// difference is drawn by the shader. The device size is the font size under
+/// the area scale of `linear` (the CTM's linear part, column-major); `0.0`
+/// for a run with no synthetic bold or a degenerate transform.
+fn field_edge_bias(synthesis: Synthesis, font_size: f32, linear: [f32; 4]) -> f32 {
+    let canonical = GlyphContent::MSDF_CANONICAL_SIZE;
+    let [a, b, c, d] = linear;
+    let device_size = font_size * (a * d - b * c).abs().sqrt();
+    if synthesis.embolden_weight == 0 || !device_size.is_finite() || device_size <= 0.0 {
+        return 0.0;
+    }
+    let at_device = synthesis.embolden_width(device_size) * canonical / device_size;
+    ((at_device - synthesis.embolden_width(canonical)) / 2.0).max(0.0)
 }
 
 #[inline]
@@ -353,4 +370,76 @@ fn paragraph_outside_scissor(
         (bottom as i64).saturating_sub(pixel_y),
     );
     scissor.misses(pixel_x, pixel_y, pixel_w, pixel_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_painting::glyphs::Synthesis;
+
+    use super::field_edge_bias;
+
+    fn bold(embolden_weight: u16) -> Synthesis {
+        Synthesis {
+            embolden_weight,
+            skew_degrees: 0,
+        }
+    }
+
+    const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+    /// The edge bias is half the fake-bold width the run's device size asks
+    /// for over the canonical slot's, in canonical texels: a quarter texel
+    /// for a Bold at 9 px and below (1/24 against 1/32 of 48), scaled by
+    /// the added weight, nothing from 36 px up, and the device size is the
+    /// font size under the transform's area scale, whatever its rotation or
+    /// mirror.
+    #[test]
+    fn field_edge_bias_is_the_width_the_canonical_slot_lacks() {
+        let full = bold(Synthesis::FULL_EMBOLDEN_WEIGHT);
+        let close = |got: f32, want: f32| (got - want).abs() < 1e-5;
+        assert!(close(field_edge_bias(full, 9.0, IDENTITY), 0.25));
+        assert!(close(field_edge_bias(full, 4.0, IDENTITY), 0.25));
+        assert!(close(
+            field_edge_bias(bold(Synthesis::MAX_EMBOLDEN_WEIGHT), 9.0, IDENTITY),
+            0.5
+        ));
+        assert!(close(
+            field_edge_bias(bold(200), 9.0, IDENTITY),
+            0.25 * 2.0 / 3.0
+        ));
+        for size in [36.0, 48.0, 200.0] {
+            assert!(
+                close(field_edge_bias(full, size, IDENTITY), 0.0),
+                "{size} px"
+            );
+        }
+        let at_20 = field_edge_bias(full, 20.0, IDENTITY);
+        assert!(at_20 > 0.0 && at_20 < 0.25, "between the keys: {at_20}");
+        let (sin, cos) = 0.7_f32.sin_cos();
+        for linear in [
+            [2.0, 0.0, 0.0, 2.0],
+            [-2.0, 0.0, 0.0, 2.0],
+            [2.0 * cos, 2.0 * sin, -2.0 * sin, 2.0 * cos],
+        ] {
+            assert!(
+                close(field_edge_bias(full, 10.0, linear), at_20),
+                "{linear:?} draws 10 px at 20 device px"
+            );
+        }
+    }
+
+    /// No synthetic bold, or a transform with no area, draws no bias.
+    #[test]
+    fn field_edge_bias_is_zero_without_bold_or_area() {
+        let full = bold(Synthesis::FULL_EMBOLDEN_WEIGHT);
+        assert_eq!(field_edge_bias(bold(0), 9.0, IDENTITY), 0.0);
+        for linear in [
+            [0.0; 4],
+            [1.0, 2.0, 0.5, 1.0],
+            [f32::NAN, 0.0, 0.0, 1.0],
+            [f32::INFINITY, 0.0, 0.0, 1.0],
+        ] {
+            assert_eq!(field_edge_bias(full, 9.0, linear), 0.0, "{linear:?}");
+        }
+    }
 }

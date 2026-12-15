@@ -188,6 +188,19 @@ impl Synthesis {
     pub fn embolden_scale(self) -> f32 {
         f32::from(self.embolden_weight) / f32::from(Self::FULL_EMBOLDEN_WEIGHT)
     }
+
+    /// The total outline growth this synthesis draws at `size` px: the
+    /// fake-bold width times [`Self::embolden_scale`]. The width is
+    /// `size * ratio`, the ratio interpolated linearly from 1/24 at 9 px to
+    /// 1/32 at 36 px and clamped outside (painting ARCHITECTURE, mapping
+    /// decision 10), so it is at most `size / 24` at any size.
+    #[must_use]
+    pub fn embolden_width(self, size: f32) -> f32 {
+        const KEYS: [f32; 2] = [9.0, 36.0];
+        const RATIOS: [f32; 2] = [1.0 / 24.0, 1.0 / 32.0];
+        let t = ((size - KEYS[0]) / (KEYS[1] - KEYS[0])).clamp(0.0, 1.0);
+        size * (t * (RATIOS[1] - RATIOS[0]) + RATIOS[0]) * self.embolden_scale()
+    }
 }
 
 /// Identifies one rasterized bitmap (ADR-0416 §5). Names no shaper and no

@@ -316,7 +316,7 @@ impl InkBounds {
         // the face's overhang in f32.
         let [x_min, y_min, x_max, y_max] = [x_min, y_min, x_max, y_max].map(f64::from);
         let logical_size = f64::from(size);
-        // `fake_bold_width`'s ratio peaks at 1/24, so a width is at most
+        // `Synthesis::embolden_width`'s ratio peaks at 1/24, so a width is at most
         // `size / 24` whatever the device scale the rasterizer draws at.
         let bold = EMBOLDEN_REACH * logical_size / 24.0 * f64::from(synthesis.embolden_scale());
         // The rasterizer skews after it emboldens, so the bold reach is
