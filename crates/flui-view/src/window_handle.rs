@@ -264,7 +264,10 @@ impl WindowHandle {
     /// [`CloseReason::User`](crate::CloseReason::User), as for the title bar's
     /// own button. For a control the user pressed, such as a drawn close
     /// button; code that closes the window on its own account uses
-    /// [`request_close`](Self::request_close).
+    /// [`request_close`](Self::request_close). A guard's holds refuse a user's
+    /// close only where the window system asks before it closes a window (a
+    /// desktop); on a phone and in a browser only the close-request handler
+    /// decides, as for any user's close there.
     ///
     /// # Errors
     /// [`WindowClosed`] once the window has closed.

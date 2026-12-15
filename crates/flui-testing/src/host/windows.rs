@@ -14,8 +14,8 @@
 //!   attaches one, and is answered with
 //!   [`installed`](WindowTable::installed) or [`failed`](WindowTable::failed);
 //!   until then [`WindowHost::cancel`] hands its root back;
-//! - an ask is the close a widget asks of its own window through its
-//!   `WindowHandle`, put to the window's guard and close handler for
+//! - an ask, the close a dropped `OpenWindow` asks of its window, is put to
+//!   the window's guard and close handler for
 //!   [`CloseReason::Owner`](flui_view::CloseReason::Owner);
 //! - a close without asking closes the window past every hold;
 //! - every window that closes is reported with

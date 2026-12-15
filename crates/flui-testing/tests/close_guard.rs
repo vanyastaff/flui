@@ -1137,9 +1137,10 @@ pub(crate) fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_as
     }
 }
 
-/// A close a control the user pressed asks through the handle's `request_user_close` is the
-/// user's: refused by a hold, it is recorded for [`CloseReason::User`], while
-/// `request_close` records [`CloseReason::Owner`].
+/// A close asked through the handle's `request_user_close`, as a control the
+/// user pressed asks, is the user's: refused by a hold, it is recorded for
+/// [`CloseReason::User`], while `request_close` records
+/// [`CloseReason::Owner`].
 ///
 /// Fails against a host that asks the user's close as the owner's.
 pub(crate) fn a_close_asked_as_the_user_through_the_handle_is_the_users() {
