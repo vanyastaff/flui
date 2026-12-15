@@ -250,6 +250,7 @@ impl GpuContext {
 
     /// The next detach panics once the slot's target is released, where
     /// dropping the slot's kept textures or its recordings can unwind.
+    #[cfg(feature = "testing")]
     pub(crate) fn panic_in_next_detach(&mut self) {
         self.faults.panic_in_next_detach = true;
     }
