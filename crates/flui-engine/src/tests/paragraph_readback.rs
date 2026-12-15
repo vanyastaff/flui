@@ -456,12 +456,13 @@ fn field_bold_inks_as_grid_bold(renderer: &crate::headless::HeadlessRenderer) {
             - coverage(size, FontWeight::W400, angle) as f64
     };
     // 10 px draws the field under the antialiasing ramp's one-pixel floor,
-    // 20 px above it.
+    // 20 px above it. Under the floor a bias the ramp does not scale adds 9%
+    // less ink than the grid, past the 7% bound.
     for size in [10.0, 20.0] {
         let (grid, field) = (added(size, 0.0), added(size, 0.02));
         assert!(grid > 0.0, "grid bold inks more than Regular at {size} px");
         assert!(
-            (field - grid).abs() <= 0.1 * grid,
+            (field - grid).abs() <= 0.07 * grid,
             "ink bold adds over Regular at {size} px: grid {grid}, field {field}"
         );
     }
