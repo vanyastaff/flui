@@ -1,7 +1,6 @@
 //! A derived view skips the rebuild of an equal view: by its `PartialEq` where it has one
-//! (ADR-0412), and else field by field, through each field's `ViewValue` or its `Copy +
-//! PartialEq` (ADR-0448). A field nothing can compare makes the view take every view it is
-//! offered.
+//! (ADR-0412), and else field by field, through each field's `ViewValue` (ADR-0448). A field
+//! nothing can compare makes the view take every view it is offered.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,13 +30,13 @@ struct Fielded {
     count: u32,
     rows: Vec<String>,
     shared: Rc<[u32]>,
-    point: Point,
+    point: Point<f32>,
 }
 
-/// An application's `Copy + PartialEq` value.
-#[derive(Clone, Copy, PartialEq)]
-struct Point {
-    x: f32,
+/// An application's value over a parameter, whose derive bounds the parameter by `ViewValue`.
+#[derive(Clone, Copy, ViewValue)]
+struct Point<T> {
+    x: T,
 }
 
 impl StatelessView for Fielded {
@@ -146,6 +145,19 @@ impl<T: Clone + 'static> StatelessView for Unbounded<T> {
     }
 }
 
+/// A view without `PartialEq` over a parameter its own bounds say is `ViewValue`: its field
+/// compares through that bound.
+#[derive(Clone, StatelessView)]
+struct Valued<T: Clone + ViewValue + 'static> {
+    value: T,
+}
+
+impl<T: Clone + ViewValue + 'static> StatelessView for Valued<T> {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
 #[derive(Clone, PartialEq, StatefulView)]
 struct Counter {
     start: u32,
@@ -199,6 +211,8 @@ fn a_derived_view_skips_an_equal_rebuild_by_its_partial_eq() {
         !Unbounded { value: 1_u8 }.should_skip_rebuild(&Unbounded { value: 1_u8 }),
         "a view whose bounds make neither it nor its field comparable is taken each time"
     );
+    assert!(Valued { value: 1_u8 }.should_skip_rebuild(&Valued { value: 1_u8 }));
+    assert!(!Valued { value: 1_u8 }.should_skip_rebuild(&Valued { value: 2_u8 }));
 
     let counter = Counter { start: 1 };
     assert!(counter.should_skip_rebuild(&Counter { start: 1 }));
@@ -220,7 +234,7 @@ fn a_derived_view_without_partial_eq_compares_field_by_field() {
     let held = fielded("a", 1, &shared);
     assert!(
         fielded("a", 1, &shared).should_skip_rebuild(&held),
-        "a str, a u32, a Vec of String, one Rc handed on and a Copy + PartialEq value"
+        "a str, a u32, a Vec of String, one Rc handed on and a derived ViewValue"
     );
     assert!(!fielded("b", 1, &shared).should_skip_rebuild(&held));
     assert!(!fielded("a", 2, &shared).should_skip_rebuild(&held));

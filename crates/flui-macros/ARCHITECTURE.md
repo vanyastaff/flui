@@ -232,8 +232,8 @@ the derive's type, so `View` carries no `PartialEq` bound. `flui_view::__equal::
 first: `ByPartialEq` gives `Some` for a type that is `PartialEq`
 ([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)),
 `Uncompared` gives `None` for any other. On `None` a struct's fields are compared one by one
-through `__equal::Field`: `ByViewValue` for a field that is `ViewValue`, `ByCopyEq` for one that
-is `Copy + PartialEq`, `Opaque` (`None`, take the rebuild) for any other
+through `__equal::Field`: `ByViewValue` for a field that is `ViewValue`, `Opaque` (`None`, take
+the rebuild) for any other, a `Copy + PartialEq` type included, since `&Cell<T>` is one
 ([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)).
 An enum or union view without `PartialEq` takes the rebuild. `#[derive(ViewValue)]` writes the
 trait for a struct or enum whose every field is `ViewValue`, and refuses a union.

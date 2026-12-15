@@ -8,9 +8,10 @@
 //!    [`Uncompared`], which takes a reference to that reference, only for a type without
 //!    `PartialEq`. A view's own `PartialEq` is the author's statement and decides alone.
 //! 2. Without one, each field is compared by `(&&Field(&self.f, &prev.f)).same()`, with
-//!    [`ByViewValue`], [`ByCopyEq`] and [`Opaque`] in scope. Lookup finds a [`ViewValue`] field
-//!    first, then a `Copy + PartialEq` one, and answers `None` for any other, which makes the
-//!    view rebuild. The view skips only when every field answers `Some(true)`.
+//!    [`ByViewValue`] and [`Opaque`] in scope. Lookup finds a [`ViewValue`] field first and
+//!    answers `None` for any other, which makes the view rebuild. The view skips only when every
+//!    field answers `Some(true)`. A `Copy + PartialEq` type is not trusted on its own: a
+//!    `&Cell<T>` is both, and its `PartialEq` reads the cell.
 //!
 //! So `View` carries no bound, and a field type the comparison cannot trust (a shared cell, a
 //! closure, a child view) takes the rebuild instead of a guess.
@@ -24,8 +25,8 @@ use std::time::Duration;
 /// An implementation compares by value and the value has no interior mutability: two values
 /// that compare equal stay equal, so a view holding one builds the same subtree from either
 /// (ADR-0448). `Rc` and `Arc` compare by pointer, so the comparison costs no more than handing
-/// the value on did; an owned collection compares element by element, which costs about a tenth
-/// of building it.
+/// the value on did; an owned collection compares element by element, which costs a tenth to a
+/// quarter of building it (ADR-0448 §3).
 ///
 /// `#[derive(ViewValue)]` implements it for a struct or enum whose every field is `ViewValue`,
 /// so a type that holds a `RefCell`, a `Cell`, a lock or a closure does not compile with it.
@@ -73,7 +74,41 @@ by_partial_eq!(
     str,
     String,
     Duration,
+    flui_foundation::geometry::Axis,
+    flui_foundation::geometry::RRect,
+    flui_painting::Alignment,
+    flui_painting::styling::Color,
 );
+
+/// The geometry values a view holds most, in every coordinate space they take.
+macro_rules! by_partial_eq_in_space {
+    ($($ty:ident),* $(,)?) => {
+        $(
+            impl<T: flui_foundation::geometry::CoordinateSpace> ViewValue
+                for flui_foundation::geometry::$ty<T>
+            where
+                Self: PartialEq,
+            {
+                #[inline]
+                fn same(&self, other: &Self) -> bool {
+                    self == other
+                }
+            }
+        )*
+    };
+}
+
+by_partial_eq_in_space!(Offset, Point, Rect, Size, Radius);
+
+impl<T: ViewValue> ViewValue for flui_foundation::geometry::Edges<T> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self.top.same(&other.top)
+            && self.right.same(&other.right)
+            && self.bottom.same(&other.bottom)
+            && self.left.same(&other.left)
+    }
+}
 
 impl<T: ViewValue + ?Sized> ViewValue for &T {
     #[inline]
@@ -220,21 +255,6 @@ impl<T: ViewValue + ?Sized> ByViewValue for &Field<'_, T> {
     }
 }
 
-/// A `Copy + PartialEq` field, found next. A `Copy` type holds no `Cell`, `RefCell`, `Rc` or
-/// lock by value; a reference or a raw pointer to one compares by address, and the value behind
-/// it is not compared (ADR-0448 §2).
-pub trait ByCopyEq {
-    /// `Some` with whether the two values are equal.
-    fn same(&self) -> Option<bool>;
-}
-
-impl<T: Copy + PartialEq> ByCopyEq for &&Field<'_, T> {
-    #[inline]
-    fn same(&self) -> Option<bool> {
-        Some(self.0 == self.1)
-    }
-}
-
 /// Any other field: nothing says two of its values build the same view.
 pub trait Opaque {
     /// `None`: the view rebuilds.
@@ -252,10 +272,15 @@ impl<T: ?Sized> Opaque for Field<'_, T> {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use flui_foundation::ValueKey;
+    use flui_foundation::geometry::{EdgeInsets, Offset};
+    use flui_painting::styling::Color;
 
     use super::{
-        ByCopyEq as _, ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair,
-        Uncompared as _, ViewValue,
+        ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair, Uncompared as _, ViewValue,
     };
 
     #[derive(PartialEq)]
@@ -313,9 +338,50 @@ mod tests {
         );
         assert_eq!(
             (&&Field(&Point { x: 1.0 }, &Point { x: 1.0 })).same(),
-            Some(true),
-            "a Copy + PartialEq type of the application"
+            None,
+            "a Copy + PartialEq type of the application that does not derive ViewValue"
         );
+        let leaked: &'static Cell<u8> = Box::leak(Box::new(Cell::new(1)));
+        assert_eq!(
+            (&&Field(&leaked, &leaked)).same(),
+            None,
+            "a reference to a cell is Copy + PartialEq and still never trusted"
+        );
+        assert_eq!((&&Field(&None::<u8>, &None)).same(), Some(true));
+        assert_eq!((&&Field(&None, &Some(1_u8))).same(), Some(false));
+        assert_eq!((&&Field(&Some(1_u8), &None)).same(), Some(false));
+        assert_eq!((&&Field(&(1_u8, "a"), &(1, "a"))).same(), Some(true));
+        assert_eq!((&&Field(&(1_u8, "a"), &(1, "b"))).same(), Some(false));
+        assert_eq!((&&Field(&(1_u8, "a"), &(2, "a"))).same(), Some(false));
+        assert_eq!((&&Field(&[1_u8, 2], &[1, 2])).same(), Some(true));
+        assert_eq!((&&Field(&[1_u8, 2], &[1, 3])).same(), Some(false));
+        assert_eq!((&&Field(&Box::new(1_u8), &Box::new(1))).same(), Some(true));
+        assert_eq!((&&Field(&Box::new(1_u8), &Box::new(2))).same(), Some(false));
+        let arc: Arc<str> = Arc::from("a");
+        assert_eq!((&&Field(&arc, &Arc::clone(&arc))).same(), Some(true));
+        assert_eq!(
+            (&&Field(&arc, &Arc::from("a"))).same(),
+            Some(false),
+            "two Arcs are two values"
+        );
+        assert_eq!(
+            (&&Field(&ValueKey::new(1_u32), &ValueKey::new(1))).same(),
+            Some(true)
+        );
+        assert_eq!(
+            (&&Field(&ValueKey::new(1_u32), &ValueKey::new(2))).same(),
+            Some(false)
+        );
+        let second = Duration::from_secs(1);
+        assert_eq!((&&Field(&second, &second)).same(), Some(true));
+        assert_eq!((&&Field(&Color::RED, &Color::RED)).same(), Some(true));
+        assert_eq!((&&Field(&Color::RED, &Color::BLUE)).same(), Some(false));
+        let inset = EdgeInsets::all(8.0);
+        assert_eq!((&&Field(&inset, &EdgeInsets::all(8.0))).same(), Some(true));
+        assert_eq!((&&Field(&inset, &EdgeInsets::all(4.0))).same(), Some(false));
+        let at: Offset = Offset::new(1.0, 2.0);
+        assert_eq!((&&Field(&at, &Offset::new(1.0, 2.0))).same(), Some(true));
+        assert_eq!((&&Field(&at, &Offset::new(1.0, 3.0))).same(), Some(false));
         assert_eq!(
             (&&Field(&Some(String::from("a")), &Some(String::from("a")))).same(),
             Some(true)

@@ -286,7 +286,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
 
     // A view type with `PartialEq` skips the rebuild of an equal view by it (ADR-0412); one
     // without compares field by field (ADR-0448). Both lookups resolve at the derive's type:
-    // `ByPartialEq` where the type is `PartialEq`, else each field's `ByViewValue`, `ByCopyEq`
+    // `ByPartialEq` where the type is `PartialEq`, else each field's `ByViewValue`
     // or `Opaque` (which rebuilds). A type with parameters is `PartialEq`, and a field of a
     // parameter's type compares, only where the type's own bounds say so, since the impl is
     // written for every parameter those bounds admit. An enum has no fields to name here and
@@ -323,7 +323,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                     reason = "each lookup uses one of its traits, by the type it compares"
                 )]
                 use #runtime::__equal::{
-                    ByCopyEq as _, ByPartialEq as _, ByViewValue as _, Opaque as _,
+                    ByPartialEq as _, ByViewValue as _, Opaque as _,
                     Uncompared as _,
                 };
                 match (&#runtime::__equal::Pair(#this, #prev)).whole() {

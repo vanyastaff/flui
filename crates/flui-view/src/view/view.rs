@@ -170,7 +170,7 @@ pub trait View: Any + 'static {
     /// A view type that derives `StatelessView` or `StatefulView` gets this
     /// method from the derive: the type's own `PartialEq` where it has one
     /// (ADR-0412), and else its fields compared one by one, each through
-    /// [`crate::ViewValue`] or `Copy + PartialEq` (ADR-0448). A field nothing
+    /// [`crate::ViewValue`] (ADR-0448). A field nothing
     /// can compare (a callback, a shared cell, a child view) takes the
     /// rebuild. That comparison has to see everything `build` reads. A
     /// `PartialEq` that leaves a field out, or a field that is a cell the

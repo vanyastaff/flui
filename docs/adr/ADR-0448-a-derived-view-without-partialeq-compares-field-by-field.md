@@ -57,8 +57,8 @@ without skipping one whose fields cannot show that two values build the same sub
 ## Considered options
 
 1. **Field by field through a `ViewValue` trait.** The trait covers values that compare by
-   value and hold no interior mutability. A `Copy + PartialEq` field also compares. Any other
-   field makes the view rebuild.
+   value and hold no interior mutability. Any other field makes the view rebuild, a
+   `Copy + PartialEq` one included.
 2. **A blanket comparison of every field that is `PartialEq`.**
 3. **Keep ADR-0412 and add a lint or a development warning** when a rebuild drives many builds
    of views that cannot compare.
@@ -78,7 +78,7 @@ lookups, both resolved at the derive's type (`crates/flui-view/src/view/equal.rs
 
 ```rust
 fn should_skip_rebuild(&self, prev: &Self) -> bool {
-    use flui_view::__equal::{ByCopyEq as _, ByPartialEq as _, ByViewValue as _, Opaque as _, Uncompared as _};
+    use flui_view::__equal::{ByPartialEq as _, ByViewValue as _, Opaque as _, Uncompared as _};
     match (&flui_view::__equal::Pair(self, prev)).whole() {
         Some(equal) => equal, // the view's own `PartialEq` (ADR-0412)
         None => (&&flui_view::__equal::Field(&self.a, &prev.a)).same() == Some(true)
@@ -89,8 +89,7 @@ fn should_skip_rebuild(&self, prev: &Self) -> bool {
 
 The field lookup finds the first of these that applies:
 1. `ByViewValue`: the field type is `ViewValue`.
-2. `ByCopyEq`: the field type is `Copy + PartialEq`.
-3. `Opaque`: anything else. It answers `None`, and the view rebuilds.
+2. `Opaque`: anything else. It answers `None`, and the view rebuilds.
 
 The view skips only when every field answers `Some(true)`. A view with no fields skips, since
 it builds from what the framework tracks alone. A view enum compares only by its own
@@ -107,21 +106,24 @@ pub trait ViewValue {
 
 `flui_view` implements `ViewValue` for:
 - the primitives, `str`, `String` and `Duration`;
+- the values a view holds most: `Color`, `Alignment`, `Axis`, `RRect`, and `Offset`, `Point`,
+  `Rect`, `Size`, `Radius` in every coordinate space, `Edges<T>` (`EdgeInsets`) of `ViewValue`;
 - `&T`, `Box<T>`, `[T]`, `[T; N]`, `Vec<T>`, `Option<T>` and tuples of up to four, all of
   `ViewValue`, compared element by element;
-- `Rc<T>` and `Arc<T>` of `ViewValue`, compared by pointer;
+- `Rc<T>` and `Arc<T>` of `ViewValue`, compared by pointer, so an `Rc<RefCell<_>>` or an
+  `Rc<dyn Fn()>` is not one;
 - `Signal<T>`, by its slot;
-- `ValueKey<T>` of `ViewValue`.
+- `ValueKey<T>` of `ViewValue` (and `Clone + Hash + Eq`, as `ValueKey` asks).
 
 `#[derive(ViewValue)]` implements it for a struct or an enum whose every field is `ViewValue`.
 A field that is not (a `RefCell`, a `Cell`, a lock, a closure, a type that holds one) fails to
 compile at that field. Other types implement it with their first caller.
 
-`Copy` rules out a `Cell`, a `RefCell`, an `Rc` and a lock held by value, which is why a
-`Copy + PartialEq` field may compare without `ViewValue`. The exception is a reference or a raw
-pointer to a cell, which is `Copy` and compares by address: a `&'static Cell<T>` field skips
-while the cell changes. A view holding one marks itself `#[view(always_rebuild)]`, as a
-`PartialEq` view over a shared cell must under ADR-0412.
+A `Copy + PartialEq` type is not a `ViewValue` on that ground alone. `Copy` rules out a cell held
+by value but not one behind a reference: `&Cell<T>` is `Copy`, and its `PartialEq` reads the cell,
+so two views holding the same `&'static Cell<T>` would compare equal while it changes (and a
+`&RefCell` borrowed at that moment would panic). An application's `Copy` value derives
+`ViewValue`, which refuses such a field.
 
 ### §3 What a comparison costs
 
@@ -137,39 +139,38 @@ An owned collection compares element by element. Measured in release on the clou
 | 3 000 | 6.0 to 6.7 µs | 69 µs |
 | 30 000 | 76 to 173 µs | 715 µs |
 
-The parent made the vector in its build, so the comparison adds at most about a tenth of that
-build. At 3 000 elements it costs about what one row's rebuild does (about 50 µs for the 31
-builds of a gui-bench row). Comparing by length or by identity alone would make every edit of a
+The parent made the vector in its build, so the comparison adds a tenth to a quarter of that
+build: about 6 µs at 3 000 elements. Comparing by length or by identity alone would make every edit of a
 list's contents look equal or different by accident.
 
 ### Consequences
 
-- Good, because a view whose fields compare skips an equal rebuild with no annotation. The
-  gui-bench rows (a `ValueKey<u32>` and a `Copy + PartialEq` order) and their card (a `u32` and
-  three `Signal`s) skip as written.
+- Good, because a view whose fields compare skips an equal rebuild with no annotation on the
+  view: a row of a `ValueKey<u32>` and a record that derives `ViewValue`, or a card of a `u32`
+  and three `Signal`s.
 - Good, because the soundness rule is a trait bound. A record that hides a `RefCell` cannot
   derive `ViewValue`, so a view holding it rebuilds.
 - Bad, because a view without `PartialEq` that reads something untracked in `build` (a global,
   a clock, a thread-local) now skips an equal rebuild and shows stale content. ADR-0074 §5.7
   already forbids such a `build`, and ADR-0412 asks the same of every `PartialEq` view. Such a
   view marks itself `#[view(always_rebuild)]`.
-- Bad, because a `&'static` reference or a raw pointer to a cell compares by address (§2).
-- Bad, because an application's record type that is neither `Copy` nor `ViewValue` (a `String`
-  field and no derive) makes its view rebuild until it derives `ViewValue` or `PartialEq`.
+- Bad, because an application's record type that does not derive `ViewValue`, a `Copy` one
+  included, makes its view rebuild until it derives `ViewValue` or the view derives `PartialEq`.
 - Neutral, because each derived view's `should_skip_rebuild` grows by one comparison per field.
   This is the same code a derived `PartialEq` emits, compiled once per view type.
 
 ### Confirmation
 
 - `a_field_compares_by_its_type` beside the lookup (`crates/flui-view/src/view/equal.rs`): a
-  primitive, an owned `Vec`, one `Rc` and two equal `Rc`s, a `Copy + PartialEq` value, an
-  `Option`, a shared `RefCell`, a `Cell` and a closure.
-- `a_derived_view_without_partial_eq_compares_field_by_field` and
-  `a_field_nothing_can_compare_takes_the_rebuild` in `flui-view`'s `derived_equality`.
+  primitive, an owned `Vec`, one `Rc` and two equal `Rc`s, an `Arc`, a `Box`, an array, a
+  tuple, each arm of `Option`, a `ValueKey`, a `Duration`, a `Color`, an `EdgeInsets`, an
+  `Offset`, a `Copy + PartialEq` value that does not derive `ViewValue`, a `&'static Cell`, a
+  shared `RefCell`, a `Cell` and a closure.
+- `a_derived_view_without_partial_eq_compares_field_by_field` (a generic record deriving
+  `ViewValue` among the fields), `a_field_nothing_can_compare_takes_the_rebuild` and the
+  `Valued<T: ViewValue>` rows of `a_derived_view_skips_an_equal_rebuild_by_its_partial_eq` in
+  `flui-view`'s `derived_equality`.
 - The compile-fail fixture `crates/flui-view/tests/ui/view_value_field_is_a_cell.rs`.
-- `a_probe_that_changes_no_order_builds_the_same_over_any_table` in the gui-bench rows
-  (`tests/fixtures/acceptance_app/gui_bench_rows.rs`). It holds the builds of a hover, a menu
-  and a sort equal at 100 and 1 000 orders.
 
 ## Pros and cons of the options
 

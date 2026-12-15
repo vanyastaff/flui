@@ -122,8 +122,8 @@ use derive::view::ViewKind;
 /// A derived view is not built again when its parent offers a view equal to
 /// the one its element holds (`View::should_skip_rebuild`). A view type that
 /// is `PartialEq` compares by it (ADR-0412); any other compares field by
-/// field (ADR-0448), each field through `ViewValue` or `Copy + PartialEq`,
-/// so a row built from data needs no derive beyond the view's own:
+/// field (ADR-0448), each field through `ViewValue`, so a row built from
+/// data needs no derive beyond the view's own and its record's `ViewValue`:
 ///
 /// ```rust,ignore
 /// #[derive(Clone, StatelessView)]
