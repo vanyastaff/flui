@@ -234,6 +234,46 @@ fn the_regions_change_where_the_harness_probes_a_click() {
     t.finish();
 }
 
+/// The views each probe that changes no order builds, over `rows` orders: a hover in the sidebar,
+/// the export menu opened and a sort by a column. Each is a step on a page that settled from its
+/// previous one.
+fn builds_of_probes(rows: u32) -> [(&'static str, usize); 3] {
+    let mut t = mounted(Scenario::App { rows });
+    let builds = |t: &mut Run, name: &'static str, at: (i32, i32), tap: bool| {
+        let measured = t.measure(|t| {
+            if tap {
+                t.perform(&tap_at(point(at.0, at.1)));
+            } else {
+                t.perform(&Gesture::new().pointer(Pointer::mouse(point(at.0, at.1))).build());
+            }
+        });
+        let report = measured
+            .report()
+            .unwrap_or_else(|| panic!("{name} ran with the window's host at both ends"));
+        (name, report.build.builds_run)
+    };
+    hover(&mut t, (120, 30), (120, 30));
+    let nav = builds(&mut t, "the sidebar hover", (120, 80 + 44 * 3 + 20), false);
+    let menu = builds(&mut t, "the export menu", (1148, 32), true);
+    t.perform(&tap_at(point(1148, 32)));
+    let sort = builds(&mut t, "the sort", (264 + 848 + 90, 552 + 22), true);
+    t.finish();
+    [nav, menu, sort]
+}
+
+/// A probe that changes no order builds the same views over 1 000 orders as over 100: the sidebar
+/// hover and the export menu rebuild the page, whose orders card compares equal and keeps its
+/// rows, and a sort moves the keyed rows without building them again (ADR-0412).
+#[test]
+fn a_probe_that_changes_no_order_builds_the_same_over_any_table() {
+    let small = builds_of_probes(100);
+    let large = builds_of_probes(1_000);
+    assert_eq!(large, small, "views built per probe, 1 000 orders against 100");
+    for (name, builds) in large {
+        assert!(builds > 0, "{name} builds the views it changes");
+    }
+}
+
 #[test]
 fn the_harness_probes_find_the_data_they_expect() {
     use crate::dashboard::{Order, Status};
