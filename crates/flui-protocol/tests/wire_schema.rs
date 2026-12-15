@@ -14,9 +14,10 @@ use flui_protocol::version::BREAKING;
 use flui_protocol::{
     act::ActionRequest, clock::ClockRequest, clock::ClockState, envelope::Greeting,
     envelope::Request, envelope::RequestId, envelope::ServerLine, error::ErrorCode,
-    error::ErrorObject, error::Retry, events::Event, method::METHODS, method::MethodEffect,
-    method::ServedBy, method::Tier, session::Hello, session::HelloReply, tree::Node,
-    tree::ReadQuery, tree::Tree, version::PROTOCOL_VERSION, version::ProtocolVersion,
+    error::ErrorObject, error::Retry, events::Event, method::Authority, method::Hold,
+    method::Leaves, method::METHODS, method::Method, method::MethodEffect, method::ServedBy,
+    method::Tier, session::Hello, session::HelloReply, tree::Node, tree::ReadQuery, tree::Tree,
+    version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::Value;
 
@@ -37,7 +38,8 @@ fn golden_path(version: ProtocolVersion) -> PathBuf {
 /// before 0.5 published them. Since 0.5 the method table is there too: each
 /// method's side, effect class, tier and the references of its parameters and
 /// output, into one `$defs` shared by every method, the error object, the
-/// hello and the events.
+/// hello and the events; since 0.48 what each method leaves and what it needs
+/// (ADR-0421 §3), with the `Hold` and `Authority` unions those name.
 fn current_schema() -> Value {
     fn strip_prose(value: &mut Value) {
         match value {
@@ -90,19 +92,30 @@ fn current_schema() -> Value {
         of(generator.subschema_for::<ServerLine<Value>>()),
     );
     let mut methods = serde_json::Map::new();
+    // What a row leaves (ADR-0421 §3): `"nothing"`, or its word naming its hold
+    // (`{"makes": "span"}`).
+    let leaves = |leaves: Leaves| match leaves.hold() {
+        Some(hold) => serde_json::json!({ leaves.name(): hold.name() }),
+        None => serde_json::json!(leaves.name()),
+    };
     macro_rules! method_rows {
         ($(
             $(#[$meta:meta])*
-            $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident, $tier:ident,
+            $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident, $($leaves:ident)+, $tier:ident,
                 $params:ty => $output:ty;
         )+) => {$(
-            methods.insert($name.to_owned(), serde_json::json!({
+            let mut row = serde_json::json!({
                 "served_by": ServedBy::$served.name(),
                 "effect": MethodEffect::$effect.name(),
+                "leaves": leaves(<flui_protocol::method::$ty as Method>::LEAVES),
                 "tier": Tier::$tier.name(),
                 "params": of(generator.subschema_for::<$params>()),
                 "output": of(generator.subschema_for::<$output>()),
-            }));
+            });
+            if let Some(needs) = <flui_protocol::method::$ty as Method>::NEEDS {
+                row["needs"] = serde_json::json!(needs.name());
+            }
+            methods.insert($name.to_owned(), row);
         )+};
     }
     flui_protocol::for_each_method!(method_rows);
@@ -115,7 +128,9 @@ fn current_schema() -> Value {
     strip_prose(&mut definitions);
     serde_json::json!({
         "ActionRequest": of(schemars::schema_for!(ActionRequest)),
+        "Authority": of(schemars::schema_for!(Authority)),
         "ErrorCode": of(schemars::schema_for!(ErrorCode)),
+        "Hold": of(schemars::schema_for!(Hold)),
         "ClockRequest": of(schemars::schema_for!(ClockRequest)),
         "ClockState": of(schemars::schema_for!(ClockState)),
         "Node": of(schemars::schema_for!(Node)),

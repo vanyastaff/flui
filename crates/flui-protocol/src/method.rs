@@ -22,7 +22,12 @@ use std::time::Duration;
 
 use crate::input::gestures::PlayBound;
 use crate::locator::Target;
+use crate::session::WindowHolds;
 use crate::tree::WindowId;
+
+mod leaves;
+
+pub use leaves::{Authority, Change, Leaves, Making, Touch, Touching};
 
 vocabulary! {
     /// Which side answers a method.
@@ -62,7 +67,8 @@ vocabulary! {
         /// state: an observer may call it (ADR-0395). A window serves it from that drawing
         /// alone.
         Annotates => "annotates",
-        /// The app's state, as a user's input would. Never resent on timeout.
+        /// The app's state, as a user's input would. Never sent again once it may have reached
+        /// the app ([`Method::repeats`]).
         Acts => "acts",
         /// Something that cannot be taken back, such as ending the app.
         Destructive => "destructive",
@@ -70,9 +76,9 @@ vocabulary! {
 }
 
 impl MethodEffect {
-    /// Whether a call can change the app's own state: an observer may not make it, and one that
-    /// timed out may have run, so it is never resent (ADR-0395). A read and an annotation leave
-    /// the app as it was, and a resend shows what the first call showed.
+    /// Whether a call can change the app's own state: an observer may not make it (ADR-0395), and
+    /// it never [repeats](Method::repeats). A read and an annotation leave the app as it was;
+    /// whether one of them repeats is its row's [`Change`] (ADR-0421 §4).
     #[must_use]
     pub const fn changes_app(self) -> bool {
         matches!(self, Self::Acts | Self::Destructive)
@@ -216,10 +222,30 @@ pub trait Method: sealed::Sealed + 'static {
     const EFFECT: MethodEffect;
     /// Where MCP lists it.
     const TIER: Tier;
+    /// What its calls can leave in a window after their answer (ADR-0421 §3).
+    const LEAVES: Leaves;
+    /// What the person must have granted a front end before it sends it (ADR-0421 §9).
+    const NEEDS: Option<Authority>;
     /// What it takes.
     type Params: fmt::Debug + Clone + 'static;
     /// What it answers.
     type Output: fmt::Debug + Clone + 'static;
+
+    /// What a call with `params` does to the hold [`Self::LEAVES`] names. `held` is the caller's
+    /// lease in the window as `session.holds` reads it, `None` for one that holds nothing. It
+    /// decides only `input.inject`'s and `input.perform_actions`' change; a client outside a
+    /// drive session passes `None`, which is exact for the lease it opens for one call.
+    fn change(params: &Self::Params, held: Option<&WindowHolds>) -> Change;
+
+    /// Whether a call with `params` may be sent again when its answer did not arrive
+    /// (ADR-0421 §4): it changes nothing of the app and passes or sets. A start that makes a
+    /// hold would make a second, and a stop's repeat would find none and lose the report. The
+    /// two rows whose change reads `held` change the app, so this never needs it.
+    #[must_use]
+    fn repeats(params: &Self::Params) -> bool {
+        !Self::EFFECT.changes_app()
+            && matches!(Self::change(params, None), Change::Passes | Change::Sets)
+    }
 }
 
 /// A method one window of the app answers: the agent asks the window its parameters address
@@ -451,6 +477,10 @@ pub struct MethodRow {
     pub effect: MethodEffect,
     /// Where MCP lists it.
     pub tier: Tier,
+    /// What its calls can leave in a window after their answer.
+    pub leaves: Leaves,
+    /// What the person must have granted a front end before it sends it.
+    pub needs: Option<Authority>,
 }
 
 impl MethodRow {
@@ -462,6 +492,8 @@ impl MethodRow {
             served_by: M::SERVED_BY,
             effect: M::EFFECT,
             tier: M::TIER,
+            leaves: M::LEAVES,
+            needs: M::NEEDS,
         }
     }
 
@@ -498,14 +530,18 @@ pub fn find(name: &str) -> Option<&'static MethodRow> {
 /// name:
 ///
 /// ```text
-/// $(#[doc = "…"])* Type = "group.member", ServedBy $((window))?, MethodEffect, Tier, Params => Output;
+/// $(#[doc = "…"])* Type = "group.member", ServedBy $((window))?, MethodEffect,
+///     leaves nothing | plays hold | touches hold | makes hold $(needs authority)?, Tier,
+///     Params => Output;
 /// ```
 ///
-/// `Type` names [`flui_protocol::method::Type`](crate::method), and the three middle words
-/// are variants of [`ServedBy`], [`MethodEffect`] and [`Tier`]. `Agent(window)` marks a
-/// [`WindowMethod`]. `Params` and `Output` are full paths, so a dispatcher can deserialize them
-/// and a schema writer can describe them without a generic bound naming serde or schemars in
-/// this crate's signatures (ADR-0089 §2).
+/// `Type` names [`flui_protocol::method::Type`](crate::method); `ServedBy`, `MethodEffect` and
+/// `Tier` are variants of [`ServedBy`], [`MethodEffect`] and [`Tier`]; the words after the
+/// effect are the row's [`Leaves`], `hold` a [`Hold`]'s name, and `authority` an [`Authority`]'s
+/// name where the row needs one. A consumer that reads none of them matches them as
+/// `$($leaves:ident)+`. `Agent(window)` marks a [`WindowMethod`]. `Params` and `Output` are full
+/// paths, so a dispatcher can deserialize them and a schema writer can describe them without a
+/// generic bound naming serde or schemars in this crate's signatures (ADR-0089 §2).
 #[macro_export]
 macro_rules! for_each_method {
     ($callback:ident) => {
@@ -518,8 +554,10 @@ macro_rules! for_each_method {
 /// expands to `rows! { … }` with one entry per window method, sorted by wire name:
 ///
 /// ```text
-/// Type = "group.member", MethodEffect, Tier, Params => Output;
+/// Type = "group.member", MethodEffect, $($leaves)+, Tier, Params => Output;
 /// ```
+///
+/// The words after the effect are the row's, as `for_each_method!` hands them.
 ///
 /// A host that answers window methods generates its dispatch from it, so a window method the
 /// table gains is one the host's build refuses to compile without.
@@ -540,19 +578,19 @@ macro_rules! __window_rows {
     (
         @rows $callback:ident [$($kept:tt)*]
         $(#[$meta:meta])*
-        $ty:ident = $name:literal, Agent(window), $effect:ident, $tier:ident,
+        $ty:ident = $name:literal, Agent(window), $effect:ident, $($leaves:ident)+, $tier:ident,
             $params:ty => $output:ty;
         $($rest:tt)*
     ) => {
         $crate::__window_rows! {
-            @rows $callback [$($kept)* $ty = $name, $effect, $tier, $params => $output;]
+            @rows $callback [$($kept)* $ty = $name, $effect, $($leaves)+, $tier, $params => $output;]
             $($rest)*
         }
     };
     (
         @rows $callback:ident [$($kept:tt)*]
         $(#[$meta:meta])*
-        $ty:ident = $name:literal, $served:ident, $effect:ident, $tier:ident,
+        $ty:ident = $name:literal, $served:ident, $effect:ident, $($leaves:ident)+, $tier:ident,
             $params:ty => $output:ty;
         $($rest:tt)*
     ) => {
@@ -568,158 +606,158 @@ macro_rules! __method_table {
         $($callback)+! {
             $($prefix)*
             /// Start an app with the agent attached.
-            AppLaunch = "app.launch", Driver, Acts, Core,
+            AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Core,
                 $crate::session::LaunchParams => $crate::session::Attached;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
-            AppProcess = "app.process", Supervisor, ReadOnly, Control,
+            AppProcess = "app.process", Supervisor, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::process::ProcessState;
             /// Rebuild the application and apply the build at a tier, at least the one asked
             /// for; answered once the build is applied (a new process is applied once it is
             /// started) or failed.
-            AppReload = "app.reload", Supervisor, Destructive, Control,
+            AppReload = "app.reload", Supervisor, Destructive, leaves nothing, Control,
                 $crate::reload::ReloadParams => $crate::reload::ReloadReport;
             /// Accessibility rules over a window's published tree.
-            AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, Audit,
+            AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, leaves nothing, Audit,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// The screen audit: every rule this build applies, saying what was checked and
             /// what was not.
-            AuditScreen = "audit.screen", Driver, ReadOnly, Core,
+            AuditScreen = "audit.screen", Driver, ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// Change, step or read a window's animation clock (ADR-0176).
-            ClockSet = "clock.set", Agent(window), Acts, Control,
+            ClockSet = "clock.set", Agent(window), Acts, touches clock, Control,
                 $crate::clock::ClockParams => $crate::clock::ClockState;
             /// Attached, visible, stable, enabled and receives, from one frame.
-            ElementActionability = "element.actionability", Agent(window), ReadOnly, Input,
+            ElementActionability = "element.actionability", Agent(window), ReadOnly, leaves nothing, Input,
                 $crate::act::ActionabilityParams => $crate::act::Actionability;
             /// Two taps, close enough to count as one double tap.
-            ElementDoubleTap = "element.double_tap", Agent(window), Acts, Input,
+            ElementDoubleTap = "element.double_tap", Agent(window), Acts, plays input, Input,
                 $crate::input::TapParams => $crate::act::ActOutcome;
             /// Press on one target, move to another, release.
-            ElementDragTo = "element.drag_to", Agent(window), Acts, Input,
+            ElementDragTo = "element.drag_to", Agent(window), Acts, plays input, Input,
                 $crate::input::DragParams => $crate::act::ActOutcome;
             /// A stroke that ends above the fling velocity.
-            ElementFling = "element.fling", Agent(window), Acts, Input,
+            ElementFling = "element.fling", Agent(window), Acts, plays input, Input,
                 $crate::input::SwipeParams => $crate::act::ActOutcome;
             /// The elements a locator matches now.
-            ElementLocate = "element.locate", Agent(window), ReadOnly, Core,
+            ElementLocate = "element.locate", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::locator::LocateParams => $crate::locator::Matches;
             /// Press and hold.
-            ElementLongPress = "element.long_press", Agent(window), Acts, Input,
+            ElementLongPress = "element.long_press", Agent(window), Acts, plays input, Input,
                 $crate::input::LongPressParams => $crate::act::ActOutcome;
             /// One semantics action on one element.
-            ElementPerformAction = "element.perform_action", Agent(window), Acts, Core,
+            ElementPerformAction = "element.perform_action", Agent(window), Acts, leaves nothing, Core,
                 $crate::act::ActParams => $crate::act::ActOutcome;
             /// Two contacts spreading or closing.
-            ElementPinch = "element.pinch", Agent(window), Acts, Input,
+            ElementPinch = "element.pinch", Agent(window), Acts, plays input, Input,
                 $crate::input::PinchParams => $crate::act::ActOutcome;
             /// Key chords, in turn.
-            ElementPressKeys = "element.press_keys", Agent(window), Acts, Core,
+            ElementPressKeys = "element.press_keys", Agent(window), Acts, plays input, Core,
                 $crate::input::PressKeysParams => $crate::act::ActOutcome;
             /// Scroll until the element is visible.
-            ElementScrollIntoView = "element.scroll_into_view", Agent(window), Acts, Core,
+            ElementScrollIntoView = "element.scroll_into_view", Agent(window), Acts, leaves nothing, Core,
                 $crate::input::ScrollIntoViewParams => $crate::act::ActOutcome;
             /// Scroll a scrollable a viewport at a time until a locator resolves inside it.
-            ElementScrollUntilVisible = "element.scroll_until_visible", Agent(window), Acts, Input,
+            ElementScrollUntilVisible = "element.scroll_until_visible", Agent(window), Acts, plays input, Input,
                 $crate::input::ScrollUntilVisibleParams => $crate::act::ActOutcome;
             /// A stroke that ends below the fling velocity.
-            ElementSwipe = "element.swipe", Agent(window), Acts, Input,
+            ElementSwipe = "element.swipe", Agent(window), Acts, plays input, Input,
                 $crate::input::SwipeParams => $crate::act::ActOutcome;
             /// Locate, check actionability, tap, observe.
-            ElementTap = "element.tap", Agent(window), Acts, Core,
+            ElementTap = "element.tap", Agent(window), Acts, plays input, Core,
                 $crate::input::TapParams => $crate::act::ActOutcome;
             /// Focus the element and commit text into it.
-            ElementTypeText = "element.type_text", Agent(window), Acts, Core,
+            ElementTypeText = "element.type_text", Agent(window), Acts, plays input, Core,
                 $crate::input::TypeTextParams => $crate::act::ActOutcome;
             /// Stream events.
-            EventsSubscribe = "events.subscribe", Agent(window), ReadOnly, Record,
+            EventsSubscribe = "events.subscribe", Agent(window), ReadOnly, makes subscription, Record,
                 $crate::events::SubscribeParams => $crate::events::Subscription;
             /// Stop a stream.
-            EventsUnsubscribe = "events.unsubscribe", Agent(window), ReadOnly, Record,
+            EventsUnsubscribe = "events.unsubscribe", Agent(window), ReadOnly, touches subscription, Record,
                 $crate::events::Subscription => $crate::session::Empty;
             /// Synthetic input into the window's own input path.
-            InputInject = "input.inject", Agent(window), Acts, Input,
+            InputInject = "input.inject", Agent(window), Acts, makes input, Input,
                 $crate::input::InputParams => $crate::act::ActOutcome;
             /// The input delivered since a sequence number.
-            InputJournal = "input.journal", Agent(window), ReadOnly, Input,
+            InputJournal = "input.journal", Agent(window), ReadOnly, leaves nothing, Input,
                 $crate::input::JournalParams => $crate::input::Journal;
             /// Input by the path the policy chooses.
-            InputPerformActions = "input.perform_actions", Driver, Acts, Input,
+            InputPerformActions = "input.perform_actions", Driver, Acts, makes input, Input,
                 $crate::input::InputParams => $crate::act::ActOutcome;
             /// Release every contact and key the agent holds.
-            InputReleaseActions = "input.release_actions", Agent(window), Acts, Input,
+            InputReleaseActions = "input.release_actions", Agent(window), Acts, touches input, Input,
                 $crate::session::WindowParams => $crate::input::Released;
             /// The layer tree.
-            InspectLayerTree = "inspect.layer_tree", Agent(window), ReadOnly, Inspect,
+            InspectLayerTree = "inspect.layer_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
             /// The render tree.
-            InspectRenderTree = "inspect.render_tree", Agent(window), ReadOnly, Inspect,
+            InspectRenderTree = "inspect.render_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
             /// The widget (element) tree.
-            InspectWidgetTree = "inspect.widget_tree", Agent(window), ReadOnly, Inspect,
+            InspectWidgetTree = "inspect.widget_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
             /// Show a window where the application's next build is: building, failed with its
             /// diagnostics, or done.
-            OverlayShowBuildStatus = "overlay.show_build_status", Agent(window), Annotates, Control,
+            OverlayShowBuildStatus = "overlay.show_build_status", Agent(window), Annotates, touches overlay, Control,
                 $crate::overlay::BuildStatusParams => $crate::session::Empty;
             /// Judge runs against a target's budget.
-            PerfExpect = "perf.expect", Driver, ReadOnly, Perf,
+            PerfExpect = "perf.expect", Driver, ReadOnly, leaves nothing, Perf,
                 $crate::perf::PerfExpectParams => $crate::perf::PerfVerdict;
             /// Begin keeping frame samples.
-            PerfStart = "perf.start", Agent(window), ReadOnly, Perf,
+            PerfStart = "perf.start", Agent(window), ReadOnly, makes span, Perf,
                 $crate::perf::PerfStartParams => $crate::session::Empty;
             /// End the span and report it.
-            PerfStop = "perf.stop", Agent(window), ReadOnly, Perf,
+            PerfStop = "perf.stop", Agent(window), ReadOnly, touches span, Perf,
                 $crate::session::WindowParams => $crate::perf::PerfReport;
             /// Record what a window's UI runtime applies, sent row by row as `recording.row`
             /// events.
-            RecordingStart = "recording.start", Agent(window), ReadOnly, Record,
+            RecordingStart = "recording.start", Agent(window), ReadOnly, makes recording, Record,
                 $crate::record::RecordParams => $crate::record::Recording;
             /// End a recording, once its `end` row was sent.
-            RecordingStop = "recording.stop", Agent(window), ReadOnly, Record,
+            RecordingStop = "recording.stop", Agent(window), ReadOnly, touches recording, Record,
                 $crate::record::RecordStopParams => $crate::record::RecordSummary;
             /// Connect to an app already running with the agent.
-            SessionAttach = "session.attach", Driver, Acts, Control,
+            SessionAttach = "session.attach", Driver, Acts, leaves nothing needs attach, Control,
                 $crate::session::AttachParams => $crate::session::Attached;
             /// What the target can do.
-            SessionCapabilities = "session.capabilities", Driver, ReadOnly, Control,
+            SessionCapabilities = "session.capabilities", Driver, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::Capabilities;
             /// End the session, and the app it launched.
-            SessionClose = "session.close", Driver, Destructive, Core,
+            SessionClose = "session.close", Driver, Destructive, leaves nothing, Core,
                 $crate::session::CloseParams => $crate::session::Closed;
             /// What the connection's leases hold, window by window, and its subscriptions to
             /// the app's events (ADR-0421 §6).
-            SessionHolds = "session.holds", Agent, ReadOnly, Control,
+            SessionHolds = "session.holds", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::Holds;
             /// Hold out until a window presents more frames.
-            WaitFrames = "wait.frames", Agent(window), ReadOnly, Control,
+            WaitFrames = "wait.frames", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::wait::FramesParams => $crate::wait::WaitOutcome;
             /// Hold out until a window settles.
-            WaitSettled = "wait.settled", Agent(window), ReadOnly, Control,
+            WaitSettled = "wait.settled", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::wait::SettledParams => $crate::wait::WaitOutcome;
             /// Hold out for a condition on the frame and event timeline.
-            WaitUntil = "wait.until", Agent(window), ReadOnly, Core,
+            WaitUntil = "wait.until", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::wait::WaitParams => $crate::wait::WaitOutcome;
             /// The announcements spoken since a sequence number.
-            WindowAnnouncements = "window.announcements", Agent(window), ReadOnly, Record,
+            WindowAnnouncements = "window.announcements", Agent(window), ReadOnly, leaves nothing, Record,
                 $crate::events::AnnouncementsParams => $crate::events::AnnouncementJournal;
             /// The app's windows.
-            WindowList = "window.list", Agent, ReadOnly, Core,
+            WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;
             /// The entries of the window's log since a sequence number: the failures it contained.
-            WindowLog = "window.log", Agent(window), ReadOnly, Record,
+            WindowLog = "window.log", Agent(window), ReadOnly, leaves nothing, Record,
                 $crate::log::LogParams => $crate::log::LogJournal;
             /// A window's size, scale, position and focus.
-            WindowPlacement = "window.placement", Agent(window), ReadOnly, Control,
+            WindowPlacement = "window.placement", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::session::WindowParams => $crate::session::Placement;
             /// The committed layer tree rendered again offscreen.
-            WindowRenderedScreenshot = "window.rendered_screenshot", Agent(window), ReadOnly, Pixels,
+            WindowRenderedScreenshot = "window.rendered_screenshot", Agent(window), ReadOnly, leaves nothing, Pixels,
                 $crate::window::ScreenshotParams => $crate::window::Screenshot;
             /// The pixels the window last put on screen.
-            WindowScreenshot = "window.screenshot", Agent(window), ReadOnly, Core,
+            WindowScreenshot = "window.screenshot", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::window::ScreenshotParams => $crate::window::Screenshot;
             /// A window's semantics tree, or the part of it under one element.
-            WindowSnapshot = "window.snapshot", Agent(window), ReadOnly, Core,
+            WindowSnapshot = "window.snapshot", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::tree::ReadParams => $crate::tree::Tree;
         }
     };
@@ -734,12 +772,92 @@ macro_rules! scoped {
     };
 }
 
+/// A row's words for what it leaves: its [`Leaves`].
+macro_rules! leaves {
+    (leaves nothing) => {
+        Leaves::Nothing
+    };
+    (plays $hold:ident) => {
+        Leaves::Plays(hold!($hold))
+    };
+    (touches $hold:ident) => {
+        Leaves::Touches(hold!($hold))
+    };
+    (makes $hold:ident) => {
+        Leaves::Makes(hold!($hold))
+    };
+}
+
+/// A row's word for a kind of hold: the [`Hold`] of that name.
+macro_rules! hold {
+    (input) => {
+        Hold::Input
+    };
+    (clock) => {
+        Hold::Clock
+    };
+    (span) => {
+        Hold::Span
+    };
+    (recording) => {
+        Hold::Recording
+    };
+    (subscription) => {
+        Hold::Subscription
+    };
+    (overlay) => {
+        Hold::Overlay
+    };
+}
+
+/// A row's `needs` word: the [`Authority`] of that name, `None` for a row that needs none.
+macro_rules! needs {
+    () => {
+        None
+    };
+    (os) => {
+        Some(Authority::Os)
+    };
+    (launch) => {
+        Some(Authority::Launch)
+    };
+    (attach) => {
+        Some(Authority::Attach)
+    };
+}
+
+/// A row's [`Method::change`], from its words: a row that leaves nothing or plays passes, one
+/// that touches says it through [`Touching`], and only one that makes through [`Making`].
+macro_rules! change {
+    (leaves nothing) => {
+        fn change(_: &Self::Params, _: Option<&WindowHolds>) -> Change {
+            Change::Passes
+        }
+    };
+    (plays $hold:ident) => {
+        fn change(_: &Self::Params, _: Option<&WindowHolds>) -> Change {
+            Change::Passes
+        }
+    };
+    (touches $hold:ident) => {
+        fn change(params: &Self::Params, _: Option<&WindowHolds>) -> Change {
+            Change::from(<Self as Touching>::touch(params))
+        }
+    };
+    (makes $hold:ident) => {
+        fn change(params: &Self::Params, held: Option<&WindowHolds>) -> Change {
+            <Self as Making>::change(params, held)
+        }
+    };
+}
+
 macro_rules! declare_methods {
     (
         $(
             $(#[$meta:meta])*
             $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident,
-                $tier:ident, $params:ty => $output:ty;
+                $verb:ident $kind:ident $(needs $needs:ident)?, $tier:ident,
+                $params:ty => $output:ty;
         )+
     ) => {
         $(
@@ -755,9 +873,28 @@ macro_rules! declare_methods {
                 const SERVED_BY: ServedBy = ServedBy::$served;
                 const EFFECT: MethodEffect = MethodEffect::$effect;
                 const TIER: Tier = Tier::$tier;
+                const LEAVES: Leaves = leaves!($verb $kind);
+                const NEEDS: Option<Authority> = needs!($($needs)?);
                 type Params = $params;
                 type Output = $output;
+
+                change!($verb $kind);
             }
+
+            // An observer holds no input and no clock rate (ADR-0421 §1): a row that plays,
+            // touches or makes either changes the app, which only a driver may.
+            const _: () = assert!(
+                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock))
+                    || <$ty as Method>::EFFECT.changes_app(),
+                concat!($name, " holds input or the clock and must change the app"),
+            );
+            // A lane reaches the operating system's input queue, which the person grants as `os`
+            // (ADR-0421 §9).
+            const _: () = assert!(
+                !matches!(<$ty as Method>::SERVED_BY, ServedBy::Lane)
+                    || matches!(<$ty as Method>::NEEDS, Some(Authority::Os)),
+                concat!($name, " is served by a lane and must need os"),
+            );
 
             scoped!($ty, $served $(, $scope)?);
         )+

@@ -145,7 +145,7 @@ fn release(driver: &mut Driver, window: WindowId) -> Result<()> {
 fn typed_call<M: WindowMethod>(driver: &mut Driver, params: M::Params) -> Result<M::Output> {
     let params: Box<dyn Any> = Box::new(params);
     macro_rules! window_methods {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             $(
                 if TypeId::of::<M>() == TypeId::of::<flui_protocol::method::$ty>() {
                     let params = *params

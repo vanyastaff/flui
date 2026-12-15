@@ -305,7 +305,7 @@ fn window_route(
     params: Value,
 ) -> Routed {
     macro_rules! routes {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
                 $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params),)+
                 _ => Routed::done(Err(not_supported(method))),

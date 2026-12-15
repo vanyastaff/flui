@@ -988,7 +988,7 @@ fn holds_for(method: &str, params: &Value) -> Duration {
         _ => {}
     }
     macro_rules! window_methods {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method {
                 $($name => held::<$params>(params),)+
                 _ => Duration::ZERO,

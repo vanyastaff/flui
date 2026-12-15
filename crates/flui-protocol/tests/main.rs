@@ -14,6 +14,7 @@ mod input_plan;
 mod method_table;
 mod native_recording_bounds;
 mod process_state;
+mod row_leaves;
 mod text_match;
 mod tree_revision;
 mod wire_conventions;
