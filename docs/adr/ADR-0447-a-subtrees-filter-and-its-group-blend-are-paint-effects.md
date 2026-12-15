@@ -1,0 +1,1524 @@
+# ADR-0447: A subtree's filter and its group blend are paint effects
+
+- **Status:** Proposed (2026-12-15)
+- **Date:** 2026-12-14
+- **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
+  (§4's footprint and kernel and §6's read closure hold a filter's bounds and damage; "What
+  acceptance changes in accepted records" quotes the clauses this record would change),
+  [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) and
+  [ADR-0442](ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md) (the
+  paint walk's reach and cull, which §6 gives an effect's reach to),
+  [ADR-0102](ADR-0102-immutable-geometric-clip-composition.md) §6 (a layer composites its whole
+  region with its recorded mode),
+  [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
+  (content snaps in its rest frame, a moving translation is carried in whole device pixels, and
+  §8's stored bounds),
+  [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
+  (a frame's offscreen targets are one render graph),
+  [ADR-0253](ADR-0253-retained-paint-captures-hold-slots-for-nested-boundaries.md) (a node's
+  effects live in the enclosing boundary's content),
+  [ADR-0321](ADR-0321-a-motion-gate-reads-what-the-window-shows-each-frame.md) §1 (the opacity a
+  presented node is shown at),
+  [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 (covering bounds round outward),
+  [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
+  (the perf scenario that holds a group's cost)
+- **Sources:** `flutter/flutter@493b58a7` (3.50.3), `androidx/androidx@e9de927a`,
+  `linebender/vello@2589c7fa`, `google/skia@dd62fdef`, each cited inline with its path and
+  lines; [Filter Effects Module Level 1](https://www.w3.org/TR/filter-effects-1/),
+  [Compositing and Blending Level 1](https://www.w3.org/TR/compositing-1/) and
+  [CSS Masking Level 1](https://www.w3.org/TR/css-masking-1/), read on 2026-12-14
+
+## Context and problem statement
+
+A render object states its own paint effects as one value, `PaintEffects`
+(`crates/flui-rendering/src/traits/paint_effects.rs`): an opacity, a clip and a transform, nested
+in that order, outermost first. The paint walk builds their layers inside the enclosing
+boundary's content, and a change of one value patches its layer without running `paint`
+(`own_effect_layers`, `crates/flui-rendering/src/pipeline/owner/paint/effect_layers.rs`).
+
+Four effects have no producer, and the pipeline answers for them in several places:
+
+| Fact | Evidence |
+|---|---|
+| `ColorFilterLayer` and `ImageFilterLayer` exist and the engine lowers both, and no render object pushes either | `enter_layer` (`crates/flui-engine/src/layers/dispatcher/layer_scope.rs`), [gaps.md](../gaps.md#no-widget-filters-its-subtrees-colours-or-pixels) |
+| `OpacityLayer` carries a blend mode and the engine composites the group with that mode in one step, and only tests build one. The effect lowering and the scope lowering both drop the mode | `OpacityLayer::with_blend` (`crates/flui-layer/src/layer/opacity.rs`), `push_opacity_blend` (`crates/flui-engine/src/layers/dispatcher/state_stack.rs`), `own_effect_layers` and `scope_layer` (`effect_layers.rs`) |
+| The scene's `OpacityLayer` cannot ask for an isolated group at alpha 1. The engine has a flag for one, set after the layer is saved, by the shader mask alone | `force_current_layer_isolation` (`crates/flui-engine/src/layers/compositor.rs`), `crates/flui-engine/src/painter/shader_mask.rs` |
+| Whether a group's composite changes nothing is tested by each of its readers, in expressions that differ | `PaintContext::with_opacity` (the alpha alone), `opacity_is_identity` (`layer_scope.rs`), `composites` (`compositor.rs`), the contrast audit (`crates/flui-rendering/src/audit/backdrop.rs`), `RenderOpacity::paint_effects` and its sliver twin (`crates/flui-objects/src/proxy/opacity.rs`), `PaintedChild::keeps_plain_order`, `OpacityLayer::is_opaque` |
+| An alpha that is not a number hides the subtree in one constructor and shows it in the other | `PaintOpacity::new` (0), `unit_alpha` (`crates/flui-layer/src/layer.rs`, 1) |
+| `ShaderMaskLayer` masks by a shader. Nothing masks one widget by another | `crates/flui-layer/src/layer/shader_mask.rs` |
+| Each effect layer opens a saved layer of its own. A saved layer takes an alpha, a blend mode and a chain of colour filters together, or one image filter at alpha 1 and source-over | `enter_layer`, `LayerFilters` and `save_layer_with_image_filter` (`crates/flui-engine/src/painter/layer.rs`) |
+| A colour filter layer with the identity matrix opens no group. An image filter layer always opens one, whatever its value | `enter_layer`: the `ColorFilter` arm tests `is_identity`, the `ImageFilter` arm does not |
+| A group whose layer states no bounds is drawn into a target the size of the clip in force: the viewport, cut by the ancestor scissors and a partial frame's damage | `composite_region` and `restore_layer` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
+| A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform that does not keep the axes is a typed error | `push_image_filter` (`state_stack.rs`), `blur_effect` (`crates/flui-engine/src/painter/backdrop.rs`), `quarter_turn_backdrops_match_baked_axes` |
+| The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
+| A colour or image filter that colours transparent pixels has an unbounded read closure, and one such entry makes every partial frame a full one | `read_closure` and `close_over` (`closure.rs`), `direct_closures` (`crates/flui-layer/src/scene/footprint.rs`) |
+| The paint walk opens its cull and widens a node's reach for the node's own transform alone | `paint_subtree_impl` (`crates/flui-rendering/src/pipeline/owner/paint.rs`), `ScopeReach::of` (`paint/reach.rs`) |
+
+Flutter gives each effect a render object and a composited layer, in the order the widgets nest.
+Its record for the same behaviours, read at 3.50.3:
+
+| Behaviour | Evidence |
+|---|---|
+| A colour filter's setter calls `markNeedsPaint`: animating the filter paints the subtree every frame | `packages/flutter/lib/src/widgets/color_filter.dart:63-66` |
+| An image filter and an opacity avoid that by making the object a repaint boundary, a layer and a recorded picture per effect | `widgets/image_filter.dart:90-101`, `rendering/proxy_box.dart:897-900` |
+| A filter that changes nothing keeps its layer and its save layer, and the author is told to switch it off by hand | `widgets/image_filter.dart:20-29` |
+| The raster side recovers at run time what the nesting split: an opacity is handed down to children that can take it, a colour filter takes it only when it commutes | `engine/src/flutter/flow/layers/opacity_layer.cc:50-57`, `color_filter_layer.cc:49-62`, `image_filter_layer.cc:74-79`, `display_list/dl_builder.cc:726-728` |
+| A filter layer's bounds use an integral transform only when a raster cache is present, and its paint snaps only then: bounds and pixels disagree at a fractional offset (#105674, a blur over a scrolled list shows edges) | `flow/layers/image_filter_layer.cc:31-34`, `:125-130` |
+| Impeller truncates a save layer's size when it carries an image filter and rounds it out otherwise, with a note that the first can flicker (#144213) | `engine/src/flutter/impeller/display_list/canvas.cc:1878-1901` |
+| A save layer is "relatively expensive": a render target switch and its memory | `engine/src/flutter/lib/ui/painting.dart:6991-6999`, `rendering/proxy_box.dart:882-885` |
+| A filter built from the child's bounds had to choose between the size and the paint offset (PR #73613, unmerged); golden files of a filtered subtree missed offsets (PR #116229); a native view cannot sit under a filter layer (PR #188542) | the pull requests |
+
+Where do a colour filter, an image filter, a group blend mode and a widget mask sit in paint, in
+what order with opacity, clip and transform, in which space are their lengths and bounds, what
+layer carries an isolated group, and which one function answers each question the walk, the
+scene, the engine and the audit ask of them?
+
+## Decision drivers
+
+- A change of an effect's value (a blur radius, a tint, an alpha, a blend mode) runs no `paint`
+  of the subtree: filters are animated, and the update-only path is what `PaintEffects` exists
+  for.
+- A node's alpha, blend mode, clip and colour filter cost one offscreen group where the engine
+  can draw them as one, never one per effect by construction.
+- A filtered node's bounds and damage come from the effect value and the scene, in one space and
+  with one rounding, and the node's own clip bounds them.
+- Each answer has one owner: whether a composite changes nothing, whether a group is isolated,
+  a filter's length on the device, how far an effect reaches past its ink. A second copy of any
+  of them is the defect the context table lists.
+- The order is a property of a type, not a convention each producer repeats.
+- An effect value is pure in the object and its size: no user code, no paint offset.
+- The pipeline crates take the smallest change that keeps those owners single: layers the
+  engine already lowers are used before a new kind is added.
+- Layout, hit testing and semantics of a filtered or blended subtree are the subtree's.
+
+## Considered options
+
+1. Fields of `PaintEffects` in one fixed order: the group composite, the clip, the filter, the
+   transform.
+2. The same fields with the filter outside the clip.
+3. A blend field beside the opacity, each its own step.
+4. Paint scopes: `PaintContext::with_color_filter`, `with_image_filter` and `with_blend_group`.
+5. A render object and a composited layer per effect, each a repaint boundary, as in Flutter.
+6. A per-node effect graph, as Skia's image-filter DAG and SVG's filter primitives.
+7. Composition from the existing `ShaderMask` and `BackdropFilter`.
+8. A new group layer kind beside `OpacityLayer`.
+9. A retained texture per group, composited again when only the composite changes.
+10. Filter lengths in device pixels, as the foreground blur takes them today.
+
+Three questions inside option 1 have options of their own.
+
+A kernel the device axes cannot hold (a blur with two sigmas under a turn, any blur under a
+shear or under an uneven scale that is then turned):
+
+11. It is drawn by the axis-aligned kernel whose box bounds it.
+12. It refuses the frame.
+13. Its subtree is drawn unfiltered.
+
+The reach the paint walk keeps for a node that inks under a `Decal` blur of its own:
+
+14. Its ink grown by a bound that is linear in the sigma.
+15. No bound, up to the nearest fragment clip.
+
+The damage closure of a filter that colours transparent pixels:
+
+16. None for a filter whose stages each read one pixel, whatever they write.
+17. The region its clips allow.
+
+## Decision
+
+Chosen option: 1, because it is the order one saved layer already applies to an alpha, a mode,
+a clip and a colour filter, because it keeps the update-only path for every effect, and because
+the node's clip then bounds everything the node draws. Option 10 is refused: a filter's lengths
+are the node's (§5). Inside option 1 the record takes 11 (§5), 14 (§6) and 16 (§6).
+
+### Targets
+
+| Target | Bar | Held by |
+|---|---|---|
+| A change of a filter's value, an alpha or a blend mode, between two values at which the node is painted and states the field, a sigma that grows among them | 0 render objects painted | `a_filter_change_does_not_repaint_the_child`, `a_growing_sigma_does_not_repaint_the_child`, `a_blend_mode_change_does_not_repaint_the_child` |
+| A node with an alpha and a blend mode | 1 offscreen group | `a_half_transparent_blend_group_composites_once_against_the_page` |
+| A node with an alpha and an image filter | 2 offscreen groups, no more | `an_image_filter_under_an_alpha_is_two_groups` |
+| A disabled filter | 0 layers | `a_disabled_image_filter_pushes_no_layer` |
+| A filter or a composite whose value changes no pixel | 0 offscreen groups, for each identity of §1's table | `an_identity_filter_opens_no_group` |
+| A read of `paint_effects` on a filtered node, and a patch of a node that states all four effects | 0 allocations, a composed image filter apart (§1) | `harness_a_filtered_nodes_effects_read_allocates_nothing`, `a_patch_of_four_effects_allocates_nothing` |
+| A repaint inside a mask | damage inside the mask's box, and the pixels of a full frame | `a_repaint_inside_a_mask_damages_the_masks_box_alone`, `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame` |
+| A partial frame beside a clipped tint that colours transparent pixels | stays partial, and presents the pixels of a full frame | `damage_beside_a_clipped_tint_stays_partial`, `a_partial_frame_beside_a_tint_matches_a_full_frame` |
+| A partial frame beside a clipped blur whose tile mode is not `Decal`, and an icon that moves under one | stays partial; the pixels of a full frame | `damage_beside_a_clipped_tiled_blur_stays_partial`, `a_moved_icon_under_a_clamp_blur_leaves_no_smear` |
+| A blur of sigma 4 at device pixel ratio 2 | the pixels of a blur of sigma 8 over the same scene authored at twice the size at ratio 1 | `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` |
+| A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
+| A filtered row whose halo reaches into a clip its ink misses | painted | `a_blurred_child_outside_a_clip_is_painted_for_its_halo` |
+| A column of 500 rows, each under a blur of its own, in a clip that shows 20 | the rows whose reach, grown by its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
+| A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` |
+| One group's cost | the render passes, texture copies and target texels one group adds, held as counts | a perf scenario of the blend group under `flui_testing::perf::Baselines` |
+
+### §1 A subtree filter is a field of `PaintEffects`
+
+```rust
+// crates/flui-rendering/src/traits/paint_effects.rs
+#[non_exhaustive]
+pub struct PaintEffects {
+    pub opacity: Option<PaintOpacity>,     // the group composite (§3)
+    pub clip: Option<PaintClip>,
+    pub filter: Option<PaintFilter>,
+    pub transform: Option<PaintTransform>,
+    pub track: Option<Arc<TransformTrack>>,
+}
+
+impl PaintEffects {
+    #[must_use]
+    pub fn with_filter(self, filter: PaintFilter) -> Self;
+}
+
+/// A filter over everything a node paints, stated in the node's own space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintFilter { /* the filter, shared; the pivot: private */ }
+
+impl PaintFilter {
+    pub fn color(filter: ColorFilter) -> Normalized<Self>;
+    pub fn image(filter: ImageFilter) -> Normalized<Self>;
+    /// The same filter with its transform stages stated about `pivot`, a point of the node's
+    /// box.
+    #[must_use]
+    pub fn about(self, pivot: Offset) -> Self;
+}
+```
+
+`PaintFilter` has no public field and two constructors, so every value the scene receives went
+through them, and neither returns a filter for a parameter that is not finite: the answer is
+`Normalized::Hidden`, which is no `PaintFilter` and which the node's `skip_paint` reads (§8).
+It shares its filter: the object builds the value once, in the setter that
+takes the filter, and `paint_effects` clones a reference count, as it does for a path clip and
+a track. A coordinate query that builds the value to read `transform` allocates nothing.
+
+A filter lowers to `ColorFilterLayer` or `ImageFilterLayer` at the node's origin, with a zero
+layer offset. `RenderColorFiltered` and `RenderImageFiltered` are proxies whose `paint_effects`
+returns the field. A setter that changes the filter's value reports
+`COMPOSITED_LAYER_UPDATE`. A setter that adds or removes the field (`enabled`) reports `PAINT`,
+since the layer count changes, and so does a change from a colour filter to an image filter,
+which the walk's layer-kind compare refuses to patch.
+
+A node can now state four effects. The walk's inline storage for a node's effects
+(`own_effects`, `EffectSlots::indices`, the patch arm's `fresh`) holds four, so a patch of a
+node with all four stays off the heap. The lowering copies an image filter into its layer: a
+composition's stage list is one allocation a patch, and every other filter is none.
+
+**A value that changes no pixel keeps its layer and opens no group.** The layer stays in the
+scene, so an animation through that value changes no structure. Whether a filter changes
+nothing is one function of the filter, in `flui-painting`, beside
+`modifies_transparent_black`:
+
+```rust
+// crates/flui-painting/src/paint/image.rs, crates/flui-painting/src/paint/effects.rs
+impl ColorFilter { pub fn is_identity(&self) -> bool; }
+impl ImageFilter { pub fn is_identity(&self) -> bool; }
+```
+
+| Value | Identity |
+|---|---|
+| `ColorFilter::Matrix` | the identity matrix (the test `ColorFilterLayer::is_identity` makes today, which moves to the filter) |
+| `ColorFilter::Mode` | a mode and a colour that return the destination: a transparent colour under a mode that keeps the destination under a transparent source, and `Dst` |
+| The two gamma filters | never |
+| `ImageFilter::Blur` | both sigmas zero |
+| `ImageFilter::Dilate`, `Erode` | a zero radius |
+| `ImageFilter::Matrix`, `ColorAdjust` | the identity matrix, the neutral adjustment |
+| `ImageFilter::Transform` | the identity map |
+| `ImageFilter::Compose` | every stage an identity |
+| `ImageFilter::ColorLut` | never: a table is not compared against the identity ramp, so an identity table opens a group |
+
+`enter_layer` and `exit_layer` guard both filter layers with it. The guard for an image filter
+does not exist on `main`: every `ImageFilterLayer` opens a group there, since `composites`
+answers true for any image filter and `enter_layer` pushes it unconditionally. The arm is
+engine work of the change that builds the field, and the offset the layer pushes stays outside
+the guard, as it does for an opacity layer.
+
+### §2 The order is the group composite, the clip, the filter, the transform
+
+Outermost first. With `C` what the node and its children paint in the node's own space, the
+node shows `composite(backdrop, alpha × clip(filter(C)), mode)`.
+
+- **The transform is innermost**, as today: the clip, the filter and the composite are stated
+  in the node's own space, and the transform maps the children into it.
+- **The filter is inside the clip.** The clip cuts the filter's output: a blur does not spill
+  past the node's clip, and a filter that gives colour to transparent pixels
+  (`modifies_transparent_black`, a `Mode` filter with `SrcOver`) fills the clip and no more. The
+  scene already has the rule that makes this the footprint's bound: "a clip over a scope with a
+  kernel bounds it by the clip, its kernel spent" (ADR-0304 §4). Such a tint owes no damage
+  closure (§6), where `main` gives it one with no bound. A node that wants the blur to spill
+  puts the filter on a parent node.
+- **The composite is outermost.** A group alpha fades the finished picture, and it does not
+  commute with a filter that adds an offset or blends a colour. The blend mode is the one step
+  that reads what is behind the node, so nothing of the node can sit outside it.
+- **A node that needs another order uses a child node**, as today. The fields are never
+  reordered.
+
+A destructive mode on a node's composite (§3) changes the whole region the clips above the node
+allow (ADR-0102 §6). The node's own clip is inside the composite and does not bound it.
+
+The order is one saved layer's for the composite, the clip and a colour filter: the filter
+chain runs on the group, the clip is applied to the finished group, then the alpha and the mode
+(`save_layer_impl`). An image filter is not a member of that layer. A saved layer takes a chain
+of colour filters or one image filter (`LayerFilters`), an image filter's layer is saved at
+alpha 1 and source-over (`save_layer_with_image_filter`), and its restore carries neither
+(`RestoreOutcome::ImageFiltered`). A node with an alpha and an image filter is two groups, the
+filter's inside the composite's, and this record does not fold them.
+
+This is the order CSS gives an element: "first any filter effect is applied, then any clipping,
+masking and opacity" (Filter Effects Level 1, the `filter` property), with the element blended
+as an isolated group (Compositing and Blending Level 1, §3.1 and §3.2: "first any filter
+effect is applied, then any clipping, masking, blending and compositing", and whatever creates
+a stacking context "must be considered an 'isolated' group"). It is the order of one Skia save
+layer, whose paint "applies alpha, SkColorFilter, SkImageFilter, and SkBlendMode when restore()
+is called" under the clip in force (`include/core/SkCanvas.h:615-616`), and of a Compose
+`graphicsLayer`, which holds `alpha`, `clip`, `renderEffect`, `blendMode` and `colorFilter` on
+one layer (`compose/ui/ui/src/commonMain/kotlin/androidx/compose/ui/graphics/GraphicsLayerScope.kt:60-242`)
+and whose blur is "explicitly clipped to the content bounds"
+(`compose/ui/ui/src/commonMain/kotlin/androidx/compose/ui/draw/Blur.kt:103-106`, `:116-143`).
+
+### §3 The group composite is one value with one owner
+
+```rust
+// crates/flui-layer/src/layer/opacity.rs
+/// How a group is composited into the target under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroupComposite { /* alpha, blend, isolated: private */ }
+
+impl GroupComposite {
+    /// An alpha that is below zero or not a number is 0, and one above one is 1.
+    pub const fn new(alpha: f64, blend: BlendMode) -> Self;
+    #[must_use]
+    pub const fn isolated(self) -> Self;
+    pub const fn alpha(self) -> f64;
+    pub const fn blend(self) -> BlendMode;
+
+    /// Drawing the content straight into the target gives the same pixels: alpha 1,
+    /// source-over, not isolated.
+    pub const fn is_identity(self) -> bool;
+    /// The group shows nothing and leaves the target as it is, whatever it holds: alpha 0
+    /// under a mode that keeps the destination under a transparent source.
+    pub const fn is_hidden(self) -> bool;
+    /// The content reaches the target with the pixels it was drawn with: alpha 1 and
+    /// source-over, isolated or not.
+    pub const fn draws_as_recorded(self) -> bool;
+    /// The composite can change a pixel the content did not ink: the mode does not keep the
+    /// destination under a transparent source.
+    pub const fn reaches_past_its_content(self) -> bool;
+    /// The alpha the content is seen at: `alpha`, or 0 under a mode that shows no colour of
+    /// its source (`Clear`, `Dst`, `DstIn`, `DstOut`).
+    pub const fn shown_alpha(self) -> f64;
+}
+
+impl OpacityLayer {
+    pub fn group(composite: GroupComposite, offset: Offset<f64>) -> Self;
+    pub fn composite(&self) -> GroupComposite;
+    /// The composite with a tracked alpha sampled at `at` (ADR-0439 §2).
+    pub fn composite_at(&self, at: TrackTime) -> GroupComposite;
+}
+
+// crates/flui-rendering/src/traits/paint_effects.rs
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct PaintOpacity { /* a GroupComposite: private */ }
+
+impl PaintOpacity {
+    pub const fn new(alpha: f64) -> Self;        // source-over, as today
+    #[must_use]
+    pub const fn with_blend(self, mode: BlendMode) -> Self;
+    #[must_use]
+    pub const fn isolated(self) -> Self;
+    pub const fn alpha(self) -> f64;
+    pub const fn composite(self) -> GroupComposite;
+}
+```
+
+A node's group is drawn once and composited once, with its alpha and its mode. The two are not
+ordered against each other, so a half-transparent multiply group is one offscreen target. A
+blend inside an opacity would blend with the empty target of the opacity group, and an opacity
+inside a blend would cost a second target.
+
+No layer kind is added. `OpacityLayer` already holds the alpha and the mode, the engine already
+composites both in one pass, and the scene already knows that a mode which does not keep the
+destination under a transparent source reaches every pixel the clips allow. The layer gains the
+isolation: a group at alpha 1 and source-over that is still drawn into a target of its own.
+
+**Isolation has one owner, the layer.** The engine's `SavedLayer::force_isolation`
+(`crates/flui-engine/src/record/command_ir.rs`) and
+`LayerCompositor::force_current_layer_isolation` (`layers/compositor.rs`), which sets it, are
+deleted, and the shader mask's group is saved with an
+isolated composite. `composites` takes the `GroupComposite` in place of an alpha and a mode, so
+the three decisions the engine makes from it read the isolation at the time they are made:
+
+- `save_layer_impl` computes `changes_nothing` from `composites` when it saves the layer. An
+  isolated group is not inert there, so it folds the inherited coverage and the damage scissor
+  into its composite clip, as every other group that composites does. On `main` a flag set
+  after the save cannot reach this decision, and the shader mask is sound only because it also
+  carries a clip.
+- `LayerCompositor::pop_layer` composites when `composites` says so, with no second flag.
+- `try_elide_opacity_segment` takes the composite and refuses an isolated one: a group is
+  isolated because something inside it reads the group's own target.
+
+**Every reader of a composite calls `GroupComposite`.** The copies on `main` and what each
+becomes:
+
+| Copy | Becomes |
+|---|---|
+| `PaintContext::with_opacity` skips the scope when `alpha() == 1.0`, so a `DstIn` scope at alpha 1 would record nothing | `opacity.composite().is_identity()` |
+| `opacity_is_identity` (`layer_scope.rs`), read by `enter_layer` and `exit_layer` | deleted. Both read `layer.composite_at(tick).is_identity()`, the sampled alpha of a tracked layer included |
+| `composites` (`compositor.rs`), and through it `save_layer_impl` and `pop_layer` | takes the `GroupComposite` |
+| The contrast audit's `alpha() >= 1.0 && blend() == SrcOver` (`audit/backdrop.rs`) | `!composite.draws_as_recorded()` marks the group's children unresolved. An isolated group at alpha 1 and source-over marks nothing: its target is composited as drawn, so text in it has the backdrop it would have without the group. A group whose mode is not source-over also pushes `UnresolvedEffect` over the region it composites, as the `SaveLayer` arm of the same walk does for a command with that mode, which is what marks text in a mask's content (§4) |
+| `Layer`'s `Inspect` prints an opacity layer's `alpha`, `blend` and `offset` (`crates/flui-layer/src/inspect.rs`) | prints `isolated` beside them, so two trees that differ in an isolation do not print alike |
+| `RenderOpacity::paint_effects` and `skip_paint`, and their sliver twins, compare the alpha with 0 and 1 | `is_identity()` and `is_hidden()` of the composite they would state |
+| `PaintedChild` records a scope's `alpha()` (`paint.rs`), and `presented_nodes` multiplies a node's own `alpha()` | `shown_alpha()` in both |
+| `OpacityLayer::is_opaque`, with no caller outside its documentation | deleted |
+| `own_effect_layers` and `scope_layer` build `OpacityLayer::with_offset(alpha, …)` and drop the mode | `OpacityLayer::group(opacity.composite(), …)` |
+| `unit_alpha` (`flui-layer`) shows a subtree whose alpha is not a number, and `PaintOpacity::new` hides it | `GroupComposite::new` is the one normalisation, and it hides (§8) |
+| The differ and the scene's links test `blend().keeps_destination_under_transparent_source()` on the layer | `composite().reaches_past_its_content()` |
+
+**When a node is skipped.** `skip_paint` is `is_hidden()` of the composite the node would
+state. A group at alpha 0 under a mode that does not keep the destination is not hidden: it is
+painted and composited, and an empty `DstIn` group erases what is under it. The scene never
+drops a group for being empty or transparent. That rule has one owner, the engine's restore: a
+group with no content composites nothing only when its mode keeps the destination under a
+transparent source and no filter of it colours transparent pixels (`RestoreOutcome::Empty`,
+`LayerCompositor::pop_layer`), which is the code on `main`.
+
+**The ends of the range.** The update-only path serves a change between two values at which
+the node is painted and states the field. A producer chooses what it states at an end:
+
+- `RenderOpacity` states no field at alpha 1 and is skipped at alpha 0, unless it is asked to
+  keep its layer (`always_needs_compositing`). A crossing of either end is a `PAINT`, which its
+  setter reports today (`set_opacity`). This record does not change it.
+- `RenderBlendGroup` states its composite at every alpha and mode. A change of the alpha or
+  the mode is `COMPOSITED_LAYER_UPDATE`, except a change into or out of `is_hidden()`, which is
+  a `PAINT`: a skipped node recorded nothing to patch.
+- A filter producer keeps its field at an identity value (§1). A change into or out of a
+  hidden filter (§8) is a `PAINT`, for the reason a hidden composite's is.
+
+A patch that raises an effect's class of reach is refused by the walk, whatever the setter
+reported (§6).
+
+**What a blend reads.** A group is composited into the target it is drawn in: the surface, or
+the nearest group above it that the engine draws into a target of its own. A `Multiply` group
+inside a node at alpha 0.5, inside a filter, or inside an isolated group multiplies with what
+that group holds and not with the page, as an element inside a stacking context in CSS
+(Compositing and Blending Level 1, §3.2) and a layer inside a `saveLayer` in Flutter. Two
+nested `DstIn` groups over an opaque picture erase the page: the inner one composites into the
+outer one's empty target and leaves it empty (the `dstin_depth2` rows of §7's bench assert
+it). The same group inside a node at alpha 1 and source-over reads the page, since that node
+has no target: a fade that ends at alpha 1 changes what a blend inside it reads. A parent that
+fades a blending child states `PaintOpacity::new(alpha).isolated()`, and its group holds at
+alpha 1.
+
+`RenderBlendGroup` is a proxy whose `paint_effects` returns the composite.
+
+### §4 A mask is a clip and two groups, opened in its paint
+
+`RenderMask` has two children, the content first. It states no effect of its own. Its `paint`
+opens three scopes: a hard-edged clip to its box, inside it an isolated group
+(`PaintOpacity::new(1.0).isolated()`), and inside that the content and then the mask child in
+`ctx.with_opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn), …)`. The content is
+multiplied by the mask's alpha inside the isolated group, and the group is composited
+source-over.
+
+The clip is the mask's bound in every reader, with no rule of its own:
+
+- The paint walk closes a fragment clip over the reach inside it (`ScopeReach::Clipped`), so a
+  masked row outside a list's clip is left out like any other row.
+- The scene maps the `DstIn` group's `Link::Everywhere` out to the clip's `Link::Clip`, which
+  `Scope::through`, `map_out_spread` and the chain above a node each already cut by.
+- The engine draws both groups into targets of the clip in force (§7).
+
+The mask clips to its box: content and mask ink outside it are not shown. CSS clips a masked
+element to its mask painting area (`mask-clip`, initial value `border-box`, CSS Masking
+Level 1), and Flutter's `ShaderMask` to its rect.
+
+The mask child is laid out tight at the content's size. It is painted, and it is neither hit
+nor published to semantics. A mask hides pixels and not hits: hit testing is the content's
+geometry. An empty mask child hides the content, by §3's rule for an empty `DstIn` group. The
+mask child is drawn at a shown alpha of 0 (§3), so the presented nodes report it and its
+subtree as not shown.
+
+A mask is not a field: a field is a value pure in the object and its size, and a mask is a
+subtree that paints. It has no parameter to animate, so it needs no update-only path.
+
+### §5 A filter is a function of the size, and its lengths are the node's
+
+`paint_effects(size)` is the only input, and it is the one place a size reaches the value. An
+object whose filter is stated about a point of its box keeps the `PaintFilter` it built in its
+setter and an `Alignment`, and `paint_effects` returns `filter.clone().about(pivot)` with the
+pivot the alignment gives for `size`: a reference count and an `Offset`, no allocation and no
+value cached from a size that a later layout could leave stale. The value has no paint offset.
+The lowering moves the filter's transform stages to the node's origin and the pivot with
+`ImageFilter::try_translated`, the function the backdrop filter's lowering calls, so a filter
+stated about a point of the box stays about that point wherever the box is painted. No closure
+reaches `paint_effects`.
+
+A sigma and a radius are lengths in the node's own space, as its clip is. One function maps
+them to the device, in `flui-painting`, beside `blur_renderer_reach`, which the engine and the
+scene already share:
+
+```rust
+// crates/flui-painting/src/paint/effects.rs
+/// A kernel on the device axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceKernel { /* the two lengths, exact: private */ }
+
+impl DeviceKernel {
+    /// The sigma, or the radius, along the device's x axis and along its y axis.
+    pub const fn lengths(self) -> [f64; 2];
+    /// Whether this is the stated kernel under the map, and not the box that bounds it.
+    pub const fn is_exact(self) -> bool;
+}
+
+impl ImageFilter {
+    /// The kernel of a blur stated as `sigma` in a space `map` takes to the surface.
+    pub fn device_sigma(sigma: [f64; 2], map: &Matrix4) -> DeviceKernel;
+    /// The same for a morphology's radius.
+    pub fn device_radius(radius: f64, map: &Matrix4) -> DeviceKernel;
+}
+```
+
+- **Each axis has its own scale.** Let `M = [[a, b], [c, d]]` be the linear part of the map, so
+  that a step `(x, y)` of the filter's space is the step `(a·x + b·y, c·x + d·y)` on the
+  device. The blur's covariance on the device is `Σ = M · diag(σx², σy²) · Mᵀ`, and the device
+  sigmas are the roots of its diagonal: `√(a²·σx² + b²·σy²)` along x and `√(c²·σx² + d²·σy²)`
+  along y. Under a map that keeps the axes that is `(σx·|a|, σy·|d|)`, and under a quarter turn
+  `(σy·|b|, σx·|c|)`: the two formulas `blur_effect` holds for a backdrop on `main`, which move
+  here. A sigma of 4 under `scale(3, 1)` is 12 device pixels across and 4 down. Nothing takes
+  the larger scale for both. A morphology's square of radius `r` maps to a parallelogram, and
+  its device radii are the half sides of the box around it, `r·(|a| + |b|)` and
+  `r·(|c| + |d|)`.
+- **The kernel is exact where the device axes hold it.** For a blur that is where the
+  off-diagonal term of `Σ`, `a·c·σx² + b·d·σy²`, is zero within roundoff: under a map that
+  keeps the axes or quarter-turns them, and for a blur with one sigma under any turn of an even
+  scale, which `main`'s backdrop blur refuses. For a morphology it is a map that keeps the
+  axes or quarter-turns them.
+- **Elsewhere the same formulas give the kernel whose box bounds the stated one, and the frame
+  is drawn** (option 11). That is a blur with two sigmas under a turn, any blur under a shear
+  or under an uneven scale that is then turned, and a morphology under a turn that is not a
+  quarter turn. The stated blur's `k`-sigma contour on the device is the ellipse of `Σ`, and
+  the box around that ellipse has the half sides `k` times the two device sigmas. The drawn
+  kernel has the stated kernel's deviation along each device axis, so no pixel the stated
+  kernel reaches lies outside the drawn one. Between the axes the two differ: the drawn blur
+  is narrower along the long axis of the ellipse and wider across it, never narrower than the
+  stated blur's narrowest direction and never wider than its widest. A blur of `(σ, 0)` under
+  an eighth of a turn is drawn as an even blur of `σ/√2`. `DeviceKernel::is_exact` answers
+  false for it.
+- **No frame is refused for a kernel under a transform.** `main`'s foreground blur draws under
+  every transform, since `push_image_filter` reads no map. `main`'s backdrop blur refuses the
+  frame under a turn that is not a quarter turn (`blur_effect`,
+  `Error::UnsupportedBackdropFilter`), and that refusal is deleted when the formulas move.
+- **The bound covers the drawn kernel with no rule for a turn.** `√(p² + q²) ≤ |p| + |q|`, so
+  the device sigma along x is at most `|a|·σx + |b|·σy`, the half side of the box around the
+  mapped rectangle of the local sigmas, and the same holds along y. §6's stored bound grows a
+  rect by a multiple of the local sigmas and maps it, so it covers the drawn kernel under any
+  affine map, exact or not. A morphology's device radii are that half side exactly.
+- **Said once for a layer.** The engine reports a filter layer it draws with a kernel that is
+  not exact, at `tracing::debug!`, with the layer's address, the stated lengths and the drawn
+  ones. It keeps, for a surface, the addresses (`EntryAddress`) it has reported. A layer is
+  reported when its address joins the set, and the address joins before the event is emitted,
+  since a subscriber is user code. The address leaves when the layer is drawn exactly, or when
+  the presented version holds no filter layer at it, which the engine tests for each member on
+  each frame. The set holds no more than the scene's filter layers, and it is empty in a scene
+  with no turned or sheared kernel. A blur that stays under a shear for a thousand frames is
+  reported once, and a repaint that moves the layer to another entry of its node reports it
+  again.
+- **A perspective never reaches the function.** A transform layer with a perspective row draws
+  its subtree into a flat target under the affine transform outside the layer and resamples
+  that target (ADR-0437 §2). The map at a filter inside it is affine, and the blur is drawn
+  flat and projected with its content. A map with a cell that is not finite fails the frame's
+  recording for every draw under it, as on `main` (ADR-0437 §1), and is no rule of this record.
+- **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
+  `blur_effect` take their device kernel from it, with the map the painter holds. The scene's
+  `device_reach`, `backdrop_reach` and `footprint` (`closure.rs`) take the reach of a filter
+  under a chain as `blur_renderer_reach` of it. The candidates `transform_renderer_growth` tries
+  today, which cover both readings of a sigma, reduce to this one.
+- **Nothing stores a device length.** The engine reads the live map on each frame, and the
+  scene reads the chain it is mapping through. §6 says what a stored bound holds instead.
+
+A morphology under an uneven scale has a radius for each device axis. `ImageFilterSpec::Morph`
+and its pass hold one radius on `main`, and each takes two with the change that builds the
+field: its horizontal pass reads the first and its vertical pass the second.
+
+Skia separates the same two spaces in types: filter parameters "such as blur sigma" are
+`ParameterSpace` and are mapped into `LayerSpace` before a filter is evaluated
+(`src/core/SkImageFilterTypes.h:101-168`), and Flutter maps the filter through the matrix
+(`flow/layers/image_filter_layer.cc:94-95`). Skia then draws a turned kernel by rastering the
+content in a layer space the filter is axis-aligned in and resampling the result, which §6's
+whole-pixel rule refuses. An exact turned Gaussian without a resample is two passes, one along
+an axis and one along an oblique line (Geusebroek, Smeulders and van de Weijer, "Fast
+anisotropic Gauss filtering", IEEE Transactions on Image Processing 12(8), 2003). That pass
+draws the stated kernel where this record draws the box around it. It is the later
+improvement, and an entry of `docs/gaps.md` on acceptance.
+
+### §6 Reach, bounds and damage have one answer each
+
+A filter effect adds no bounds rule of its own. Three readers ask how far an effect reaches,
+at three precisions, and each is answered from the layer.
+
+**How far a filter reaches, in its own space.** One function of `flui-painting` states the
+bound the walk and the scene grow by, beside `blur_renderer_reach`:
+
+```rust
+// crates/flui-painting/src/paint/effects.rs
+/// How far a filter can reach past its input, in the filter's own space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalReach { /* the two lengths, the kernel stages: private */ }
+
+impl LocalReach {
+    /// The length along x and along y.
+    pub const fn lengths(self) -> [f64; 2];
+    /// The stages with a kernel, each of which adds one device pixel.
+    pub const fn kernel_stages(self) -> u32;
+    /// One length that bounds the reach on every side under any turn: the sum of the two
+    /// lengths and two of `edge`, a device pixel in the filter's units, for each kernel stage.
+    pub fn margin(self, edge: f64) -> f64;
+}
+
+impl ImageFilter {
+    pub const BLUR_REACH_PER_SIGMA: f64 = 10.0;
+    /// `None` for a filter no length bounds: one with a transform stage, or with a blur whose
+    /// tile mode is not `Decal`.
+    pub fn local_reach(&self) -> Option<LocalReach>;
+}
+```
+
+| Stage | Lengths | Kernel stages |
+|---|---|---|
+| `Blur` with `TileMode::Decal` | `(10·σx, 10·σy)` | 1 |
+| `Dilate`, `Erode` | `(r, r)` | 1 |
+| `Matrix`, `ColorAdjust`, `ColorLut`, the debug-only `OverflowIndicator` | zero | 0 |
+| `Compose` | the sum of its stages' | the sum |
+| `Transform`, and `Blur` with `Clamp`, `Repeat` or `Mirror` | none | |
+
+The renderer's reach is not linear in the sigma: it is `ceil(sqrt(3)·σ)` for the separable
+blur and steps up where the Dual Kawase pyramid takes over. For a `Decal` blur it is at most
+`BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis: the largest ratio over the sigmas
+the renderer takes is 9.8, for the smaller sigma of a pair whose larger one has just entered
+the deepest pyramid. A morphology reaches its radius, rounded up.
+
+**The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
+the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
+`crates/flui-engine/src/painter/image_filter.rs`): a `Clamp` blur smears its edge pixels to the
+clips, and a `Repeat` or `Mirror` one tiles its input across them. `main`'s scene gives such a
+blur an infinite growth (`transform_renderer_growth`, `crates/flui-layer/src/damage/closure.rs`),
+while `ImageFilter::modifies_transparent_black` answers false for every blur. So a tiled blur
+has no local reach, and its class below is `Everywhere`.
+
+**The paint walk's cull (ADR-0411).** The walk leaves out a child whose kept reach its clips
+hide, and it knows a node's effects only by what a composited-layer update cannot change. An
+effect answers the walk with one function:
+
+```rust
+// crates/flui-layer/src/layer/effect.rs
+/// How far an effect layer can change pixels, against the ink drawn inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EffectReach {
+    /// Only where its content inks.
+    Ink,
+    /// Within a length of that ink which the layer's value states (`LocalReach`).
+    Near,
+    /// Where it moves that ink, which this function does not bound.
+    Moved,
+    /// Every pixel the clips above it allow, with or without ink.
+    Everywhere,
+}
+
+impl Layer {
+    pub fn effect_reach(&self) -> EffectReach;
+}
+```
+
+A layer's class is the greatest of what it holds, and an image filter's is the greatest of its
+stages':
+
+| Layer or stage | Class |
+|---|---|
+| A clip. An opacity group whose composite does not reach past its content. A colour filter that keeps transparent black. A `Matrix`, `ColorAdjust` or `ColorLut` stage that keeps it, and the `OverflowIndicator` stage. A leader, an annotated region | `Ink` |
+| A `Blur` stage with `TileMode::Decal`. A `Dilate` or `Erode` stage | `Near` |
+| A transform. A follower. Any layer with an offset of its own. A `Transform` stage | `Moved` |
+| A colour filter, or a `Matrix`, `ColorAdjust` or `ColorLut` stage, that colours transparent black. A `Blur` stage with `Clamp`, `Repeat` or `Mirror`. An opacity group whose composite reaches past its content. A transform that follows a track. A shader mask, a backdrop filter, a mesh surface | `Everywhere` |
+
+It is the coarse form of the links the scene builds for the same layer
+(`Geometry::effect_links`). Every kind of link has its class, and a layer's class is the
+greatest among its links:
+
+| Link | Built for | Class |
+|---|---|---|
+| None, or `Clip` alone | A layer that adds no map and no reach, a clip | `Ink` |
+| `Filter`, of a filter with a local reach | An image filter | `Near` where it has a kernel stage, else `Ink` |
+| `Translate` | A layer's own offset | `Moved` |
+| `Matrix`, `Resolved` | A transform, a follower that resolves | `Moved` |
+| `Hidden` | A follower that resolves to nothing | `Moved`, the layer's class for its other answer: a hidden follower shows nothing, which every class covers |
+| `Filter`, of a filter with a transform stage | An image filter | `Moved` |
+| `Everywhere` | A filter that colours transparent black or holds a tiled blur, a composite that reaches past its content, a tracked transform, a shader mask or backdrop filter with no bounds | `Everywhere` |
+| `Extent` | A shader mask or backdrop filter with bounds | `Everywhere`: the effect changes its rect with or without ink, and the function keeps no rect |
+| `Clip` and `Extent` of one viewport | A mesh surface | `Everywhere`: it writes its whole viewport |
+
+The walk builds a node's own layers with a zero offset, so no node is `Moved` for an offset.
+It pins the scopes that build a shader mask, a backdrop filter, a leader, a follower, an
+annotated region and a mesh surface (`ScopeReach::Pinned`), so their class decides no cull.
+The table states them so that the function is total and one test compares every layer kind.
+
+The walk reads the class in three places, where `main` reads the node's own transform alone:
+
+- **Below a node with an own effect that is not `Ink` the cull is `Open`.** A child whose ink
+  a clip hides can show inside that clip once a blur spreads it or a transform moves it. A
+  tint that fills its clip needs less, and one rule for every class above `Ink` keeps the
+  patch arm's test below a single compare. The `Edge` rule is unchanged: only a transform
+  leaves it unmeasured.
+- **The node's returned reach closes over its ink by the greatest class of its own effects.**
+  `Ink` returns the ink's reach. `Near` returns it grown by a margin (`Reach::grown`), below.
+  `Moved` returns `Reach::transformed()` of it, which is `Unbounded` for a node that inked and
+  nothing for one that did not. `Everywhere` returns `Unbounded` whatever the node inked: an
+  empty group of a mode that erases still erases.
+- **The patch arm refuses a greater class.** Beside the layer-kind compare, a fresh layer
+  whose `effect_reach` is greater than the recorded layer's is not patched, and the boundary
+  repaints. Under a node whose effects were all `Ink` the cull was the cull outside it, and
+  children it left out can show under a greater class: an image filter whose colour matrix is
+  replaced by a blur, or that gains a transform stage. The compare refuses every increase,
+  though only one from `Ink` needs it, since a class changes rarely. A lesser class is
+  patched, and the node stays painted as it was. The refusal is the walk's, so no setter has
+  to know the line.
+- **A fragment scope answers the same way.** `ScopeReach::of` gives an opacity scope whose
+  composite reaches past its content an arm of its own: the cull inside is the cull outside,
+  and the reach outside is `Unbounded` whatever the scope inked, until a clip scope closes over
+  it (§4).
+
+**A node that inks under a `Decal` blur of its own has a bounded reach** (option 14). `Near`
+grows the ink's reach on every side by `LocalReach::margin` of the walk's edge (`Edge`): the
+sum of the filter's two lengths and two edges for each kernel stage. A row with a blur of
+sigma 4 whose ink lies more than 80 logical pixels and three edges from a list's clip is left
+out, its reach is kept, and a clean row is not walked. A row nearer than that is painted,
+since its halo may reach in. Where the edge has no measure the reach is `Unbounded`.
+
+- **What the margin covers.** The reach is kept in the content's space, and the clips it is
+  tested against are in that space too. A map above the content carries both, so the test
+  holds on the device when the drawn kernel's device box, mapped back, lies inside the margin.
+  Under a map that keeps the axes the box maps back to the two lengths, each on its own axis.
+  Under a turn of an even scale `s` a device box with the half sides `p` and `q` maps back
+  inside a square of half side `√(p² + q²) / s`, and with §5's device sigmas that is 10 times
+  `√(σx² + σy²)`, at most the sum of the two lengths. A morphology's box under an eighth of a
+  turn maps back to `2·r`, the sum exactly. The device pixel of a kernel stage maps back
+  inside `√2` edges.
+- **What it does not cover.** Under a map above the content that shears, or that turns an
+  uneven scale, §5 draws a kernel wider than the stated one, and the margin is measured from
+  the stated one. A row whose stated kernel misses the clip is left out while the drawn one
+  reaches into it. The walk cannot see a map the scene applies above a content (ADR-0411 §3),
+  which is the reason its edge is too narrow under an ancestor's scale below 1. The entry of
+  `docs/gaps.md` for that case
+  ([gaps.md](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)) gains
+  this one on acceptance, and both close when a content's paint is given the map above it.
+- **A sigma is patched in both directions.** A blur is `Near` at every sigma, so a change of
+  sigma is no change of class. Nothing kept depends on the old sigma. The cull below the node
+  is `Open` at every sigma. A composited-layer update forgets the reach kept for the node and
+  for every node above it (`forget_reaches_over`, ADR-0411 §3), so the next paint of its
+  parent measures it again. An update of a node that is left out has no layer to patch, so
+  the boundary repaints, walks down to the node and decides by the reach that paint returns
+  (ADR-0411 §3): a row whose blur grows until its halo reaches the clip comes into the
+  content. A refusal of a larger sigma would repaint the subtree on every frame of a blur
+  that grows, against the first driver, and is not made.
+
+**The scene's footprint (ADR-0304 §4).**
+
+- **One space.** The filter layer sits at the node's origin in its boundary's content, where
+  the node's chunks are. The scene maps a bound through the chain once and rounds it outward
+  once, at the surface (ADR-0098 §6). No layer is drawn through an integral transform that its
+  bounds were not computed with.
+- **A filter's links.** `effect_links` pushes `Link::Filter` for an image filter, and
+  `Link::Everywhere` after it when the filter's class is `Everywhere`: it colours transparent
+  black, as on `main`, or it holds a blur whose tile mode is not `Decal`, which `main` leaves
+  to an infinite kernel. A tiled blur's footprint is what its clips allow.
+- **A filter under a chain that ends on the surface** grows what it takes by
+  `blur_renderer_reach` of §5's device kernel under the map at that link, on each axis
+  (`map_out_spread`, and the chain above a node). The footprint never covers less than the
+  renderer draws.
+- **A stored bound holds the filter's reach in the filter's own space.** A node does not know
+  the scale above it (ADR-0425 §8). At a `Link::Filter` whose filter has a local reach,
+  `Scope::through` grows the scope's local rect by the two lengths, each on its axis, and adds
+  one device pixel to the scope's kernel for each kernel stage. Mapped through any affine
+  chain, the grown rect covers the device reach, by §5's inequality: a matrix link scales the
+  reach with the rect, so `Link::Matrix` and `map_out_spread` need no kernel rule, and a
+  patched ancestor scale republishes nothing below it. The kernel keeps its other members:
+  the pixel of a paragraph and of each moving translation (ADR-0425 §3).
+- **A transform stage keeps `main`'s rule.** It moves the scope's rect by its map, in the
+  filter's space (`moved`). Its read of whole device pixels spreads by a device length that
+  only a uniform magnifier bounds inside a boundary, so any other transform stage has an
+  infinite kernel, and its stored bound is the nearest clip above it (`device_spread`,
+  ADR-0304 §4: "a transform filter that is not a uniform scale has no kernel bound inside its
+  boundary"). This record changes neither. A blur stage and a transform stage of one
+  composition are folded in their order, as `device_spread` folds them on `main`.
+- **Under a projection** the grown rect is projected with the content's own (`mapped`), which
+  is where the engine's flat target puts the halo (§5, ADR-0437 §2). The device pixel of a
+  kernel stage passes a projection unscaled, as the kernel's other members do on `main`
+  (`Scope::through`, `map_out_spread`). A kernel scaled through a projection that magnifies is
+  not decided by this record.
+- **What the linear bound costs.** A stored bound over-reports a small blur: 40 logical pixels
+  for a sigma of 4, where the renderer draws 7 device pixels. A stored bound decides the cull
+  of a clean subtree and the footprint of a placed node, and ADR-0304 §4 lets both
+  over-report. The footprint of a changed filter is the exact one above.
+- **The clip spends the outset.** With the filter inside the clip (§2), a node that clips has
+  a footprint inside its clip.
+- **Whole pixels.** A group's target is a rectangle of whole root pixels at a whole-pixel
+  origin: the engine's `RootRect`, `AttachmentOrigin` and `TexelRect`
+  (`crates/flui-engine/src/pixel_space.rs`) admit nothing else, and only
+  `RootRect::in_attachment` converts between them. A group's texels are the surface's pixels.
+  Content inside a group lands on the device pixels it would land on without the group, and a
+  group is never resampled. A blur's target is aligned so that its downsample texel centres
+  survive a move by whole pixels (`blur_grid_alignment`,
+  `crates/flui-engine/src/filters/blur.rs`).
+- **Motion.** A filtered subtree under a moving translation is carried in whole device pixels
+  (ADR-0425 §3), and a viewport lays out at a whole device pixel of its scroll offset
+  (ADR-0425 §6), so a blur over scrolled content reads the same texels on every frame of the
+  scroll.
+- **A changed effect damages its old and new bounds** (ADR-0304 §4). The paint walk does not
+  run, and the raster side draws the group again inside the damage.
+
+**The damage closure (ADR-0304 §6).** The engine cuts the composite of every group that
+composites by the scissor it inherits, a partial frame's damage, and records the group's
+children unscissored (`save_layer_impl` in `crates/flui-engine/src/painter/layer.rs`,
+`begin_clip_group` in `crates/flui-engine/src/record/state_stack.rs`). A group writes no pixel
+outside the damage. The scene walk draws every chunk whose reach meets the damage
+(`SceneVersion::subtree_cull`), so a group's input is whole inside it. A closure is owed only
+where a pixel of the output reads the input at another pixel:
+
+- **A filter whose stages each read one pixel has no closure** (option 16): a colour filter,
+  and an image filter of `Matrix`, `ColorAdjust` and `ColorLut` stages, whether or not it
+  colours transparent pixels. Inside the damage its input is whole and its output is a
+  function of that pixel, and outside the damage nothing is written. On `main` such a filter
+  that colours transparent pixels is `Closure::Unbounded`, and `close_over` answers
+  `Full(Unbounded)` for a set that holds one before it tests any overlap, so one tinted icon
+  makes every partial frame of the window a full one. `read_closure` answers `Closure::None`
+  for it, and `direct_closures` pushes nothing.
+- **A filter with a kernel or a transform stage keeps the closure `main` gives it**: the
+  footprint of its content under the filter, read and written whole
+  (`filter_closure`). A stage of it that colours transparent pixels adds nothing: outside that
+  footprint its input is transparent and its output is one colour, which the damage alone
+  redraws. Whether such a closure can shrink to the damage grown by the kernel's reach
+  depends on the pyramid's grid being the same in a partial frame and a full one, which this
+  record does not claim.
+- **A filter that holds a tiled blur has the closure of its clips.** Its output at a pixel
+  reads its input anywhere, so damage that meets it takes all it writes. `direct_closures`
+  gives it `Bounded { reads, writes }` of its scope's reach on the surface, which the chain's
+  clips cut (`Geometry::entry_reach`, the read it makes for a chunk that reads the
+  destination), and `Closure::Unbounded` only where no clip bounds it, which is what `main`
+  answers for every such blur. The cost is one walk of the filter's chain in each frame's
+  closure, O(depth), counted with the reads `direct_closures` already counts.
+- **`LayerDiffer`, the oracle a footprint must cover (ADR-0304 §11), states the same bounds.**
+  Three of its arms set `clipped = false` on `main` and place the whole surface (`place`):
+  the arm for an opacity layer whose composite reaches past its content, and the two for a
+  filter that colours transparent pixels. Each keeps `clipped`, so each places the region its
+  clips allow, which is what the scene's links give and what the engine composites. The two
+  filter arms push no `Closure::Unbounded`. An arm for a tiled blur places the same region and
+  pushes the bounded closure. With them `patch_damage_covers_diff_damage` holds over scenes
+  with a `DstIn` group, a tint and a tiled blur under a clip.
+
+### §7 A group's region and cost, and who may avoid it
+
+**A group's region.** A group is one offscreen target and one composite. On `main` the target
+of a group whose layer states no bounds is the clip in force, so a tinted 40 × 40 icon under no
+clip layer is drawn into a target the size of the viewport. This record gives a group the
+footprint of its scope:
+
+- The engine's scene walk opens an opacity group, a colour-filter group and an image filter's
+  output over the reach of the scope under the effect, cut by the clip in force. The scene
+  answers that reach from the fold of a node's content that gives a foreground filter its
+  input today (`Geometry::filter_inputs`), one fold of the node for all its effects, counted
+  in `filter_input_reads`.
+- A scope with no bound keeps the clip in force, and so does a group whose composite reaches
+  past its content and a filter whose class is `Everywhere` (§6), a tint that colours
+  transparent pixels and a tiled blur among them: each writes every pixel its clips allow.
+- The region is read from the scene on each frame, so nothing is kept beside the layer.
+
+**Measured.** `FLUI_REQUIRE_GPU=1 cargo heli bench -p flui-engine --features testing --bench
+offscreen_resource_cache -- "effect_group|mask_depth"`, on this container's software Vulkan
+(Mesa 25.2.8 lavapipe, four cores), from recording to the last readback byte, criterion median
+of 20 samples. The rows are `effect_groups` in
+`crates/flui-engine/benches/offscreen_resource_cache/`: a red square with a blue rectangle over
+its left half, under no layer, under one and under one nested in another, with no bounds and no
+clip, so each group's region is the whole surface.
+
+| Group, milliseconds | 128 × 128: none | one | two nested | 512 × 512: none | one | two nested |
+|---|---|---|---|---|---|---|
+| Alpha 0.5, source-over | 0.43 | 0.82 | 1.26 | 1.46 | 3.57 | 4.36 |
+| Alpha 0.5, `Multiply` | 0.44 | 0.81 | 1.27 | 1.86 | 3.20 | 4.09 |
+| Alpha 1, `DstIn` | 0.36 | 0.81 | 1.25 | 1.69 | 2.98 | 4.95 |
+| Colour filter, grayscale | 0.35 | 1.11 | 1.85 | 1.79 | 3.97 | 7.00 |
+| Blur, sigma 3 | 0.39 | 1.72 | 2.99 | 1.58 | 10.46 | 18.55 |
+
+The five rows under "none" are one scene, and their spread (0.35 to 0.44 ms, 1.46 to 1.86 ms)
+is the noise of one run: a difference below about 0.4 ms at 512 × 512 ranks nothing. Above it
+the rows say this:
+
+- an opacity group costs 0.8 to 2.1 ms at 512 × 512 and about 0.4 ms at 128 × 128, with any
+  mode: the mode is a blend state of the composite, and neither the first group nor the second
+  is the dearer one beyond the noise;
+- a colour filter's group costs 2.2 to 3.0 ms and 0.75 ms, about twice an opacity group;
+- a blur of sigma 3 costs 8 to 9 ms and 1.3 ms for each group, three times an opacity group
+  on the small target and four to ten times on the large one;
+- every cost grows with the target's pixels (sixteen times the pixels cost six to seven times
+  the blur and two to five times the others), so the region rule above is the lever: a group
+  over a 40 × 40 icon is not a group over the viewport.
+
+The committed `mask_depth` rows of the same bench, where each level is a `ShaderMaskLayer`
+(one isolated group and a shader drawn over its whole target with `DstIn`), give 1.51, 3.17,
+9.92 and 19.04 ms at depth 0, 1, 4 and 8 at 512 × 512 in the same run: 2.2 ms for each level,
+at the top of an opacity group's range.
+
+A software rasteriser pays for every pixel on the CPU, so these are the shape of the cost and
+not a hardware figure. The cost on a hardware GPU is not measured. The change that builds the
+blend group commits a perf scenario for one group and holds its render passes, texture copies
+and target texels with `Baselines`, and the run on a desktop GPU and a tiling mobile GPU is a
+row of `platform-parity.toml`.
+
+Three rules follow:
+
+- **The engine avoids a group only where the pixels are equal.** It already draws a
+  source-over opacity group without a target when its draws are disjoint
+  (`try_elide_opacity_segment`, `crates/flui-engine/src/painter/opacity_elision.rs`), the
+  check Flutter's display list and Impeller make (`dl_builder.cc:726-728`,
+  `impeller/display_list/canvas.cc:1848-1854`), and never for an isolated group (§3). No
+  author-facing switch trades pixels for speed. Compose's `CompositingStrategy.ModulateAlpha`
+  is such a switch, and it "can provide different results" when content overlaps
+  (`compose/ui/ui-graphics/src/commonMain/kotlin/androidx/compose/ui/graphics/layer/CompositingStrategy.kt:56-66`).
+- **A node's composite, clip and colour filter may become one group.** Today each of a node's
+  effect layers opens its own saved layer. §2's order is the order of one saved layer for those
+  three, so the engine may open one for them when the mode keeps the destination under a
+  transparent source, and a chain of colour filters in one saved layer can then run as one
+  pass. That fold is an engine change with its own measurement. This record requires only that
+  it stay exact. An image filter stays a group of its own (§2).
+- **No group's pixels are kept between frames.** A kept texture is option 9.
+
+### §8 Failure paths
+
+- **A parameter is normalised in one place for each type.** `GroupComposite::new` makes an
+  alpha that is below zero or not a number 0 and one above one 1, as `PaintOpacity::new` does
+  on `main`, and `unit_alpha`, which shows a subtree whose alpha is not a number, is deleted.
+  A filter is normalised by a function of `flui-painting`, whose answer is a filter or the
+  statement that nothing is shown:
+
+  ```rust
+  // crates/flui-painting/src/paint/effects.rs
+  /// A filter whose parameters are in range, or `Hidden`: a parameter was not finite, and
+  /// the node that states the filter paints nothing.
+  #[derive(Debug, Clone, PartialEq)]
+  #[must_use]
+  #[expect(
+      clippy::exhaustive_enums,
+      reason = "a filter is drawn or its node is skipped: a third answer is a third paint rule"
+  )]
+  pub enum Normalized<F> { Filter(F), Hidden }
+
+  impl<F> Normalized<F> {
+      pub const fn is_hidden(&self) -> bool;
+      pub const fn filter(&self) -> Option<&F>;
+  }
+  impl ColorFilter { pub fn normalized(self) -> Normalized<Self>; }
+  impl ImageFilter { pub fn normalized(self) -> Normalized<Self>; }
+  ```
+
+  A sigma or a radius below zero becomes zero: an animation that overshoots zero filters
+  nothing. A parameter that is not finite, in either sigma, a radius, a matrix, an adjustment
+  or a stage of a composition, gives `Hidden`.
+- **A hidden filter hides its node by the rule that hides an alpha of 0 (§3).** No filter
+  stands in for it: no layer is recorded, so no matrix of zeros reaches a lowering, and the
+  backdrop filter's, which takes a blur or a transform and no other filter (`backdrop.rs`),
+  is never asked for one.
+  - `RenderColorFiltered`, `RenderImageFiltered` and `RenderBackdropFilter` keep the
+    `Normalized` value their constructor and their filter setter build. While the producer is
+    enabled, `skip_paint` answers its `is_hidden()`, and the walk records nothing of the node
+    or below it and returns `Reach::Pinned`, as for a node at alpha 0. A disabled producer
+    applies no filter and paints its child, whatever the filter holds.
+  - `paint_effects` states the field from `Normalized::filter()`, so a skipped node states
+    none and the scene never holds a hidden filter.
+  - A setter reports `PAINT` for a change between `Filter` and `Hidden`: a skipped node
+    recorded nothing to patch. `RenderBackdropFilter::set_filter` reports `PAINT` for every
+    change already.
+  - `PaintContext::with_backdrop_filter` normalises the filter it is given. For `Hidden` it
+    opens no scope and does not run its closure, so a render object that calls it without
+    the proxy follows the same rule.
+  - A hidden backdrop filter paints no child and filters nothing: what is behind it shows
+    unfiltered. A hidden subtree filter shows nothing of its subtree. A blur over a subtree,
+    used to hide it, does not show it for one bad value. A backdrop blur used to hide what
+    is behind it has no such answer, since nothing this node records can cover a backdrop
+    another node painted.
+- **The engine still checks what it is given.** `validate_image_filter_parameters` and
+  `ImageFilterSpec::validate` refuse a negative or not finite length in a layer tree the
+  engine did not get from these constructors, and a length an `f32` cannot hold once §5 has
+  scaled it. After `normalized` the first two do not fire for a filter of this record. They
+  are a check of the engine's input, and they normalise nothing.
+- **A length past the engine's sampling budget** is the engine's to refuse
+  (`GpuResources::admit_effect_work`), as for a backdrop filter.
+- **A kernel the device axes cannot hold** is drawn by the kernel whose box bounds it, and
+  reported once for its layer (§5). No frame is refused for it.
+- **A transform filter that cannot follow its node** (the move leaves a coefficient that is not
+  finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
+  (`backdrop_filter_at`, which serves both).
+- **No user code runs.** `paint_effects` stays pure, so a filter effect adds no point where a
+  callback, a `Drop` or a waker runs under the walk. A panic in an object's `paint_effects`
+  poisons the frame, as today (`PoisonPhase::Paint`, `PoisonPhase::LayerUpdate`).
+- **Nesting.** A group counts toward the engine's limit of 64 nested effects, past which the
+  engine opens no layer and records a typed limit error (`RecordError::Limit`,
+  `save_layer_impl`).
+- **A patch that cannot apply.** A change of layer kind at one position, or a greater class
+  of reach (§6), is refused by the walk and repaints the boundary.
+
+### §9 A colour operation on one draw is the draw's
+
+An image's tint and inversion are colour operations on one draw. They compose in the draw's own
+colour filter and open no group: `RenderImage` returns no `PaintFilter`. The composed colour
+filter is a value of `flui-painting`, whose stages apply left to right, each on straight alpha
+and clamped to `0.0..=1.0`, the arithmetic `color_filter.wgsl` holds for a layer's filter and
+an image draw alike. Nested subtree filters and a composed draw filter of the same stages give
+the same pixels. Its representation is `flui-painting`'s to choose inside the size its
+`DrawOp` asserts.
+
+### §10 A native view
+
+The scene has no form for a native view
+([gaps.md](../gaps.md#no-native-views-inside-the-ui-web-view-map-video)), so there is nothing
+to filter and this record builds no rule. An external texture is content: its pixels are drawn
+into the group and filtered, blended and masked like any other.
+
+The effects of this record change pixels FLUI rasters. A view the OS composes has no pixels in
+a group. The record that brings native views answers, from the effects on a placement's chain,
+what a view under a filter, a mask or a group that composites does, and the answer is not a
+view shown unfiltered over filtered content.
+
+### What acceptance changes in accepted records
+
+A `Proposed` record supersedes nothing. Accepting this one supersedes these clauses:
+
+| Record | Clause | What it becomes |
+|---|---|---|
+| ADR-0304 §4 | "the renderer takes a blur or morphology kernel in physical pixels whatever the transform, so a bound in the boundary's space, which a shrinking ancestor shrinks, cannot hold it" | The renderer scales a kernel by the map from the filter's space to the surface, on each axis (§5). A stored bound holds a filter's reach in the filter's own space, by the linear bound of §6, and the kernel holds one device pixel for each kernel stage, beside the pixels ADR-0425 added. A blur whose tile mode is not `Decal` has no such reach, and its links hold `Link::Everywhere` |
+| ADR-0304 §4 | "A filter adds its own kernel to the maximum of its children's" and "inside a boundary a filter moves what it takes and leaves its spread to the kernel" | A filter with a local reach grows its scope's bound by it and adds one device pixel to the kernel for each kernel stage (§6). A transform stage keeps the rule the section gives it |
+| ADR-0304 §6 | A filter that colours transparent pixels has `Closure::Unbounded` (`read_closure`) | A filter whose stages each read one pixel has `Closure::None`, whatever it writes. One with a kernel keeps the closure of its content's footprint. One that holds a tiled blur has the bounded closure of its scope's reach, and `Unbounded` only where no clip bounds it (§6) |
+| ADR-0304 §6 | "for a blur, the kernel's reach as the renderer implements it, under the norm of the CTM" | Under the device kernel of §5, on each axis |
+| ADR-0411 §1 | "a transform scope or the node's own transform effect makes a bounded reach `Unbounded`" | A node's own effects close over its reach by their greatest class: `Near` grows a bounded reach by its margin, `Moved` makes it `Unbounded`, and `Everywhere` makes the reach `Unbounded` whatever the node inked (§6) |
+| ADR-0411 §2 | "Inside a transform scope, under a node's own transform effect and inside a pinned scope it is `Open` again" | Also under a node whose own effects hold one whose `effect_reach` is not `Ink` (§6) |
+| ADR-0411 §2 | "An update of a node's own effects can bring or take a transform and so open or close the cull below it" | An update that raises an effect's class of reach is also refused and repaints (§6) |
+| ADR-0411 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | A shear or a turned uneven scale above the content is another, for a node under a blur of its own (§6) |
+| ADR-0425 §8 | "a node does not know the scale above it", for the stored bounds | Stands, and is why a stored bound holds a filter's reach in local units. Both `StoredBounds` members take it |
+| ADR-0321 §1 | `opacity`: "its own, every ancestor's and their paint scopes', multiplied" | Each factor is the composite's `shown_alpha` (§3): a subtree drawn under a mode that shows no colour of its source is presented at 0 |
+
+ADR-0102 §6 stands: a group composites its whole region with its mode. ADR-0099 §1 to §4 state
+the same rule and are superseded by ADR-0102, so this record cites ADR-0102 alone.
+
+The changes that build each section rewrite these, by path:
+
+- `crates/flui-layer/ARCHITECTURE.md`, the damage paragraph: the sentence that gives a
+  backdrop filter "the larger of its local reach scaled by the transform and the renderer's
+  physical-pixel growth"; the sentence that a colour or image filter that paints transparent
+  black "has no bound and makes the frame `Full(Unbounded)`"; "an opacity layer whose blend
+  changes pixels under a transparent source damages the whole surface", which becomes the
+  region its clips allow; and the two reasons it gives from the engine, "the engine composites
+  the offscreen unscissored" and "since the engine composites its whole output", which the
+  engine does not do (§6). Beside it, the sentence that a subtree carries "the device-pixel
+  kernel its filters spread by (the renderer takes a kernel in physical pixels…)".
+- `crates/flui-layer/src/scene/geometry.rs`: the documentation of `Scope` and of
+  `Scope::through` ("A filter moves what it takes and adds its spread to the kernel
+  (`device_spread`)…").
+- `crates/flui-layer/src/damage/closure.rs`: the documentation of `read_closure`,
+  `device_reach`, `device_spread`, `renderer_growth` and `transform_renderer_growth`, each of
+  which states the renderer's kernel as physical pixels or covers two readings of a sigma, and
+  `read_closure`'s sentence that "the renderer composites its whole output unscissored".
+- `crates/flui-layer/src/damage/differ.rs`: the comment of the colour-filter arm of
+  `LayerDiffer` ("The renderer records its child under the damage scissor but composites the
+  filtered result without one…"). The engine cuts that composite by the scissor
+  (`save_layer_impl`), so the comment states a renderer `main` does not have, and it goes with
+  the arm's `clipped = false` (§6).
+- `crates/flui-engine/src/tests/damage_readback.rs`:
+  `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`. Its comment says the renderer blurs
+  "with the filter's sigma in physical pixels whatever the transform", and it expects a halo of
+  `ceil(sqrt(3) × sigma)` pixels under a transform that shrinks to a quarter. The expectation
+  changes because the rule does: the halo shrinks with the content.
+- `crates/flui-engine/ARCHITECTURE.md`: "A backdrop blur takes axis-preserving transforms",
+  which becomes §5's rule for both filters: every affine transform, with the kernel that
+  bounds the stated one where the axes do not hold it.
+- Every sentence that gives three effects as the whole order, in each spelling: "opacity,
+  clip, transform" (`crates/flui-rendering/ARCHITECTURE.md`,
+  `pipeline/owner/paint/effect_layers.rs`, `storage/node.rs`, the comment of the patch arm in
+  `pipeline/owner/paint.rs`), "opacity, clip, and transform"
+  (`traits/render_box.rs`, `traits/render_object.rs`, `traits/render_sliver.rs`) and "no
+  opacity, clip, or transform layer" (`traits/paint_effects.rs`).
+- `crates/flui-rendering/ARCHITECTURE.md`: the `ImageFiltered` and "`blend` on `PaintOpacity`"
+  rows of "Deferred producers", and "A paint leaves out what a fragment clip hides", which
+  names a transform scope and the node's own transform as what opens the cull.
+- `crates/flui-rendering/src/pipeline/owner/paint/reach.rs`: the module documentation and
+  `ScopeReach::Through` ("an opacity, a clip this module does not bound").
+- `docs/gaps.md`: the entry "No widget filters its subtree's colours or pixels" closes with
+  the filter field. Two entries open: the oblique pass that draws a turned or sheared kernel
+  as stated (§5), and the fold of a node's composite, clip and colour filter into one saved
+  layer (§7). The entry "A clip in a node's own content under an ancestor's scale below 1"
+  gains the blurred node under an ancestor's shear or turned uneven scale (§6).
+
+The spec that builds this record changes with it, in
+`docs/plans/specs/render-object-coverage/`:
+
+- `requirements.md`, the subtree filter's acceptance: the test of a clip and a filter on one
+  node is two tests, a structure test in `flui-rendering` and a readback in `flui-engine`
+  ("Confirmation"). The blend group's requirement "A group that is fully transparent or empty
+  pushes no layer" becomes §3's rule: the layer stays, and the engine composites nothing for a
+  group that is empty under a mode that keeps the destination.
+- `tasks.md`, the subtree filter's task: its files gain the sources this record names in
+  `flui-painting` (`is_identity`, `normalized`, `device_sigma` and `device_radius`,
+  `local_reach`, the closing of `ColorFilter`), `flui-layer` (`EffectReach`, `closure.rs`,
+  `scene/geometry.rs`, `scene/footprint.rs`, the filter arms of `damage/differ.rs`) and
+  `flui-engine` (`layer_scope.rs`, `state_stack.rs`, `painter/backdrop.rs`, `painter/layer.rs`,
+  the scene walk and its set of reported layers), where it lists `flui-engine` for tests
+  alone. Its size grows with them.
+- `tasks.md`, the blend group's task: it adds no layer file. Its files are
+  `crates/flui-layer/src/layer/opacity.rs` (`GroupComposite`), `crates/flui-layer/src/inspect.rs`
+  and the opacity arm of `damage/differ.rs`, the engine's `layers/compositor.rs`,
+  `record/command_ir.rs`, `painter/layer.rs`, `painter/opacity_elision.rs` and
+  `painter/shader_mask.rs`, and `flui-rendering`'s `context/paint.rs`, `audit/backdrop.rs` and
+  `pipeline/owner/presented.rs`.
+
+### What each change builds
+
+Two changes build this record, the filter first.
+
+- **The filter field** builds §1, §2, §5, §6, §7's region and §8's filter rules: the field
+  and its lowering, the two producers and their widgets, `is_identity` and the engine's guard,
+  `normalized` and the hidden rule of the three producers that read it, `device_sigma` with
+  its three callers and the report of a kernel that is not
+  exact, `local_reach` with the stored bound, the closures and the differ's filter arms,
+  `EffectReach` in the walk, and the closing of `ColorFilter` ("Confirmation").
+- **The blend group** builds §3, §4 and the rest of §8: `GroupComposite` and every reader of
+  the table, the deletion of `force_isolation`, the differ's opacity arm (§6), `RenderBlendGroup`,
+  `RenderMask` and their widgets, and the perf scenario.
+
+Until the second lands, `OpacityLayer` keeps its alpha and mode as fields, and the copies of
+§3's table stand as they are on `main`: the first change adds no reader of a composite's
+identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives it
+`reaches_past_its_content`.
+
+### Consequences
+
+- Good, because a filter, an alpha and a blend mode animate without a `paint` of the subtree,
+  where Flutter repaints for a colour filter and adds a boundary for the others.
+- Good, because a node's alpha and blend mode are one group by construction, and its clip and
+  colour filter can join that group without a change of pixels.
+- Good, because a node's clip bounds its blur and its tint in the footprint. A tint owes no
+  damage closure and a tiled blur's closure is its clips, so neither makes every partial
+  frame a full one, as each does on `main`.
+- Good, because a row under a blur of its own is left out by a clip like any other row, once
+  its halo cannot reach the clip, and a sigma still animates without a paint.
+- Good, because a blur keeps its logical radius at every pixel ratio and under every scale, on
+  each axis, and a subtree blur and a backdrop blur read one function.
+- Good, because the identity of a composite, the isolation, a filter's device length and an
+  effect's reach each have one function, where `main` has a copy of the first in each reader
+  and two units for the third.
+- Good, because a group over a small subtree is drawn into a target of that subtree's
+  footprint.
+- Bad, because a foreground blur under a scale draws a kernel of another size than it does
+  today: its sigma becomes logical. A backdrop blur does not change, since its sigma already
+  is. The change is a changelog entry of the change that builds §5.
+- Bad, because a blur with two sigmas under a turn, any blur under a shear or under a turned
+  uneven scale, and a morphology under a turn are not the stated kernel until the oblique pass
+  of §5 is built: the drawn one is wider across its long axis and narrower along it. Flutter
+  and CSS draw the stated kernel. Every frame is presented, where `main`'s backdrop blur
+  refuses one under a turn.
+- Bad, because a node with an alpha and an image filter is two groups, and a fade over a blur
+  rasters the blur again on every frame of the fade (§7's blur row). Option 9 would avoid it.
+- Bad, because a stored bound over-reports a small blur by the linear bound of §6, and the
+  paint walk's margin by twice that for an even blur.
+- Bad, because the paint walk leaves out a blurred row whose drawn kernel reaches its clip,
+  under an ancestor in another content that shears or turns an uneven scale (§6). The miss
+  is recorded in `docs/gaps.md` with the walk's edge under a scale below 1.
+- Bad, because a blur whose tile mode is not `Decal` is never left out by the cull, and
+  damage that meets it takes all its clips allow.
+- Bad, because a backdrop blur whose sigma is not a number leaves what is behind it sharp and
+  drops its child (§8): the rule hides the node, and a backdrop is not the node's to hide.
+- Bad, because a transform stage of a filter moves pixels and nothing else: hit testing,
+  semantics bounds and the presented rect stay the layout's, as under Flutter's
+  `ImageFiltered` and a CSS `filter`. A node that is to be hit where it is drawn states the
+  `transform` field.
+- Bad, because a fade that ends at alpha 1 changes what a blend inside it reads, unless the
+  fading node isolates its group (§3). CSS and Flutter have the same step.
+- Bad, because `PaintOpacity` and `OpacityLayer` are named for the alpha and now carry a mode
+  and an isolation. A rename moves every opacity producer and is not made here.
+- Bad, because a blur that should spill past a clip, or an opacity inside a filter, needs a
+  second node, and a mask clips to its box.
+- Bad, because a mask costs two groups, and a destructive mode on a node reaches every pixel
+  the clips above it allow and is never left out by the cull.
+- Neutral, because the contrast audit answers `UnresolvedEffect` for text inside a filter or a
+  group that changes its content's pixels, and for text a group of another mode than
+  source-over composites over, once its `Layer::Opacity` arm reads the composite (§3). Text in
+  a group that is isolated and nothing else stays resolved. On `main` the arm marks the
+  children of a group only, so text under a mask's content would read as resolved.
+- Neutral, because a node with effects is still no repaint boundary: its layers live in the
+  enclosing boundary's content (ADR-0253).
+
+### Confirmation
+
+Each test names the crate that owns the line it pins and fails when the decision is broken.
+Pixel decisions are readbacks in `flui-engine`, on lavapipe.
+
+- **The compiler.** `PaintEffects` and `PaintOpacity` are `#[non_exhaustive]`, and
+  `PaintFilter` and `GroupComposite` have no public field, so no crate builds an effect outside
+  the constructors or states another order. `enter_layer` and `exit_layer` match `Layer` with
+  no wildcard, and `ImageFilter` is exhaustive, so a new layer or image filter does not compile
+  until each lowering has an arm. `ColorFilter` is `#[non_exhaustive]` on `main`, and
+  `push_color_filter` ends in a wildcard arm that draws a filter it does not know unfiltered.
+  The change that builds the filter field closes the enum, with the reason `ImageFilter`
+  states for its own closure (`#[expect(clippy::exhaustive_enums, reason = "…")]`, ADR-0329),
+  and deletes that arm.
+- **§1**, in `flui-rendering`'s tests:
+  `a_node_with_a_clip_and_a_filter_pushes_the_clip_outside_the_filter` (the layer order, on an
+  object that returns both), `a_filter_change_does_not_repaint_the_child`,
+  `a_disabled_image_filter_pushes_no_layer`,
+  `harness_a_filtered_nodes_effects_read_allocates_nothing` and
+  `a_patch_of_four_effects_allocates_nothing` under `CountingAllocator`. In `flui-painting`:
+  `is_identity` holds for each row of §1's table and for no neighbouring value. In
+  `flui-engine`, over `GpuWork`: `an_identity_filter_opens_no_group`, a table with a row for
+  each identity of §1, each beside a value one step away that opens a group, and a row for the
+  identity composite.
+- **§2**, as engine readbacks: `a_clip_outside_a_blur_cuts_the_halo` (a pixel two device
+  pixels outside the clip is the page, and one inside it at the edge is blurred),
+  `a_mode_filter_fills_its_clip_and_no_more`, a row for each filter kind,
+  `an_image_filter_under_an_alpha_is_two_groups`,
+  `a_filtered_subtree_at_an_offset_paints_at_that_offset` and
+  `a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge`, which compares a
+  partial frame with a full one.
+- **§3**, one test for each reader of the composite. Those that read the identity run on a
+  group at alpha 1 and source-over that is isolated, which every copy on `main` reads as the
+  identity:
+  `with_opacity_records_an_isolated_scope` and
+  `with_opacity_records_a_dst_in_scope_at_full_alpha` (`flui-rendering`),
+  `an_isolated_group_opens_a_target` and `an_isolated_group_of_disjoint_draws_is_not_elided`
+  (`flui-engine`, over `GpuWork`),
+  `a_partial_frame_inside_an_isolated_group_matches_a_full_frame` (the scissor decision of
+  `save_layer_impl`), and `a_child_drawn_in_a_dst_in_scope_is_presented_at_zero`. The audit:
+  `text_inside_an_isolated_group_at_full_alpha_is_resolved`,
+  `text_under_a_multiply_group_is_unresolved` and `text_in_a_masks_content_is_unresolved`.
+  In `flui-layer`:
+  `a_composite_is_the_identity_only_at_full_alpha_source_over_and_not_isolated`,
+  `an_isolated_composite_at_full_alpha_draws_as_recorded`,
+  `an_opacity_layers_inspection_prints_its_isolation` and
+  `an_alpha_that_is_not_a_number_hides`. Readbacks:
+  `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
+  `a_half_transparent_blend_group_composites_once_against_the_page`, which also records one
+  offscreen group, `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
+  `a_blend_group_inside_a_faded_parent_blends_with_the_parents_group`,
+  `a_dst_in_group_at_alpha_zero_erases_what_is_under_it` and
+  `a_blend_mode_change_does_not_repaint_the_child`.
+- **§4**: readbacks `a_mask_multiplies_its_content_by_the_masks_alpha`,
+  `a_mask_at_a_fractional_offset_leaves_no_edge`, `an_empty_mask_hides_its_content` and
+  `a_mask_clips_to_its_box`; in `flui-objects`' harness
+  `a_masked_subtree_is_hit_where_its_content_is`, `a_mask_child_is_not_hit_or_published` and
+  `a_masked_row_outside_a_clip_is_left_out`.
+- **§5**, in `flui-painting`: `device_sigma` against a table of maps (an even scale, an
+  uneven one, a quarter turn, a turn with one sigma, a turn with two, a shear, an uneven scale
+  under a turn): the two lengths of §5's formulas, exact for the first four rows and not for
+  the last three, and `device_radius` over the same maps.
+  `the_drawn_kernel_bounds_the_stated_one` holds, over random maps and sigmas, that each
+  device sigma is the root of the covariance's diagonal and at most the half side of the box
+  around the mapped local sigmas. As engine readbacks, each comparing two scenes that must
+  draw the same pixels and that differ on `main`:
+  `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` (sigma 4 at ratio 2 against sigma 8
+  over the scene at twice the size at ratio 1), `a_blur_under_an_uneven_scale_scales_each_axis`
+  (sigma 4 under `scale(3, 1)` against a blur of `(12, 4)` over the scaled scene) and
+  `an_even_blur_under_a_turn_keeps_its_sigma`, for a subtree blur and a backdrop blur. The
+  backdrop's rows of the first two pass on `main` and pin that the shared function keeps them,
+  and its row of the third is a refused frame on `main`.
+  `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it` presents a frame for a blur
+  with two sigmas under a turn and for a blur under a shear, for both filters, and reads the
+  pixels of a blur of the device sigmas §5 gives over the mapped scene.
+  `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames
+  of a blur that stays under a shear, then is drawn exactly, then is sheared again: one, none
+  and one. In `flui-objects`' harness:
+  `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
+- **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (a
+  `Decal` blur's `local_reach` against `blur_renderer_reach` over the sigmas the renderer
+  takes, and `None` for `Clamp`, `Repeat` and `Mirror`, so a tiled blur given a length fails
+  it), `a_composition_sums_the_reach_of_its_stages`, and
+  `the_margin_covers_the_drawn_kernel_under_any_turn` (over random turns, even scales and
+  sigmas, the device box of `device_sigma` and of `device_radius`, mapped back, lies inside
+  `LocalReach::margin`). In `flui-rendering`'s tests:
+  `a_blurred_child_outside_a_clip_is_painted_for_its_halo`,
+  `a_blurred_row_far_from_its_clip_is_left_out` (a column of 500 rows, each under a blur of
+  its own, in a clip that shows 20: the painted rows are those whose grown reach meets the
+  clip, and a second paint walks no clean row), `a_growing_sigma_does_not_repaint_the_child`,
+  `a_left_out_row_whose_blur_grows_comes_into_the_content`, `a_tiled_blur_is_never_left_out`
+  with a row for each of `Clamp`, `Repeat` and `Mirror`,
+  `a_tint_that_starts_colouring_transparent_pixels_repaints`,
+  `an_image_filter_that_gains_a_kernel_repaints` and
+  `a_child_with_a_destructive_composite_is_never_left_out`. In `flui-layer`'s tests:
+  `effect_reach_is_the_coarse_form_of_each_layers_links` (over every layer kind, every stage
+  of an image filter and each of the four tile modes, against `effect_links`: the class is
+  the greatest of the links' classes by §6's table, and a blur of `Clamp`, `Repeat` or
+  `Mirror` is `Everywhere` with `Link::Everywhere` among its links),
+  `a_stored_bound_covers_a_blur_under_any_map_above_it` (the footprint of a placed node
+  against the exact one, under scales of a quarter, one and four, an uneven one, a turn, a
+  shear and a turned uneven scale), `a_tiled_blurs_footprint_is_what_its_clips_allow`,
+  `a_repaint_inside_a_mask_damages_the_masks_box_alone`,
+  `damage_beside_a_clipped_tint_stays_partial`,
+  `damage_beside_a_clipped_tiled_blur_stays_partial`,
+  `damage_that_meets_a_tiled_blur_takes_its_clips`, and `patch_damage_covers_diff_damage`
+  over random scenes that now hold a `DstIn` group, a tint that colours transparent pixels
+  and a tiled blur, each under a clip. In `flui-engine`:
+  `the_renderer_kernel_stays_inside_read_closure` over maps that scale,
+  `a_partial_frame_beside_a_tint_matches_a_full_frame` (damage inside and beside a clipped
+  tint that colours transparent pixels, the pair option 16 rests on),
+  `a_moved_icon_under_a_clamp_blur_leaves_no_smear` (a partial frame against a full one),
+  `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame`, the rewritten
+  `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`, and
+  `a_scale_change_above_a_blurred_boundary_damages_the_new_halo`.
+- **§7**: `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` and
+  `a_destructive_group_keeps_the_clip_as_its_region` (`flui-engine`, over the frame graph's
+  targets), the `effect_groups` rows of the `offscreen_resource_cache` bench, and the blend
+  group's perf scenario under `flui_testing::perf::Baselines`.
+- **§8**, in `flui-painting`: `a_filter_parameter_that_is_not_finite_normalises_to_hidden`, a
+  table with a row for one sigma of two, a radius, a matrix cell, an adjustment and a stage
+  of a composition, each asserting `Normalized::Hidden`, and
+  `a_negative_length_filters_nothing`. In `flui-objects`: `a_hidden_filter_records_no_layer`,
+  with a row for `RenderColorFiltered`, `RenderImageFiltered` and `RenderBackdropFilter`,
+  which asserts that the scene holds no layer and no backdrop scope of the node and no
+  picture of its child, that the disabled producer paints its child, and that the setter
+  reports `PAINT` across the change. As a readback:
+  `a_blur_whose_sigma_is_not_a_number_hides_its_subtree`, with a row for a subtree filter
+  and a row for a backdrop filter: in each the child's pixels are absent and the frame is
+  presented, and in the backdrop row the pixels behind the node equal those of a frame
+  without it.
+- **§9**: `an_inverted_tinted_image_inverts_after_the_tint`, which also records no offscreen
+  group.
+- **Hit testing**: `a_filtered_subtree_is_hit_where_it_is_laid_out`, with a row for a filter
+  whose transform stage moves the pixels.
+- **Replaced forms.** `rg` finds no `force_isolation`, `opacity_is_identity`, `unit_alpha` or
+  `is_opaque` on a layer in `crates/`, and `rg -i 'opacity, clip,? (and |or )?transform'`
+  across `crates/` and `docs/` finds no sentence that gives three effects as the whole order.
+
+## Pros and cons of the options
+
+### 1. Fields in the order composite, clip, filter, transform
+
+- Good, because the order is one saved layer's for the composite, the clip and a colour
+  filter, so the engine can draw them as one group, and exact, since the clip and the alpha
+  apply to the finished filter output in both.
+- Good, because the value stays pure in the object and its size, and every effect keeps the
+  update-only path.
+- Good, because the three existing fields keep their relative order: no existing producer's
+  layers move.
+- Good, because CSS, Skia's save layer and Compose's graphics layer use this order, so an
+  author's expectation of a clipped blur holds.
+- Bad, because one order cannot serve every wish, and the others cost a node.
+- Bad, because an image filter is a group of its own under any order (§2).
+
+### 2. The filter outside the clip
+
+- Good, because a blur spills past the node's clip, which is what Flutter's
+  `ImageFiltered(child: ClipRect(…))` shows.
+- Bad, because the node's footprint exceeds its clip by the kernel, and a filter that colours
+  transparent pixels reaches every pixel the clips above the node allow, on a node that states
+  a clip: its footprint and its group's target are those clips'.
+- Bad, because the clip of a saved layer applies to the finished group: this order cannot use
+  it, and the node's composite, clip and colour filter cannot be one saved layer's three
+  members.
+
+### 3. A blend field beside the opacity
+
+- Good, because each field names one thing.
+- Bad, because the two orders are both wrong for one node: the blend inside the opacity blends
+  with an empty target, and the opacity inside the blend costs a second group for a result one
+  composite gives.
+- Bad, because the engine and `OpacityLayer` already hold the two as one composite.
+
+### 4. Paint scopes
+
+- Good, because nesting is free, and the shader mask and the backdrop filter are scopes today.
+- Good, because a fragment clip around a scope bounds it for the paint walk, which a clip
+  stated as an effect does not.
+- Bad, because a scope is opened inside `paint`: a change of filter or mode repaints the
+  node's fragment, the cost Flutter's `ColorFiltered` pays.
+- Bad, because the order becomes each producer's to state and a patch has no fixed position to
+  compare.
+- Neutral, because the mask uses scopes (§4): it has no value to animate.
+
+### 5. A render object and a composited layer per effect
+
+- Good, because it is what a Flutter author knows, and a widget order is the effect order.
+- Bad, because the update-only path then needs a repaint boundary per effect: a scene node and
+  a recorded content each.
+- Bad, because the raster side must find again, at run time, which nested layers can be one
+  save layer (`can_commute_with_opacity`, `kCallerCanApplyOpacity`), where one value states it.
+- Bad, because its cached raster of a layer is where the integral-transform mismatch of
+  #105674 came from.
+
+### 6. A per-node effect graph
+
+A node states a graph whose inputs are its content, its backdrop and other children, as
+`SkImageFilters::Blend` and `Merge` take input filters (`include/effects/SkImageFilters.h`)
+and as SVG's filter primitives name `in` and `in2`.
+
+- Good, because the filter, the blend, the mask and the backdrop filter become one model, and
+  an order is whatever the graph says.
+- Good, because a mask is one node of the graph and not a second render object.
+- Bad, because the structure guard is a layer-kind compare at fixed positions, and a graph
+  needs a graph compare and a damage fold over arbitrary inputs.
+- Bad, because nothing in the catalogs asks for a graph that is not a chain, and
+  `ImageFilter::Compose` already states a chain.
+- Neutral, because the fields do not exclude it: a graph could later be one more
+  `PaintFilter` constructor.
+
+### 7. Composition from `ShaderMask` and `BackdropFilter`
+
+- Good, because it adds nothing to the pipeline.
+- Bad, because a backdrop filter filters what is behind its child and not the child, and a
+  shader mask takes a shader: masking by a widget would need a snapshot of that widget, an
+  image from an earlier frame.
+
+### 8. A new group layer kind
+
+- Good, because its name would say what it is.
+- Bad, because `OpacityLayer` is that layer: a second kind is a second way to composite a
+  group, with its own arms in the scene's geometry, the differ, the engine and the audit.
+
+### 9. A retained texture per group
+
+SwiftUI's `drawingGroup` composites a view "into an offscreen image before final display", and
+Flutter's raster cache keeps a layer's pixels.
+
+- Good, because a change of the composite alone would redraw no content. That is the fade
+  over a blur, which this record rasters again on every frame, and nothing moves in it, so the
+  kept texture would sit on the pixels it was drawn on.
+- Bad, because a kept texture is a copy of the group's content, and every source of that
+  content has to reach it: a repaint inside the group, damage that crosses it, a clip above
+  it, a scale above it, a pixel-ratio change, a font that loads. The scene keeps no such copy
+  today, and each missed source is a stale picture.
+- Bad, because under motion or a scale a kept texture is drawn through its own rounding, which
+  is the mismatch §6 avoids. ADR-0425 rejected a texture per moving scope for its target's
+  cost and because a texture is rastered at one position and scale.
+- Bad, because it costs the group's memory for as long as the group lives, where a target from
+  the frame's render graph is returned at the frame's end.
+- Neutral, because the engine already replays a chunk's kept recording into the group, so the
+  redraw is the raster of the group and not its recording.
+
+### 10. Filter lengths in device pixels
+
+The foreground blur on `main`: the sigma is device pixels whatever the transform.
+
+- Good, because the scene's kernel is the renderer's own number, and a stored bound needs no
+  linear bound.
+- Bad, because a blur authored at 4 is half as wide on a display of ratio 2, and a widget
+  cannot correct it: it reads the pixel ratio and no scale above it.
+- Bad, because the backdrop blur already scales its sigma on each axis, so `main` has two
+  units for one parameter, and a subtree blur beside a backdrop blur of the same sigma would
+  differ on every display but one.
+- Bad, because CSS, Flutter and Skia state the length in the element's space.
+
+### 11. A kernel the device axes cannot hold is drawn by the kernel whose box bounds it
+
+The device sigmas are the roots of the mapped covariance's diagonal, for every map (§5).
+
+- Good, because every frame is presented: a squash-and-spin transition and a skewed card draw
+  their blur. `main`'s foreground blur draws under every transform (`push_image_filter` reads
+  no map), so a refusal would be a regression of this record's making.
+- Good, because the drawn kernel reaches every pixel the stated one does, and the stored bound
+  covers it by the triangle inequality, with no rule for a turned map and nothing kept beside
+  the bound.
+- Good, because it is one formula. It is exact wherever the device axes hold the kernel, which
+  takes in a blur with one sigma under any turn of an even scale, a frame `main`'s backdrop
+  blur refuses.
+- Good, because it is continuous in the map: a transform that starts or ends changes no pixel
+  by a step.
+- Bad, because the picture is not the stated blur: a directional blur under an eighth of a
+  turn is drawn even, and under a turned uneven scale the drawn kernel is wider across the
+  squeezed direction than the stated one, by up to the ratio of the two scales.
+- Bad, because the paint walk cannot see a map above a content, so the reach it keeps for a
+  blurred node does not cover that wider kernel there (§6).
+- Neutral, because the least diagonal that blurs no direction less than the stated kernel is
+  `(√(Σxx + |Σxy|), √(Σyy + |Σxy|))`. Under a shear `k` its sigma across the shear is
+  `σ·√(1 + |k|)`, past the `σ` a bound in local units maps to on that axis, so a stored bound
+  would need the map above it. It is refused for that.
+- Neutral, because the oblique pass of §5 draws the stated kernel and can replace the bounding
+  one layer by layer.
+
+### 12. A kernel the device axes cannot hold refuses the frame
+
+`main`'s backdrop blur: a typed error for a transform that does not keep the axes.
+
+- Good, because no approximate pixel is presented.
+- Bad, because the error is `Recoverability::Unrecoverable`, "the frame is dropped and logged"
+  (`crates/flui-engine/src/error.rs`). The window keeps its last picture while input is still
+  processed, for every frame of a transition that turns a blurred subtree, and for good under
+  a skew that stays. One blurred avatar in a skewed card freezes the window.
+- Bad, because `main`'s foreground blur draws there.
+
+### 13. A kernel the device axes cannot hold draws its subtree unfiltered
+
+- Good, because the frame is presented and costs no group.
+- Bad, because a blur that hides its subtree (a spoiler, a locked preview) shows it sharp for
+  as long as the transform holds, the opposite of §8's rule for a bad value.
+- Bad, because the subtree steps from blurred to sharp and back at the frames the transform
+  starts and ends.
+
+### 14. A blurred node's reach is its ink grown by a linear bound
+
+- Good, because a column of 500 rows, each under a blur of its own, paints the rows near its
+  clip: a row far from it is left out, its reach is kept, and it is not walked while clean.
+- Good, because the bound is `LocalReach`, the one the scene's stored bound grows by. The
+  walk measures no halo of its own.
+- Good, because a sigma still animates on the update-only path, in both directions (§6).
+- Bad, because the walk cannot see a map above a content, and under one that shears or turns
+  an uneven scale the kernel §5 draws is wider than the margin (§6). The miss joins the one
+  `docs/gaps.md` holds for the walk's edge.
+- Bad, because the margin over-reports: 80 logical pixels for a sigma of 4.
+- Neutral, because a refusal of a larger sigma by the patch arm was weighed and is not made.
+  Nothing kept depends on the old sigma (§6), and the refusal would repaint the subtree on
+  every frame of a blur that grows.
+
+### 15. A blurred node's reach has no bound
+
+The reach is `Unbounded` for a node that inked, as under a transform of its own.
+
+- Good, because it holds under every map: the node is never left out, whatever is drawn.
+- Good, because the walk measures nothing.
+- Bad, because `Unbounded` passes up to the nearest fragment clip and no reach is kept for
+  it. Every blurred row of a list that is not lazy is painted on every paint of the list, in
+  view or not.
+
+### 16. No damage closure for a filter whose stages each read one pixel
+
+- Good, because the engine already cuts each group's composite by the damage and records its
+  children whole (`save_layer_impl`), so a partial frame draws the pixels of a full one with
+  no growth of the damage.
+- Good, because it deletes a rule: `read_closure` answers `Closure::None`, and
+  `direct_closures` walks no chain for the filter.
+- Good, because one tinted icon no longer makes every partial frame a full one, under a clip
+  or under none.
+- Bad, because it rests on the engine's cut: a renderer that composited a group past the
+  damage would need the closure back. `a_partial_frame_beside_a_tint_matches_a_full_frame`
+  holds the pair.
+
+### 17. The closure of a filter that colours transparent pixels is its clips
+
+- Good, because it holds whatever the engine composites.
+- Bad, because a partial frame that meets the clip takes the whole clip, and no pixel needs
+  it: the engine writes inside the damage alone.
+- Bad, because it costs a walk of the filter's chain in each frame's closure, and a tint
+  under no clip is still `Closure::Unbounded`.
+- Neutral, because a tiled blur keeps this closure (§6): its output at a pixel reads its
+  input anywhere.
+
+## More information
+
+- Vello states a layer as one value with the same members, `clip`, `blend_mode`, `opacity`,
+  `mask` and `filter` (`vello_common/src/draw.rs:328-342`), pushed by one call
+  (`vello_gpu/src/scene.rs:687`), and its GPU backend refuses a mask.
+- SwiftUI makes the group an opt-in: `compositingGroup` "makes compositing effects in this
+  view's ancestor views, such as opacity and the blend mode, take effect before this view is
+  rendered"
+  ([compositingGroup](https://developer.apple.com/documentation/swiftui/view/compositinggroup()),
+  [drawingGroup](https://developer.apple.com/documentation/swiftui/view/drawinggroup(opaque:colormode:))).
+  §3 makes the group the only reading of a node's alpha and mode, and `isolated` is its
+  `compositingGroup`.
+- A shader mask and a backdrop filter stay paint scopes. When either becomes a field, its
+  record decides its position: CSS puts a mask between the clip and the opacity.
+- Revisit §7 when a group has been measured on a hardware GPU, and option 9 when a profile on
+  one shows a filter group rastered again for a change of its composite alone at a cost a
+  frame cannot pay.
+- Revisit the linear bound of §6 if a profile shows the over-report of a stored bound costing
+  damage: the tighter form keeps the largest sigma and the count of filters beside the bound
+  and evaluates the renderer's reach where the chain is read.
+- Revisit option 6 when a catalog widget needs an effect whose inputs are not a chain.
