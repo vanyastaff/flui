@@ -7,16 +7,47 @@ use crate::app::runtime::ExitPolicy;
 use flui_native::testing::HeadlessPlatform;
 use std::sync::atomic::AtomicUsize;
 
-/// Asserts that the loop's state is not borrowed where user code runs, so
-/// the code may reach every capability that borrows it (`window_handle`, a
-/// `Windows` open, the owner platform).
-fn assert_host_free() {
+/// The loop a test's user code runs in.
+#[derive(Clone, Copy)]
+enum LoopKind {
+    /// A desktop loop, which lends its `Windows`.
+    Desktop,
+    /// An owner platform installed with no desktop loop, which lends none.
+    OwnerOnly,
+}
+
+/// Uses the loop's window capabilities from where user code runs, as the
+/// application's code there may, and asserts each gives its defined answer:
+/// the loop's state is not borrowed, the owner platform is reachable, and a
+/// desktop loop's `Windows` admits an open, which it would refuse as
+/// `LoopGone` while that state is borrowed. The admitted open is cancelled
+/// as it drops.
+fn use_window_capabilities(on: LoopKind) {
     APP_RUNTIME.with(|slot| {
         assert!(
             slot.try_borrow_mut().is_ok(),
             "user code runs outside the host borrow"
         );
     });
+    assert!(
+        with_owner_platform(|_| ()).is_some(),
+        "the owner platform is reachable where user code runs"
+    );
+    let windows = super::super::window_host::loop_windows();
+    match on {
+        LoopKind::Desktop => {
+            let windows = windows.expect("a desktop loop lends its Windows where user code runs");
+            let opened = windows.open(
+                flui_view::NewWindow::new(),
+                flui_widgets::SizedBox::shrink(),
+            );
+            assert!(opened.is_ok(), "the open is admitted: {:?}", opened.err());
+        }
+        LoopKind::OwnerOnly => assert!(
+            windows.is_none(),
+            "an owner with no desktop loop lends no Windows"
+        ),
+    }
 }
 
 fn service_factory_can_use_owner_window_capabilities() {
@@ -26,7 +57,7 @@ fn service_factory_can_use_owner_window_capabilities() {
         "window-capability",
         ServiceLifetime::StopsWithLastWindow,
         move |_| {
-            assert_host_free();
+            use_window_capabilities(LoopKind::Desktop);
             observed.store(true, Ordering::SeqCst);
             Box::pin(async {})
         },
@@ -64,7 +95,7 @@ fn executor_refusal_retires_service_future_outside_host_borrow() {
     }
     impl HostIoPool for Pool {
         fn spawn_future(&self, future: IoFuture) -> Result<(), SpawnError> {
-            assert_host_free();
+            use_window_capabilities(LoopKind::Desktop);
             drop(future);
             Err(SpawnError::Saturated)
         }
@@ -76,7 +107,7 @@ fn executor_refusal_retires_service_future_outside_host_borrow() {
     struct Capture(Arc<AtomicBool>);
     impl Drop for Capture {
         fn drop(&mut self) {
-            assert_host_free();
+            use_window_capabilities(LoopKind::Desktop);
             self.0.store(true, Ordering::SeqCst);
         }
     }
@@ -362,7 +393,7 @@ fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner
             APP_RUNTIME.with(|slot| {
                 assert!(Arc::ptr_eq(&slot.borrow().loop_identity, &self.owner));
             });
-            assert_host_free();
+            use_window_capabilities(LoopKind::OwnerOnly);
             self.retired.fetch_add(1, Ordering::SeqCst);
         }
     }
