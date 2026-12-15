@@ -405,9 +405,11 @@ where
 }
 
 /// `session.holds` asked of each window the conversation holds a lease on (ADR-0421 §6): each
-/// window is asked through its lease once the lease is open, so its answer follows every call
-/// the conversation sent before it. A window that closed, before the ask or while it was asked,
-/// is left out: it holds nothing.
+/// window is asked through its lease once the lease is open, and its owner answers once the input
+/// work and held acts of the calls the lease sent before it are done, so the answer reads what
+/// those calls did. A window that closed, or whose owner went, before the ask or while it was
+/// asked, is left out: its lease holds nothing. Any other failure, `busy` among them, fails the
+/// whole answer.
 struct HoldsAsked {
     /// The windows whose lease is not open yet, or is open and not asked yet.
     unasked: Vec<WindowId>,
@@ -450,7 +452,7 @@ impl HoldsAsked {
                 Ok(answer) => {
                     self.asked.insert(window, answer);
                 }
-                Err(error) if error.code == ErrorCode::Gone => {}
+                Err(error) if holds_nothing(&error) => {}
                 Err(error) => return Some(Err(error)),
             }
         }
@@ -465,8 +467,9 @@ impl HoldsAsked {
                     self.answered.insert(*window, holds);
                     false
                 }
-                // The window closed while it was asked: its lease ended, holding nothing.
-                Some(Err(error)) if error.code == ErrorCode::Gone => false,
+                // The window closed, or its owner went, while it was asked: its lease ended,
+                // holding nothing.
+                Some(Err(error)) if holds_nothing(&error) => false,
                 Some(Err(error)) => {
                     failed.get_or_insert(error);
                     false
@@ -479,10 +482,17 @@ impl HoldsAsked {
         if !self.unasked.is_empty() || !self.asked.is_empty() {
             return None;
         }
-        let windows = std::mem::take(&mut self.answered).into_values().collect();
+        let windows: Vec<WindowHolds> = std::mem::take(&mut self.answered).into_values().collect();
         let holds = Holds::new(windows, std::mem::take(&mut self.app_subscriptions));
         Some(encode::<SessionHolds>(holds))
     }
+}
+
+/// Whether `error`, from a window asked what its lease holds, says the lease holds nothing: the
+/// window closed (`gone`), or its owner went without answering (`shutting_down`), which ended
+/// every lease of it.
+fn holds_nothing(error: &ErrorObject) -> bool {
+    matches!(error.code, ErrorCode::Gone | ErrorCode::ShuttingDown)
 }
 
 /// `M`'s parameters, from the request's.

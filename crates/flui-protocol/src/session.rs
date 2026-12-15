@@ -516,10 +516,10 @@ impl Placement {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Holds {
-    /// One entry for each window the connection holds a lease on, in window order. A window
-    /// the connection never called, and one that closed, has none.
+    /// One entry for each window the connection holds a lease on, by ascending window id. A
+    /// window the connection never called, and one that closed, has none.
     pub windows: Vec<WindowHolds>,
-    /// The connection's subscriptions to the app's events, no window's, by number.
+    /// The connection's subscriptions to the app's events, no window's, by ascending number.
     pub app_subscriptions: Vec<u64>,
 }
 
@@ -571,7 +571,7 @@ pub struct WindowHolds {
 impl WindowHolds {
     /// A lease on `window` that holds nothing.
     #[must_use]
-    pub fn new(window: WindowId) -> Self {
+    pub const fn new(window: WindowId) -> Self {
         Self {
             window,
             pointers: Vec::new(),
