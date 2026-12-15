@@ -560,18 +560,24 @@ fn a_visibility_observer_margin_never_grows_a_clip_that_leaves_nothing() {
     t.finish();
 }
 
-/// A box of no area reports nothing shown in its first frame.
+/// A box of no area along either axis reports nothing shown in its first
+/// frame, and a box under a pixel along both reports whole.
+///
+/// Red-check: refuse a box under a pixel, or take a box of no height (its
+/// fraction is not a number).
 #[test]
-fn a_visibility_observer_of_a_box_of_no_area_reports_zero() {
-    let reports = Reports::default();
-    let t = Tester::mount(
-        Align::new(Alignment::TOP_LEFT).child(VisibilityObserver::new(
-            recording(&reports),
-            SizedBox::new(0.0, 40.0),
-        )),
-    );
-    assert_eq!(fractions(&reports), [0.0]);
-    t.finish();
+fn a_box_of_no_area_reports_zero_and_one_under_a_pixel_whole() {
+    for (size, expected) in [((0.0, 40.0), 0.0), ((40.0, 0.0), 0.0), ((0.5, 0.25), 1.0)] {
+        let reports = Reports::default();
+        let t = Tester::mount(
+            Align::new(Alignment::TOP_LEFT).child(VisibilityObserver::new(
+                recording(&reports),
+                SizedBox::new(size.0, size.1),
+            )),
+        );
+        assert_eq!(fractions(&reports), [expected], "a box of {size:?}");
+        t.finish();
+    }
 }
 
 /// A box under a clip a perspective puts partly behind the eye reports
@@ -1087,9 +1093,9 @@ fn a_clip_edge_within_rounding_of_the_box_is_its_edge() {
         ),
         (
             "a billionth of the larger place inside",
-            Rect::from_ltrb(0.0, 0.0, 297.671_874_702_328_1, 300.0),
-            (0.0, 0.0),
-            (297.671_875, 40.0),
+            Rect::from_ltrb(0.0, 0.0, 170.004_824_274_427_76, 300.0),
+            (130.004_824_444_432_6, 0.0),
+            (40.0, 40.0),
             whole,
         ),
         (
