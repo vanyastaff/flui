@@ -727,21 +727,29 @@ when the exception was granted. Typos, taplo and lychee are not installed in thi
 
 ### RC44
 
-Pull request #4023. Tests: `flui-layer`'s `leader_placement` table; `flui-rendering`'s
-`a_leader_watch_reports_a_change_of_its_clip_and_transform`,
-`a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`,
-`a_stationary_leader_is_not_heard_at_a_new_scale_factor`,
-`a_watch_cuts_its_leaders_clip_by_the_window` and
-`a_clip_behind_the_eye_gives_the_leader_no_place`; `flui-widgets`' `visibility_observer`
-module (21 tests). Lines broken by hand, each then restored: a bit-for-bit comparison of
-readings fails the scale-factor test; the touching clip left unnormalised fails the
-`leader_placement` table; the flush snap removed, the rebuild's queued read dropped and the
-empty-clip refusal removed each fail their widget test.
+Pull request #4023. Tests: `flui-layer`'s `leader_placement` table, whose rows pin the
+projection under an asymmetric perspective, a corner past the finite, a clip projected onto a
+line, a cut along each axis, nesting to the depth an origin resolves and a link with no leader;
+`flui-rendering`'s `leader_watch` module, whose
+`a_watch_hears_a_move_past_rounding_and_not_one_within_it`,
+`a_watch_hears_each_edge_of_its_clip_alone`, `a_stationary_clip_is_not_heard_at_a_new_scale_factor`,
+`a_watch_keeps_a_sliver_of_clip_and_drops_one_of_no_area`,
+`a_watch_compares_an_absent_origin_or_transform` and
+`a_corner_past_the_finite_in_logical_pixels_has_no_origin` pin the comparison of readings;
+`flui-widgets`' `visibility_observer` module (27 tests) and `selection_toolbar_placement`'s two
+tests of the handles.
+
+Mutation runs, `tools/preflight.sh`: at `8ad910c9c8b5`, 582 mutants, 368 killed, 212 survived;
+at `5b5494fcdc3f`, 587 mutants, 496 killed, 89 survived, none reached by no test. The two tests
+`a6a1abae3` adds or changes kill six of those 89, each broken by hand. The pull request's
+`## Preflight` answers the other 83 by line: 39 equivalent or not reachable, 44 presentation
+constants of the gallery page.
 
 Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, one crate at a time:
 `cargo fmt --all --check` clean; clippy `--all-targets -- -D warnings` clean for `flui-layer`,
 `flui-rendering`, `flui-widgets` and `flui-sdk`; `cargo heli test` passes for `flui-layer` (127),
-`flui-widgets` (651, 30 ignored), `flui-sdk` (15) and flui-gallery's two catalog tests; `flui-rendering` passes 346 with 1
-ignored, its trybuild `box_child_layout_callback_stays_on_its_thread` mismatching only in the
-`std` snippet this session cannot print without `rust-src`. `tools/prose-check.sh` prints
-nothing.
+`flui-widgets` (659, 30 ignored), `flui-sdk` (15) and flui-gallery's two catalog tests;
+`flui-rendering` passes 352 with 1 ignored, its trybuild
+`box_child_layout_callback_stays_on_its_thread` mismatching only in the `std` snippet this session
+cannot print without `rust-src`.
+`tools/prose-check.sh` prints nothing.

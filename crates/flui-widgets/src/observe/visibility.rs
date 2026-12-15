@@ -459,8 +459,10 @@ impl Observation {
     }
 
     /// Queues a report in the post-frame lane, once however many rebuilds
-    /// ask before it runs. Runs no user code but a `tracing` event when the
-    /// lane is closed.
+    /// ask before it runs. Registering while a retained segment waits to
+    /// resume runs the scheduler's frame-scheduled hook, host code whose
+    /// panic propagates with the report still queued; a closed lane is
+    /// logged by a `tracing` event.
     fn queue_report(self: &Rc<Self>) {
         if self.queued.replace(true) {
             return;
