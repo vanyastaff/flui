@@ -7,8 +7,11 @@
 /// The lowest Windows build FLUI supports, as `RtlGetVersion` reports it.
 pub(crate) const WINDOWS_BUILD: u32 = 10240;
 
-/// The lowest macOS release FLUI supports, as (major, minor, patch).
-pub(crate) const MACOS: (u32, u32, u32) = (11, 0, 0);
+/// The lowest macOS release FLUI supports on arm64, as (major, minor, patch).
+pub(crate) const MACOS_AARCH64: (u32, u32, u32) = (11, 0, 0);
+
+/// The lowest macOS release FLUI supports on x86_64, as (major, minor, patch).
+pub(crate) const MACOS_X86_64: (u32, u32, u32) = (10, 13, 0);
 
 /// The lowest iOS release FLUI supports, as (major, minor, patch).
 pub(crate) const IOS: (u32, u32, u32) = (15, 0, 0);

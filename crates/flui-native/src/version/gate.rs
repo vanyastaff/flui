@@ -307,19 +307,17 @@ pub(crate) mod apple {
             Self(AppleVersion::new(major, minor, patch))
         }
 
-        /// The version the process runs on, which the platform reads once and
-        /// keeps.
-        #[cfg(target_os = "macos")]
-        pub(crate) fn read() -> Self {
-            Self::from_reported(AppleVersion::read())
-        }
-
-        /// The version the process runs on, from the one Foundation reported.
+        /// The version the process runs on, from the one Foundation reported
+        /// (`AppleVersion::read`). It is the only way a report becomes a version, so no reader
+        /// of the system's version skips the rule below.
         ///
-        /// `10.16` is no release. macOS 11 and later report it to a process in
+        /// `10.16` is no release. macOS 11 to 15 report it to a process in
         /// version-compatibility mode (`SYSTEM_VERSION_COMPAT=1` in its environment, or a binary
-        /// linked against an SDK older than macOS 11), so the release it runs on was withheld:
-        /// it reads as unknown, which starts the platform and opens no gate.
+        /// linked against an SDK older than macOS 11), below the arm64 floor although the system
+        /// is above it: it reads as unknown, which starts the platform and opens no gate. The
+        /// `16` macOS 26 reports to a binary built against an earlier SDK is kept: it is ordered
+        /// above every release before 26 and below 26, so a gate answers as on the system itself
+        /// or stays closed.
         pub(crate) fn from_reported(reported: AppleVersion) -> Self {
             if reported.major == 10 && reported.minor >= 16 {
                 Self(AppleVersion::UNKNOWN)
@@ -1002,26 +1000,31 @@ mod tests {
             "15.0.0",
         ));
         failures.extend(case(
-            MacOSVersion::new(10, 15, 7),
+            MacOSVersion::new(10, 12, 6),
             MacOSVersion::UNKNOWN,
             Environment::MacOS,
-            "10.15.7",
-            "11.0.0",
+            "10.12.6",
+            // 10.13 on x86_64, 11.0 on arm64.
+            &MacOSVersion::FLOOR_RELEASE.to_string(),
         ));
-        // macOS 11 and later report 10.16 to a process in version-compatibility mode. It names no
-        // release, so it reads as unknown and starts; a release Foundation did report is kept.
+        // macOS 11 to 15 report 10.16 to a process in version-compatibility mode. It names no
+        // release, so it reads as unknown and starts; every other report is kept, the 16 of
+        // macOS 26 and a minor of 16 under another major included.
         for (reported, read) in [
             (AppleVersion::new(10, 16, 0), MacOSVersion::UNKNOWN),
             (AppleVersion::new(10, 16, 3), MacOSVersion::UNKNOWN),
-            (AppleVersion::new(10, 15, 7), MacOSVersion::new(10, 15, 7)),
+            (AppleVersion::new(10, 12, 6), MacOSVersion::new(10, 12, 6)),
             (AppleVersion::new(11, 0, 0), MacOSVersion::new(11, 0, 0)),
+            (AppleVersion::new(11, 16, 0), MacOSVersion::new(11, 16, 0)),
+            (AppleVersion::new(16, 0, 0), MacOSVersion::new(16, 0, 0)),
             (AppleVersion::new(26, 1, 0), MacOSVersion::new(26, 1, 0)),
         ] {
             let version = MacOSVersion::from_reported(reported);
             if version != read {
                 failures.push(format!("macOS reported {reported:?}: read as {version}"));
             }
-            let starts = read != MacOSVersion::new(10, 15, 7);
+            // 10.12.6 is below the floor of both architectures.
+            let starts = read != MacOSVersion::new(10, 12, 6);
             if refuse_below_floor(version).is_ok() != starts {
                 failures.push(format!(
                     "macOS reported {reported:?}: starts must be {starts}"

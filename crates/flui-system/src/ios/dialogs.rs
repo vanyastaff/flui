@@ -109,7 +109,7 @@ mod uikit {
     use super::super::presenter::{Refusal, dismiss, guarded, present, when_presentable};
     use super::{export_of, exported, refused_open};
     use crate::apple::content_types::{
-        ContentFilter, ContentType, content_filter, unsupported, ut_type,
+        ContentFilter, ContentType, HasContentTypes, content_filter, unsupported, ut_type,
     };
     use crate::apple::file_url;
     use crate::apple::modal::{Pending, WeakPending};
@@ -319,17 +319,18 @@ mod uikit {
             filter: Option<&ContentFilter>,
         ) -> Result<Retained<UIDocumentPickerViewController>, DialogError> {
             let not_here = || unsupported(UnsupportedReason::NotOnThisDevice);
+            let proof = HasContentTypes::on_ios();
             let every = [ContentType::Identifier(EVERY_DOCUMENT)];
             let mut types = filter
                 .map_or(&every[..], |filter| filter.types.as_slice())
                 .iter()
-                .map(ut_type)
+                .map(|content_type| ut_type(proof, content_type))
                 .collect::<Option<Vec<Retained<AnyObject>>>>()
                 .ok_or_else(not_here)?;
             if filter.is_some_and(|filter| !filter.restricts_by_type()) {
                 // A file named exactly has no type: every document is
                 // shown, and each pick is held to the request's rule.
-                types = vec![ut_type(&every[0]).ok_or_else(not_here)?];
+                types = vec![ut_type(proof, &every[0]).ok_or_else(not_here)?];
             }
             let types = NSArray::from_retained_slice(&types);
             let picker: Option<Retained<UIDocumentPickerViewController>> =

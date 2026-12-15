@@ -134,7 +134,7 @@ emoji faces:
 | Target | Per script | Common | Emoji |
 |--------|------------|--------|-------|
 | Windows | `IDWriteFontFallback::MapCharacters` over the sample, with the locale; one face per script | none | `MapCharacters("😀")` |
-| macOS, iOS | `CTFontCreateForStringWithLanguage`, looked up at run time, else `CTFontCreateForString`; the face's file, or its family where the file is a collection, whose index CoreText does not give | `CTFontCopyDefaultCascadeListForLanguages` for the locale | the same call with `😀` |
+| macOS, iOS | `CTFontCreateForStringWithLanguage`, looked up at run time since macOS 10.13 and 10.14 lack it, else `CTFontCreateForString`; the face's file, or its family where the file is a collection, whose index CoreText does not give | `CTFontCopyDefaultCascadeListForLanguages` for the locale | the same call with `😀` |
 | Linux, BSD | `FcFontSort` with the script's charset and the locale's langset; files whose charset covers the sample, in fontconfig's order | none | `FcFontSort` with `color=true` and the emoji charset |
 | Android, API 23 to 28 | `fonts.xml` fallback families whose `lang` names the script or implies it (`ja`, `ko`, `zh`), as files, in file order; among the Han families the locale's own first | untagged fallback families | the `und-Zsye` family |
 | Android, `Since<Api29>` | `AFontMatcher_match` over the sample, with the locale | none | `AFontMatcher_match("😀")` |

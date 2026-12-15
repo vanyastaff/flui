@@ -603,8 +603,8 @@ trait depends on `flui-platform` instead.
   functions (`owner::android::ndk::FontMatching`, all seven or none).
   `fonts::windows` hands DirectWrite the sample through an
   `IDWriteTextAnalysisSource` of its own, whose methods cross `os_entry`;
-  `fonts::apple` looks `CTFontCreateForStringWithLanguage` up by name at run time.
-  What two platforms share and can be
+  `fonts::apple` looks `CTFontCreateForStringWithLanguage` up at run time,
+  since the macOS floor predates it. What two platforms share and can be
   decided without the OS (naming a face by file or family, reading a sample
   around a position) is the model's, tested on every host.
 - **Clipboard, drag and drop, accessibility and haptics are feature
@@ -2039,8 +2039,10 @@ property came with iOS 15, the floor, so the call takes no version proof. The
 platform reads `NSProcessInfo.operatingSystemVersion` once into a value it owns
 (no `static`) for the gates above the floor. The 60 Hz floor of the range and
 the 5% band are choices to confirm on a device; no Apple code runs in CI.
-macOS reads the version once too, for the power-state gate (`ProcessPowerState`,
-macOS 12).
+macOS reads it when the platform starts, for the refusal, and again into its displays for the
+gates above the floor (the power state, the screen's safe area, the display link and, on x86_64,
+the potential headroom); a reported 10.16, which version-compatibility mode gives, reads as
+unknown (`MacOSVersion::from_reported`).
 
 The rules (UUID keying, screen ledger, version proof, frame-rate request, band)
 are pure modules of `display::apple` and `version::gate` built for tests on

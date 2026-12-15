@@ -249,7 +249,11 @@ impl HostPlatform<Apple> {
     /// [`PlatformError::Init`] when the application or its loop cannot be set
     /// up.
     pub fn try_new() -> Result<Self, PlatformError> {
-        crate::version::gate::refuse_below_floor(crate::version::gate::apple::MacOSVersion::read())?;
+        crate::version::gate::refuse_below_floor(
+            crate::version::gate::apple::MacOSVersion::from_reported(
+                crate::version::gate::apple::AppleVersion::read(),
+            ),
+        )?;
         // The loop keeps the open windows itself; what they share is the
         // table's window-level positions.
         Self::try_from_parts(MacOSWindows::new, |_| MacOSLoop::try_new::<Apple>())

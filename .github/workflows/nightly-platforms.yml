@@ -360,20 +360,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # ADR-0450: the macOS and iOS floors are read for one Xcode, the one
-      # platform-support.toml names. A runner image that moves to another fails
-      # here until the change that moves the build restates the floors.
-      - name: The floors' Xcode is this runner's
-        run: |
-          set -euo pipefail
-          stated=$(sed -n '/^\[apple\]/,/^\[macos\]/s/^xcode = \([0-9][0-9]*\)$/\1/p' platform-support.toml)
-          [ -n "$stated" ] || { echo "::error::no [apple] xcode in platform-support.toml"; exit 1; }
-          running=$(xcodebuild -version | sed -n '1s/^Xcode \([0-9][0-9]*\).*$/\1/p')
-          if [ "$stated" != "$running" ]; then
-            echo "::error::platform-support.toml reads the Apple floors for Xcode $stated and this runner builds with Xcode ${running:-of an unread version}: restate them for it (ADR-0450)"
-            exit 1
-          fi
-
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
         with:

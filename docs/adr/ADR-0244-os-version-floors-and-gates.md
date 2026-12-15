@@ -9,9 +9,6 @@
 - **Superseded-by:** [ADR-0404](ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md) for
   decision 1's Web fallback only: WebGL2 is tried after WebGPU where the application names the
   `webgl2` feature, which `flui create` writes; without it the Web's floor is a WebGPU browser.
-  [ADR-0450](ADR-0450-an-apple-floor-is-inside-the-deployment-range-of-the-builds-xcode.md) for
-  decision 1's inputs on macOS and iOS only: the deployment range Apple lists for the Xcode FLUI
-  builds with is a fourth input there.
 - **Related:** [ADR-0082](ADR-0082-platform-api-contract-crate.md) (where OS types live),
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (the runtime has no platform edge),
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (no process-wide version state),
@@ -54,15 +51,14 @@ Apple `OsVersion::since`, Android `NdkFn`, Web `WebFeature`), bare comparisons
 1. **The floor is the lowest version the stack can run on.** It is not chosen by market share. Per
    environment it is the highest of: the Rust target's minimum, the minimum of the GPU backend FLUI
    enables there, and the minimum of each API the backend cannot work without at all (a window, a
-   surface, input, a frame callback); on macOS and iOS also the first release of the deployment
-   range Apple lists for the Xcode FLUI builds with (ADR-0450). Every other API newer than that is
-   gated (decision 4), never a reason to raise the floor. Applied to the current stack:
+   surface, input, a frame callback). Every other API newer than that is gated (decision 4), never a
+   reason to raise the floor. Applied to the current stack:
 
    | Environment | Floor | Set by |
    |---|---|---|
    | Windows | 10 1507 (build 10240) | rustc target and D3D12; per-monitor DPI v2 (1703) and later APIs are gates |
-   | macOS | 11.0 | the deployment range of Xcode 26 (ADR-0450); the Rust target and wgpu Metal (10.13) are at or below it |
-   | iOS | 15.0 | the deployment range of Xcode 26 (ADR-0450); the Rust target and `UIScene` (13.0) are below it |
+   | macOS | 10.13 on x86_64, 11.0 on arm64 | wgpu Metal on x86_64; 11.0 is the first arm64 release |
+   | iOS | 15.0 | decision 9: no release below it can be run for decision 8 (`platform-support.toml` records why); `UIScene`/`UIWindowScene` (13.0), through which the backend gets its window, is below it |
    | Android | API 23 | the backend's own NDK use (`__system_property_get`, `AndroidApi::detect`); Vulkan or GLES 3.0 |
    | Linux | glibc 2.17, a Vulkan 1.0 or GLES 3.0 driver, Wayland `xdg_wm_base` 1 or X11 with RandR 1.5 | rustc target, wgpu, the window and display protocols the backend binds |
    | Web | a browser with WebGPU, or WebGL2 where the application names `webgl2` (ADR-0404) | detected, never a browser version |

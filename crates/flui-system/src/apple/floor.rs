@@ -8,6 +8,10 @@
 #[cfg(any(target_os = "ios", test))]
 pub(crate) const IOS_FLOOR: (u32, u32, u32) = (15, 0, 0);
 
-/// The lowest macOS version FLUI supports, as (major, minor, patch).
-#[cfg(any(target_os = "macos", test))]
+/// The lowest macOS version FLUI supports on arm64, as (major, minor, patch).
+#[cfg(all(any(target_os = "macos", test), target_arch = "aarch64"))]
 pub(crate) const MACOS_FLOOR: (u32, u32, u32) = (11, 0, 0);
+
+/// The lowest macOS version FLUI supports on x86_64, as (major, minor, patch).
+#[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
+pub(crate) const MACOS_FLOOR: (u32, u32, u32) = (10, 13, 0);

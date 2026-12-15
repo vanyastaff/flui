@@ -112,6 +112,22 @@ pub(crate) mod screen {
         Some((DesktopOrigin::new(point(left)?, point(top)?), usable))
     }
 
+    /// `-[NSScreen maximumPotentialExtendedDynamicRangeColorComponentValue]`
+    /// (macOS 10.15). Before it a screen reports no extended-range headroom.
+    ///
+    /// Only the x86_64 floor (10.13) lies below it; arm64's floor (11.0) is
+    /// above it, so there the call is made directly and a gate would not
+    /// compile (ADR-0244).
+    #[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct MacosPotentialHeadroom;
+
+    #[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
+    impl crate::version::gate::Gate for MacosPotentialHeadroom {
+        type Version = crate::version::gate::apple::MacOSVersion;
+        const SINCE: u64 = crate::version::gate::apple::MacOSVersion::new(10, 15, 0).rank();
+    }
+
     /// `UIScreen.potentialEDRHeadroom` (iOS 16). Before it a screen reports no
     /// extended-range headroom.
     #[cfg(any(target_os = "ios", test))]
@@ -227,6 +243,8 @@ pub(crate) mod screen {
 
         use flui_foundation::geometry::{Bounds, Point, Size};
 
+        #[cfg(not(target_arch = "aarch64"))]
+        use super::MacosPotentialHeadroom;
         use super::{
             IosPotentialHeadroom, SameObject, ScreenLedger, change_screen, macos_display_key,
             macos_display_persistent_key, screen_bounds, screen_color,
@@ -264,12 +282,26 @@ pub(crate) mod screen {
             }
         }
 
-        /// The iOS headroom report's gate: none before the release that has
-        /// it. macOS has its report from 10.15, below the floor.
+        /// The headroom reports' gates: none before the release that has them.
         #[test]
         fn potential_headroom_gate_table() {
             use crate::version::gate::apple::AppleVersion;
 
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                use crate::version::gate::apple::MacOSVersion;
+
+                assert!(
+                    MacOSVersion::new(10, 14, 6)
+                        .since::<MacosPotentialHeadroom>()
+                        .is_none()
+                );
+                assert!(
+                    MacOSVersion::new(10, 15, 0)
+                        .since::<MacosPotentialHeadroom>()
+                        .is_some()
+                );
+            }
             assert!(
                 AppleVersion::new(15, 7, 0)
                     .since::<IosPotentialHeadroom>()

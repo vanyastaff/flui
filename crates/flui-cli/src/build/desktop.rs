@@ -253,7 +253,8 @@ impl DesktopBuilder {
             )
         })?;
         let exe_name = exe_name.to_string_lossy();
-        // The triple the build links for: its crates' declarations are the plist's.
+        // The release rustc linked the binary for (`MACOSX_DEPLOYMENT_TARGET`),
+        // so the bundle and the binary state the same minimum.
         let triple = match &ctx.platform {
             crate::build::platform::Platform::Desktop {
                 target: Some(target),
@@ -270,9 +271,7 @@ impl DesktopBuilder {
             bundle,
             numbers: &numbers,
             executable: &exe_name,
-            // The release rustc linked the binary for (`MACOSX_DEPLOYMENT_TARGET`), so the
-            // bundle and the binary state the same minimum.
-            minimum: &ctx.floors.macos().to_string(),
+            minimum: &ctx.floors.macos(&triple).to_string(),
             declarations: &declarations,
         });
 

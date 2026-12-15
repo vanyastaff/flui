@@ -1,8 +1,10 @@
 //! The macOS release the lane runs on, and the calls it gates.
 //!
-//! The lane's calls newer than FLUI's macOS floor (`platform-support.toml`) are gates, never a
-//! floor: a symbol a release lacks is never called there. ScreenCaptureKit's one-shot window
-//! capture came with 14.0.
+//! FLUI runs on macOS 10.13 on Intel (`platform-support.toml`), and the lane's newer calls are
+//! gates, never a floor: a symbol a release lacks is never called there. The privacy permissions
+//! the lane asks the system about (`CGPreflightPostEventAccess` and its kin) came with 10.15, and
+//! before it posting events needed only the accessibility trust and listening needed nothing.
+//! ScreenCaptureKit's one-shot window capture came with 14.0.
 
 /// A macOS release, by its major and minor version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,12 +38,21 @@ impl MacosVersion {
         parts.next().is_none().then_some(Self { major, minor })
     }
 
+    /// Whether the system answers the privacy-permission preflights here.
+    #[must_use]
+    pub fn has_privacy_preflight(self) -> bool {
+        self >= PRIVACY_PREFLIGHT
+    }
+
     /// Whether ScreenCaptureKit captures one window's image here.
     #[must_use]
     pub fn has_window_screenshot(self) -> bool {
         self >= WINDOW_SCREENSHOT
     }
 }
+
+/// The release that brought the privacy-permission preflights.
+pub const PRIVACY_PREFLIGHT: MacosVersion = MacosVersion::new(10, 15);
 
 /// The release that brought `SCScreenshotManager`.
 pub const WINDOW_SCREENSHOT: MacosVersion = MacosVersion::new(14, 0);
