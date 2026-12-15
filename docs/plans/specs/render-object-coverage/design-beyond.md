@@ -27,7 +27,7 @@ A candidate is adopted when all four hold:
 
 | Candidate | Verdict | Item | Reason in one line |
 |-----------|---------|------|--------------------|
-| Geometry and visibility observers | Adopt (visibility gated) | W19 | A leader watch already reports a change of placement; visibility needs two more fields on it; answers `SizeChangedLayoutNotifier` without notifications |
+| Geometry and visibility observers | Adopt | W19 | A leader watch reports its leader's size, origin, transform into the window and paint clip; answers `SizeChangedLayoutNotifier` without notifications |
 | Sticky rows in a lazy list; group-scoped pinning | Adopt | W20, R7 rows | The most asked-for list feature; rides the offset index and one index the lazy element keeps outside the band |
 | Grid over a shared track module | Adopt (subset) | W21 | The largest layout primitive Flutter lacks; `RenderTable` already holds half the algorithm |
 | Wrap that stops, with an indicator | Adopt | W22 | `RenderToolbarItems` already has the rule; the shown answer hides the rest |
@@ -106,10 +106,13 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
-  report's documentation says. A leader no frame has painted yet reports nothing, and one
-  that was painted and then is not (offstage, dropped by a lazy list) reports zero. Siblings
-  painted over the child are not counted: the documentation says "not clipped away", never
-  "seen". A rebuild with other thresholds or another margin queues a read after its frame.
+  report's documentation says. A leader no frame has painted yet reports nothing, one that was
+  painted and then is taken offstage reports zero, and a row a lazy list drops disposes its
+  observer, which reports nothing more. An edge of the clip within rounding of an edge of the
+  child is that edge, so a child flush with its clip reads whole and one that only meets it
+  reads nothing at any ratio. Siblings painted over the child are not counted: the
+  documentation says "not clipped away", never "seen". A rebuild with other thresholds or
+  another margin queues a read after its frame.
 - **A hidden window.** A presentation that is minimised or hidden draws no frame, so no
   scene is applied and the last report stands; the frame drawn when it shows again reports only
   what changed meanwhile. The documentation says so and names what to combine it with, the
