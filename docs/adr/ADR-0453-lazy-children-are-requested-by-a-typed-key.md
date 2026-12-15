@@ -590,3 +590,274 @@ of this one, and the `Supersedes` and `Superseded-by` pairs are written for the 
 - Neutral, because `ChildLayout` gains an answer; it is `#[non_exhaustive]`, and the matches on
   it in flui-objects have a wildcard arm (`virtualized_band.rs:860-870`, `:978-984`;
   `sliver_fixed_extent_list.rs:469-479`; `carousel/render.rs:395-401`).
+
+### Confirmation
+
+By the compiler:
+
+- **§1.** `LazyKey` is sealed: a trybuild fixture of `crates/flui-rendering/tests/compile_fail/`
+  implements it outside the crate and does not compile. It has no `Hash` bound, so generic host
+  code cannot hash a key.
+- **§2.** `retain` takes the pass by value: a fixture that calls `want` after `retain` does not
+  compile, and one that commits a `VicinityRegion` for a `LazyDemand<usize>` does not either.
+  `request_child_build` and `emit_retain_band` no longer exist.
+- **§3.** `ChildManager::service` has no parameter that holds a key or a band.
+- **§4.** The `const` assertion on the size of `Option<LazySlot>`; `LazySlot` and `ChildLayout`
+  are `#[non_exhaustive]` under clippy's `exhaustive_enums`.
+
+By tests of `flui-rendering`, which owns the demand:
+
+| Decision | Test |
+|---|---|
+| §1, a region's membership, with an empty run and bounds at `usize::MAX` | `an_index_band_holds_its_run_and_its_kept_index`, `a_vicinity_region_holds_the_product_of_its_runs` |
+| §1, the order of a `Vicinity` | `vicinities_order_by_row_then_column` |
+| §2 item 1 | `retain_drops_the_wanted_keys_its_region_does_not_hold`, `a_demand_is_taken_once_and_in_ascending_order` |
+| §2 item 2 | `a_pass_dropped_without_retain_leaves_the_last_demand`, with a child layout that unwinds as one of its cases |
+| §2 item 3 | `the_later_of_two_passes_is_the_demand` |
+| §2 item 4 | `a_committed_pass_names_its_host`, with a pass whose region equals the last as one of its cases |
+| §2 item 5 | `an_unwired_pass_commits_nothing` |
+| §2 item 6 | `a_pass_past_its_cap_answers_deferred_and_records_nothing` |
+| §2, the box context | `a_box_layout_states_a_demand` |
+| The first target | `a_demand_pass_records_keys_without_the_heap`, in a target whose allocator is `CountingAllocator` |
+
+By tests of `flui-view`, which owns the map:
+
+| Decision | Test |
+|---|---|
+| §3, a wanted key is built at its key | `a_keyed_request_builds_the_child_for_its_key` |
+| §3, the bound of the map | `a_retain_set_drops_only_the_children_outside_it` |
+| §2 item 7 | `an_evict_only_service_leaves_the_wanted_keys_for_the_next_build` |
+| §4, the mirrors | `a_moved_lazy_child_is_restamped_with_its_new_key`, `a_component_under_a_lazy_child_inherits_its_slot` |
+| §5 item 2 | `two_keyed_children_moved_onto_each_other_are_swapped` |
+| §5 items 3 and 4 | `a_held_child_that_moved_is_held_at_its_new_key`, and the existing `keyed_lazy_items_mount_update_and_move_without_copying_a_key` |
+| §6 | `the_pinned_keys_follow_a_pinned_child_that_moved`, `a_kept_key_is_built_and_kept_by_the_region_alone` |
+| §9 | `a_host_without_a_manager_is_skipped`, and the existing `sparse_reconcile_containment_matrix` and `sparse_children_global_key_matrix` |
+| The second target | `a_settled_lazy_pass_allocates_nothing` |
+
+By the suites that must pass unchanged, since a list keeps its behaviour: the rows of
+`family_sliver_lists`, `harness_lazy_slivers_keep_a_pinned_child_out_of_band`,
+`a_pinned_row_stays_announced_until_its_pin_is_released`,
+`a_row_keeps_its_state_when_rows_are_inserted_above_it`,
+`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` and
+`evicting_keyed_residents_copies_no_key`.
+
+By the two-axis viewport's harness rows, which are the first tests of the `Vicinity` forms
+through a render object: `harness_two_axis_viewport_builds_only_the_visible_region`,
+`harness_two_axis_viewport_builds_the_same_region_scrolling_either_way`,
+`harness_two_axis_viewport_keeps_a_pinned_vicinity`,
+`harness_two_axis_viewport_swaps_children_moved_onto_each_other`,
+`harness_two_axis_viewport_removes_a_released_keep_alive_child` and
+`harness_two_axis_viewport_cost_does_not_grow_with_its_extent`.
+
+By perf scenarios under `flui_testing::perf::Baselines`: `lazy_list_settled_pass` in
+`crates/flui-view/tests/perf.rs`, added with 0 allocations and 0 reallocations; and
+`list_10k_scroll_warm`, whose file is lowered to the count the change measures, at most the bar
+of "Targets".
+
+By the preflight's search for removed names, which finds none of `request_child_build`,
+`emit_retain_band`, `take_pending_child_requests`, `take_pending_retain_bands`, `SparseChildren`,
+`set_pinned_indices`, `kept_outside_band`, `child_sliver_slot`, `sliver_slot_for_child`,
+`FindIndexByKey` or `LogicalSlotMap` in `crates/`, `docs/` or an `ARCHITECTURE.md`.
+
+§7 has no program: that `flui_rendering::virtualization` names no key is the import direction
+of ADR-0081 §5, which a reader holds.
+
+## Pros and cons of the options
+
+### 1. A typed position key as an associated type
+
+- Good, because a list's key is a `usize` in every signature it passes through, and the
+  compiler writes the index form.
+- Good, because the key type is fixed by the render contract: a host cannot build a cell for
+  an object that asked by index.
+- Good, because one host, one map, one reconcile, one lease and one pin serve both families.
+- Bad, because the host's map and the demand are generic, so each exists once per key type in
+  a binary that links both families.
+- Bad, because every lazy object changes with the entries it calls.
+
+### 2. A second request seam for boxes
+
+- Good, because no sliver file changes.
+- Bad, because the reconcile, the eviction, the lease, the pin, the failure containment and the
+  swap are written twice, and the next fix reaches one of them. That is "a rule written twice
+  so the copies disagree".
+- Bad, because the box seam would still need a key type of its own, so it saves none of §1.
+
+### 3. One `usize` for every lazy object
+
+Compose asks for every lazy child by an `Int` (`LazyLayoutMeasureScope.kt:50`, `:67`).
+
+- Good, because nothing in the request path changes.
+- Bad, because `row * columns + column` overflows for a table whose axes are both large, and
+  an axis without a known count has no `columns` to multiply by.
+- Bad, because inserting a column changes the key of every cell after it, so every resident is
+  relocated for an edit that moved one run of them.
+- Bad, because a band of the mapped index is whole rows: a region that is a product of runs
+  becomes a list of bands, one per row.
+
+### 4. A lazy column of lazy rows
+
+- Good, because it needs no new type: each row is a list.
+- Bad, because a horizontal scroll lays out every visible row's list, each with its own demand,
+  host, map and service. The cost of a pass grows with the visible rows times the fixed cost
+  of a host.
+- Bad, because a pinned column, a cell that keeps its state across a row move and a hit order
+  across rows have no owner: each row knows only itself.
+
+### 5. An erased key
+
+Flutter's `ChildVicinity` is an object hashed on each lookup
+(`two_dimensional_viewport.dart:1835`, `:1870`); Compose's item key is `Any`
+(`LazyLayoutItemProvider.kt:77`).
+
+- Good, because the transport has one type for every key.
+- Bad, because a list pays a boxed key or a hash for each child it asks for, which the first
+  driver forbids.
+- Bad, because a key of the wrong type for its host is found by a failed downcast at run time.
+
+### 6. The item's identity as the name
+
+SwiftUI gives an application nothing else (`ForEach`); Compose keys its content by the item
+key and keeps the index for layout; TanStack keys its measurements by it.
+
+- Good, because state follows an item across any move with no callback from the application.
+- Bad, because a layout computes positions: it knows it lacks row 40, not which item row 40
+  shows. Every request would go through a table from position to identity, which is the
+  builder's own knowledge and exists only for the items already built.
+- Bad, because an identity is a value the application supplies, so it is hashed, and its
+  equality and hash are user code inside the request path.
+- Neutral, because the part of it that works is kept: the view key moves state among the
+  children a pass builds (§5).
+
+### 7. A type parameter on the layout context and the pipeline's sinks
+
+- Good, because the request stays a call on the context, as on `main`.
+- Bad, because the layout context, both erased contexts, the walk's arena and the pipeline
+  owner gain a parameter or an erased sink per key type, for every render object, lazy or not.
+
+### 8. The render object owns its demand
+
+- Good, because the demand has one owner and the pipeline, the contexts and `dyn ChildManager`
+  name no key.
+- Good, because the buffers live as long as the object, so a pass allocates nothing once they
+  have grown.
+- Good, because the host reads a typed value through the typed access it already uses for the
+  item count and the pins (`update_render_object::<R>`).
+- Bad, because a pass borrows a field of the object while the object lays out its children.
+- Bad, because a demand no host serves stays in the object.
+
+### 9. The sinks carry the key behind `dyn Any`
+
+- Good, because the request stays a call on the context.
+- Bad, because each pass boxes its keys or pushes into a buffer found by a downcast, and a
+  mismatch of key types is a run-time failure.
+- Bad, because the two sinks and their two drains stay.
+
+### 10. The sinks carry a key encoded into words
+
+- Good, because the sinks stay plain buffers.
+- Bad, because a `usize` pair for every list request doubles what the transport moves, and
+  the encoding is a convention each key type and each reader must share.
+- Bad, because a region does not encode into the two words of a band.
+
+### 11. A region and, apart from it, the keys wanted
+
+- Good, because it states what `main` computes: an authored-extent walk keeps the residents of
+  rows that take no room and asks for none of the absent ones.
+- Good, because the region is tested in constant time and never walked.
+- Bad, because a pass states two things, which §2 binds into one commit.
+
+### 12. The region alone
+
+Masonry's virtual scroll states a target range and its widget adds every index in it
+(`virtual_scroll.rs:196`, `:422`).
+
+- Good, because a pass states one thing.
+- Bad, because the host would build every absent key of the region: ten million rows of zero
+  extent in a band are ten million builds, where `main` builds none of them.
+- Bad, because the host would have to walk the region to find what is absent.
+
+### 13. A sorted buffer
+
+- Good, because a lookup is a binary search with no hash, a reconcile reuses a kept buffer, and
+  an ordered walk is a slice.
+- Bad, because an insertion in the middle moves the entries after it.
+
+### 14. A `BTreeMap`
+
+- Good, because an insertion in the middle is logarithmic.
+- Bad, because a reconcile into a fresh map allocates its nodes on every rebuild, and a map of
+  tens of entries pays for a tree it does not need.
+
+### 15. A hash map
+
+- Good, because a lookup is constant time at any size.
+- Bad, because it hashes a key per lookup, has no order for the builds and the render
+  children, and its order of iteration is not the order of the keys.
+
+### 16. A sealed key trait
+
+- Good, because every comparison in the request path is framework code, and `LazySlot` can
+  name every key.
+- Good, because removing the seal later breaks no caller.
+- Bad, because a package cannot bring a lazy object with a key of its own.
+
+### 17. An open key trait
+
+- Good, because a package can define its own lazy layout and its key.
+- Bad, because `Ord` and `Debug` of the key become user code that runs while the host is
+  borrowed, each needing an answer for a panic and for re-entry.
+- Bad, because the element's slot can no longer be an enum of the keys.
+
+### 18. One enum of the positions
+
+- Good, because the slot is typed, three words, and written to parent data by a `match` the
+  compiler checks against the set of keys.
+- Bad, because `flui-rendering` names every key type in one enum.
+
+### 19. Two erased words and a function that writes them
+
+- Good, because a new key type touches no shared enum.
+- Bad, because each key type needs an encoding into two words with laws no compiler checks,
+  and each element carries a function pointer to decode it.
+
+## More information
+
+Sources, read at the pins of the header:
+
+- Flutter 3.50.3: `packages/flutter/lib/src/widgets/scroll_delegate.dart` (`SliverChildDelegate`
+  `:136`, `findIndexByKey` `:212`, `findChildIndexCallback` `:528`, `TwoDimensionalChildDelegate`
+  `:947`); `packages/flutter/lib/src/widgets/sliver.dart` (`SliverMultiBoxAdaptorElement` `:929`,
+  `performRebuild` `:969-1057`); `packages/flutter/lib/src/widgets/two_dimensional_viewport.dart`
+  (the element's maps `:267-272`, `_startLayout` `:331-334`, `_reuseChild` `:375-388`, the render
+  object's maps `:785-793`, `_cacheKeepAlives` `:1354-1367`, `buildOrObtainChildFor` `:1481`,
+  `ChildVicinity` `:1835-1873`).
+- Compose: `LazyLayoutItemProvider.kt` (`getKey` `:77`, `getIndex` `:88`, `findIndexByKey`
+  `:94-109`), `LazyLayoutKeyIndexMap.kt:52-95`, `LazyLayoutItemContentFactory.kt:40`,
+  `LazyLayoutMeasureScope.kt:50`, `:67`, `LazyLayoutPinnableItem.kt:90-99`.
+- Masonry: `masonry/src/widgets/virtual_scroll.rs` (`active_range` `:196`, `items` `:208`,
+  `add_child` `:422`, `remove_child` `:449`).
+- TanStack Virtual 3.21.0: `packages/virtual-core/src/index.ts` (`getItemKey` `:405`,
+  `itemSizeCache` `:540`, `elementsCache` `:715`).
+
+What this record states from reading and did not measure:
+
+- The nine transport allocations of a serviced pass on `main` are counted from the code the
+  context table cites. The perf run of the change that builds §2 is the measurement.
+- `Option<LazySlot>` is three words on x86-64 with `rustc 1.100.0`. The `const` assertion is
+  what holds it on wasm32 and on a later toolchain.
+- The readers of a lazy child's tree slot beyond the mount and the relocation
+  (`sparse_children.rs:651-658`, `render_children.rs:468-483`) are not all traced. The change
+  that builds §4 lists them and gives each the `LazySlot` or the `ElementId` in its place.
+
+Revisit when:
+
+- a lazy object needs a key that is not an index or a cell (a signed index for a wheel that
+  loops, a path in a tree): a new implementation of `LazyKey` and a variant of `LazySlot`, or
+  the end of the seal;
+- a table merges cells, so that a cell is kept for a row or a column outside the runs:
+  `VicinityRegion` gains the form that names it;
+- a sort of a measured list is shown to re-measure more than its band: that is the case an
+  extent cache keyed by item identity serves and a splice does not;
+- the release of a hold that is no pin must evict without another layout: ADR-0056's limit,
+  which a watcher of the last release on the host would close.
