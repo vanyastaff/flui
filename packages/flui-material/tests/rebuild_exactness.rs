@@ -25,7 +25,7 @@
 //! dependents included, by brute force) and silently fail to catch a
 //! genuinely broken scoped-notify path.
 //!
-//! `StaticChild` (below) opts out explicitly — `compare` always
+//! `StaticChild` (below) opts out explicitly: `compare` always
 //! answers `Same`, so the child subtree is proven inert to `Theme`'s own
 //! rebuild, and the *only* remaining channel through which a leaf can
 //! rebuild is `InheritedElement`'s dependents-notify path
