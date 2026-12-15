@@ -789,11 +789,16 @@ mod tests {
         const FLAT: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 10.0);
         const THIN: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 12.0, 54.0);
         let all = |corner: Radius<f64>| [corner; 4];
-        let first = |corner: Radius<f64>| [corner, Radius::ZERO, Radius::ZERO, Radius::ZERO];
+        let at = |index: usize, corner: Radius<f64>| {
+            let mut corners = [Radius::ZERO; 4];
+            corners[index] = corner;
+            corners
+        };
+        let first = |corner: Radius<f64>| at(0, corner);
         // The box, its corners clockwise from the top left, and the radii of
         // its slot where it has one.
         type Row = (&'static str, Rect<f64>, [Radius<f64>; 4], Option<[f32; 4]>);
-        let rows: [Row; 15] = [
+        let rows: [Row; 20] = [
             ("square corners", WIDE, all(Radius::ZERO), Some([0.0; 4])),
             (
                 "circular corners",
@@ -843,15 +848,15 @@ mod tests {
                 None,
             ),
             (
-                "one corner past half the height of a wide box",
+                "one corner a quarter pixel past half the height of a wide box",
                 WIDE,
-                first(Radius::circular(26.0)),
+                first(Radius::circular(22.25)),
                 None,
             ),
             (
-                "one corner past half the width of a tall box",
+                "one corner a quarter pixel past half the width of a tall box",
                 TALL,
-                first(Radius::circular(26.0)),
+                first(Radius::circular(22.25)),
                 None,
             ),
             (
@@ -871,6 +876,36 @@ mod tests {
                 WIDE,
                 all(Radius::elliptical(9.5, 9.5 + 1.0e-12)),
                 Some([9.5; 4]),
+            ),
+            (
+                "the second corner elliptical",
+                WIDE,
+                at(1, Radius::elliptical(18.0, 7.0)),
+                None,
+            ),
+            (
+                "the third corner elliptical",
+                WIDE,
+                at(2, Radius::elliptical(18.0, 7.0)),
+                None,
+            ),
+            (
+                "the fourth corner elliptical",
+                WIDE,
+                at(3, Radius::elliptical(18.0, 7.0)),
+                None,
+            ),
+            (
+                "a box half a pixel wide",
+                Rect::from_ltrb(12.0, 10.0, 12.5, 54.0),
+                all(Radius::ZERO),
+                Some([0.0; 4]),
+            ),
+            (
+                "a box half a pixel high",
+                Rect::from_ltrb(12.0, 10.0, 72.0, 10.5),
+                all(Radius::ZERO),
+                Some([0.0; 4]),
             ),
             ("a box without height", FLAT, all(Radius::ZERO), None),
             ("a box without width", THIN, all(Radius::ZERO), None),
@@ -893,11 +928,12 @@ mod tests {
                         device_to_local: CLIP_INV_IDENTITY,
                     })
                 };
+                // Every pixel the box touches.
                 let scissor = Some(RootRect::new(
-                    bounds.left() as i64,
-                    bounds.top() as i64,
-                    bounds.width() as u32,
-                    bounds.height() as u32,
+                    bounds.left().floor() as i64,
+                    bounds.top().floor() as i64,
+                    (bounds.right().ceil() - bounds.left().floor()) as u32,
+                    (bounds.bottom().ceil() - bounds.top().floor()) as u32,
                 ));
                 let what = format!("{name}, hard {hard}");
 
@@ -962,5 +998,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A slot belongs to the scope that installed it: a restore returns the
+    /// saved one, a clip group starts without one and gives its parent's
+    /// back, and a reset leaves none.
+    #[test]
+    fn a_slot_follows_its_scope() {
+        use flui_foundation::geometry::Radius;
+
+        const SURFACE: (u32, u32) = (96, 96);
+        let rounded = |radius: f64| {
+            let corner = Radius::circular(radius);
+            RRect::from_rect_and_corners(
+                Rect::from_ltrb(12.0, 10.0, 72.0, 54.0),
+                corner,
+                corner,
+                corner,
+                corner,
+            )
+        };
+        let mut stack = identity_stack();
+        stack.clip_rrect(rounded(8.0), SURFACE, false);
+        let outer = stack.active_clip();
+        assert!(stack.has_sdf_clip());
+
+        stack.save();
+        stack.clip_rrect(rounded(4.0), SURFACE, true);
+        assert_ne!(stack.active_clip(), outer);
+        stack.restore();
+        assert_eq!(
+            stack.active_clip(),
+            outer,
+            "a restore returns the saved slot"
+        );
+
+        let _parent = stack.begin_clip_group();
+        assert_eq!(
+            stack.active_clip(),
+            ResolvedClip::NONE,
+            "a clip group starts without a slot"
+        );
+        assert!(!stack.has_sdf_clip());
+        stack.end_clip_group();
+        assert_eq!(stack.active_clip(), outer, "and gives its parent's back");
+
+        stack.reset();
+        assert_eq!(
+            stack.active_clip(),
+            ResolvedClip::NONE,
+            "a reset leaves none"
+        );
     }
 }
