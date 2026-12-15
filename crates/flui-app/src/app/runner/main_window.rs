@@ -1173,6 +1173,7 @@ where
                 // A restart a frame finds due runs in the owner turn this asks
                 // for. The hook's wake asks for one too, in which a loop with
                 // no UI runtime polls it.
+                let windows_proxy = proxy.clone();
                 let turn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                     let _ = proxy.wake();
                 });
@@ -1191,6 +1192,10 @@ where
                         kept: None,
                         restart_turn_asked: false,
                         restarting: None,
+                        windows: super::window_host::LoopWindows::new(
+                            &application.config,
+                            windows_proxy,
+                        ),
                     });
                 });
                 match compose(application, registry) {
@@ -1262,6 +1267,10 @@ pub(in crate::app) struct DesktopLoop {
     /// install into the kept window still commits: the restart is reported
     /// once that install settles, and the next one waits for it.
     pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, Unapplied)>,
+    /// The loop's window table (ADR-0446): every UI runtime's widgets and the
+    /// launch callbacks open windows through it. Kept across a development
+    /// restart and dropped with the loop, which ends every record.
+    pub(super) windows: super::window_host::LoopWindows,
 }
 
 /// The main window a development restart keeps open (ADR-0393 §4): the
@@ -1380,7 +1389,7 @@ where
             window,
             host,
             carried,
-            true, // the run's main window
+            super::desktop::InstalledWindow::Main,
         )
     });
     APP_RUNTIME.with(|slot| {
@@ -1411,7 +1420,7 @@ where
         })?;
     }
     if let Some(ready) = ready
-        && let Err(payload) = catch(|| ready(&handle))
+        && let Err(payload) = catch(|| ready(&handle, super::window_host::loop_windows()))
     {
         drop(payload);
         return Err(LaunchError::OnReadyPanicked);
@@ -2282,7 +2291,7 @@ mod tests {
                 .exit_policy(ExitPolicy::ExplicitQuit)
                 .dev_reload(Counting(Arc::clone(&counts))),
         )
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             assert_eq!(observed.get(), (1, 0), "attached when the loop starts");
             assert!(
                 APP_RUNTIME.with(|slot| slot
@@ -2363,7 +2372,7 @@ mod tests {
                 .exit_policy(ExitPolicy::ExplicitQuit)
                 .dev_agent(Counting(Arc::clone(&counts))),
         )
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             assert_eq!(observed.get(), (1, 0, 0), "attached when the loop starts");
             assert!(
                 super::super::dev_agents::is_serving(),
@@ -2457,7 +2466,7 @@ mod tests {
         })
         .startup_window(StartupWindow::None)
         .config(config.exit_policy(ExitPolicy::ExplicitQuit))
-        .on_ready(move |_| {
+        .on_ready(move |_, _| {
             let (dispatcher, _window) = super::super::secondary_window::open_secondary_window_impl(
                 AppConfig::default(),
                 crate::app::runtime::WindowPolicy::Isolated,

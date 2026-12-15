@@ -630,6 +630,21 @@ impl FrameFailureHandlerFactory {
     pub fn install_on(&self, runtime: &crate::ui_runtime::UiRuntime) {
         runtime.set_frame_failure_handler(Some((self.0)()));
     }
+
+    /// Register a fresh handler on `runtime` that hands each report to
+    /// `watch`, then to the handler this factory makes: how a host reads a
+    /// runtime's reports beside the embedder's handler.
+    pub fn install_beside(
+        &self,
+        runtime: &crate::ui_runtime::UiRuntime,
+        watch: impl Fn(&FrameFailureReport) + 'static,
+    ) {
+        let handler = (self.0)();
+        runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+            watch(report);
+            handler.call(report);
+        })));
+    }
 }
 
 impl std::fmt::Debug for FrameFailureHandlerFactory {
