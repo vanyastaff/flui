@@ -301,6 +301,19 @@ fn a_derived_view_without_partial_eq_compares_field_by_field() {
     assert_eq!(Unit.compare(&Unit), Same, "a view with no fields");
 }
 
+/// A view whose field nothing can compare comes before one that compares, under a raw name.
+#[derive(Clone, StatelessView)]
+struct CallbackFirst {
+    r#type: Rc<dyn Fn()>,
+    label: &'static str,
+}
+
+impl StatelessView for CallbackFirst {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
 /// A tuple view whose second field nothing can compare.
 #[derive(Clone, StatelessView)]
 struct Tupled(u8, Rc<dyn Fn()>);
@@ -332,7 +345,27 @@ fn a_field_nothing_can_compare_takes_the_rebuild() {
     assert_eq!(
         relabelled.compare(&with_callback),
         Differs,
-        "a field that differs decides, whatever field comes before or after it"
+        "a field that differs decides over one nothing compares after it"
+    );
+    let first = CallbackFirst {
+        r#type: Rc::clone(&on_tap),
+        label: "a",
+    };
+    assert_eq!(
+        first.compare(&first.clone()),
+        Uncompared {
+            field: Some("type")
+        },
+        "a raw field name without its `r#`"
+    );
+    assert_eq!(
+        CallbackFirst {
+            r#type: Rc::clone(&on_tap),
+            label: "b",
+        }
+        .compare(&first),
+        Differs,
+        "a field that differs after one nothing compares still decides"
     );
     let tupled = Tupled(1, Rc::clone(&on_tap));
     assert_eq!(
@@ -445,4 +478,19 @@ fn an_equal_view_offered_reaches_the_state_with_the_view_held_before() {
 
     tree.update(root, &view("a"), &mut owner.element_owner_mut());
     assert_eq!(*log.0.borrow(), ["update a -> a"]);
+}
+
+/// A layout builder handed on is the same view; a new closure is one nothing can compare, named
+/// by its field, so its rebuild is counted.
+#[test]
+fn a_layout_builder_compares_its_builder_by_identity() {
+    let builder = flui_view::element::LayoutBuilder::new(|_ctx, _constraints| leaf());
+    assert_eq!(builder.compare(&builder.clone()), Same);
+    let another = flui_view::element::LayoutBuilder::new(|_ctx, _constraints| leaf());
+    assert_eq!(
+        another.compare(&builder),
+        Uncompared {
+            field: Some("builder")
+        }
+    );
 }

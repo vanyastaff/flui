@@ -297,6 +297,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         let this = receiver();
         let held = local("held");
         let first_uncompared = local("first_uncompared");
+        let field = local("field");
         let comparison = quote! { #runtime::ViewComparison };
         let fields = match &input.data {
             Data::Struct(data) => {
@@ -327,8 +328,8 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                         ::core::option::Option::None;
                     #(#compared)*
                     match #first_uncompared {
-                        ::core::option::Option::Some(field) => #comparison::Uncompared {
-                            field: ::core::option::Option::Some(field),
+                        ::core::option::Option::Some(#field) => #comparison::Uncompared {
+                            field: ::core::option::Option::Some(#field),
                         },
                         ::core::option::Option::None => #comparison::Same,
                     }

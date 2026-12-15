@@ -224,8 +224,15 @@ impl View for SliverLayoutBuilder {
         )))
     }
 
+    /// The same builder handed on is the same view; another closure is one nothing can compare.
     fn compare(&self, previous: &Self) -> ViewComparison {
-        ViewComparison::of_equal(self.builder.same(&previous.builder))
+        if self.builder.same(&previous.builder) {
+            ViewComparison::Same
+        } else {
+            ViewComparison::Uncompared {
+                field: Some("builder"),
+            }
+        }
     }
 }
 

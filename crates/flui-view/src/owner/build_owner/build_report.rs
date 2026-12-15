@@ -53,7 +53,8 @@ impl FrameBuildCounts {
                 .and_then(|mut views| views.finish_pass(pass))
         };
         self.uncompared_at_reset = elements.uncompared.get();
-        // The subscriber is user code: it runs once the pass is folded and the table released.
+        // The subscriber runs once the pass is folded and the table released, inside the owner's
+        // turn as every other tracing event of a build is.
         #[cfg(debug_assertions)]
         if let Some(warning) = warning {
             warning.emit();
@@ -318,5 +319,33 @@ impl BuildOwner {
         self.frame_builds
             .clear(&self.element_counts, self.built_this_frame.len());
         self.built_this_frame.clear();
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    /// The end of a pass hands the pass's own uncompared rebuilds to the table: a pass of 64
+    /// names its view, and the next pass, which counts from the reset, does not reach the
+    /// threshold on the first pass's rebuilds.
+    #[test]
+    fn the_end_of_a_pass_names_the_view_it_rebuilt_uncompared() {
+        let elements = ElementCounts::default();
+        let mut counts = FrameBuildCounts::default();
+        for _ in 0..super::super::uncompared_views::WARN_AT {
+            elements.rebuilt_uncompared("Row", Some("on_tap"));
+        }
+        counts.clear(&elements, 0);
+        assert_eq!(elements.uncompared_views.borrow().named(), ["Row"]);
+
+        elements.rebuilt_uncompared("Cell", None);
+        counts.clear(&elements, 0);
+        assert_eq!(
+            elements.uncompared_views.borrow().named(),
+            ["Row"],
+            "one rebuild in the second pass is below the threshold"
+        );
+        assert_eq!(elements.uncompared.get(), 65);
     }
 }

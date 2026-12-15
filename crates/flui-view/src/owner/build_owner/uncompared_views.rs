@@ -5,8 +5,8 @@
 /// A pass that rebuilt at least this many views no comparison could skip is reported.
 pub(super) const WARN_AT: u64 = 64;
 
-/// Distinct (view, field) pairs a pass remembers; a pass that rebuilds more kinds counts the
-/// rest in the total alone. The table never grows past it, so a pass asks the heap at most once.
+/// Distinct (view, field) pairs a pass tracks, and view types an owner names. Both tables are
+/// reserved at this size on first use and never grow, so an owner asks the heap twice at most.
 const KINDS: usize = 16;
 
 /// One view type and the field that left it uncompared, with how many rebuilds it took.
@@ -18,11 +18,16 @@ struct Kind {
 }
 
 /// The uncompared rebuilds of one pass by view type and field.
+///
+/// The table holds [`KINDS`] pairs. A pair that finds it full takes the place of the pair with
+/// the fewest rebuilds and starts from that count plus one (Metwally, Agrawal and El Abbadi's
+/// space-saving count), so a pair that rebuilt more than a sixteenth of the pass is always in the
+/// table, and its count is over by at most the count it took over.
 #[derive(Debug, Default)]
 pub(super) struct UncomparedViews {
     kinds: Vec<Kind>,
     /// View types already named in a warning: each is named once per owner, so a list that
-    /// rebuilds every frame does not repeat it. Bounded like `kinds`.
+    /// rebuilds every frame does not repeat it.
     warned: Vec<&'static str>,
 }
 
@@ -35,7 +40,9 @@ impl UncomparedViews {
             .find(|kind| kind.view == view && kind.field == field)
         {
             kind.rebuilds = kind.rebuilds.saturating_add(1);
-        } else if self.kinds.len() < KINDS {
+            return;
+        }
+        if self.kinds.len() < KINDS {
             if self.kinds.capacity() == 0 {
                 self.kinds.reserve_exact(KINDS);
             }
@@ -44,19 +51,39 @@ impl UncomparedViews {
                 field,
                 rebuilds: 1,
             });
+        } else if let Some(fewest) = self.kinds.iter_mut().min_by_key(|kind| kind.rebuilds) {
+            *fewest = Kind {
+                view,
+                field,
+                rebuilds: fewest.rebuilds.saturating_add(1),
+            };
         }
     }
 
+    /// The view types a warning has named, in the order they were named.
+    #[cfg(test)]
+    pub(super) fn named(&self) -> &[&'static str] {
+        &self.warned
+    }
+
     /// End the pass that rebuilt `rebuilds` uncompared views and forget it: the warning to give
-    /// when they reach [`WARN_AT`] and the most frequent view type has not been named before.
-    /// The caller gives it once the table is released, since a subscriber is user code.
+    /// when they reach [`WARN_AT`], naming the most frequent view type no earlier warning named.
+    /// The caller gives it once the table is released.
     #[must_use]
     pub(super) fn finish_pass(&mut self, rebuilds: u64) -> Option<UncomparedWarning> {
-        let most = self.kinds.iter().max_by_key(|kind| kind.rebuilds).copied();
+        let most = self
+            .kinds
+            .iter()
+            .filter(|kind| !self.warned.contains(&kind.view))
+            .max_by_key(|kind| kind.rebuilds)
+            .copied();
         self.kinds.clear();
         let most = most?;
-        if rebuilds < WARN_AT || self.warned.contains(&most.view) || self.warned.len() >= KINDS {
+        if rebuilds < WARN_AT || self.warned.len() >= KINDS {
             return None;
+        }
+        if self.warned.capacity() == 0 {
+            self.warned.reserve_exact(KINDS);
         }
         self.warned.push(most.view);
         Some(UncomparedWarning { rebuilds, most })
@@ -89,12 +116,16 @@ impl UncomparedWarning {
 mod tests {
     use super::*;
 
+    fn note_times(views: &mut UncomparedViews, view: &'static str, times: u64) {
+        for _ in 0..times {
+            views.note(view, Some("on_tap"));
+        }
+    }
+
     #[test]
     fn a_pass_with_many_uncompared_rebuilds_names_its_most_frequent_view_once() {
         let mut views = UncomparedViews::default();
-        for _ in 0..3 {
-            views.note("Row", Some("on_tap"));
-        }
+        note_times(&mut views, "Row", 3);
         views.note("Cell", None);
         let warning = views
             .finish_pass(WARN_AT)
@@ -104,12 +135,14 @@ mod tests {
             ("Row", Some("on_tap"), 3)
         );
 
-        views.note("Row", Some("on_tap"));
-        assert!(
-            views.finish_pass(WARN_AT).is_none(),
-            "a view type already named"
-        );
+        note_times(&mut views, "Row", 5);
         views.note("Cell", None);
+        let next = views
+            .finish_pass(WARN_AT)
+            .expect("the most frequent type not yet named");
+        assert_eq!(next.most.view, "Cell", "a named type does not hide another");
+
+        note_times(&mut views, "Card", 2);
         assert!(
             views.finish_pass(WARN_AT - 1).is_none(),
             "a pass below the threshold"
@@ -118,17 +151,42 @@ mod tests {
             views.finish_pass(WARN_AT).is_none(),
             "a pass that noted nothing"
         );
+        note_times(&mut views, "Row", 2);
+        assert!(
+            views.finish_pass(WARN_AT).is_none(),
+            "a pass of types already named"
+        );
+    }
+
+    /// Names that live as long as the test binary, for more kinds than the table holds.
+    const NAMES: [&str; KINDS + 2] = [
+        "V0", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12", "V13",
+        "V14", "V15", "V16", "V17",
+    ];
+
+    #[test]
+    fn a_frequent_view_that_arrives_after_the_table_is_full_is_named() {
+        let mut views = UncomparedViews::default();
+        for name in &NAMES[..KINDS] {
+            note_times(&mut views, name, 2);
+        }
+        note_times(&mut views, "Late", 100);
+        assert_eq!(views.kinds.len(), KINDS, "the table does not grow");
+        let warning = views
+            .finish_pass(WARN_AT)
+            .expect("a pass over the threshold");
+        assert_eq!(warning.most.view, "Late");
+        assert!(warning.most.rebuilds >= 100);
     }
 
     #[test]
-    fn the_table_holds_a_bounded_number_of_kinds() {
-        let names: Vec<String> = (0..KINDS + 4).map(|index| format!("View{index}")).collect();
+    fn an_owner_names_a_bounded_number_of_view_types() {
         let mut views = UncomparedViews::default();
-        for name in &names {
-            let name: &'static str = Box::leak(name.clone().into_boxed_str());
+        for name in &NAMES {
             views.note(name, None);
+            let _ = views.finish_pass(WARN_AT);
         }
-        assert_eq!(views.kinds.len(), KINDS);
-        assert_eq!(views.kinds.capacity(), KINDS);
+        assert_eq!(views.warned.len(), KINDS);
+        assert_eq!(views.warned, NAMES[..KINDS]);
     }
 }

@@ -190,8 +190,15 @@ impl View for LayoutBuilder {
         )))
     }
 
+    /// The same builder handed on is the same view; another closure is one nothing can compare.
     fn compare(&self, previous: &Self) -> ViewComparison {
-        ViewComparison::of_equal(Rc::ptr_eq(&self.builder, &previous.builder))
+        if Rc::ptr_eq(&self.builder, &previous.builder) {
+            ViewComparison::Same
+        } else {
+            ViewComparison::Uncompared {
+                field: Some("builder"),
+            }
+        }
     }
 }
 

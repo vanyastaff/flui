@@ -93,10 +93,18 @@ owner's count, beside its mount and unmount counts. `FrameBuildReport::builds_un
 show it, and `flui_testing`'s `FrameReport` sums it with the rest of the build section.
 
 In a debug build the owner also keeps, per pass, which view types and fields those were, in a
-table of 16 kinds that asks the heap once. When a pass ends with at least 64 uncompared rebuilds,
-it gives one `tracing` warning (target `flui_view::rebuild`) naming the view type rebuilt most
-and its field, at most once per view type per owner, after the table is released. A release
-build keeps the integer alone.
+table of 16 pairs that is reserved once and never grows. A pair that finds it full takes the
+place of the pair with the fewest rebuilds and starts from that count plus one (the
+space-saving count of Metwally, Agrawal and El Abbadi), so a pair that took more than a
+sixteenth of the pass is in the table. When a pass ends with at least 64 uncompared rebuilds, it
+gives one `tracing` warning (target `flui_view::rebuild`) naming the most frequent view type no
+earlier warning named, and its field. An owner names at most 16 view types. The warning is given
+after the table is released, within the owner's turn as every other `tracing` event of a build.
+A release build compiles none of this and keeps the integer alone.
+
+A hand-written view whose comparison is a closure's identity answers `Uncompared` with the
+closure's field when the identity differs: `LayoutBuilder` and `SliverLayoutBuilder` name
+`builder`.
 
 ### Consequences
 
@@ -111,23 +119,27 @@ build keeps the integer alone.
   this change, and an application's override does not compile until it answers a
   `ViewComparison`. Pre-1.0 this is the shape to keep.
 - Neutral, because the perf scenarios' files do not hold `builds_uncompared` yet: the frame
-  report's counter list, whose keys every file must name, gains it when the files are next
-  written by the bless run.
+  report's counter list (`flui_testing`'s `COUNTERS`), whose keys every file must name, gains
+  it in the change that writes every file with its count.
 
 ### Confirmation
 
 - `a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`,
   `a_derived_view_without_partial_eq_compares_field_by_field`,
-  `a_field_nothing_can_compare_takes_the_rebuild` (the named field, a differing field deciding
-  over an uncompared one, a tuple field by its index) and
+  `a_field_nothing_can_compare_takes_the_rebuild` (the named field, a raw name without its `r#`,
+  a differing field deciding before or after an uncompared one, a tuple field by its index),
+  `a_layout_builder_compares_its_builder_by_identity` and
   `a_view_marked_always_rebuild_is_taken_though_it_compares_equal` in `flui-view`'s
   `derived_equality`.
 - `a_rebuild_no_comparison_could_skip_is_counted` in `flui-view`'s `build_totals`: a rebuild of
   a column, two callback views, a changed counter and blank views counts three, in the frame's
   report and in the totals, and an idle frame counts none.
-- `a_pass_with_many_uncompared_rebuilds_names_its_most_frequent_view_once` and
-  `the_table_holds_a_bounded_number_of_kinds` beside the table
-  (`crates/flui-view/src/owner/build_owner/uncompared_views.rs`).
+- `a_pass_with_many_uncompared_rebuilds_names_its_most_frequent_view_once`,
+  `a_frequent_view_that_arrives_after_the_table_is_full_is_named` and
+  `an_owner_names_a_bounded_number_of_view_types` beside the table
+  (`crates/flui-view/src/owner/build_owner/uncompared_views.rs`), and
+  `the_end_of_a_pass_names_the_view_it_rebuilt_uncompared` beside the build report, for the
+  pass's own count reaching the table.
 
 ## Pros and cons of the options
 

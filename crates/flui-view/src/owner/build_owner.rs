@@ -52,6 +52,7 @@ mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
 mod reclaim;
+#[cfg(debug_assertions)]
 mod uncompared_views;
 
 use build_pass::MAX_MID_DRAIN_ABSORBS;
