@@ -233,6 +233,11 @@ pub(super) fn run(udid: &str, release: bool, profile: Option<&str>) -> CliResult
         simctl,
         plist,
     )?;
+    let pid = launched_pid(&output, identifier);
+    crate::ui::emit(
+        "run.ios.start",
+        &serde_json::json!({ "device": simulator.udid, "bundle": identifier, "pid": pid }),
+    );
     crate::ui::success(format!(
         "Launched {identifier} on {}: {}",
         simulator.udid,
@@ -268,4 +273,41 @@ fn install_and_launch(
         ));
     }
     command(&["launch", udid, identifier], Duration::from_secs(30))
+}
+
+/// The process `simctl launch` started for `identifier`, which it prints as
+/// `<bundle identifier>: <pid>`; `None` when its output names none.
+fn launched_pid(output: &[u8], identifier: &str) -> Option<u32> {
+    std::str::from_utf8(output).ok()?.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix(identifier)?
+            .strip_prefix(": ")?
+            .parse::<u32>()
+            .ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launched_pid;
+
+    #[test]
+    fn the_launched_process_is_read_from_what_simctl_prints() {
+        let id = "com.test.counter";
+        for (output, expected) in [
+            ("com.test.counter: 4127\n", Some(4127)),
+            ("  com.test.counter: 4127  \r\n", Some(4127)),
+            ("a line before it\ncom.test.counter: 9\n", Some(9)),
+            // Another bundle whose identifier starts with this one.
+            ("com.test.counter.widget: 4127\n", None),
+            ("com.test.counter 4127\n", None),
+            ("com.test.counter: -1\n", None),
+            ("com.test.counter: 99999999999\n", None),
+            ("com.test.counter: \n", None),
+            ("", None),
+        ] {
+            assert_eq!(launched_pid(output.as_bytes(), id), expected, "{output:?}");
+        }
+        assert_eq!(launched_pid(&[0xff, 0xfe], id), None, "not UTF-8");
+    }
 }

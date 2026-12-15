@@ -8,7 +8,9 @@
 //! `flui devices`) because it builds and launches a real application; the
 //! nightly platform workflow sets it on each runner. Where FLUI cannot yet
 //! drive the device, the scenario fails as that device's entry of
-//! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
+//! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes. On an iOS Simulator it
+//! then runs the counter without the agent: `flui run` builds it, installs it and launches it,
+//! and it has to be running still a while later.
 //!
 //! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
 //! reads the count kept across both reloads.
@@ -41,6 +43,10 @@ const LAUNCH: Duration = Duration::from_mins(45);
 /// How long the app may take to show a window with content once it answers,
 /// and the count to change after the press.
 const SETTLE: Duration = Duration::from_secs(120);
+
+/// How long the counter is watched after its launch on an iOS Simulator: a host that refuses
+/// the system, finds no GPU or panics in its first frame ends within it.
+const STAYS_UP: Duration = Duration::from_secs(20);
 
 fn flui() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
@@ -425,6 +431,65 @@ fn button(tree: &Value, name: &str) -> Option<String> {
         .and_then(|node| node["id"].as_str().map(str::to_owned))
 }
 
+/// Ends the app `flui run` launched on a Simulator, on every exit of the scenario.
+struct LaunchedOnSimulator<'a> {
+    udid: &'a str,
+    bundle: String,
+}
+
+impl Drop for LaunchedOnSimulator<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new("xcrun")
+            .args(["simctl", "terminate", self.udid, &self.bundle])
+            .output();
+    }
+}
+
+/// What the open gap leaves of the scenario on an iOS Simulator: `flui run` without the agent
+/// builds the counter, installs it and launches it, and the app is still running
+/// [`STAYS_UP`] later.
+fn the_counter_stays_up_on_the_simulator(project: &Path, udid: &str) {
+    let output = flui()
+        .current_dir(project)
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["--json", "run", "--no-hot-reload", "--device", udid])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run flui run");
+    let events = String::from_utf8_lossy(&output.stdout);
+    eprintln!("flui run: {events}");
+    assert!(
+        output.status.success(),
+        "flui run failed on the Simulator {udid}"
+    );
+    let started = events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "run.ios.start")
+        .expect("flui run reports run.ios.start once the app is launched");
+    let bundle = started["bundle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("run.ios.start names no bundle: {started}"));
+    let _launched = LaunchedOnSimulator {
+        udid,
+        bundle: bundle.to_owned(),
+    };
+    let pid = started["pid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("run.ios.start names no process: {started}"));
+    std::thread::sleep(STAYS_UP);
+    // A Simulator's app is a process of this Mac, which signal 0 finds while it runs.
+    let running = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .expect("run kill -0");
+    assert!(
+        running.success(),
+        "the counter (process {pid}) ended within {STAYS_UP:?} of its launch on {udid}"
+    );
+}
+
 #[test]
 fn an_agent_presses_the_counter_on_a_live_device() {
     let Ok(device) = std::env::var("FLUI_CLI_LIVE_DEVICE") else {
@@ -449,6 +514,11 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         match started {
             Err(message) if message.contains(&format!("docs/gaps.md#{gap}")) => {
                 eprintln!("expected failure: docs/gaps.md#{gap} is open on {platform}");
+                // The refusal comes before any build, so the rest of what the device does is
+                // run without the agent.
+                if platform == "ios" {
+                    the_counter_stays_up_on_the_simulator(&project, &device);
+                }
                 return;
             }
             Err(message) => panic!("the scenario failed as {message}, expected docs/gaps.md#{gap}"),
