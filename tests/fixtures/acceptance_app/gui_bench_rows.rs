@@ -239,24 +239,36 @@ fn the_regions_change_where_the_harness_probes_a_click() {
 /// previous one.
 fn builds_of_probes(rows: u32) -> [(&'static str, usize); 3] {
     let mut t = mounted(Scenario::App { rows });
-    let builds = |t: &mut Run, name: &'static str, at: (i32, i32), tap: bool| {
-        let measured = t.measure(|t| {
-            if tap {
-                t.perform(&tap_at(point(at.0, at.1)));
-            } else {
-                t.perform(&Gesture::new().pointer(Pointer::mouse(point(at.0, at.1))).build());
-            }
-        });
+    let builds = |t: &mut Run, name: &'static str, step: &dyn Fn(&mut Run)| {
+        let measured = t.measure(|t| step(t));
         let report = measured
             .report()
             .unwrap_or_else(|| panic!("{name} ran with the window's host at both ends"));
         (name, report.build.builds_run)
     };
-    hover(&mut t, (120, 30), (120, 30));
-    let nav = builds(&mut t, "the sidebar hover", (120, 80 + 44 * 3 + 20), false);
-    let menu = builds(&mut t, "the export menu", (1148, 32), true);
-    t.perform(&tap_at(point(1148, 32)));
-    let sort = builds(&mut t, "the sort", (264 + 848 + 90, 552 + 22), true);
+    let move_to = |t: &mut Run, at: (i32, i32)| {
+        t.perform(
+            &Gesture::new()
+                .pointer(Pointer::mouse(point(at.0, at.1)))
+                .build(),
+        );
+    };
+    let tap = |t: &mut Run, at: (i32, i32)| t.perform(&tap_at(point(at.0, at.1)));
+    let (nav_item, export, sort_header) = ((120, 80 + 44 * 3 + 20), (1148, 32), (1202, 574));
+
+    move_to(&mut t, (120, 30));
+    let nav = builds(&mut t, "the sidebar hover", &|t| move_to(t, nav_item));
+    move_to(&mut t, export);
+    let closed = region(&mut t, 1100, 54, 160, 126);
+    let menu = builds(&mut t, "the export menu", &|t| tap(t, export));
+    assert_ne!(
+        region(&mut t, 1100, 54, 160, 126),
+        closed,
+        "the measured tap opens the export menu"
+    );
+    tap(&mut t, export);
+    move_to(&mut t, sort_header);
+    let sort = builds(&mut t, "the sort", &|t| tap(t, sort_header));
     t.finish();
     [nav, menu, sort]
 }

@@ -954,8 +954,8 @@ impl ViewState<HoverBox> for HoverBoxState {
     }
 }
 
-/// The four metric cards. They read the tick themselves, so a tick rebuilds them alone, and equal
-/// cards skip a rebuild of the page around them (ADR-0412).
+/// The four metric cards, which read the tick themselves; equal cards skip a rebuild of the page
+/// around them (ADR-0412).
 #[derive(Clone, PartialEq, StatelessView)]
 struct MetricCards {
     ticks: Signal<u64>,
