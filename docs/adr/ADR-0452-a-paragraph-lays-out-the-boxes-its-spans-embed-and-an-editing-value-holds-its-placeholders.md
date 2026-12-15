@@ -1212,6 +1212,9 @@ Each change carries its `changelog.d` fragment (§8).
   every chip.
 - Bad, because finding the placeholder at an offset counts the characters before it.
 - Bad, because a field and a paragraph then treat the same character by two rules.
+- Bad, because the variant that keeps a foreign U+FFFC and mints it an id gives a field
+  placeholders no application inserted, each with no child to build for it, and lets a paste
+  mint identities.
 
 ### 8. The value holds the replaced text, with a map of offsets
 
@@ -1270,7 +1273,8 @@ Each change carries its `changelog.d` fragment (§8).
   scenario each reports, and each test of "Confirmation" pins a behaviour of FLUI's, not a
   cause in Flutter. Also not read: the code of Flutter's engine that places a `middle`
   placeholder. §3 goes by the API's documentation, and the consequence that names the
-  difference from Flutter rests on it.
+  difference from Flutter rests on it. No Flutter issue about the dry layout of an inline
+  child was looked for: the dry rule of §5 follows from FLUI's own dry-layout contract.
 - Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, the
   walk of §6 with a region among the children, and a chip's node under a field's. The rows of
   "Confirmation" settle each; a row that fails for a cause in Parley is reported upstream and
