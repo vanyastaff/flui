@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::frame::damage::{DamageTracker, FramePlan, plan_frame};
+use crate::frame::present_damage::PresentDamage;
 use crate::frame::retained_target::RetainedTarget;
 
 pub use flui_foundation::RasterCounters;
@@ -433,6 +434,10 @@ impl FrameProtocol {
     ///   region clears inside its own rect instead
     ///   (`damage::begin_partial`), keeping the retained pixels outside them.
     ///
+    /// Answers what the frame changed of the image the target showed after
+    /// the last present ([`PresentDamage::of_plan`]), which a window slot
+    /// hands its surface's present.
+    ///
     /// # Errors
     /// The content pass's failure.
     pub(crate) fn run(
@@ -445,12 +450,13 @@ impl FrameProtocol {
             &mut crate::device::timer::FrameGpuTimer,
             flui_foundation::FrameEpoch,
         )>,
-    ) -> Result<()> {
+    ) -> Result<PresentDamage> {
         // A failure or unwind leaves damage owed and forces a deliberate full
         // retry; the previous committed allocation itself remains untouched.
         if matches!(plan, FramePlan::Skip) {
-            return Ok(());
+            return Ok(PresentDamage::FULL);
         }
+        let presented = PresentDamage::of_plan(&plan, target.size);
         self.force_full_next_frame = true;
         let _submission_scope = domain.begin_frame_scope()?;
         let steps = FrameCleanup(steps);
@@ -464,7 +470,7 @@ impl FrameProtocol {
             .as_mut()
             .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
         let (retained, partial) = match plan {
-            FramePlan::Skip => return Ok(()),
+            FramePlan::Skip => return Ok(presented),
             FramePlan::Direct => {
                 self.retained.invalidate();
                 (None, None)
@@ -546,7 +552,7 @@ impl FrameProtocol {
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;
-        Ok(())
+        Ok(presented)
     }
 
     /// Opens a frame of the presentation: its counters start from none.
