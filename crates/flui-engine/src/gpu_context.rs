@@ -575,17 +575,7 @@ impl GpuContext {
         damage: DamageRegion,
         at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome> {
-        let outcome = self.draw_window(slot, scene, WindowDraw::Frame { damage, frame, at });
-        // A frame that ends without a present, on any path, holds nothing
-        // back on a host that waits for the frame under way (Wayland's
-        // configure); the frame's settlement then wakes the window.
-        if !matches!(outcome, Ok(PresentOutcome::Presented))
-            && let Some(ContextSlot::Window(window)) =
-                self.slots.get(slot).map(|record| &record.target)
-        {
-            window.surface_target().frames_settled_notify();
-        }
-        outcome
+        self.draw_window(slot, scene, WindowDraw::Frame { damage, frame, at })
     }
 
     fn draw_window(
@@ -1007,6 +997,12 @@ impl RasterBackend for GpuContext {
 
     fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
         self.adopt(device)
+    }
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        if let Some(ContextSlot::Window(window)) = self.slots.get(slot).map(|record| &record.target)
+        {
+            window.surface_target().frames_settled_notify();
+        }
     }
 
     fn can_request_devices(&self) -> bool {

@@ -1010,7 +1010,8 @@ fn trims_coalesce_to_the_strongest_level_and_apply_before_the_frame() {
 
 /// Each answer of the backend settles the frame by its own verdict, a failed
 /// or unshown frame makes the next one repaint in full, and a lost surface
-/// mints the generation the owner restamps with.
+/// mints the generation the owner restamps with. A frame that settles
+/// without a present tells the backend (`RasterBackend::frame_not_presented`).
 #[test]
 fn every_render_outcome_settles_its_frame() {
     struct Case {
@@ -1110,6 +1111,18 @@ fn every_render_outcome_settles_its_frame() {
             verdicts(&rig.sender, at.slot),
             [(2, case.verdict)],
             "{:?}",
+            case.verdict
+        );
+        let told = rig
+            .backend
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SlotCall::NotPresented(slot) if *slot == at.slot))
+            .count();
+        assert_eq!(
+            told,
+            usize::from(case.verdict != FrameStatus::Presented),
+            "{:?}: a frame that settles without a present, and only one, tells its window",
             case.verdict
         );
         let failure = rig.sender.take_failure(at.slot);
@@ -1677,6 +1690,8 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
     fn can_request_devices(&self) -> bool {
         true
     }
+
+    fn frame_not_presented(&mut self, _slot: flui_engine::executor::SlotId) {}
 
     fn take_gpu_time(&mut self, _slot: SlotId) -> Option<flui_foundation::GpuFrameTime> {
         None

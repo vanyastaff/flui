@@ -1260,6 +1260,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
             )
         };
         let rendered = drawn.as_ref().is_ok_and(Drawn::painted);
+        // A frame that settles without a present, other than one a dead
+        // executor never drew, holds nothing back on a host that waits for the
+        // frame under way: told before the settlement wakes the window.
+        let unshown = !matches!(
+            drawn,
+            Ok(Drawn::Shown {
+                presented: true,
+                ..
+            }) | Err(Undrawn::Died)
+        );
         let mut render_report = None;
         let mut discarded_render = None;
         let (verdict, counters, surface_loss) = match drawn {
@@ -1328,6 +1338,19 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 caught.into_payload().map(SlotFailure::Panicked),
             ),
         };
+        let mut caught = FirstPanic::new();
+        let told = if unshown {
+            caught.contain(|| backend.frame_not_presented(slot.id))
+        } else {
+            Some(())
+        };
+        let discarded_notice = match told {
+            Some(()) => None,
+            None => join(
+                &mut failure,
+                caught.into_payload().map(SlotFailure::Panicked),
+            ),
+        };
         let extra = {
             let mut state = slot.inbox.lock();
             // The answer counts only while no newer size was sent since the
@@ -1372,6 +1395,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         retire(None, discarded, first);
         retire(None, discarded_render, first);
         retire(None, discarded_gpu_times, first);
+        retire(None, discarded_notice, first);
         report_each([resize_report, textures_report, render_report], first);
         Serviced {
             settled: 1,

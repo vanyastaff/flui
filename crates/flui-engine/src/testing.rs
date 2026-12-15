@@ -159,6 +159,8 @@ pub enum SlotCall {
     /// `render_immediate`, with its font reset policy; answered from the same script
     /// as `render`.
     Immediate(SlotId, FontReset),
+    /// `frame_not_presented`: a frame of the slot settled without a present.
+    NotPresented(SlotId),
     /// `detach`.
     Detach(SlotId),
     /// `reclaim`.
@@ -559,7 +561,10 @@ impl ScriptedSlots {
             SlotCall::Textures(_) => script.texture_answers.pop_front(),
             SlotCall::Resize(..) => script.resizes.pop_front(),
             SlotCall::Restore(_) => script.restores.pop_front(),
-            SlotCall::Release(_) | SlotCall::DisplayColor(..) | SlotCall::FrameLatency(..) => None,
+            SlotCall::Release(_)
+            | SlotCall::DisplayColor(..)
+            | SlotCall::FrameLatency(..)
+            | SlotCall::NotPresented(_) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
             SlotCall::RebuildDevice | SlotCall::AdoptDevice => script.rebuilds.pop_front(),
@@ -817,6 +822,10 @@ impl RasterBackend for ScriptedSlots {
         let mut script = self.script.lock();
         script.device_lost = false;
         std::mem::take(&mut script.rebuild_refusals)
+    }
+
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        let _none = self.answer(SlotCall::NotPresented(slot));
     }
 
     fn can_request_devices(&self) -> bool {

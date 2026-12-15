@@ -1877,8 +1877,8 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// it for every error and the lost row's second frame asks the lost surface
 /// again; answer `Acquired::Occluded` as `Ok(NoDamage)` and the occluded
 /// row's frame reports nothing owed; skip `frames_settled_notify` in
-/// `GpuContext::render_window` and no row tells its window that its frame
-/// settled.
+/// `GpuContext::frame_not_presented` and no row's notice reaches its
+/// window.
 #[cfg(feature = "testing")]
 #[test]
 fn a_window_frame_without_a_texture_answers_its_acquisition() {
@@ -1962,8 +1962,14 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
         );
         assert_eq!(
             target.frames_settled(),
-            2,
-            "{acquire:?}: each frame that presented nothing told the window"
+            0,
+            "{acquire:?}: a render tells nothing"
+        );
+        crate::executor::RasterBackend::frame_not_presented(&mut context, slot);
+        assert_eq!(
+            target.frames_settled(),
+            1,
+            "{acquire:?}: the executor's notice reaches the window's target"
         );
     }
 }

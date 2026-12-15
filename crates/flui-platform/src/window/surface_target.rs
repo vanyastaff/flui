@@ -82,8 +82,9 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
 
     /// No frame of the window is on its way to a present: the frame under way
     /// had no work or ended without a present. Called from any thread: by the
-    /// renderer, on the thread that renders, for a frame it ends without
-    /// presenting (no damage, occluded, failed), before the settlement that
+    /// renderer, on the thread that renders, for a frame the window sent that
+    /// it ends without presenting (no damage, occluded, stale, failed; never
+    /// for a tick of an animation it draws alone), before the settlement that
     /// wakes the window; and by the app runner, on the window's thread, after
     /// a wake that leaves no frame of the window on a raster thread.
     ///
