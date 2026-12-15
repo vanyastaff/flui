@@ -132,7 +132,7 @@ pub(crate) fn a_window_without_a_router_has_no_url_owner() {
         host.navigate(host.primary_window(), push("/note/1")),
         Err(NavigationRefused::NoUrlOwner)
     );
-    assert!(host.request_close(second, CloseReason::Program));
+    assert!(host.request_close(second, CloseReason::Owner));
     assert_eq!(
         host.navigate(second, push("/note/1")),
         Err(NavigationRefused::NoPresentation),
@@ -830,7 +830,7 @@ pub(crate) fn an_opened_url_navigates_only_when_declared() {
     host.attach_to(second, &router(AppRoute::Home, &Captured::default()))
         .expect("a fresh window");
     settle(&mut host);
-    assert!(host.request_close(second, CloseReason::Program));
+    assert!(host.request_close(second, CloseReason::Owner));
     assert_eq!(
         host.open_url(second, "myapp:///note/6"),
         Err(OpenUrlRefused::Navigation(
@@ -1036,7 +1036,7 @@ pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     let closing = host.open_window(HeadlessWindow::new(400, 400));
     assert_eq!(host.open_url(closing, "myapp:///note/4"), Ok(()));
     let (closed, log) = flui_testing::log_capture::capture(|| {
-        let closed = host.request_close(closing, CloseReason::Program);
+        let closed = host.request_close(closing, CloseReason::Owner);
         settle(&mut host);
         closed
     });

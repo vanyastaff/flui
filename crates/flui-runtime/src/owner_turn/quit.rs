@@ -333,11 +333,13 @@ pub enum SettledStep {
 }
 
 /// What the owner turn does with the closes runtime `runtime`'s guards
-/// settled, in order: a due close for the user or the session's end closes
-/// its window; a due close for the program closes nothing alone, since it is
-/// the presentation's consent to the quit the application deferred, and a
-/// window close carried out consents too, since the window is gone either
-/// way; a program close the application declined abandons that quit.
+/// settled, in order: a due close for the user, the window's owner or the
+/// session's end closes its window; a due close for the program closes
+/// nothing alone, since it is the presentation's consent to the quit the
+/// application deferred, and a window close carried out consents too, since
+/// the window is gone either way; a program close the application declined
+/// abandons that quit, while any other close it declined leaves the quit
+/// waiting on the program's own record.
 ///
 /// A window that closes no longer holds the session end it refused,
 /// whichever record its guard carried out, so its refusal is released from

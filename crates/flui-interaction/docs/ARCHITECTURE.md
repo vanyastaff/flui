@@ -982,9 +982,9 @@ unit, and landing on a unit — by Tab, `set_first_focus` or a deferred first
 focus — asks its entry. The entry is user code run with no borrow held; a
 target outside the unit, a `Pending` or `Unit` answer, or a panic lands on the
 unit itself, and the panic propagates after focus has moved
-(`traversal_unit_contracts`). No framework widget registers an entry yet; the
-focusable `ListView` of `docs/plans/specs/focus-keyboard/design.md` is its
-planned production caller.
+(`traversal_unit_contracts`). The focusable list of `flui-widgets`
+(`scroll/list_focus.rs`, behind `ListView::focusable`, `GridView::focusable` and
+`FocusableSliver`) registers one for each list node.
 
 `FocusScopeNode::set_provisional_first_focus` is `set_first_focus` for a scope
 entered for the first time: it also marks the focus it lands on as a guess.

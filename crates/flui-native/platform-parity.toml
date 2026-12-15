@@ -648,6 +648,13 @@ note = "iOS/iPadOS translates `UIPress`/`UIKey` hardware keyboard events via USB
 evidence = "iOS/iPadOS hardware keyboard translation (`ios_keys::translate_press`) is held by unit tests and type-checked only, unrun on a device. Each host journals the keys its window delivers (ADR-0445): XTest's keys through the native X11 host under openbox on Xvfb (`x11_xtest_keys`) and `wl_keyboard` keys from the scripted compositor through the Wayland host (`wayland_scripted_keys`) are recorded and replayed. Windows run: Tab and Enter. Android run: a manual Android run sends hardware key events (`input keyevent`, `keycombination`): Tab and Shift+Tab, Enter, Space, Escape, F5, the arrows, Home, + and -, Ctrl+X and Ctrl+V (a character key looked up without Control, so the shortcut sees `x`), and the Menu key (named `ContextMenu`, which opens a row's menu); no repeat, dead key or physical keyboard"
 
 [[group.section.row]]
+id = "keyboard-focus-tour"
+feature = 'Keyboard focus: Tab order, list keys, held Enter, focus kept across window switches'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = "The focus model, traversal, focusable lists and the focus ring run in the framework above every host, and the acceptance application's keyboard module runs them headless. Owed on Windows: the native tour of the acceptance application through flui-driver (first Tab, every screen's order with UI Automation's `HasKeyboardFocus`, End and Page Down in the notes list, Enter held on a row, editing a title and saving it, Alt+Left and XButton1, Alt+Tab away and back, Retry); the other hosts are not run natively."
+evidence = '`tab_order_covers_every_screen`, `the_notes_list_moves_by_row_page_and_end`, `a_note_route_takes_the_focus_and_gives_it_back`, `held_enter_activates_once`, `window_reactivation_restores_focus` and `retry_from_the_keyboard_hands_the_focus_on` (`tests/fixtures/acceptance_app/keyboard.rs`), headless; `focus_indicator_is_painted` reads the ring back on lavapipe, Metal and Direct3D 12 (WARP).'
+
+[[group.section.row]]
 id = "keyboard-layout-and-its-changes"
 feature = 'Keyboard layout and its changes'
 status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "missing" }

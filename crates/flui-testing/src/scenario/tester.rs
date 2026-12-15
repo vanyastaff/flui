@@ -1534,6 +1534,18 @@ impl<C: Target> Settled<'_, C> {
             .iter()
             .any(|cause| cause.reason == UnsettledReason::Ticker)
     }
+
+    /// The tester whose frame is held, to read it.
+    #[cfg(feature = "golden")]
+    pub(super) fn held(&self) -> &Tester<C> {
+        self.tester
+    }
+
+    /// The tester whose frame is held, to begin and close a step on it.
+    #[cfg(feature = "golden")]
+    pub(super) fn held_mut(&mut self) -> &mut Tester<C> {
+        self.tester
+    }
 }
 
 impl<C: Connection> Settled<'_, C> {

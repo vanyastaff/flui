@@ -141,6 +141,16 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// A held frame is not its golden (`Settled::golden`, feature
+    /// `golden`): it differs from its reference, could not be drawn, or the run requires goldens
+    /// and could not verify it.
+    #[non_exhaustive]
+    Golden {
+        /// What the hold found, with the images it wrote for a reader.
+        reason: String,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
     /// A recomputation sent no reassemble: the window was hidden, so it would present no frame,
     /// or its UI runtime refused the request (its command inbox is full). Nothing was
     /// compared, and the tree is as it was.
@@ -166,6 +176,7 @@ impl TestError {
             | Self::RenderObjectCount { diagnosis, .. }
             | Self::Unanswered { diagnosis, .. }
             | Self::Stale { diagnosis, .. }
+            | Self::Golden { diagnosis, .. }
             | Self::NotRecomputed { diagnosis } => diagnosis,
         }
     }
@@ -185,6 +196,7 @@ impl TestError {
             | Self::RenderObjectCount { diagnosis, .. }
             | Self::Unanswered { diagnosis, .. }
             | Self::Stale { diagnosis, .. }
+            | Self::Golden { diagnosis, .. }
             | Self::NotRecomputed { diagnosis } => diagnosis,
         }
     }
@@ -311,6 +323,7 @@ impl TestError {
                 }
                 Ok(())
             }
+            Self::Golden { reason, .. } => f.write_str(reason),
             Self::NotRecomputed { .. } => f.write_str(
                 "the window presented no frame for the reassemble, so nothing was recomputed",
             ),

@@ -34,7 +34,7 @@
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | не начата | `HeadlessHost` в `crates/flui-system/tests`, `flui-sdk/tests/surface`, `flui-devtools/tests`; типа `AppRun` нет |
 | TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element`, `Expect` | не начата | в `crates/flui-driver/src` остались `window.rs`, `expect.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
-| TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/golden.rs`, `crates/flui-engine/tests/goldens/goldens.toml`, цель `golden` `flui-engine`; нет: шов `golden::Rasterize`, `Settled::golden`, цель `golden` `flui-material`, `flui test --goldens` |
+| TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, `model`, `proptest!` | не начата | модулей `strategy` в китах нет |
 | TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `HeadlessHost`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
 

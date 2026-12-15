@@ -112,13 +112,16 @@ impl WindowQueue {
         }
     }
 
-    /// Close the window unless the application's close-request handler vetoes.
+    /// Close the window unless its close guard or the application's
+    /// close-request handler refuses a close for [`CloseReason::Owner`]: the
+    /// code that holds the window's handle asked, and a refusal is recorded as
+    /// that close of the window, never as consent to a quit (ADR-0446).
     /// `true` when the window is closed or was already gone, which ends the
     /// batch. A close the window refused (its capabilities do not take one) or
     /// its window system failed leaves the window open, so the rest of the
     /// batch still applies to it.
     fn close_with_veto(&self) -> bool {
-        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
+        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
             return false;
         }
         self.close_now()

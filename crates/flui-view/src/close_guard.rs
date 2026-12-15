@@ -13,8 +13,9 @@
 //! Two kinds of hold differ in what they refuse:
 //!
 //! - [`CloseGuard::hold`] covers work that will finish by itself, such as a
-//!   write in flight. It refuses [`CloseReason::User`] and
-//!   [`CloseReason::Program`], but lets [`CloseReason::SessionEnd`] through:
+//!   write in flight. It refuses [`CloseReason::User`],
+//!   [`CloseReason::Owner`] and [`CloseReason::Program`], but lets
+//!   [`CloseReason::SessionEnd`] through:
 //!   the framework writes the latest published bytes while the session ends.
 //! - [`CloseGuard::require_decision`] covers a state only the user can
 //!   resolve, such as a failed write with unsaved edits. It refuses every
@@ -49,6 +50,14 @@ pub enum CloseReason {
     /// The user asked: the window's close button, a keyboard shortcut, the
     /// window manager.
     User,
+    /// Code holding the window's handle, most often the window's own content,
+    /// asked to close it (`WindowHandle::request_close`, ADR-0446). A close of
+    /// this one window, as the user's is: on every host the window's guard
+    /// and its close-request handler may refuse it, and its recorded close,
+    /// once carried out, closes the window. Its record is its own, never the quit's: it
+    /// neither answers a [`Program`](Self::Program) close nor is consent to
+    /// one, and keeping the window open for it cancels no quit.
+    Owner,
     /// The application is quitting: its own code asked
     /// (`AppHandle::request_quit`), or the user asked the platform to quit it
     /// (AppKit's Quit in the Dock, a quit Apple Event). Either way every
@@ -115,7 +124,7 @@ impl GuardState {
     /// Whether a live hold refuses a close for `reason`.
     fn held_against(&self, reason: CloseReason) -> bool {
         match reason {
-            CloseReason::User | CloseReason::Program => {
+            CloseReason::User | CloseReason::Owner | CloseReason::Program => {
                 self.work_holds > 0 || self.decision_holds > 0
             }
             CloseReason::SessionEnd => self.decision_holds > 0,
@@ -153,8 +162,9 @@ impl GuardState {
     /// consumed, since one close carries them all out. A close already due
     /// and not yet settled stays the one carried out.
     ///
-    /// A recorded close of the window itself outranks a quit
-    /// ([`CloseReason::Program`]): the owner closes the window for it, which
+    /// A recorded close of the window itself (the user's, its owner's or
+    /// the session's) outranks a quit ([`CloseReason::Program`]): the owner
+    /// closes the window for it, which
     /// is also the presentation's consent to the quit, while a due quit
     /// alone leaves the window to the quit.
     fn make_due(&mut self, reason: CloseReason) {
@@ -209,8 +219,9 @@ impl fmt::Debug for CloseGuard {
 
 impl CloseGuard {
     /// Hold the close while work that will finish by itself runs: a close
-    /// for [`CloseReason::User`] or [`CloseReason::Program`] is recorded as a
-    /// [`PendingClose`] and carried out when the last hold is released.
+    /// for [`CloseReason::User`], [`CloseReason::Owner`] or
+    /// [`CloseReason::Program`] is recorded as a [`PendingClose`] and
+    /// carried out when the last hold is released.
     /// [`CloseReason::SessionEnd`] is not held.
     pub fn hold(&self) -> CloseHold {
         self.take(HoldKind::Work)
