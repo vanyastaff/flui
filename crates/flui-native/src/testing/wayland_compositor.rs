@@ -111,6 +111,8 @@ pub enum ToplevelState {
     TiledTop,
     /// `tiled_bottom`.
     TiledBottom,
+    /// `suspended`: the compositor does not show the window (xdg-shell 6).
+    Suspended,
 }
 
 impl ToplevelState {
@@ -125,6 +127,7 @@ impl ToplevelState {
             Self::TiledRight => xdg_toplevel::State::TiledRight,
             Self::TiledTop => xdg_toplevel::State::TiledTop,
             Self::TiledBottom => xdg_toplevel::State::TiledBottom,
+            Self::Suspended => xdg_toplevel::State::Suspended,
         }
     }
 }

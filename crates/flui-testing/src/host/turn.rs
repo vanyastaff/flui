@@ -37,10 +37,12 @@ impl HeadlessHost {
         first.resume();
     }
 
-    /// Close every window, then write what the documents published without
-    /// waiting for a held write; a panic goes to `first`.
+    /// Fail every open still pending and refuse later ones, close every
+    /// window, then write what the documents published without waiting for a
+    /// held write; a panic goes to `first`.
     fn quit_into(&mut self, first: &mut FirstPanic) {
         self.quit.clear();
+        self.quit_windows(first);
         self.close_every_window(first);
         first.contain(|| self.write_published());
     }
@@ -187,6 +189,9 @@ impl HeadlessHost {
         if std::mem::take(&mut self.quit_owed) {
             self.quit_into(&mut first);
         }
+        // The windows the table asked for come after the quit, which fails an
+        // open still pending instead of installing it.
+        self.serve_window_requests(&mut first);
         first.contain(|| self.run_flush_writes());
         if let Some(flush) = &self.flush {
             for waker in flush.settle() {

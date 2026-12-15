@@ -139,7 +139,7 @@ fn quit_cancels_pending_work(through_drain: bool) {
     let resolved = deferred.resolve_next().expect("first queued window");
     let (reply, mut request) = crate::app::WindowRequest::new();
     secondary_windows().push_completion(PendingCompletion {
-        reply: Some(reply),
+        reply: Some(Answer::Request(reply)),
         config: install_config(),
         window: Rc::clone(&waiting),
         stage: CompletionStage::Bare,
@@ -215,7 +215,7 @@ fn a_drain_reached_from_a_reply_waker_returns_without_polling() {
     let (nested_reply, mut nested_request) = crate::app::WindowRequest::new();
     NESTED.with(|cell| {
         cell.replace(Some(PendingCompletion {
-            reply: Some(nested_reply),
+            reply: Some(Answer::Request(nested_reply)),
             config: install_config(),
             window: nested_window,
             stage: CompletionStage::Content(Box::new(move |_| {
@@ -246,7 +246,7 @@ fn a_drain_reached_from_a_reply_waker_returns_without_polling() {
             .is_pending()
     );
     secondary_windows().push_completion(PendingCompletion {
-        reply: Some(outer_reply),
+        reply: Some(Answer::Request(outer_reply)),
         config: install_config(),
         window: first_window,
         stage: CompletionStage::Content(Box::new(|_| {
@@ -289,7 +289,7 @@ fn a_drain_inside_an_owner_delivery_waits_for_it_to_finish() {
     let observed = Rc::clone(&inside);
     let (reply, mut request) = crate::app::WindowRequest::new();
     let mut completion = Some(PendingCompletion {
-        reply: Some(reply),
+        reply: Some(Answer::Request(reply)),
         config: install_config(),
         window,
         stage: CompletionStage::Content(Box::new(move |_| {

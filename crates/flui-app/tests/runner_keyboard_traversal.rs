@@ -79,7 +79,7 @@ pub(crate) fn tab_moves_focus_in_every_window_a_runner_installs() {
     let secondary_root = secondary.root();
     let application = Application::new()
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |_| {
+        .on_ready(move |_, _| {
             drop(
                 flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, secondary_root)
                     .expect("an isolated window opens on the headless platform"),

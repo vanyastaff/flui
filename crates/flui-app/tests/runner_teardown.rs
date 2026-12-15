@@ -39,7 +39,7 @@ fn no_main_window(_: &AppHandle) -> flui_widgets::Text {
 fn one_window_app_with(config: AppConfig, ready: Rc<RefCell<Option<AppHandle>>>) -> Application {
     Application::new()
         .config(config.exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
                 .expect("an isolated window opens on the headless platform");
             ready.replace(Some(handle.clone()));
@@ -423,7 +423,7 @@ fn a_blocking_destructor_ends_the_process_with_the_hung_code() {
     let blocker = BlocksForever;
     let ready = Rc::new(RefCell::new(None));
     let installed = Rc::clone(&ready);
-    let application = Application::new().on_ready(move |handle| {
+    let application = Application::new().on_ready(move |handle, _| {
         installed.replace(Some(handle.clone()));
     });
     let run = HeadlessRun::start_resident(application, move |_| -> flui_widgets::Text {
@@ -1237,7 +1237,7 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
         let (first, second) = (root(&windows[0]), root(&windows[1]));
         let application = Application::new()
             .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-            .on_ready(move |_| {
+            .on_ready(move |_, _| {
                 drop(
                     flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, second)
                         .expect("an isolated window opens on the headless platform"),
@@ -1347,7 +1347,7 @@ pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
             .exit_policy(ExitPolicy::OnLastWindowClosed)
     };
     let second = config();
-    let application = Application::new().config(config()).on_ready(move |_| {
+    let application = Application::new().config(config()).on_ready(move |_, _| {
         drop(
             flui_app::open_window(
                 second,
@@ -2043,7 +2043,7 @@ fn exit_code_after_a_destructor_panic_at_loop_exit() {
     let capture = PanicsOnDrop("the capture failed to drop");
     let application = Application::new()
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(|handle| {
+        .on_ready(|handle, _| {
             drop(
                 handle
                     .request_show_main_window()
