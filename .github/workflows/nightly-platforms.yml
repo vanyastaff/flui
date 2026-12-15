@@ -7,18 +7,20 @@ name: Nightly platforms
 # this file, the live scenario, the image session `flui run` drives it with, or the
 # reader of an image's code ranges, never on any other.
 #
-#   desktop — on windows-latest and macos-latest: flui-native's suite
+#   desktop: on windows-latest and macos-latest, flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
 #             need the input desktop on the runner's; AppKit), the GPU
 #             readback suites on Direct3D 12, which a runner
 #             without a GPU answers with WARP (ADR-0244 §1), and on Metal, the
 #             reader of an image's code ranges (Mach-O, PE).
-#   desktop-scenarios — on the same two, beside them: the counter and
+#   desktop-scenarios: on the same two, beside them, the counter and
 #             acceptance scenarios on the desktop.
-#   linux  — the counter and acceptance scenarios on the native X11 host
+#   linux:   the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
-#   ios     — the counter scenario on a booted iOS Simulator.
-#   android — the counter scenario on an Android emulator (x86_64, KVM).
+#   wayland: the same scenarios on the native Wayland host, under a headless
+#             Weston and a headless mutter, with no X server.
+#   ios:     the counter scenario on a booted iOS Simulator.
+#   android: the counter scenario on an Android emulator (x86_64, KVM).
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
@@ -349,6 +351,115 @@ jobs:
           platform: linux-x11
           records: ${{ runner.temp }}/frame-times.jsonl
 
+  # The same scenarios on the native Wayland host, under a headless compositor and no X server:
+  # `DISPLAY` is empty, so the X11 host cannot be chosen, and the step fails unless an app's log
+  # says the Wayland host started. Weston and mutter (GNOME's compositor) are the two whose
+  # headless backends Ubuntu ships; the window's surface is Mesa's lavapipe through Vulkan's
+  # Wayland WSI, which presents through `wl_shm` where the compositor has no GPU.
+  wayland:
+    name: Linux Wayland on ${{ matrix.compositor }} (counter, reload and acceptance scenarios)
+    if: ${{ !inputs.time-reloads }}
+    runs-on: ubuntu-26.04
+    # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        compositor: [weston, mutter]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      # The compositor, a session bus for mutter, the libraries the Wayland host loads at run
+      # time, and Mesa's lavapipe and llvmpipe for the window's surface.
+      - name: Install ${{ matrix.compositor }}, libwayland, xkbcommon and Mesa
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            ${{ matrix.compositor }} dbus libwayland-client0 libwayland-cursor0 libxkbcommon0
+            mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      # A compositor on a socket of its own, as ci.yml starts its Weston. Mutter wants a session
+      # bus, which `dbus-run-session` gives it; `--no-x11` keeps Xwayland from starting.
+      - name: Start a headless ${{ matrix.compositor }}
+        env:
+          COMPOSITOR: ${{ matrix.compositor }}
+        run: |
+          set -euo pipefail
+          runtime_dir="$RUNNER_TEMP/xdg-runtime"
+          log="$RUNNER_TEMP/compositor.log"
+          mkdir -p "$runtime_dir"
+          chmod 700 "$runtime_dir"
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          case "$COMPOSITOR" in
+            weston)
+              nohup weston --backend=headless --socket=flui-wayland --idle-time=0 \
+                --log="$log" > /dev/null 2>&1 & ;;
+            mutter)
+              nohup dbus-run-session -- mutter --headless --wayland --no-x11 \
+                --virtual-monitor 1280x1024 --wayland-display flui-wayland > "$log" 2>&1 & ;;
+            *) echo "::error::no command starts $COMPOSITOR"; exit 1 ;;
+          esac
+          for _ in $(seq 1 100); do
+            [ -S "$runtime_dir/flui-wayland" ] && break
+            sleep 0.1
+          done
+          [ -S "$runtime_dir/flui-wayland" ] || { cat "$log"; exit 1; }
+          {
+            echo "XDG_RUNTIME_DIR=$runtime_dir"
+            echo "WAYLAND_DISPLAY=flui-wayland"
+          } >> "$GITHUB_ENV"
+
+      # Each app the scenarios launch logs the native host it started (`current_platform`), and
+      # `flui run` hands that line on as a `run.app.log` event: the step fails unless one names
+      # the Wayland host and none the X11 host.
+      - name: Counter and acceptance scenarios on the desktop
+        timeout-minutes: 100
+        env:
+          FLUI_CLI_LIVE_DEVICE: desktop
+          DISPLAY: ""
+          FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
+          FLUI_FRAME_TIMES_PLATFORM: linux-wayland-${{ matrix.compositor }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scenarios.log"
+          cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "$DESKTOP_SCENARIOS" \
+            2>&1 | tee "$log"
+          grep -F "the session's native host started" "$log" | grep -F Wayland
+          if grep -F "the session's native host started" "$log" | grep -F X11; then
+            echo "::error::an app started on the X11 host"
+            exit 1
+          fi
+
+      - name: The compositor's log
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP/compositor.log"
+
+      - name: Frame-time trend
+        if: ${{ !cancelled() }}
+        # The trend warns; an artifact upload that fails does not fail the leg either.
+        continue-on-error: true
+        uses: ./.github/actions/frame-trend
+        with:
+          platform: linux-wayland-${{ matrix.compositor }}
+          records: ${{ runner.temp }}/frame-times.jsonl
+
   ios:
     name: iOS Simulator (counter scenario)
     if: ${{ !inputs.time-reloads }}
@@ -489,7 +600,7 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, desktop-scenarios, linux, ios, android]
+    needs: [desktop, desktop-scenarios, linux, wayland, ios, android]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     permissions:

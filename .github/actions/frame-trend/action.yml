@@ -7,7 +7,9 @@ description: >-
 
 inputs:
   platform:
-    description: The platform the records name (`windows`, `macos`, `linux-x11`).
+    description: >-
+      The platform the records name (`windows`, `macos`, `linux-x11`, `linux-wayland-weston`,
+      `linux-wayland-mutter`).
     required: true
   records:
     description: Tonight's records file, which `flui perf record` appended to.
