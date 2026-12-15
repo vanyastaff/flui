@@ -1099,6 +1099,10 @@ fn text_paint_attributes_contract() {
                 tpa::blur_sigma_converts_and_bounds_a_blur_radius,
             ),
             (
+                "synthetic_bold_adds_the_weight_the_face_lacks",
+                tpa::synthetic_bold_adds_the_weight_the_face_lacks,
+            ),
+            (
                 "a_text_shadow_extent_covers_its_blur",
                 tpa::a_text_shadow_extent_covers_its_blur,
             ),

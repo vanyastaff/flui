@@ -420,3 +420,54 @@ pub(crate) fn a_text_shadow_extent_covers_its_blur() {
         "a non-finite offset records nothing"
     );
 }
+
+/// The bold a run paints on a face that lacks its weight: the bundled
+/// Roboto, which has only Regular, is emboldened from SemiBold up by the
+/// weight it lacks (none at Medium, 200 at SemiBold, where fontique's rule
+/// drew Regular), and a face with a `wght` axis reaches every weight through
+/// its instance and is never emboldened.
+pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
+    use flui_painting::glyphs::Synthesis;
+    use flui_painting::typography::FontWeight;
+
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(include_bytes!("../assets/fonts/probe-variable-wght.ttf"))
+        .expect("the generated variable face loads");
+    let added = |family: Option<&str>, text: &str, weight: FontWeight| -> Vec<u16> {
+        let style = TextStyle {
+            font_family: family.map(Into::into),
+            font_weight: Some(weight),
+            ..base()
+        };
+        let painter = laid_out(
+            &fonts,
+            TextPainter::new().with_text(TextSpan::styled(text, style)),
+            f64::INFINITY,
+        );
+        text_paragraph(&painted(&painter))
+            .runs()
+            .map(|run| run.synthesis().embolden_weight)
+            .collect::<Vec<u16>>()
+    };
+    for (weight, expected) in [
+        (FontWeight::W400, 0),
+        (FontWeight::W500, 0),
+        (FontWeight::W600, 200),
+        (FontWeight::W700, Synthesis::FULL_EMBOLDEN_WEIGHT),
+        (FontWeight::W900, 500),
+    ] {
+        assert_eq!(
+            added(None, "Hamburg", weight),
+            [expected],
+            "Roboto Regular asked for {weight:?}"
+        );
+    }
+    for weight in [FontWeight::W600, FontWeight::W900] {
+        assert_eq!(
+            added(Some("FLUI Probe Variable"), "AA", weight),
+            [0],
+            "the variable face asked for {weight:?}"
+        );
+    }
+}

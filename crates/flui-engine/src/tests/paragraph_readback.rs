@@ -370,8 +370,10 @@ fn latin_breaks_at_a_line_separator(renderer: &crate::headless::HeadlessRenderer
     );
 }
 
-/// Bold on the bundled Roboto, which has no bold face, is synthesised: the
-/// same word inks more coverage than at regular weight, where cosmic-text
+/// Bold on the bundled Roboto, which has no bold face, is synthesised by the
+/// weight it lacks: from SemiBold up each weight inks more than the one
+/// below it, a medium weight inks as Regular, and Bold inks more than the
+/// Regular word by a margin, where cosmic-text
 /// painted the regular face for both.
 fn synthetic_bold_inks_more_than_regular(renderer: &crate::headless::HeadlessRenderer) {
     use flui_painting::typography::FontWeight;
@@ -392,12 +394,26 @@ fn synthetic_bold_inks_more_than_regular(renderer: &crate::headless::HeadlessRen
             .map(|p| u64::from(255 - p[0]))
             .sum()
     };
-    let (regular, bold) = (coverage(FontWeight::W400), coverage(FontWeight::W700));
+    let [regular, medium, semi_bold, bold, black] = [
+        FontWeight::W400,
+        FontWeight::W500,
+        FontWeight::W600,
+        FontWeight::W700,
+        FontWeight::W900,
+    ]
+    .map(coverage);
     assert!(regular > 0, "the regular word inks");
+    assert_eq!(medium, regular, "a medium weight paints as Regular");
     let ratio = bold as f64 / regular as f64;
     assert!(
         ratio >= 1.08,
         "synthetic bold inks {bold}, regular {regular}: ratio {ratio:.3}"
+    );
+    // Each weight from SemiBold up inks more than the one below it: the
+    // growth follows the weight the face lacks.
+    assert!(
+        regular < semi_bold && semi_bold < bold && bold < black,
+        "ink by weight: 400 {regular}, 600 {semi_bold}, 700 {bold}, 900 {black}"
     );
 }
 
