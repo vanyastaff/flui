@@ -1054,17 +1054,6 @@ fn presentation_lifecycle_subscription_runs_through_the_facade() {
     t.finish();
 }
 
-#[test]
-fn secondary_window_entry_point_requires_a_running_application() {
-    assert!(
-        flui::app::open_secondary_window(
-            flui::app::AppConfig::default(),
-            flui::app::WindowPolicy::Isolated,
-        )
-        .is_err()
-    );
-}
-
 /// The arguments `SemanticsConfiguration`'s setters take are named through `flui::semantics`, the
 /// way a render object's `describe_semantics_configuration` writes them.
 #[test]

@@ -224,6 +224,7 @@ enum Bound {
 fn every_read_names_its_bound_or_is_fixed_size() {
     use Bound::{FixedSize, Parameter, Stream, Unbounded};
     let table: &[(&str, Bound)] = &[
+        ("app.process", FixedSize),
         ("audit.accessibility", Unbounded),
         ("audit.screen", Unbounded),
         ("element.actionability", FixedSize),

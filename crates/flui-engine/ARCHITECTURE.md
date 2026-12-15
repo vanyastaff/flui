@@ -532,6 +532,17 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
+- **A draw carries its rounded clip only where its slot is the shape.** The per-draw slot of the
+  clip table holds one radius a corner, and a draw with no mask bound is clipped by its slot
+  alone. One function lays a shape out as a slot (`clip_geometry::rrect_slot`,
+  `rsuperellipse_slot`): it answers one where every corner is circular and no wider than half
+  the shorter side, and none for any other shape or for a box without area. The state stack
+  installs what it answers and `ClipChain::is_one_rounded_link` asks it, so early-Z admits the
+  runs a slot clips. A draw under any other rounded clip reads the chain's mask, or nothing where
+  the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
+  `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
+  `a_rounded_clip_without_area_leaves_nothing_of_its_draw`,
+  `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
   root-resolution mask.
 - **Shared clip helpers compile under optimised FXC.** They initialise their results, use one

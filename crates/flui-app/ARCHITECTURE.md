@@ -614,8 +614,8 @@ run with nothing borrowed.
   window waits at most `RECALL_BOUND`, measured on the run's clock
   (the system's, or the `ManualClock` a headless run starts on), and then opens from its
   configuration. The main window waits in `MainController::recalling`; a
-  content window opened with `open_window` waits in `PlacementShared::awaiting`,
-  its failures then reaching its `WindowRequest`.
+  window opened through `Windows` waits in `PlacementShared::awaiting`,
+  its failures then reaching its `OpenWindow`.
 - **A late answer is never applied.** The read belongs to the window that
   started it and is dropped when the window opens, so an answer after the bound
   has nothing to arrive at.
@@ -798,7 +798,7 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
   owner platform is not reachable (ADR-0039 §6). The next healthy owner turn starts it
   (`serve_opens`, from `drain_pending_secondary_window_completions`, which asks for that turn
   again when it returns early) as an isolated content window of the configuration the loop
-  started with, and its installation answers through `Answer::Table`; `TableOpen::open_error`
+  started with, and its installation answers through `TableOpen::answer`; `TableOpen::open_error`
   maps each `AppWindowError` onto an `OpenError`, and a panic in the start answers
   `OpenError::Panicked` with its text.
 - An installed window is answered at the owner turn after its first frame (`Mounting`): the
@@ -820,14 +820,15 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
 - A quit, and a development restart that retires the application, fail the opens still waiting,
   installing or mounting as `Quitting`, both through `cancel_queued_windows`: the waiting and
   mounting opens in `cancel_waiting_opens`, which it runs first, and an installing open (its
-  completion still queued) through the completion's `Answer::cancel`; an installed window
+  completion still queued) failed through its `TableOpen`; an installed window
   closes through the quit's own consultation.
 - `runner_windows` (in `tests/main.rs`) opens a window from a widget and from `on_ready`, drops
   one while it opens, mounts a root that panics (whose panic the application's own frame-failure
   handler still hears), holds one against its owner and passes the hold
   with `close_now`, closes one on a quit and one as the user; `runner_restart` and `runner_open`
-  pin the restart and `on_open_files`, and `window_host_tests` the reservation and the wait of
-  a window whose frames are off for the frame that builds its root.
+  pin the restart and `on_open_files`, and `window_host_tests` the reservation, the wait of
+  a window whose frames are off for the frame that builds its root, and a runtime built with no
+  desktop loop, as the web, Android and iOS hosts build theirs, that lends no `Windows`.
 
 ### UIKit process and session ownership
 

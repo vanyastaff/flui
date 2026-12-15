@@ -239,6 +239,11 @@ impl Windows {
     /// Open a window described by `window` with `root` as its content, in a
     /// UI runtime of its own (ADR-0266).
     ///
+    /// The runtime isolates the window's state, `GlobalKey` scope and
+    /// scheduler, not its frame time: every window runs on the one owner
+    /// thread, so a long callback, build or layout in one window delays the
+    /// next frame of every other.
+    ///
     /// The open is admitted before this returns; whether the window then
     /// opens shows in the returned [`OpenWindow`]'s state. Dropping that
     /// guard asks the window to close: [`OpenWindow::detach`] keeps it.

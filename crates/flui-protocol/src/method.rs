@@ -570,6 +570,10 @@ macro_rules! __method_table {
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, Core,
                 $crate::session::LaunchParams => $crate::session::Attached;
+            /// The application's current or last process, as the run that started it sees it:
+            /// whether it runs, how it ended and the tail of its standard error.
+            AppProcess = "app.process", Supervisor, ReadOnly, Control,
+                $crate::session::Empty => $crate::process::ProcessState;
             /// Rebuild the application and apply the build at a tier, at least the one asked
             /// for; answered once the build is applied (a new process is applied once it is
             /// started) or failed.

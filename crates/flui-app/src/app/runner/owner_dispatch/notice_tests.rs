@@ -60,7 +60,7 @@ struct Win {
     lifecycle: LifecycleHandle,
 }
 
-fn open_window() -> Win {
+fn open_test_window() -> Win {
     let host_window =
         with_owner_platform(|owner| owner.open_routed(flui_platform::WindowOptions::default()))
             .expect("an installed owner")
@@ -115,7 +115,7 @@ fn block_session_ends(win: &Win, held: &Held) -> flui_view::HostNoticeSubscripti
 
 fn a_query_is_answered_after_the_subscribers_ran_and_the_release_reaches_the_platform() {
     let rig = boot();
-    let win = open_window();
+    let win = open_test_window();
     let held = Held::default();
     let _subscription = block_session_ends(&win, &held);
 
@@ -136,7 +136,7 @@ fn a_query_is_answered_after_the_subscribers_ran_and_the_release_reaches_the_pla
 
 fn a_query_with_nobody_blocking_proceeds_and_releases_nothing() {
     let rig = boot();
-    let _win = open_window();
+    let _win = open_test_window();
     assert_eq!(
         rig.events.session_end(SessionEndPhase::Query),
         SessionEndAnswer::Proceed
@@ -146,7 +146,7 @@ fn a_query_with_nobody_blocking_proceeds_and_releases_nothing() {
 
 fn a_query_that_arrives_while_the_owner_is_busy_proceeds_and_closes_the_book() {
     let rig = boot();
-    let win = open_window();
+    let win = open_test_window();
     let late = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&late);
     let _subscription = win
@@ -187,7 +187,7 @@ fn a_query_that_arrives_while_the_owner_is_busy_proceeds_and_closes_the_book() {
 
 fn a_panicking_subscriber_still_gets_the_platform_answered_and_the_book_closed() {
     let rig = boot();
-    let win = open_window();
+    let win = open_test_window();
     let seen: Rc<RefCell<Option<flui_platform::SessionEndRequest>>> = Rc::default();
     let kept = Rc::clone(&seen);
     let _subscription = win
@@ -234,9 +234,9 @@ fn the_shared_memory_is_reclaimed_once_however_many_windows_there_are() {
             .host_memory
             .replace_receivers(vec![Rc::new(Counting(Arc::clone(&reclaimed)))]);
     });
-    let first = open_window();
-    let second = open_window();
-    let third = open_window();
+    let first = open_test_window();
+    let second = open_test_window();
+    let third = open_test_window();
 
     let seen_by_subscribers = Rc::new(RefCell::new(Vec::new()));
     let subscriptions: Vec<_> = [&first, &second, &third]
