@@ -578,7 +578,7 @@ snaps in the moving frame. Three rules hold on every row:
 | Nine-slice | quads | `fit_edges` on the destination and on each slice, so two slices share the edge between them | |
 | Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both; off `Direct`, `fit_cover` for the scissor, as `cover_device` does at `:594-596`, and the link as recorded | |
 | Antialiased rectangle clip | a clip link | `fit_edges`; under `Direct` it is a scissor too, since its coverage is 0 or 1 | off `Direct`, antialiased |
-| Rounded and superellipse clip | the analytic clip and a clip link | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
+| Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
 | Path clip bounds, layer, blur, backdrop and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
 | Inset shadow | an instance clipped to the box's silhouette (`draw_inset_shadow`, `paths.rs:455`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |

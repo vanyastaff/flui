@@ -118,11 +118,9 @@ const FLATTENED: u8 = 40;
 /// no wider than half the shorter side: a clip with such corners keeps that
 /// route, and a clip with an elliptical corner or a wider one reads its mask.
 ///
-/// Red-check: with `ClipChain::is_one_rounded_link` true for every rounded
-/// link and the slot installed for every shape, the elliptical rows draw
-/// their corners as circles of the longer radius, 255 away from the contour
-/// on over a thousand pixels, and the row with one wide corner draws it at
-/// half the shorter side.
+/// Red-check: with a slot laid out for every rounded rectangle, an elliptical
+/// corner as a circle of its longer radius, the elliptical rows are cut as
+/// that circle: pixel (23, 5) of the first is 0 where the contour has 52.
 #[test]
 fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
     const CARDS: [Rect<f64>; 3] = [
@@ -218,6 +216,10 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                     assert_eq!(coverage(&hard, at), 0, "{what}, pixel ({x}, {y}): hard");
                     left += 1;
                 }
+                assert!(
+                    matches!(coverage(&hard, at), 0 | 255),
+                    "{what}, pixel ({x}, {y}): a hard clip covers a pixel whole or not at all"
+                );
             }
             assert!(
                 covered > 5000 && left > 5000,
@@ -316,6 +318,12 @@ fn a_draw_a_rounded_clip_contains_keeps_every_pixel() {
 ///
 /// A turned frame fits nothing to the device grid, and at rest the cards lie
 /// on it, so the contour stands where the clip does (ADR-0425 §4).
+///
+/// What this holds is that no kind depended on a slot the shape no longer
+/// installs, not the corners a slot got wrong: off early-Z a bound mask
+/// replaces the slot, so most rows read their mask with or without one.
+/// Red-check: with a slot laid out for every rounded rectangle, the
+/// rectangle at rest with three in the frame takes early-Z and reads no mask.
 #[test]
 fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot() {
     use flui_foundation::geometry::{Offset, Point};
