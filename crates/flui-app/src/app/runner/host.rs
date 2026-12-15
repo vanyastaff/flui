@@ -1828,9 +1828,10 @@ pub(super) fn merge_wake_deadlines(
 /// instant on every idle iteration once it comes due, which is a
 /// `WaitUntil(past)` busy-spin, forced by this hook instead of a stale UI
 /// runtime deadline. The deadline is not lost by staying unreported while
-/// disabled: presentation lifecycle reconciliation
-/// redirties the restored root and wakes the loop through the ordinary
-/// `needs_redraw` channel, which
+/// disabled: a failed frame leaves what its retry draws (a full repaint, a
+/// withheld version) as frame work on its presentation, and
+/// presentation lifecycle reconciliation wakes a restored presentation with
+/// that frame work through the ordinary `needs_redraw` channel, which
 /// lets a real `WakeAction::Render` resume the retry then.
 // Desktop-only, like its sole caller `bootstrap_desktop`: the mobile backends
 // have no `ControlFlow`/`WaitUntil` to feed and wasm has no loop, so compiling

@@ -145,9 +145,9 @@ struct Case {
 
 /// The cases differ in whether the occlusion may be a covering, whether the
 /// content changes while the window is occluded and when the window is
-/// uncovered. Once seen, the window draws exactly one frame, with the content
-/// of then: the only window coming back into sight turns frames back on, and
-/// that redraws it in full.
+/// uncovered. Once seen, the window shows the content of then and draws one
+/// frame only for a change no frame drew yet: the window system still shows
+/// the last frame drawn, covered or not (ADR-0449).
 ///
 /// The first row fails without the owed frame: the covered window draws
 /// nothing until it is uncovered, so its uncovering shows the frame of before
@@ -163,7 +163,7 @@ fn an_occluded_window_draws_its_change_in_exactly_one_frame() {
             uncovering: Uncovering::AfterTheNextWake,
             changes: true,
             frames_while_occluded: 1,
-            frames_once_seen: 1,
+            frames_once_seen: 0,
         },
         Case {
             name: "a covering lifted before the quiet period ends draws one frame then",
@@ -187,7 +187,7 @@ fn an_occluded_window_draws_its_change_in_exactly_one_frame() {
             uncovering: Uncovering::AfterTheNextWake,
             changes: false,
             frames_while_occluded: 0,
-            frames_once_seen: 1,
+            frames_once_seen: 0,
         },
     ];
     let failed: Vec<&str> = cases

@@ -106,6 +106,7 @@ pub(crate) fn dxgi_frame_statistics(
 
 /// The surface's answer to one request for its next texture, apart from wgpu's
 /// concrete frame type so the escalation is tested without a GPU surface.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SurfaceAcquireOutcome<T> {
     Success(T),
     Suboptimal(T),
@@ -114,6 +115,21 @@ pub(crate) enum SurfaceAcquireOutcome<T> {
     Outdated,
     Lost,
     Validation,
+}
+
+impl<T> SurfaceAcquireOutcome<T> {
+    /// The same answer about another form of the texture.
+    pub(crate) fn map<U>(self, texture: impl FnOnce(T) -> U) -> SurfaceAcquireOutcome<U> {
+        match self {
+            Self::Success(frame) => SurfaceAcquireOutcome::Success(texture(frame)),
+            Self::Suboptimal(frame) => SurfaceAcquireOutcome::Suboptimal(texture(frame)),
+            Self::Timeout => SurfaceAcquireOutcome::Timeout,
+            Self::Occluded => SurfaceAcquireOutcome::Occluded,
+            Self::Outdated => SurfaceAcquireOutcome::Outdated,
+            Self::Lost => SurfaceAcquireOutcome::Lost,
+            Self::Validation => SurfaceAcquireOutcome::Validation,
+        }
+    }
 }
 
 impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTexture> {
@@ -643,6 +659,49 @@ mod surface_acquisition_tests {
                 "{}: the case scripted an acquisition nothing asked for",
                 case.name
             );
+        }
+    }
+
+    /// The surface's answer about its own texture is the same answer about
+    /// the texture a slot draws into: a texture keeps the answer it came
+    /// with, and an answer without one stays what it was.
+    ///
+    /// Red-check: swap two arms of `SurfaceAcquireOutcome::map` and the row
+    /// of the first no longer matches.
+    #[test]
+    fn mapping_an_answer_changes_its_texture_alone() {
+        let doubled =
+            |answer: SurfaceAcquireOutcome<u8>| answer.map(|texture| u16::from(texture) * 2);
+        for (answer, mapped) in [
+            (Success(7), Success(14)),
+            (Suboptimal(7), Suboptimal(14)),
+            (Timeout, Timeout),
+            (Occluded, Occluded),
+            (Outdated, Outdated),
+            (Lost, Lost),
+            (Validation, Validation),
+        ] {
+            assert_eq!(doubled(answer), mapped);
+        }
+    }
+
+    /// An answer of wgpu that carries no texture keeps its name in the
+    /// seam's.
+    ///
+    /// Red-check: swap two arms of the `From` impl and a row no longer
+    /// matches.
+    #[test]
+    fn an_answer_of_wgpu_without_a_texture_keeps_its_name() {
+        let named: [(wgpu::CurrentSurfaceTexture, SurfaceAcquireOutcome<()>); 5] = [
+            (wgpu::CurrentSurfaceTexture::Timeout, Timeout),
+            (wgpu::CurrentSurfaceTexture::Occluded, Occluded),
+            (wgpu::CurrentSurfaceTexture::Outdated, Outdated),
+            (wgpu::CurrentSurfaceTexture::Lost, Lost),
+            (wgpu::CurrentSurfaceTexture::Validation, Validation),
+        ];
+        for (answer, expected) in named {
+            let seam = SurfaceAcquireOutcome::<wgpu::SurfaceTexture>::from(answer);
+            assert_eq!(seam.map(|_texture| ()), expected);
         }
     }
 }
