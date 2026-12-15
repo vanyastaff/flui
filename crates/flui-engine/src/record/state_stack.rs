@@ -10,7 +10,7 @@
 //! can be exercised in unit tests without a GPU.
 //! No `Drop` assertion is provided: a panic during unwind would abort the process.
 
-use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{self, Offset, Point, RRect, Radius, Rect};
 
 use crate::pixel_space::RootRect;
 use crate::record::ctm::Ctm;
@@ -607,14 +607,15 @@ impl GpuStateStack {
         let _ = rect;
     }
 
-    /// Set a SDF rounded-rectangle clip and clear any active rsuperellipse
-    /// clip (the two kinds are mutually exclusive per-instance).
+    /// Clip to a rounded rectangle: its scissor, and its per-draw slot where
+    /// the slot holds the shape ([`Self::slot_holds`]); a rounded superellipse's
+    /// slot is replaced either way (a draw carries one slot).
     ///
     /// Also applies a bounding-box `clip_rect` for early rasterizer rejection.
     pub(crate) fn clip_rrect(&mut self, rrect: RRect, surface_size: (u32, u32), hard: bool) {
         self.clip_opened = true;
         let resolved = self.resolve_rrect_clip(rrect, hard);
-        self.sdf_clip = if resolved.rrect == [0.0; 8] {
+        self.sdf_clip = if resolved.rrect == [0.0; 8] || !Self::slot_holds_rrect(rrect) {
             ActiveSdfClip::None
         } else {
             ActiveSdfClip::RRect {
@@ -657,9 +658,11 @@ impl GpuStateStack {
         //
         // This slot carries ONE radius per corner, and its distance function
         // picks a corner by quadrant, so an elliptical corner collapses and a
-        // radius past half the box is capped. The clip chain's mask carries
-        // both axes and decides coverage for a clip layer
-        // (`rrect_hit_testing_matches_the_mask_with_oversized_and_elliptical_radii`).
+        // radius past half the box is capped: `Self::clip_rrect` installs it
+        // only for a shape it holds (`Self::slot_holds`). The clip chain's
+        // mask carries both axes and decides coverage for a clip layer
+        // (`rrect_hit_testing_matches_the_mask_with_oversized_and_elliptical_radii`)
+        // and for every draw under a shape the slot does not hold.
         // A corner made elliptical by a non-uniform CTM stays circular in
         // this space and the mapping produces the ellipse, which is exact.
         let max_radius = (rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
@@ -679,6 +682,35 @@ impl GpuStateStack {
             kind: [1, 0, u32::from(hard), 0],
             device_to_local: Self::device_to_local(self.current_transform()),
         }
+    }
+
+    /// Whether a per-draw slot is the shape itself, for a rounded rectangle
+    /// or a rounded superellipse of these `bounds` and `corners`, fitted as
+    /// its slot fits them: every corner is circular and no wider than half
+    /// the shorter side, at the slot's precision. A slot carries one radius a
+    /// corner and its distance function picks the corner by quadrant, so it
+    /// collapses or caps any other corner. Such a shape installs no slot:
+    /// a draw under it reads the chain's mask, or nothing where the clip
+    /// contains it (`replay::clip::contains_its_draws`).
+    fn slot_holds(bounds: Rect<f64>, corners: [Radius<f64>; 4]) -> bool {
+        let half = (bounds.width() * 0.5).min(bounds.height() * 0.5).max(0.0) as f32;
+        corners
+            .into_iter()
+            .all(|corner| corner.x as f32 == corner.y as f32 && corner.x as f32 <= half)
+    }
+
+    /// [`Self::slot_holds`] for the slot [`Self::resolve_rrect_clip`] builds.
+    pub(crate) fn slot_holds_rrect(rrect: RRect) -> bool {
+        let rrect = rrect.normalized();
+        Self::slot_holds(
+            rrect.rect,
+            [
+                rrect.top_left,
+                rrect.top_right,
+                rrect.bottom_right,
+                rrect.bottom_left,
+            ],
+        )
     }
 
     /// Invert the CTM's 2D affine part into the `[a, b, c, d, tx, ty]` column
@@ -719,12 +751,15 @@ impl GpuStateStack {
         }
     }
 
-    /// Set an SDF superellipse (iOS-squircle) clip and clear any active rrect
-    /// clip (the two kinds are mutually exclusive per-instance).
+    /// Clip to a rounded superellipse (the iOS squircle): its scissor, and its
+    /// per-draw slot where the slot holds the shape ([`Self::slot_holds`]); a
+    /// rounded rectangle's slot is replaced either way (a draw carries one
+    /// slot).
     ///
     /// Stores LOCAL bounds and radii plus the device-to-local mapping, exactly
-    /// as [`Self::clip_rrect`] does. Unlike the rrect slot this one carries rx
-    /// and ry per corner, so nothing collapses here at all.
+    /// as [`Self::clip_rrect`] does. A draw reads the slot with each corner's
+    /// two radii averaged (`reduce_superellipse_clip`), which is the corner
+    /// itself only where it is circular.
     pub(crate) fn clip_rsuperellipse(
         &mut self,
         rse: flui_foundation::geometry::RSuperellipse,
@@ -735,7 +770,17 @@ impl GpuStateStack {
 
         self.clip_opened = true;
         let slots = Self::rsuperellipse_slots(rse);
-        self.sdf_clip = if slots == [0.0; 12] {
+        let fitted = rse.normalized();
+        let held = Self::slot_holds(
+            fitted.outer_rect(),
+            [
+                fitted.tl_radius(),
+                fitted.tr_radius(),
+                fitted.br_radius(),
+                fitted.bl_radius(),
+            ],
+        );
+        self.sdf_clip = if slots == [0.0; 12] || !held {
             ActiveSdfClip::None
         } else {
             ActiveSdfClip::RSuperellipse {
@@ -881,5 +926,127 @@ mod tests {
             outside.current_scissor(),
             Some(RootRect::new(-6, -8, 76, 83))
         );
+    }
+
+    /// A rounded clip installs its per-draw slot for the shapes the slot
+    /// holds, one circular radius a corner within half the shorter side, and
+    /// for no other; a chain of that one link is the chain whose draws need
+    /// no mask (ADR-0427 §3), and no other chain of a rounded rectangle is.
+    #[test]
+    fn a_rounded_clip_installs_the_slot_that_holds_its_shape() {
+        use crate::record::clip_chain::ClipOp;
+        use crate::record::clip_geometry::ValidatedClip;
+        use flui_foundation::geometry::RSuperellipse;
+
+        const SURFACE: (u32, u32) = (96, 96);
+        // 60 by 44: half the shorter side is 22.
+        const BOUNDS: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 54.0);
+        let all = |corner: Radius<f64>| [corner; 4];
+        let first = |corner: Radius<f64>| [corner, Radius::ZERO, Radius::ZERO, Radius::ZERO];
+        let rows: [(&str, [Radius<f64>; 4], bool); 10] = [
+            ("square corners", all(Radius::ZERO), true),
+            ("circular corners", all(Radius::circular(9.5)), true),
+            (
+                "corners of half the shorter side",
+                all(Radius::circular(22.0)),
+                true,
+            ),
+            (
+                "four circular corners",
+                [
+                    Radius::circular(4.0),
+                    Radius::circular(20.0),
+                    Radius::ZERO,
+                    Radius::circular(14.0),
+                ],
+                true,
+            ),
+            (
+                "radii past the sides, fitted to half the shorter side",
+                all(Radius::circular(80.0)),
+                true,
+            ),
+            (
+                "elliptical corners",
+                all(Radius::elliptical(18.0, 7.0)),
+                false,
+            ),
+            (
+                "one elliptical corner",
+                first(Radius::elliptical(18.0, 7.0)),
+                false,
+            ),
+            (
+                "one corner wider than half the shorter side",
+                first(Radius::circular(40.0)),
+                false,
+            ),
+            (
+                "one corner with no height",
+                first(Radius::elliptical(8.0, 0.0)),
+                false,
+            ),
+            (
+                "an oval's corners, half its width by half its height",
+                all(Radius::elliptical(30.0, 22.0)),
+                false,
+            ),
+        ];
+        for (name, [tl, tr, br, bl], held) in rows {
+            let rrect = RRect::from_rect_and_corners(BOUNDS, tl, tr, br, bl);
+            let chain_of = |op: ClipOp, under: Option<Rect<f64>>| {
+                let mut stack = identity_stack();
+                let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+                if let Some(outer) = under {
+                    stack
+                        .clip_content_rect(outer, ClipOp::Intersect, true, &mut budget, SURFACE)
+                        .expect("a finite rectangle records");
+                }
+                stack
+                    .append_clip(
+                        ValidatedClip::rrect(rrect).expect("a finite rounded rectangle"),
+                        op,
+                        false,
+                        &mut budget,
+                    )
+                    .expect("the link records");
+                stack.clip_rrect(rrect, SURFACE, false);
+                (
+                    stack.has_sdf_clip(),
+                    stack.clip_chain_ref().is_one_rounded_link(),
+                )
+            };
+            assert_eq!(
+                chain_of(ClipOp::Intersect, None),
+                (held, held),
+                "{name}: its slot, and its chain alone"
+            );
+            assert_eq!(
+                chain_of(ClipOp::Difference, None).1,
+                false,
+                "{name}: cut out, a slot cannot say it"
+            );
+            assert_eq!(
+                chain_of(
+                    ClipOp::Intersect,
+                    Some(Rect::from_ltrb(0.0, 0.0, 80.0, 80.0))
+                )
+                .1,
+                false,
+                "{name}: under another clip"
+            );
+
+            let mut squircle = identity_stack();
+            squircle.clip_rsuperellipse(
+                RSuperellipse::from_rect_and_corners(BOUNDS, tl, tr, br, bl),
+                SURFACE,
+                false,
+            );
+            assert_eq!(
+                squircle.has_sdf_clip(),
+                held,
+                "{name}: the superellipse's slot"
+            );
+        }
     }
 }

@@ -108,8 +108,11 @@ Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (z
 early-Z), drawn by `shadow_z` from the same shader.
 
 A clipped run is admitted when no coverage mask is needed: its clip chain is a pixel-exact
-rectangle its instances' scissors hold, or one intersecting rounded link its instances'
-`clip_id` names. Compact rounded and glyph
+rectangle its instances' scissors hold, or one intersecting rounded rectangle its instances'
+`clip_id` names. A clip table entry carries one radius a corner, so the table names a rounded
+rectangle whose corners are circular and no wider than half its shorter side; one with an
+elliptical corner or a wider one installs no entry, and its runs keep their mask on the ordered
+path. Compact rounded and glyph
 instances carry `clip_id` and their scissor, packed as four `u16` attachment texels, which the
 vertex shader applies by clamping the quad; a segment with a clip table draws them with the
 clipped Z variants, and an unclipped segment keeps the unclipped ones, so the common case pays no
@@ -148,6 +151,11 @@ default.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.
+- `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
+  (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back three clipped cards a frame
+  against their contours and counts the masks: none for a rounded rectangle the table names,
+  one a card for any other; `a_rounded_clip_installs_the_slot_that_holds_its_shape`
+  (`crates/flui-engine/src/record/state_stack.rs`) holds which shapes those are.
 - `arc_reads_its_rounded_clip_from_the_table` (`crates/flui-engine/src/painter/tests.rs`) holds
   §2. §4 gets a stroke readback of a sharp join under a limit below its miter ratio when it is
   built ([`docs/gaps.md`](../gaps.md)).
