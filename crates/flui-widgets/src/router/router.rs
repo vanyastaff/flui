@@ -534,7 +534,7 @@ impl<R: Routable> RouterState<R> {
             let key = self.shared.keys.entry();
             let continues = below
                 .as_ref()
-                .is_some_and(|below| runs.first().is_some() && below.runs.first() == runs.first());
+                .is_some_and(|below| !runs.is_empty() && below.runs.first() == runs.first());
             if !continues {
                 let shown = runs
                     .first()

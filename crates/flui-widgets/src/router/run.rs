@@ -125,7 +125,7 @@ pub(super) trait RunPlacement<R> {
 
     /// The content of the page for the entry `route`, built at each build by
     /// the `Outlet`'s current page function.
-    fn content(&self, route: &Rc<R>) -> Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
+    fn content(&self, route: &Rc<R>) -> PageContent;
 
     /// The label assistive technology announces for `route`'s page: its
     /// child's label.
@@ -137,6 +137,9 @@ pub(super) trait RunPlacement<R> {
     /// The `Outlet`'s transition duration, read when a page is placed.
     fn transition_duration(&self) -> Option<Duration>;
 }
+
+/// The content of one page, built at each build of the page.
+pub(super) type PageContent = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
 
 /// Builds the page for one child route value.
 pub(super) type ChildPageBuilder<C> = Rc<dyn Fn(&C, &dyn BuildContext) -> BoxedView>;
@@ -189,7 +192,7 @@ impl<R: Nest<M>, M: 'static> RunPlacement<R> for OutletBinding<R, M> {
         Rc::ptr_eq(&self.parts, parts)
     }
 
-    fn content(&self, route: &Rc<R>) -> Rc<dyn Fn(&dyn BuildContext) -> BoxedView> {
+    fn content(&self, route: &Rc<R>) -> PageContent {
         let page = Terminal::new(Rc::clone(&*self.parts().page));
         let route = Rc::clone(route);
         Rc::new(move |ctx: &dyn BuildContext| {
