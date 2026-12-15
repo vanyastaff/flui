@@ -1086,7 +1086,13 @@ marked `Agent(window)`), enqueues it as one `UiCommand::Agent` on the UI runtime
 and returns an `AgentAnswer` the owner fills at its next drain, a frame boundary. The owner opens
 the call by its method's type (`serve_lease_call`, generated from the same table) and serves it
 through that method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.rs`,
-`agent_perf.rs`), which answers now or parks the reply and answers later.
+`agent_perf.rs`), which answers now or parks the reply and answers later. The one call that is
+no window method, `session.holds` asked through the lease (`WindowLease::holds`, ADR-0421 §6),
+is opened first (`WindowCall::open_holds`) and answered in the drain that takes it
+(`serve_holds`), waiting for no frame: `UiRuntime::lease_holds` reads the lease's record
+(`Leases::record_of`), the input it holds (`AgentInput::held_by`), and sets `input_queued` while
+the lease has a job queued or playing (`AgentInput::has_work_of`) or an act held
+(`HeldActs::holds_for`). A panic while it reads is answered `platform` before it continues.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
 `ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another
@@ -1120,7 +1126,9 @@ and at most `MAX_RUNTIME_LEASES` (256) leases of any role, the 257th open refuse
 lease holds its perf span, its recordings (at most 4, and observers at most 6 of a runtime's 8,
 so a driver's start finds a place) and its subscriptions (at most 16); the driver's also holds
 the clock rate it set, and its synthetic input, held acts and queued injections are kept by
-`AgentInput` and `HeldActs` under its `LeaseId`. `Leases::overlay` names the lease whose build
+`AgentInput` and `HeldActs` under its `LeaseId`; `session.holds` reads all of it through
+`Leases::record_of`, which names every field of the lease's holds, and `AgentInput::held_by`.
+`Leases::overlay` names the lease whose build
 status the window draws. A role a method needs is the protocol's (`ClientRole::may_call`), read
 when the call is served. A lease is admitted by delivery: `AgentSide::open_lease` puts it in the
 table and hands it to the asker, and one whose asker went is taken out in the same turn with no

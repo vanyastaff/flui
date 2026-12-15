@@ -109,7 +109,7 @@ The targets, each held by a test of "Confirmation":
 | Inbox places a lease takes; places its end can find taken; leases a runtime admits | 0; 0; 256, the 257th refused `busy` | `a_runtime_admits_as_many_leases_as_it_keeps_end_places_for`; `a_lease_end_is_admitted_into_a_full_inbox`; `a_steady_stream_of_commands_allocates_nothing_in_the_inbox` |
 | What a command's place costs its sender | one atomic compare-and-swap, no allocation | `sending_a_command_allocates_nothing_for_its_place` (`CountingAllocator`) |
 | Lines a front end holds between its socket and its sink | 1, the line in the sink's hands: a sink that blocks stops the reading, and the app closes the conversation at its bound of 1024 | `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound` |
-| Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` | `a_conversation_drops_the_lease_of_a_closed_window` |
+| Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` once the closed window's stream is read out; until then its lease is kept for those lines and asked nothing | `a_conversation_drops_the_lease_of_a_closed_window` |
 | A recording's or a subscription's number | below 2^32, so exact in a JSON reader that holds a double | `a_hold_number_is_minted_below_two_to_the_thirty_two` |
 | Characters a qualifier adds to every handle a front end prints, an outline's included | at most 4, the run's tag of 1 to 3 and a `/`; the run's epoch once, in the outline's or snapshot's first line | `a_qualified_handle_is_at_most_four_characters_longer` |
 | Runs one `flui run` session tells apart by tag | 46 655 (`1` to `zzz`), the next refused | `a_run_tag_counts_from_one_to_zzz_and_is_refused_past_it` |
@@ -260,9 +260,12 @@ lease, so they have one holder, and the release names them beside the fields of 
   conversation passes one that names a window to that window's lease: it keeps no record of a
   recording or a subscription, and a row reaches the lease's stream whether or not its start's
   answer reached the client. A conversation holds one lease for each window it has called,
-  opened with its hello's role on first use, and drops each lease that `is_ended` before it
-  opens another and before it answers `session.holds`, so a window that closed leaves no entry
-  past the next of either. An in-process connection (ADR-0400) holds its leases the same way.
+  opened with its hello's role on first use. Before it opens another and before it asks what its
+  leases hold for `session.holds`, it drops each lease that is spent: ended and its stream read out,
+  so the lines a closed window sent are not lost. A lease that ended with lines still unread stays
+  until the conversation has passed them on, and `session.holds` asks only the leases not ended, so
+  a window that closed leaves no entry past the next open or `session.holds` after its stream is
+  read out. An in-process connection (ADR-0400) holds its leases the same way.
 - **An observer cannot hold input or a clock rate.** The type has no field for either. The
   method table states the same from the other side: a row whose hold is `Input` or `Clock` has
   an effect that changes the app, by a `const` assertion in the table's macro, and
@@ -754,6 +757,8 @@ pub struct WindowHolds {
     pub window: WindowId,
     /// The sequence's names of the pointer sources with a contact down, and the keys pressed.
     pub pointers: Vec<String>, pub keys: Vec<String>, pub gesture: bool,
+    /// Input of the lease still queued, playing or held for its target in the window.
+    pub input_queued: bool,
     pub clock_rate: Option<f64>,
     pub span: bool,
     pub recordings: Vec<RecordingNumber>, pub subscriptions: Vec<SubscriptionNumber>,
@@ -762,10 +767,21 @@ pub struct WindowHolds {
 }
 ```
 
-The conversation drops each lease that `is_ended`, then asks each window it still has a lease
-on, through the lease, so the answer follows every call sent before it. A lease the close ends
-while it is asked answers `gone` and is left out of the answer, which a window that closed
-never fails. `WindowHolds` is built from the lease's record with every field named. It is the
+The conversation drops each lease that is spent (ended and its stream read out, §1), then asks
+each window whose lease has not ended, through the lease. The window's owner answers in the drain
+that takes the ask, after every call the lease sent before it, and waits for nothing: a window
+that draws no frame (a hidden one) answers as soon as one that does. `pointers`, `keys` and
+`gesture` are what the window holds at that drain, and `input_queued` names the work still to
+play: an `input.inject`, an act's input or an `input.release_actions` queued or playing, or an act
+held for its target, whose request may have timed out. A client that needs what that work will
+hold asks again once it has played; a lease that ends lets that work go unplayed with the
+rest of what it holds (§2). A window that closes, or whose owner goes,
+while it is asked answers `gone` or `shutting_down` and is left out of the answer, which a window
+that closed never fails. A panic while the owner reads the record answers the ask `platform`, so
+a reply dropped unsent means the owner went; any other failure, `busy` among them, fails the
+request. `WindowHolds` is filled from the lease's record and the input it holds, each read by a
+destructuring that names every field, so a kind of hold added to the record does not compile
+until the answer says what it holds. It is the
 instrument for five claims: what a call that timed out made, set or released (§4), what a test
 left at its end (ADR-0400 §7), what a command or a model holds now, what `change` reads of the
 lease (§3), and what a row leaves (Confirmation). A front end answers the question by calling
@@ -799,7 +815,8 @@ last epoch and tag of each connection, and the record of the epoch each tag stan
   from another conversation is `unknown_handle`, a reference of another run is `stale`, and
   `session_holds`, listed whenever a tool that can leave a hold is (§9), says what is held.
 - **Idle.** A connection that has had no call for `--idle-timeout` (5 minutes by default,
-  `never` to keep it) is asked `session.holds`, and closed when nothing is held. One that holds
+  `never` to keep it) is asked `session.holds`, and closed when nothing is held and no input is
+  queued (`input_queued`). One that holds
   something stays, since a model that paused the clock meant it to stay paused between its own
   calls. The timer stops while a call is outstanding on any connection and starts again at its
   answer; a call that arrives while the check or the close is under way waits for it and then
@@ -980,7 +997,7 @@ keeps is in §7.
 | 7 | Hints | Each from the row's effect, `leaves` and `needs`; all four always written (§10) |
 | 8 | Revisions | Both eras on stdio; another version is answered with the supported ones (§10) |
 | 9 | Observers' recordings, and who counts | At most 6 of a runtime's 8, counted by the runtime from its lease tables, since a lease states its role; observers hold at most 7 of a window's 8 leases (§1) |
-| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45): `HelloReply.epoch` and `HelloReply.run_tag` are required fields, a request line may carry `epoch`, the launch contract gains `FLUI_AGENT_RUN_TAG` and its extra `flui.agent.run_tag` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
+| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry): `HelloReply.epoch` and `HelloReply.run_tag` are required fields, a request line may carry `epoch`, the launch contract gains `FLUI_AGENT_RUN_TAG` and its extra `flui.agent.run_tag` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
 
 ### §12. What this record replaces
 

@@ -865,6 +865,8 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "id",
         "identifier",
         "persistent_key",
+        // The names an action sequence gave its pointer sources, which `session.holds` lists.
+        "pointers",
         "root",
         "token_file",
         "tree",

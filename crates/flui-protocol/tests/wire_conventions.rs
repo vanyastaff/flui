@@ -240,6 +240,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("recording.start", Stream),
         ("recording.stop", FixedSize),
         ("session.capabilities", FixedSize),
+        // Bounded by what one connection may hold (ADR-0421 §1), not by the application.
+        ("session.holds", FixedSize),
         ("wait.frames", FixedSize),
         ("wait.settled", FixedSize),
         ("wait.until", FixedSize),
