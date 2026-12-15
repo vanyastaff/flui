@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use flui_protocol::input::{
     ActionSequence, InputParams, InputSource, KeyAction, PointerAction, PointerButton,
-    TrackpadAction,
+    PointerDevice, TrackpadAction,
 };
 use flui_protocol::method::{
     self, Authority, Change, Hold, Leaves, METHODS, Method, MethodRow, ServedBy,
@@ -58,7 +58,7 @@ fn every_row_states_what_it_leaves() {
     ]
     .into_iter()
     .collect();
-    for (name, _) in &stated {
+    for name in stated.keys() {
         assert!(
             method::find(name).is_some(),
             "`{name}` is a row of the table"
@@ -100,15 +100,18 @@ fn window() -> WindowId {
     WindowId::from_u64(3).expect("a window handle is numbered from 1")
 }
 
+/// A call's change from a lease that holds nothing, and whether it repeats.
+type Outcome = (Change, bool);
+
 /// `M`'s change for `params` from a lease that holds nothing, and whether the call repeats.
-fn outcome<M: Method>(params: &M::Params) -> (Change, bool) {
+fn outcome<M: Method>(params: &M::Params) -> Outcome {
     (M::change(params, None), M::repeats(params))
 }
 
 fn pointer(id: &str, actions: Vec<PointerAction>) -> InputSource {
     InputSource::Pointer {
         id: id.to_owned(),
-        device: Default::default(),
+        device: PointerDevice::default(),
         actions,
     }
 }
@@ -188,7 +191,7 @@ fn a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets() {
     let tap = inject(vec![pointer("finger", vec![down(), up()])]);
     let press = inject(vec![pointer("finger", vec![down()])]);
 
-    let cases: [(&str, (Change, bool), (Change, bool)); 15] = [
+    let cases: [(&str, Outcome, Outcome); 15] = [
         (
             "a read",
             outcome::<method::WindowSnapshot>(&read),
