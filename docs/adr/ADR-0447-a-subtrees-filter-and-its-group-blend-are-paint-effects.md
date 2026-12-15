@@ -105,12 +105,31 @@ scene, the engine and the audit ask of them?
 9. A retained texture per group, composited again when only the composite changes.
 10. Filter lengths in device pixels, as the foreground blur takes them today.
 
+Three questions inside option 1 have options of their own.
+
+A kernel the device axes cannot hold (a blur with two sigmas under a turn, any blur under a
+shear or under an uneven scale that is then turned):
+
+11. It is drawn by the axis-aligned kernel whose box bounds it.
+12. It refuses the frame.
+13. Its subtree is drawn unfiltered.
+
+The reach the paint walk keeps for a node that inks under a `Decal` blur of its own:
+
+14. Its ink grown by a bound that is linear in the sigma.
+15. No bound, up to the nearest fragment clip.
+
+The damage closure of a filter that colours transparent pixels:
+
+16. None for a filter whose stages each read one pixel, whatever they write.
+17. The region its clips allow.
+
 ## Decision
 
 Chosen option: 1, because it is the order one saved layer already applies to an alpha, a mode,
 a clip and a colour filter, because it keeps the update-only path for every effect, and because
 the node's clip then bounds everything the node draws. Option 10 is refused: a filter's lengths
-are the node's (§5).
+are the node's (§5). Inside option 1 the record takes 11 (§5), 14 (§6) and 16 (§6).
 
 ### Targets
 
@@ -125,6 +144,7 @@ are the node's (§5).
 | A repaint inside a mask | damage inside the mask's box, and the pixels of a full frame | `a_repaint_inside_a_mask_damages_the_masks_box_alone`, `a_repaint_inside_a_mask_presents_the_pixels_of_a_full_frame` |
 | A partial frame beside a clipped tint that colours transparent pixels | stays partial | `damage_beside_a_clipped_tint_stays_partial` |
 | A blur of sigma 4 at device pixel ratio 2 | the pixels of a blur of sigma 8 over the same scene authored at twice the size at ratio 1 | `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` |
+| A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
 | A filtered row whose halo reaches into a clip its ink misses | painted | `a_blurred_child_outside_a_clip_is_painted_for_its_halo` |
 | A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` |
 | One group's cost | the render passes, texture copies and target texels one group adds, held as counts | a perf scenario of the blend group under `flui_testing::perf::Baselines` |
@@ -427,31 +447,77 @@ scene already share:
 
 ```rust
 // crates/flui-painting/src/paint/effects.rs
+/// A kernel on the device axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceKernel { /* the two lengths, exact: private */ }
+
+impl DeviceKernel {
+    /// The sigma, or the radius, along the device's x axis and along its y axis.
+    pub const fn lengths(self) -> [f64; 2];
+    /// Whether this is the stated kernel under the map, and not the box that bounds it.
+    pub const fn is_exact(self) -> bool;
+}
+
 impl ImageFilter {
-    /// The sigmas on the device axes of a blur stated as `sigma` in a space `map` takes to
-    /// the surface.
-    pub fn device_sigma(sigma: [f64; 2], map: &Matrix4) -> Result<[f64; 2], KernelUnderMap>;
+    /// The kernel of a blur stated as `sigma` in a space `map` takes to the surface.
+    pub fn device_sigma(sigma: [f64; 2], map: &Matrix4) -> DeviceKernel;
     /// The same for a morphology's radius.
-    pub fn device_radius(radius: f64, map: &Matrix4) -> Result<[f64; 2], KernelUnderMap>;
+    pub fn device_radius(radius: f64, map: &Matrix4) -> DeviceKernel;
 }
 ```
 
-- **Each axis has its own scale.** With `M` the linear part of the map, the blur's covariance on
-  the device is `M · diag(σx², σy²) · Mᵀ`, and the device sigmas are the roots of its diagonal.
-  Under a map that keeps the axes that is `(σx·|sx|, σy·|sy|)`, and under a quarter turn the two
-  swap: the two formulas `blur_effect` holds for a backdrop on `main`, which move here. A sigma
-  of 4 under `scale(3, 1)` is 12 device pixels across and 4 down. Nothing takes the larger
-  scale for both.
-- **A kernel the device axes cannot hold is a typed error.** The function answers
-  `KernelUnderMap` when the covariance has an off-diagonal term past roundoff: a blur with two
-  different sigmas under a turn, any blur under a shear or under an uneven scale that is then
-  turned, a morphology under a turn that is not a quarter turn. A blur with one sigma under a
-  turn and an even scale has none, so it is drawn, at `σ·s`. The lowering of a subtree filter
-  and of a backdrop filter record the error as the backdrop's does on `main`
-  (`Error::UnsupportedBackdropFilter`, which becomes one error for both), and the frame is
-  refused. No lowering snaps a turned kernel to the axes.
+- **Each axis has its own scale.** Let `M = [[a, b], [c, d]]` be the linear part of the map, so
+  that a step `(x, y)` of the filter's space is the step `(a·x + b·y, c·x + d·y)` on the
+  device. The blur's covariance on the device is `Σ = M · diag(σx², σy²) · Mᵀ`, and the device
+  sigmas are the roots of its diagonal: `√(a²·σx² + b²·σy²)` along x and `√(c²·σx² + d²·σy²)`
+  along y. Under a map that keeps the axes that is `(σx·|a|, σy·|d|)`, and under a quarter turn
+  `(σy·|b|, σx·|c|)`: the two formulas `blur_effect` holds for a backdrop on `main`, which move
+  here. A sigma of 4 under `scale(3, 1)` is 12 device pixels across and 4 down. Nothing takes
+  the larger scale for both. A morphology's square of radius `r` maps to a parallelogram, and
+  its device radii are the half sides of the box around it, `r·(|a| + |b|)` and
+  `r·(|c| + |d|)`.
+- **The kernel is exact where the device axes hold it.** For a blur that is where the
+  off-diagonal term of `Σ`, `a·c·σx² + b·d·σy²`, is zero within roundoff: under a map that
+  keeps the axes or quarter-turns them, and for a blur with one sigma under any turn of an even
+  scale, which `main`'s backdrop blur refuses. For a morphology it is a map that keeps the
+  axes or quarter-turns them.
+- **Elsewhere the same formulas give the kernel whose box bounds the stated one, and the frame
+  is drawn** (option 11). That is a blur with two sigmas under a turn, any blur under a shear
+  or under an uneven scale that is then turned, and a morphology under a turn that is not a
+  quarter turn. The stated blur's `k`-sigma contour on the device is the ellipse of `Σ`, and
+  the box around that ellipse has the half sides `k` times the two device sigmas. The drawn
+  kernel has the stated kernel's deviation along each device axis, so no pixel the stated
+  kernel reaches lies outside the drawn one. Between the axes the two differ: the drawn blur
+  is narrower along the long axis of the ellipse and wider across it, never narrower than the
+  stated blur's narrowest direction and never wider than its widest. A blur of `(σ, 0)` under
+  an eighth of a turn is drawn as an even blur of `σ/√2`. `DeviceKernel::is_exact` answers
+  false for it.
+- **No frame is refused for a kernel under a transform.** `main`'s foreground blur draws under
+  every transform, since `push_image_filter` reads no map. `main`'s backdrop blur refuses the
+  frame under a turn that is not a quarter turn (`blur_effect`,
+  `Error::UnsupportedBackdropFilter`), and that refusal is deleted when the formulas move.
+- **The bound covers the drawn kernel with no rule for a turn.** `√(p² + q²) ≤ |p| + |q|`, so
+  the device sigma along x is at most `|a|·σx + |b|·σy`, the half side of the box around the
+  mapped rectangle of the local sigmas, and the same holds along y. §6's stored bound grows a
+  rect by a multiple of the local sigmas and maps it, so it covers the drawn kernel under any
+  affine map, exact or not. A morphology's device radii are that half side exactly.
+- **Said once for a layer.** The engine reports a filter layer it draws with a kernel that is
+  not exact, at `tracing::debug!`, with the layer's address, the stated lengths and the drawn
+  ones. It keeps, for a surface, the addresses (`EntryAddress`) it has reported. A layer is
+  reported when its address joins the set, and the address joins before the event is emitted,
+  since a subscriber is user code. The address leaves when the layer is drawn exactly, or when
+  the presented version holds no filter layer at it, which the engine tests for each member on
+  each frame. The set holds no more than the scene's filter layers, and it is empty in a scene
+  with no turned or sheared kernel. A blur that stays under a shear for a thousand frames is
+  reported once, and a repaint that moves the layer to another entry of its node reports it
+  again.
+- **A perspective never reaches the function.** A transform layer with a perspective row draws
+  its subtree into a flat target under the affine transform outside the layer and resamples
+  that target (ADR-0437 §2). The map at a filter inside it is affine, and the blur is drawn
+  flat and projected with its content. A map with a cell that is not finite fails the frame's
+  recording for every draw under it, as on `main` (ADR-0437 §1), and is no rule of this record.
 - **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
-  `blur_effect` take their device sigma from it, with the map the painter holds. The scene's
+  `blur_effect` take their device kernel from it, with the map the painter holds. The scene's
   `device_reach`, `backdrop_reach` and `footprint` (`closure.rs`) take the reach of a filter
   under a chain as `blur_renderer_reach` of it. The candidates `transform_renderer_growth` tries
   today, which cover both readings of a sigma, reduce to this one.
@@ -469,8 +535,9 @@ Skia separates the same two spaces in types: filter parameters "such as blur sig
 content in a layer space the filter is axis-aligned in and resampling the result, which §6's
 whole-pixel rule refuses. An exact turned Gaussian without a resample is two passes, one along
 an axis and one along an oblique line (Geusebroek, Smeulders and van de Weijer, "Fast
-anisotropic Gauss filtering", IEEE Transactions on Image Processing 12(8), 2003). That is how
-the typed error closes, and it is an entry of `docs/gaps.md` on acceptance.
+anisotropic Gauss filtering", IEEE Transactions on Image Processing 12(8), 2003). That pass
+draws the stated kernel where this record draws the box around it. It is the later
+improvement, and an entry of `docs/gaps.md` on acceptance.
 
 ### §6 Reach, bounds and damage have one answer each
 
@@ -698,7 +765,8 @@ Three rules follow:
   are a check of the engine's input, and they normalise nothing.
 - **A length past the engine's sampling budget** is the engine's to refuse
   (`GpuResources::admit_effect_work`), as for a backdrop filter.
-- **A kernel the device axes cannot hold** is §5's typed error, and the frame is refused.
+- **A kernel the device axes cannot hold** is drawn by the kernel whose box bounds it, and
+  reported once for its layer (§5). No frame is refused for it.
 - **A transform filter that cannot follow its node** (the move leaves a coefficient that is not
   finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
   (`backdrop_filter_at`, which serves both).
@@ -840,8 +908,11 @@ identity.
 - Bad, because a foreground blur under a scale draws a kernel of another size than it does
   today: its sigma becomes logical. A backdrop blur does not change, since its sigma already
   is. The change is a changelog entry of the change that builds §5.
-- Bad, because a blur with two sigmas under a turn, and any blur under a shear, refuse the
-  frame until the oblique pass of §5 is built. Flutter and CSS draw both.
+- Bad, because a blur with two sigmas under a turn, any blur under a shear or under a turned
+  uneven scale, and a morphology under a turn are not the stated kernel until the oblique pass
+  of §5 is built: the drawn one is wider across its long axis and narrower along it. Flutter
+  and CSS draw the stated kernel. Every frame is presented, where `main`'s backdrop blur
+  refuses one under a turn.
 - Bad, because a node with an alpha and an image filter is two groups, and a fade over a blur
   rasters the blur again on every frame of the fade (§7's blur row). Option 9 would avoid it.
 - Bad, because a stored bound over-reports a small blur by the linear bound of §6.
@@ -919,15 +990,26 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_masked_subtree_is_hit_where_its_content_is`, `a_mask_child_is_not_hit_or_published` and
   `a_masked_row_outside_a_clip_is_left_out`.
 - **§5**, in `flui-painting`: `device_sigma` against a table of maps (an even scale, an
-  uneven one, a quarter turn, a turn with one sigma, a turn with two, a shear), with the typed
-  error for the last two. As engine readbacks, each comparing two scenes that must draw the
-  same pixels and that differ on `main`: `a_blur_keeps_its_logical_radius_at_any_pixel_ratio`
-  (sigma 4 at ratio 2 against sigma 8 over the scene at twice the size at ratio 1),
-  `a_blur_under_an_uneven_scale_scales_each_axis` (sigma 4 under `scale(3, 1)` against a blur
-  of `(12, 4)` over the scaled scene) and `an_even_blur_under_a_turn_keeps_its_sigma`. The
-  backdrop's rows of the first two pass on `main` and pin that the shared function keeps them.
-  `a_directional_blur_under_a_turn_is_a_typed_error` holds the refusal for both filters. In
-  `flui-objects`' harness: `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
+  uneven one, a quarter turn, a turn with one sigma, a turn with two, a shear, an uneven scale
+  under a turn): the two lengths of §5's formulas, exact for the first four rows and not for
+  the last three, and `device_radius` over the same maps.
+  `the_drawn_kernel_bounds_the_stated_one` holds, over random maps and sigmas, that each
+  device sigma is the root of the covariance's diagonal and at most the half side of the box
+  around the mapped local sigmas. As engine readbacks, each comparing two scenes that must
+  draw the same pixels and that differ on `main`:
+  `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` (sigma 4 at ratio 2 against sigma 8
+  over the scene at twice the size at ratio 1), `a_blur_under_an_uneven_scale_scales_each_axis`
+  (sigma 4 under `scale(3, 1)` against a blur of `(12, 4)` over the scaled scene) and
+  `an_even_blur_under_a_turn_keeps_its_sigma`, for a subtree blur and a backdrop blur. The
+  backdrop's rows of the first two pass on `main` and pin that the shared function keeps them,
+  and its row of the third is a refused frame on `main`.
+  `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it` presents a frame for a blur
+  with two sigmas under a turn and for a blur under a shear, for both filters, and reads the
+  pixels of a blur of the device sigmas §5 gives over the mapped scene.
+  `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames
+  of a blur that stays under a shear, then is drawn exactly, then is sheared again: one, none
+  and one. In `flui-objects`' harness:
+  `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
 - **§6**, in `flui-rendering`'s tests:
   `a_blurred_child_outside_a_clip_is_painted_for_its_halo`,
   `a_tint_that_starts_colouring_transparent_pixels_repaints` and
@@ -1077,6 +1159,52 @@ The foreground blur on `main`: the sigma is device pixels whatever the transform
   units for one parameter, and a subtree blur beside a backdrop blur of the same sigma would
   differ on every display but one.
 - Bad, because CSS, Flutter and Skia state the length in the element's space.
+
+### 11. A kernel the device axes cannot hold is drawn by the kernel whose box bounds it
+
+The device sigmas are the roots of the mapped covariance's diagonal, for every map (§5).
+
+- Good, because every frame is presented: a squash-and-spin transition and a skewed card draw
+  their blur. `main`'s foreground blur draws under every transform (`push_image_filter` reads
+  no map), so a refusal would be a regression of this record's making.
+- Good, because the drawn kernel reaches every pixel the stated one does, and the stored bound
+  covers it by the triangle inequality, with no rule for a turned map and nothing kept beside
+  the bound.
+- Good, because it is one formula. It is exact wherever the device axes hold the kernel, which
+  takes in a blur with one sigma under any turn of an even scale, a frame `main`'s backdrop
+  blur refuses.
+- Good, because it is continuous in the map: a transform that starts or ends changes no pixel
+  by a step.
+- Bad, because the picture is not the stated blur: a directional blur under an eighth of a
+  turn is drawn even, and under a turned uneven scale the drawn kernel is wider across the
+  squeezed direction than the stated one, by up to the ratio of the two scales.
+- Bad, because the paint walk cannot see a map above a content, so the reach it keeps for a
+  blurred node does not cover that wider kernel there (§6).
+- Neutral, because the least diagonal that blurs no direction less than the stated kernel is
+  `(√(Σxx + |Σxy|), √(Σyy + |Σxy|))`. Under a shear `k` its sigma across the shear is
+  `σ·√(1 + |k|)`, past the `σ` a bound in local units maps to on that axis, so a stored bound
+  would need the map above it. It is refused for that.
+- Neutral, because the oblique pass of §5 draws the stated kernel and can replace the bounding
+  one layer by layer.
+
+### 12. A kernel the device axes cannot hold refuses the frame
+
+`main`'s backdrop blur: a typed error for a transform that does not keep the axes.
+
+- Good, because no approximate pixel is presented.
+- Bad, because the error is `Recoverability::Unrecoverable`, "the frame is dropped and logged"
+  (`crates/flui-engine/src/error.rs`). The window keeps its last picture while input is still
+  processed, for every frame of a transition that turns a blurred subtree, and for good under
+  a skew that stays. One blurred avatar in a skewed card freezes the window.
+- Bad, because `main`'s foreground blur draws there.
+
+### 13. A kernel the device axes cannot hold draws its subtree unfiltered
+
+- Good, because the frame is presented and costs no group.
+- Bad, because a blur that hides its subtree (a spoiler, a locked preview) shows it sharp for
+  as long as the transform holds, the opposite of §8's rule for a bad value.
+- Bad, because the subtree steps from blurred to sharp and back at the frames the transform
+  starts and ends.
 
 ## More information
 
