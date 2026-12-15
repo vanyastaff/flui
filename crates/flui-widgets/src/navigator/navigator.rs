@@ -187,12 +187,12 @@ struct NavigatorShared {
     enclosing_page: RefCell<Option<super::PageHandle>>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
-    /// The token of the element that mounted last over this handle. A
-    /// handle outlives its element (`WidgetsApp` keeps its home navigator's),
-    /// so a new element can mount before the old one, kept by a global key,
-    /// is disposed: only the element holding this token tears the shared
-    /// state down.
-    mounted_by: RefCell<std::rc::Weak<()>>,
+    /// The tokens of the elements mounted over this handle. A handle outlives
+    /// its element (`WidgetsApp` keeps its home navigator's), so a new
+    /// element can mount before the old one, kept by a global key, is
+    /// disposed: an element tears the shared state down only when no other
+    /// element over the handle is left.
+    mounted: RefCell<Vec<std::rc::Weak<()>>>,
 
     /// How many overlapping user gestures (e.g. edge swipe-backs) are
     /// currently manipulating this navigator. Only
@@ -924,7 +924,7 @@ impl NavigatorHandle {
             enclosing: RefCell::new(None),
             enclosing_page: RefCell::new(None),
             back: super::back_root::BackStacks::new(),
-            mounted_by: RefCell::new(std::rc::Weak::new()),
+            mounted: RefCell::new(Vec::new()),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
             user_gesture_in_progress_notifier: super::lifecycle::Terminal::new(
                 ChangeNotifier::new(),
@@ -1955,7 +1955,7 @@ impl StatefulView for Navigator {
 /// borrow of this state.
 pub struct NavigatorState {
     shared: Rc<NavigatorShared>,
-    /// This element's claim on the shared state (`NavigatorShared::mounted_by`).
+    /// This element's entry in `NavigatorShared::mounted`.
     token: Rc<()>,
 }
 
@@ -1968,13 +1968,34 @@ impl fmt::Debug for NavigatorState {
 }
 
 impl NavigatorState {
-    /// Whether this element is the last one mounted over its handle, and so
-    /// the one whose deactivation and disposal reach the shared state.
-    fn owns_shared(&self) -> bool {
-        std::ptr::eq(
-            self.shared.mounted_by.borrow().as_ptr(),
-            Rc::as_ptr(&self.token),
-        )
+    /// Record this element among those mounted over its handle, dropping the
+    /// entries of elements already gone.
+    fn enter_shared(&self) {
+        let mut mounted = self.shared.mounted.borrow_mut();
+        mounted.retain(|token| token.strong_count() > 0 && !self.is(token));
+        mounted.push(Rc::downgrade(&self.token));
+    }
+
+    /// Remove this element from those mounted over its handle, and say
+    /// whether it was the last one, so that its disposal tears the shared
+    /// state down.
+    fn leave_shared(&self) -> bool {
+        let mut mounted = self.shared.mounted.borrow_mut();
+        mounted.retain(|token| token.strong_count() > 0 && !self.is(token));
+        mounted.is_empty()
+    }
+
+    /// Whether no other live element is mounted over this handle.
+    fn is_sole(&self) -> bool {
+        self.shared
+            .mounted
+            .borrow()
+            .iter()
+            .all(|token| token.strong_count() == 0 || self.is(token))
+    }
+
+    fn is(&self, token: &std::rc::Weak<()>) -> bool {
+        std::ptr::eq(token.as_ptr(), Rc::as_ptr(&self.token))
     }
 
     /// Register this navigator in the presentation's Back descent where it
@@ -2098,7 +2119,7 @@ impl ViewState<Navigator> for NavigatorState {
     /// the history through (`settle_wake`), alongside the three lifecycle-only
     /// captures below.
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.shared.mounted_by.borrow_mut() = Rc::downgrade(&self.token);
+        self.enter_shared();
         self.place_in_back_descent(ctx);
         self.shared.rebind_clock(VsyncScope::maybe_of(ctx));
 
@@ -2128,7 +2149,16 @@ impl ViewState<Navigator> for NavigatorState {
         //   boilerplate; `Navigator::build` re-wraps its subtree in `.none`, so a
         //   nested navigator sees a scope and never auto-defaults.
         match ctx.get::<HeroControllerScope, _>(HeroControllerScope::controller) {
-            Some(Some(controller)) => self.shared.observers.borrow_mut().push(controller),
+            Some(Some(controller)) => {
+                // An element mounted earlier over this handle already added it.
+                let mut observers = self.shared.observers.borrow_mut();
+                if !observers
+                    .iter()
+                    .any(|o| std::ptr::addr_eq(Rc::as_ptr(o), Rc::as_ptr(&controller)))
+                {
+                    observers.push(controller);
+                }
+            }
             Some(None) => {}
             None => {
                 let mut auto = self.shared.auto_hero_observer.borrow_mut();
@@ -2147,9 +2177,11 @@ impl ViewState<Navigator> for NavigatorState {
         self.shared.attach_observers(&self.handle());
 
         // Reading the durations runs user code that may push. With the
-        // observers attached and the hooks still unresolved, such a push
-        // installs its route as waiting, and it adopts what resolves here
-        // (ADR-0221 D2).
+        // observers attached and the hooks unresolved (suspended here, since an
+        // element mounted earlier over this handle may have resolved them),
+        // such a push installs its route as waiting, and it adopts what
+        // resolves here (ADR-0221 D2).
+        self.shared.registries.suspend_transition_hooks();
         self.shared
             .registries
             .set_transition_hooks(PageTransitions::hooks_of(ctx).adopt());
@@ -2197,9 +2229,10 @@ impl ViewState<Navigator> for NavigatorState {
         self.shared.registries.set_transition_hooks(hooks.adopt());
     }
 
-    /// Detach the observers.
+    /// Detach the observers, unless another element over the handle still
+    /// uses them.
     fn deactivate(&mut self) {
-        if self.owns_shared() {
+        if self.is_sole() {
             self.shared.detach_observers();
         }
     }
@@ -2207,7 +2240,7 @@ impl ViewState<Navigator> for NavigatorState {
     /// A navigator moved by a `GlobalKey` is deactivated and reactivated in the
     /// same frame, and its observers must survive the round trip.
     fn activate(&mut self) {
-        *self.shared.mounted_by.borrow_mut() = Rc::downgrade(&self.token);
+        self.enter_shared();
         self.shared.attach_observers(&self.handle());
     }
 
@@ -2216,8 +2249,8 @@ impl ViewState<Navigator> for NavigatorState {
     /// actually runs on a plain unmount; `detach_observers` is idempotent, so the deactivate-then-dispose
     /// path notifies exactly once.
     fn dispose(&mut self) {
-        // A newer element over the same handle owns the shared state now.
-        if !self.owns_shared() {
+        // Another element over the same handle uses the shared state now.
+        if !self.leave_shared() {
             return;
         }
         self.shared.rebind_clock(None);

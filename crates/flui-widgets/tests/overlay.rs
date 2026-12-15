@@ -27,13 +27,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::{ChangeNotifier, ElementId, Listenable};
+use flui_foundation::{ChangeNotifier, ElementId, Listenable, ValueKey};
 use flui_view::GlobalKey;
 use flui_view::prelude::*;
 use flui_view::testing::{Record, Recorder, Recording};
 use flui_widgets::__test_access::{OverlayEntryProbe as _, OverlayProbe as _};
 use flui_widgets::{
-    AnimatedBuilder, InsertPosition, Overlay, OverlayEntry, OverlayHandle, SizedBox,
+    AnimatedBuilder, InsertPosition, Overlay, OverlayEntry, OverlayHandle, Row, SizedBox,
 };
 
 use crate::common::harness::{Harness, mount};
@@ -254,6 +254,71 @@ struct Kept {
 }
 
 impl StatelessView for Kept {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}
+
+/// Of three overlays mounted over one handle, the first serves it and the
+/// other two wait. When the third and then the first leave, the second
+/// serves the handle; when it leaves too, the handle reports unmounted.
+pub(crate) fn overlay_waiters_take_the_handle_over_newest_first_and_withdraw_on_leaving() {
+    let calls = Calls::default();
+    let entry = counting_entry(&calls);
+    let (handle, overlay) = overlay_with(std::slice::from_ref(&entry));
+    let shown = Rc::new(Cell::new([true, true, true]));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let root = {
+        let shown = Rc::clone(&shown);
+        AnimatedBuilder::new(Rc::clone(&toggle) as Rc<dyn Listenable>, move || {
+            let children: Vec<BoxedView> = (0_u32..3)
+                .filter(|&index| shown.get()[index as usize])
+                .map(|index| {
+                    Slot {
+                        key: ValueKey::new(index),
+                        child: SizedBox::new(10.0, 10.0).child(overlay.clone()).boxed(),
+                    }
+                    .boxed()
+                })
+                .collect();
+            Row::new(children)
+        })
+    };
+    let mut harness = mount(root);
+    let first_owner = entry
+        .element_id()
+        .expect("the first overlay builds the entry");
+
+    for shown_now in [[true, true, false], [false, true, false]] {
+        shown.set(shown_now);
+        toggle.notify_listeners();
+        harness.tick();
+        harness.tick();
+    }
+    assert!(handle.is_mounted(), "the second overlay serves the handle");
+    let second_owner = entry
+        .element_id()
+        .expect("the second overlay builds the entry");
+    assert_ne!(second_owner, first_owner);
+
+    shown.set([false, false, false]);
+    toggle.notify_listeners();
+    harness.tick();
+    assert!(
+        !handle.is_mounted(),
+        "with every overlay gone, nothing serves the handle"
+    );
+}
+
+/// Its child, under a value key.
+#[derive(Clone, StatelessView)]
+struct Slot {
+    #[view(key)]
+    key: ValueKey<u32>,
+    child: BoxedView,
+}
+
+impl StatelessView for Slot {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }

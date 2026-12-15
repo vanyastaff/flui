@@ -147,16 +147,20 @@ pub(crate) struct OverlayShared {
     /// overlay's space during build.
     pipeline: RefCell<Option<flui_rendering::pipeline::PipelineCell>>,
 
-    /// A second `Overlay` mounted over this handle while another holds the
-    /// slot, with its pipeline cell: the slot passes to it when the holder
-    /// releases. A navigator whose old element, kept by a global key, is
-    /// disposed after its new one mounted hands its overlay over this way.
-    waiting: RefCell<
-        Option<(
-            RebuildHandle,
-            Option<flui_rendering::pipeline::PipelineCell>,
-        )>,
-    >,
+    /// The `Overlay` elements mounted over this handle while another holds
+    /// the slot, oldest first, each with its pipeline cell: the slot passes to
+    /// the newest still mounted when the holder releases. A navigator whose
+    /// old element, kept by a global key, is disposed after its new one
+    /// mounted hands its overlay over this way. Bounded by the elements mounted
+    /// over the handle: each leaves its entry when it is disposed.
+    waiting: RefCell<Vec<Waiter>>,
+}
+
+/// An `Overlay` element waiting for a handle's rebuild slot, with the
+/// pipeline cell it is mounted under.
+struct Waiter {
+    rebuild: RebuildHandle,
+    pipeline: Option<flui_rendering::pipeline::PipelineCell>,
 }
 
 impl Drop for OverlayShared {
@@ -200,8 +204,8 @@ impl OverlayShared {
     ///
     /// One handle serves one mounted `Overlay`: if another live element already
     /// holds the slot, the caller builds nothing and waits, and the slot
-    /// passes to it when the holder releases (the last waiter wins). Re-claiming
-    /// by the element that holds it is a no-op success.
+    /// passes to the newest waiter when the holder releases. Re-claiming by the
+    /// element that holds it is a no-op success.
     fn claim_rebuild(
         &self,
         handle: &RebuildHandle,
@@ -223,17 +227,26 @@ impl OverlayShared {
                 drop(previous);
             }
             Err(holder) => {
+                let replaced = {
+                    let mut waiting = self.waiting.borrow_mut();
+                    let replaced = waiting
+                        .iter()
+                        .position(|waiter| waiter.rebuild.element_id() == handle.element_id())
+                        .map(|index| waiting.remove(index));
+                    waiting.push(Waiter {
+                        rebuild: handle.clone(),
+                        pipeline: pipeline.cloned(),
+                    });
+                    replaced
+                };
+                drop(replaced);
+                // Logged once the wait is recorded: a subscriber is user code.
                 tracing::debug!(
                     holder = ?holder,
                     waiting = ?handle.element_id(),
                     "an OverlayHandle is mounted by another Overlay; this one builds nothing \
                      until that one leaves"
                 );
-                let replaced = self
-                    .waiting
-                    .borrow_mut()
-                    .replace((handle.clone(), pipeline.cloned()));
-                drop(replaced);
             }
         }
     }
@@ -247,31 +260,37 @@ impl OverlayShared {
     }
 
     /// Give the rebuild slot back, but only if `element` holds it, and pass it
-    /// to a waiting `Overlay` that is still mounted, which then rebuilds. A
-    /// waiting element that leaves withdraws its wait.
+    /// to the newest waiting `Overlay` that is still mounted, which then
+    /// rebuilds. A waiting element that leaves withdraws its wait.
     fn release_rebuild(&self, element: Option<flui_foundation::ElementId>) {
-        let withdrawn = {
+        let serving = self.is_served_by(element);
+        let (successor, dropped) = {
             let mut waiting = self.waiting.borrow_mut();
-            if waiting
-                .as_ref()
-                .is_some_and(|(handle, _)| handle.element_id() == element)
+            let mut dropped: smallvec::SmallVec<[Waiter; 2]> = smallvec::SmallVec::new();
+            if let Some(index) = waiting
+                .iter()
+                .position(|waiter| waiter.rebuild.element_id() == element)
             {
-                waiting.take()
-            } else {
-                None
+                dropped.push(waiting.remove(index));
             }
+            let mut successor = None;
+            if serving {
+                while let Some(waiter) = waiting.pop() {
+                    if waiter.rebuild.is_active() {
+                        successor = Some(waiter);
+                        break;
+                    }
+                    dropped.push(waiter);
+                }
+            }
+            (successor, dropped)
         };
-        drop(withdrawn);
-        if !self.is_served_by(element) {
+        drop(dropped);
+        if !serving {
             return;
         }
-        let successor = self
-            .waiting
-            .borrow_mut()
-            .take()
-            .filter(|(handle, _)| handle.is_active());
         let (next, next_pipeline) = match successor {
-            Some((handle, pipeline)) => (Some(handle), pipeline),
+            Some(Waiter { rebuild, pipeline }) => (Some(rebuild), pipeline),
             None => (None, None),
         };
         let released = std::mem::replace(&mut *self.rebuild.borrow_mut(), next.clone());
@@ -391,7 +410,7 @@ impl OverlayHandle {
                 rebuild: RefCell::new(None),
                 anchor: SubtreeAnchor::new(),
                 pipeline: RefCell::new(None),
-                waiting: RefCell::new(None),
+                waiting: RefCell::new(Vec::new()),
             }),
         }
     }
