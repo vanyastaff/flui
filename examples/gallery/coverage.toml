@@ -204,7 +204,6 @@ support = [
     "MenuRequest",
     "MenuSpec",
     "MotionBuilder",
-    "Nested",
     "NestedScrollConnection",
     "NestedScrollState",
     "NetworkImage",
@@ -212,6 +211,7 @@ support = [
     "NextFocusIntent",
     "NoFit",
     "ObservedGeometry",
+    "OutletState",
     "OverflowIndicator",
     "OverlayEntry",
     "OverlayEntryId",
@@ -458,8 +458,6 @@ navigator = ["Hero", "HeroControllerScope", "HeroMode", "PageTransitions", "PopS
 overlay = ["Overlay"]
 
 reorderable = ["ReorderableGrid", "ReorderableList"]
-
-router = ["Router"]
 
 scroll = [
     "AnchoredDrag",

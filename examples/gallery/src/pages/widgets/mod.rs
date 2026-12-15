@@ -23,6 +23,7 @@ mod image;
 mod interaction;
 mod layout;
 mod paint;
+mod router;
 mod scroll;
 mod stack;
 mod text;
@@ -41,6 +42,7 @@ pub(super) const SECTION: Section = Section {
         interaction::FAMILY,
         layout::FAMILY,
         paint::FAMILY,
+        router::FAMILY,
         scroll::FAMILY,
         stack::FAMILY,
         text::FAMILY,
