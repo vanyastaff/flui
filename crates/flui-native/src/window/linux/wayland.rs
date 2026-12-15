@@ -24,8 +24,11 @@
 //! compositor grants or turns into a request for the user's attention
 //! ([`activation`]). What the compositor tells the window comes in a configure:
 //! the toplevel's states (maximized, fullscreen, activated, tiled, suspended)
-//! and, when it sizes the window itself, the size. The window acknowledges a
-//! configure on the owner's next turn and publishes what it says. A window is
+//! and, when it sizes the window itself, the size. The window takes the
+//! configure up on the owner's next turn and publishes what it says; one that
+//! only sizes the window is acknowledged when the frame laid out at its size
+//! starts, so that frame's present commits it ([`frame::ConfigureCommit`]),
+//! and any other is acknowledged and committed at once. A window is
 //! shown once the compositor maps it, with its first frame, which the
 //! surface's entering an output says; one opened with `visible: false` stays
 //! unshown until it draws, since no command shows it later.
@@ -1198,7 +1201,8 @@ mod toplevel {
         }
 
         /// Carry out what the compositor told the window since the last
-        /// turn: acknowledge a configure and take its size. No handler runs.
+        /// turn: take a configure's size, and acknowledge it now or hold it
+        /// for the next frame ([`ConfigureCommit`]). No handler runs.
         /// Returns whether the compositor asked the window to close.
         fn carry_out_protocol(&self) -> bool {
             // An output the compositor removed while the surface was on it
@@ -1272,7 +1276,7 @@ mod toplevel {
                         .lock()
                         .hold(configure.serial, Instant::now());
                 } else {
-                    *self.record.configure_commit.lock() = ConfigureCommit::Committed;
+                    self.record.configure_commit.lock().settle();
                     self.acknowledge(configure.serial);
                     if self.viewported {
                         // The viewport already gives the surface the
@@ -1437,10 +1441,21 @@ mod toplevel {
             }
         }
 
-        /// Commit the surface with the buffer it last drew: the commit applies
-        /// the configure acknowledged for a frame that has not presented yet.
+        /// Commit the surface with the buffer it last drew. With a viewport
+        /// the commit also takes up a configure that waits for a frame, since
+        /// the viewport gives the surface the configured size whatever the
+        /// buffer: a commit that moved the surface without it would apply a
+        /// size the compositor has no acknowledgement for.
         fn commit_without_frame(&self) {
-            self.record.configure_commit.lock().committed();
+            let held = {
+                let mut configure = self.record.configure_commit.lock();
+                let held = self.viewported.then(|| configure.release()).flatten();
+                configure.committed();
+                held
+            };
+            if let Some(serial) = held {
+                self.acknowledge(serial);
+            }
             self.surface.0.commit();
         }
 
@@ -1455,8 +1470,9 @@ mod toplevel {
 
         /// A frame starts: it lays out at the size of the configure held for
         /// it, which is acknowledged now, so the frame's present commits it.
-        fn acknowledge_for_frame(&self) {
-            let held = self.record.configure_commit.lock().release();
+        /// No other frame is out ([`ConfigureCommit::holds_frame`]).
+        fn acknowledge_for_frame(&self, now: Instant) {
+            let held = self.record.configure_commit.lock().frame_starts(now);
             if let Some(serial) = held {
                 self.acknowledge(serial);
             }
@@ -1810,7 +1826,7 @@ mod toplevel {
             }
             // The present's commit applies the configure acknowledged for
             // this frame, with the buffer drawn at its size.
-            self.record.configure_commit.lock().committed();
+            self.record.configure_commit.lock().presented();
             if let Some(presented) = &self.presentation {
                 presented.reports.presenting(frame);
                 let number = self.record.feedbacks.lock().request(frame);
@@ -2276,13 +2292,19 @@ mod toplevel {
                 // armed it committed nothing, or the compositor does not draw
                 // the window, and the next callback waits longer.
                 self.record.deliver_frame(Instant::now());
-                self.acknowledge_for_frame();
+                self.acknowledge_for_frame(Instant::now());
                 self.delivery.dispatch_request_frame();
             }
         }
 
         fn frame_due(&self) -> bool {
-            !self.closed.get() && self.pacing().due(Instant::now())
+            let now = Instant::now();
+            // A configure that waits for a frame holds the next one back until
+            // the frame under way presented, which would otherwise carry it
+            // at the old size.
+            !self.closed.get()
+                && self.pacing().due(now)
+                && !self.record.configure_commit.lock().holds_frame(now)
         }
 
         fn frame_wait(&self) -> Option<Instant> {

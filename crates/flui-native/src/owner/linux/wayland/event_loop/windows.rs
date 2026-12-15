@@ -27,7 +27,8 @@ pub(crate) trait LoopWindow {
 
     /// When the window gives up on a frame callback that has not come,
     /// with a frame asked for behind it: a present that was skipped never
-    /// commits the callback it armed.
+    /// commits the callback it armed; or when it commits a configure that no
+    /// frame took up.
     fn frame_wait(&self) -> Option<Instant>;
 
     /// What holds back a frame asked of the window now.

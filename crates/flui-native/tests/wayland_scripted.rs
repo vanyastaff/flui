@@ -1659,6 +1659,7 @@ mod cases {
             session.compositor.heard().frames > 0
         });
         let before = session.compositor.heard();
+        let played = Instant::now();
         session.compositor.play(Step::Configure(
             Configure::default()
                 .size(500, 400)
@@ -1667,6 +1668,12 @@ mod cases {
         let heard = session.heard_until("the configure committed without a frame", |heard| {
             heard.configures_without_frame > before.configures_without_frame
         });
+        // The window waits `frame::CONFIGURE_COMMIT_GRACE` for a frame first.
+        assert!(
+            played.elapsed() >= Duration::from_millis(100),
+            "committed without a frame before its grace: {:?}",
+            played.elapsed()
+        );
         assert_eq!(
             heard.acknowledged.last(),
             heard.configures.last(),
