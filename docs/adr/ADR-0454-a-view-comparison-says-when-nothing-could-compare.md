@@ -98,9 +98,10 @@ place of the pair with the fewest rebuilds and starts from that count plus one (
 space-saving count of Metwally, Agrawal and El Abbadi), so a pair that took more than a
 sixteenth of the pass is in the table. When a pass ends with at least 64 uncompared rebuilds, it
 gives one `tracing` warning (target `flui_view::rebuild`) naming the most frequent view type no
-earlier warning named, and its field. An owner names at most 16 view types. The warning is given
-after the table is released, within the owner's turn as every other `tracing` event of a build.
-A release build compiles none of this and keeps the integer alone.
+earlier warning named, weighed by its rebuilds over every field, and the field that took most
+of them; past a full table the counts are an upper estimate. An owner names at most 16 view
+types. The warning is given after the table is released, within the owner's turn as every other
+`tracing` event of a build. A release build compiles none of this and keeps the integer alone.
 
 A hand-written view whose comparison is a closure's identity answers `Uncompared` with the
 closure's field when the identity differs: `LayoutBuilder` and `SliverLayoutBuilder` name
@@ -128,14 +129,18 @@ closure's field when the identity differs: `LayoutBuilder` and `SliverLayoutBuil
   `a_derived_view_without_partial_eq_compares_field_by_field`,
   `a_field_nothing_can_compare_takes_the_rebuild` (the named field, a raw name without its `r#`,
   a differing field deciding before or after an uncompared one, a tuple field by its index),
-  `a_layout_builder_compares_its_builder_by_identity` and
+  `a_layout_builder_compares_its_builder_by_identity`,
+  `a_sliver_layout_builder_compares_its_builder_by_identity` (beside a constant named `field`,
+  which the expansion does not capture) and
   `a_view_marked_always_rebuild_is_taken_though_it_compares_equal` in `flui-view`'s
   `derived_equality`.
 - `a_rebuild_no_comparison_could_skip_is_counted` in `flui-view`'s `build_totals`: a rebuild of
   a column, two callback views, a changed counter and blank views counts three, in the frame's
   report and in the totals, and an idle frame counts none.
 - `a_pass_with_many_uncompared_rebuilds_names_its_most_frequent_view_once`,
-  `a_frequent_view_that_arrives_after_the_table_is_full_is_named` and
+  `a_frequent_view_that_arrives_after_the_table_is_full_is_named`,
+  `a_view_type_is_weighed_by_its_rebuilds_over_every_field`,
+  `the_tables_do_not_grow_past_their_first_reservation` and
   `an_owner_names_a_bounded_number_of_view_types` beside the table
   (`crates/flui-view/src/owner/build_owner/uncompared_views.rs`), and
   `the_end_of_a_pass_names_the_view_it_rebuilt_uncompared` beside the build report, for the

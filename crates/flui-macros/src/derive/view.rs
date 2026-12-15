@@ -297,7 +297,6 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         let this = receiver();
         let held = local("held");
         let first_uncompared = local("first_uncompared");
-        let field = local("field");
         let comparison = quote! { #runtime::ViewComparison };
         let fields = match &input.data {
             Data::Struct(data) => {
@@ -327,11 +326,12 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                     let mut #first_uncompared: ::core::option::Option<&'static str> =
                         ::core::option::Option::None;
                     #(#compared)*
-                    match #first_uncompared {
-                        ::core::option::Option::Some(#field) => #comparison::Uncompared {
-                            field: ::core::option::Option::Some(#field),
-                        },
-                        ::core::option::Option::None => #comparison::Same,
+                    // No binding of the name: a pattern finds a constant of the caller's
+                    // namesake whatever the span, so the answer is moved, not destructured.
+                    if #first_uncompared.is_some() {
+                        #comparison::Uncompared { field: #first_uncompared }
+                    } else {
+                        #comparison::Same
                     }
                 }
             }

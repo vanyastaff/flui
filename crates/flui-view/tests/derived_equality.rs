@@ -14,6 +14,15 @@ fn leaf() -> ErrorView {
     ErrorView::new("a compared view's subtree")
 }
 
+/// A constant named as the field of the derive's answer: the expansion binds no such name, so
+/// the views of this file compare as written. A pattern binding it, at any span, would read it
+/// as a constant pattern, and the expansion would not compile.
+#[expect(
+    non_upper_case_globals,
+    reason = "named as the derive's field, which its expansion must not capture"
+)]
+const field: &str = "a constant of the caller's";
+
 #[derive(Clone, PartialEq, StatelessView)]
 struct Compared {
     label: &'static str,
@@ -493,4 +502,20 @@ fn a_layout_builder_compares_its_builder_by_identity() {
             field: Some("builder")
         }
     );
+}
+
+/// As for a layout builder: the same sliver builder handed on is the same view, and a new
+/// closure is one nothing can compare.
+#[test]
+fn a_sliver_layout_builder_compares_its_builder_by_identity() {
+    let builder = flui_view::element::SliverLayoutBuilder::new(|_ctx, _dimensions| leaf());
+    assert_eq!(builder.compare(&builder.clone()), Same);
+    let another = flui_view::element::SliverLayoutBuilder::new(|_ctx, _dimensions| leaf());
+    assert_eq!(
+        another.compare(&builder),
+        Uncompared {
+            field: Some("builder")
+        }
+    );
+    assert_eq!(field, "a constant of the caller's");
 }

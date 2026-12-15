@@ -71,12 +71,23 @@ impl UncomparedViews {
     /// The caller gives it once the table is released.
     #[must_use]
     pub(super) fn finish_pass(&mut self, rebuilds: u64) -> Option<UncomparedWarning> {
+        // Each view type's rebuilds over all its fields, and the field that took most of them.
+        let view_total = |view: &str| -> u64 {
+            self.kinds
+                .iter()
+                .filter(|kind| kind.view == view)
+                .map(|kind| kind.rebuilds)
+                .fold(0, u64::saturating_add)
+        };
         let most = self
             .kinds
             .iter()
             .filter(|kind| !self.warned.contains(&kind.view))
-            .max_by_key(|kind| kind.rebuilds)
-            .copied();
+            .max_by_key(|kind| (view_total(kind.view), kind.rebuilds))
+            .map(|kind| Kind {
+                rebuilds: view_total(kind.view),
+                ..*kind
+            });
         self.kinds.clear();
         let most = most?;
         if rebuilds < WARN_AT || self.warned.len() >= KINDS {
@@ -90,7 +101,9 @@ impl UncomparedViews {
     }
 }
 
-/// A pass that rebuilt many views no comparison could skip, and the view type it rebuilt most.
+/// A pass that rebuilt many views no comparison could skip, the view type it rebuilt most with
+/// its rebuilds over every field, and the field that took most of them. Past a full table the
+/// counts are an upper estimate.
 #[derive(Debug)]
 pub(super) struct UncomparedWarning {
     rebuilds: u64,
@@ -188,5 +201,45 @@ mod tests {
         }
         assert_eq!(views.warned.len(), KINDS);
         assert_eq!(views.warned, NAMES[..KINDS]);
+    }
+
+    #[test]
+    fn a_view_type_is_weighed_by_its_rebuilds_over_every_field() {
+        let mut views = UncomparedViews::default();
+        for _ in 0..40 {
+            views.note("Row", Some("on_tap"));
+            views.note("Row", Some("on_drag"));
+        }
+        for _ in 0..50 {
+            views.note("Cell", None);
+        }
+        let warning = views
+            .finish_pass(WARN_AT)
+            .expect("a pass over the threshold");
+        assert_eq!((warning.most.view, warning.most.rebuilds), ("Row", 80));
+    }
+
+    #[test]
+    fn the_tables_do_not_grow_past_their_first_reservation() {
+        let mut views = UncomparedViews::default();
+        views.note(NAMES[0], None);
+        let kinds = views.kinds.capacity();
+        assert!(kinds >= KINDS);
+        for name in &NAMES {
+            note_times(&mut views, name, 3);
+        }
+        assert_eq!(
+            views.kinds.capacity(),
+            kinds,
+            "a full table replaces, not grows"
+        );
+        let _ = views.finish_pass(WARN_AT);
+        let warned = views.warned.capacity();
+        assert!(warned >= KINDS);
+        for name in &NAMES {
+            views.note(name, None);
+            let _ = views.finish_pass(WARN_AT);
+        }
+        assert_eq!(views.warned.capacity(), warned);
     }
 }
