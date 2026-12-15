@@ -5,7 +5,7 @@
 use flui_platform::{SessionEndSupport, TargetPlatform};
 use flui_runtime::owner_turn::close_vetoes;
 use flui_runtime::window_system::WindowSystem;
-use flui_view::CloseReason::{Program, SessionEnd, User};
+use flui_view::CloseReason::{Owner, Program, SessionEnd, User};
 
 /// The same answers on every build target: a desktop's window system and
 /// the platform-neutral one a headless window plays by default ask before a
@@ -28,40 +28,40 @@ fn close_vetoes_follow_the_window_system_named() {
         (
             WindowSystem::Platform(TargetPlatform::Unknown),
             hold,
-            vec![User, Program, SessionEnd],
+            vec![User, Owner, Program, SessionEnd],
         ),
         (
             WindowSystem::Platform(TargetPlatform::Windows),
             hold,
-            vec![User, Program, SessionEnd],
+            vec![User, Owner, Program, SessionEnd],
         ),
         (
             WindowSystem::Platform(TargetPlatform::Linux),
             delay,
-            vec![User, Program],
+            vec![User, Owner, Program],
         ),
         (
             WindowSystem::Platform(TargetPlatform::Android),
             background,
-            vec![],
+            vec![Owner],
         ),
         (
             WindowSystem::Platform(TargetPlatform::iOS),
             background,
-            vec![],
+            vec![Owner],
         ),
         (
             WindowSystem::Browser,
             Some(SessionEndSupport::NotifyOnly),
-            vec![],
+            vec![Owner],
         ),
         // A page only tells, whatever its host reports: `Browser` with
         // `Hold` cannot make its session end refusable.
-        (WindowSystem::Browser, hold, vec![]),
+        (WindowSystem::Browser, hold, vec![Owner]),
         (
             WindowSystem::Platform(TargetPlatform::MacOS),
             None,
-            vec![User, Program],
+            vec![User, Owner, Program],
         ),
     ];
     for (windows, support, expected) in cases {
