@@ -340,14 +340,19 @@ pub(super) fn drain_pending_secondary_window_completions(
 /// installed or fails.
 ///
 /// The window opens once its placement read settled, and its installation is
-/// queued for a later owner turn, which answers `open`.
+/// queued for the drain that started the open, which installs it in the same
+/// owner turn and answers `open`. A read that has not answered holds the open
+/// until the turn that takes its answer; a window opened through `Windows`
+/// remembers no placement (`opened_window_config`), so none waits today.
 ///
 /// # Errors
 ///
 /// A refusal before the window was opened or queued, after which nothing
 /// answers `open`: [`AppWindowError::Cancelled`] when the application quits
-/// or the loop the open was admitted on is gone, and
-/// [`AppWindowError::Native`] when the platform cannot create the window.
+/// or, once a placement read held the open, its loop was replaced, and
+/// [`AppWindowError::Native`] when the platform cannot create the window or
+/// defers its creation. An open whose loop has no owner platform left is
+/// answered [`OpenError::LoopGone`] here, and the call returns `Ok`.
 pub(super) fn open_table_window(
     config: AppConfig,
     root: RootSlot<BoxedView>,
@@ -389,10 +394,11 @@ pub(super) fn open_table_window(
 }
 
 /// Open the content window `opening` describes, whose placement read
-/// settled, and queue its installation for the next owner turn, which answers
+/// settled, and queue its installation for the loop's drain, which answers
 /// `open`. The installation takes the root out of `root`: one a cancel took
 /// back first fails it as [`AppWindowError::Cancelled`], and the window is
-/// discarded.
+/// discarded. With no owner platform left, `open` is failed as
+/// [`OpenError::LoopGone`] and nothing is queued.
 fn open_content_window(
     opening: super::desktop::OpeningWindow,
     config: AppConfig,
@@ -404,9 +410,13 @@ fn open_content_window(
     use flui_native::WindowOpen;
     // Deferred reveal: the content install below goes through
     // `install_desktop_window`, which performs the reveal.
-    let created = with_owner_platform(|owner| opening.open(&config, owner))
-        .ok_or(AppWindowError::Cancelled)?
-        .map_err(native_error)?;
+    let Some(created) = with_owner_platform(|owner| opening.open(&config, owner)) else {
+        // No owner platform: the loop the open was admitted on has ended,
+        // though its state may still read as running.
+        open.fail(OpenError::LoopGone);
+        return Ok(());
+    };
+    let created = created.map_err(native_error)?;
 
     let WindowOpen::Ready(window) = created else {
         return Err(native_error(CreationDeferred));
