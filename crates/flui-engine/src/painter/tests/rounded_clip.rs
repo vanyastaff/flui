@@ -243,12 +243,11 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
 /// resolved for it (`replay::clip::contains_its_draws`), and no slot cuts it
 /// at a corner the shape does not have. The draw is cut by a hard rectangle
 /// that lies beside a corner, outside the corner's own box and inside the
-/// box of the corner a slot would make of it: a circle of the longer radius
-/// for a rounded rectangle, and for a rounded superellipse a corner of the
-/// two radii averaged.
+/// box a circular corner of the longer radius would have, where a slot with
+/// one radius a corner would cut it.
 ///
-/// Red-check: with the slot installed for every shape the rounded rectangle
-/// keeps 3775 of the 6120 its 24 pixels sum to.
+/// Red-check: with a slot laid out for every shape, an elliptical corner as
+/// a circle of its longer radius, the first row fails at pixel (12, 18).
 #[test]
 fn a_draw_a_rounded_clip_contains_keeps_every_pixel() {
     const SIZE: u32 = 96;
@@ -306,6 +305,56 @@ fn a_draw_a_rounded_clip_contains_keeps_every_pixel() {
                         "{what}: pixel ({x}, {y})"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// A rounded clip without area leaves nothing of its draw, alone in its
+/// frame and beside two more: a box without area has no slot, so its run
+/// reads the chain's mask, which is empty. The clip's scissor still covers
+/// the row of pixels its edge lies in, and a slot the shader reads as no clip
+/// would leave that row filled.
+///
+/// Red-check: with a box without area laid out as a slot, the frame of three
+/// keeps a row of each draw.
+#[test]
+fn a_rounded_clip_without_area_leaves_nothing_of_its_draw() {
+    const SIZE: (u32, u32) = (200, 150);
+    // Each on the middle of a pixel row, where its scissor is that row.
+    const EDGES: [Rect<f64>; 3] = [
+        Rect::from_ltrb(5.0, 20.5, 95.0, 20.5),
+        Rect::from_ltrb(100.0, 20.5, 190.0, 20.5),
+        Rect::from_ltrb(5.0, 90.5, 95.0, 90.5),
+    ];
+    let fill = Paint::fill(Color::RED);
+    let mut stage = Stage::new(SIZE);
+    for corner in [Radius::ZERO, Radius::circular(8.0)] {
+        for clip in [Clip::AntiAlias, Clip::HardEdge] {
+            for count in [1, EDGES.len()] {
+                let frame = stage
+                    .frame(|painter| {
+                        for edge in &EDGES[..count] {
+                            painter.save();
+                            painter.clip_rrect(
+                                RRect::from_rect_and_corners(*edge, corner, corner, corner, corner),
+                                clip,
+                            );
+                            painter.draw_rect(edge.inflate(0.0, 12.0), &fill);
+                            painter.restore();
+                        }
+                    })
+                    .expect("the frame renders");
+                let lit = frame
+                    .pixels
+                    .chunks_exact(4)
+                    .filter(|pixel| pixel[0] != 0)
+                    .count();
+                assert_eq!(
+                    lit, 0,
+                    "corners of {corner:?}, {clip:?}, {count} in the frame: {:?}",
+                    frame.work
+                );
             }
         }
     }

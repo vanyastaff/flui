@@ -507,8 +507,8 @@ impl GpuStateStack {
     }
 
     /// `rrect` with its bounds on the grid and its radii as recorded, the
-    /// shape a rounded clip's link, slot and scissor are made from (ADR-0425 §4); as it
-    /// is off the grid or thinner than a device pixel.
+    /// shape a rounded clip's link, slot and scissor are made from
+    /// (ADR-0425 §4); as it is off the grid or thinner than a device pixel.
     pub(crate) fn fit_rrect_bounds(&self, rrect: RRect) -> RRect {
         match self.fit_edges(rrect.rect) {
             Ok(fitted) => RRect {
@@ -618,13 +618,12 @@ impl GpuStateStack {
         self.clip_rect_enclosing(rrect.rect, surface_size);
     }
 
-    /// The per-draw slot of a rounded shape under the current transform, and
-    /// no slot where the shape has no `layout`.
+    /// The slot a draw carries for a rounded shape of this `layout` under the
+    /// current transform, and [`ResolvedClip::NONE`] for a shape without one.
     ///
-    /// The layout is LOCAL bounds and radii, as the caller asked for them,
-    /// and the mapping places them: a corner a non-uniform CTM makes
-    /// elliptical stays circular in this space and the mapping produces the
-    /// ellipse, which is exact.
+    /// The layout is in the shape's LOCAL space and the mapping places it: a
+    /// corner a non-uniform CTM makes elliptical stays circular in this space
+    /// and the mapping produces the ellipse, which is exact.
     fn slot(&self, layout: Option<[f32; 8]>, kind: u32, hard: bool) -> ResolvedClip {
         layout.map_or(ResolvedClip::NONE, |rrect| ResolvedClip {
             rrect,
@@ -783,16 +782,18 @@ mod tests {
         use flui_foundation::geometry::{RSuperellipse, Radius};
 
         const SURFACE: (u32, u32) = (96, 96);
-        // 60 by 44 and 44 by 60: half the shorter side of each is 22.
+        // 60 by 44 and 44 by 60: half the shorter side of each is 22. The
+        // two after them have no area.
         const WIDE: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 54.0);
         const TALL: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 56.0, 70.0);
         const FLAT: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 10.0);
+        const THIN: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 12.0, 54.0);
         let all = |corner: Radius<f64>| [corner; 4];
         let first = |corner: Radius<f64>| [corner, Radius::ZERO, Radius::ZERO, Radius::ZERO];
         // The box, its corners clockwise from the top left, and the radii of
         // its slot where it has one.
         type Row = (&'static str, Rect<f64>, [Radius<f64>; 4], Option<[f32; 4]>);
-        let rows: [Row; 13] = [
+        let rows: [Row; 15] = [
             ("square corners", WIDE, all(Radius::ZERO), Some([0.0; 4])),
             (
                 "circular corners",
@@ -865,7 +866,14 @@ mod tests {
                 all(Radius::elliptical(30.0, 22.0)),
                 None,
             ),
-            ("a box without area", FLAT, all(Radius::ZERO), None),
+            (
+                "corners equal at the precision of a slot",
+                WIDE,
+                all(Radius::elliptical(9.5, 9.5 + 1.0e-12)),
+                Some([9.5; 4]),
+            ),
+            ("a box without height", FLAT, all(Radius::ZERO), None),
+            ("a box without width", THIN, all(Radius::ZERO), None),
         ];
         for (name, bounds, [tl, tr, br, bl], radii) in rows {
             for hard in [false, true] {
