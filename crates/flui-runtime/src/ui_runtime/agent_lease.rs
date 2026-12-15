@@ -312,16 +312,14 @@ impl Leases {
     /// the lease is out of the table. Its held input is the window's input's, added by the
     /// caller.
     fn record_of(&self, id: LeaseId, window: WindowId) -> Option<WindowHolds> {
-        let (observed, clock) = match self.driver.as_ref().filter(|lease| lease.id == id) {
-            Some(lease) => {
+        let (observed, clock) =
+            if let Some(lease) = self.driver.as_ref().filter(|lease| lease.id == id) {
                 let DriverHolds { observed, clock } = &lease.holds;
                 (observed, *clock)
-            }
-            None => {
+            } else {
                 let lease = self.observers.iter().find(|lease| lease.id == id)?;
                 (&lease.holds, None)
-            }
-        };
+            };
         let ObserverHolds {
             span,
             recordings,
