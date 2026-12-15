@@ -1022,11 +1022,14 @@ impl flui_platform::DisplayConnection for FakeDisplay {}
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
 /// presents to. It records whether the host asked to keep it past its close
-/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)).
+/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
+/// and how often it was told no frame is on its way to a present
+/// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
+    frames_settled: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeWindow {
@@ -1036,7 +1039,16 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
+            frames_settled: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many times the window was told no frame of it is on its way to a
+    /// present.
+    #[must_use]
+    pub fn frames_settled(&self) -> usize {
+        self.frames_settled
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many times the host asked to keep this window past its close.
@@ -1080,6 +1092,11 @@ impl flui_platform::SurfaceTarget for FakeWindow {
 
     fn keep_past_close(&self) {
         self.kept_past_close
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn frames_settled_notify(&self) {
+        self.frames_settled
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

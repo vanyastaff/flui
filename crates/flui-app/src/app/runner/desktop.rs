@@ -570,6 +570,12 @@ impl DesktopFrameDriver {
             let _reported = caught
                 .contain(|| ui_runtime.enter(|ui_runtime| code_reload.report_owed(ui_runtime)));
         }
+        // A wake that leaves no frame on a raster thread (none ran, none
+        // presented, or the thread settled the last one) tells the host, which
+        // may hold the next frame for the one it delivered (Wayland's
+        // configure). The host's code is contained like the reveal's.
+        let raster = &self.raster;
+        let _told = caught.contain(|| raster.notify_if_settled());
         caught.resume();
     }
 

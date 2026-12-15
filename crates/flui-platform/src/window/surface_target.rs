@@ -80,6 +80,17 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// that reads nothing passes [`SwapChainStatistics::None`].
     fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics);
 
+    /// No frame of the window is on its way to a present: every frame the
+    /// window delivered has presented or never will (it had no work, or the
+    /// renderer drew nothing and settled it). Called on the window's thread by
+    /// whoever runs the window's frames, after a frame or a raster thread's
+    /// settlement leaves none held.
+    ///
+    /// On Wayland a configure waits for the frame under way to present before
+    /// the frame drawn at its size starts; this ends the wait for a frame that
+    /// will not present. A host that waits on no frame ignores it, the default.
+    fn frames_settled_notify(&self) {}
+
     /// Who decides when this surface's frames are shown: a fact of the host,
     /// fixed for the life of the target, which a renderer reads once when it
     /// makes the surface and keeps for every reconfiguration (ADR-0356).

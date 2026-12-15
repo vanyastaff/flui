@@ -1,3 +1,10 @@
+### Added
+
+- **`flui-platform`**: `SurfaceTarget::frames_settled_notify`, which the app
+  runner calls once no frame of the window is on its way to a present. A host
+  that waits on the frame under way (Wayland) stops waiting; the default does
+  nothing.
+
 ### Fixed
 
 - **`flui-native`**: a Wayland window resized by the compositor shows each new
@@ -5,6 +12,9 @@
   committed it over its last frame, which the viewport stretched, and that
   commit replaced the frame under way before it showed. A configure that only
   sizes the window is now acknowledged when the frame laid out at its size
-  starts and committed by that frame's present; with a viewport, one no frame
-  takes up within 100 ms is committed without a frame. A configure that
-  changes the window's states is committed at once, as before.
+  starts and committed by that frame's present, and a frame that presents
+  nothing no longer holds it back for 100 ms. With a viewport, one no frame
+  takes up within 100 ms is committed without a frame; without one it waits
+  for its frame and is never acknowledged while another frame may still
+  present. A configure that changes the window's states is committed at once,
+  as before.

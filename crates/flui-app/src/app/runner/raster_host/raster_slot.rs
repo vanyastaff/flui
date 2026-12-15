@@ -265,6 +265,26 @@ impl RasterSlot {
             .unwrap_or(false)
     }
 
+    /// Tell the window's host that no frame of it is on its way to a present,
+    /// when none waits on a raster thread
+    /// (`SurfaceTarget::frames_settled_notify`): a frame that had no work, or
+    /// that the renderer settled without a present, holds nothing back. A
+    /// host already turning is told after the next wake instead.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(dead_code, reason = "only the desktop loop turns a raster thread")
+    )]
+    pub(crate) fn notify_if_settled(&self) {
+        let address = self.address;
+        let target = self
+            .host
+            .try_read(|host| host.settled_target(address))
+            .flatten();
+        if let Some(target) = target {
+            target.frames_settled_notify();
+        }
+    }
+
     /// The deadline this window's own frame serves, for its wake's dirty
     /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
     /// while the window's frames run.
