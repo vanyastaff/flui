@@ -72,7 +72,7 @@ impl Stage {
         }
         self.painter.begin_frame()?;
         draw(&mut self.painter);
-        let rendered = self.painter.render_to_view(&self.view, &mut encoder);
+        let rendered = self.painter.render_to_texture(&self.target, &mut encoder);
         let work = encoder.work();
         let clip_work = self.painter.resources.frame_clip_work();
         let submitted = rendered.and_then(|()| self.painter.submit_encoder(encoder).map(drop));
@@ -106,7 +106,7 @@ pub(super) fn contour_of(path: &Path) -> Path {
         }
     }
     assert_eq!(
-        crate::record::clip_geometry::PathShape::of(&contour),
+        crate::record::path_shape::PathShape::of(&contour),
         None,
         "a contour is no shape"
     );
@@ -125,3 +125,8 @@ pub(super) const FLATTENED: u8 = 40;
 /// (`sdfToAlpha`), which leaves the area's straight ramp by at most 0.0963 of
 /// a pixel's coverage, a quarter of the way in from either end.
 pub(super) const RAMP: u8 = 25;
+
+/// How far the fill of a path stands from the area a pixel has inside it: a
+/// path's fill is resolved from a tile of four samples a pixel
+/// (`DrawItem::SsaaPath`), so its coverage moves in quarters.
+pub(super) const TILE: u8 = 64;

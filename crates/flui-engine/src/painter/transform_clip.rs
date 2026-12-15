@@ -183,8 +183,8 @@ impl FramePainter {
     }
 
     /// Clip to `rrect` with the bounds it has: a rounded rectangle's after
-    /// its fit to the device grid, and an oval's as recorded, which has no
-    /// edge to fit (ADR-0425 §4).
+    /// its fit to the device grid, and as recorded for a shape whose fill is
+    /// not fitted either (`PathShape::Oval`, `PathShape::UnfittedRRect`).
     fn clip_rrect_where_it_stands(
         &mut self,
         rrect: RRect,
@@ -274,6 +274,18 @@ impl FramePainter {
         clip: flui_painting::paint::Clip,
         op: crate::record::clip_chain::ClipOp,
     ) {
+        let rse = self.state.fit_rsuperellipse_bounds(rse);
+        self.clip_rsuperellipse_where_it_stands(rse, clip, op);
+    }
+
+    /// Clip to `rse` with the bounds it has, after their fit to the device
+    /// grid.
+    fn clip_rsuperellipse_where_it_stands(
+        &mut self,
+        rse: flui_foundation::geometry::RSuperellipse,
+        clip: flui_painting::paint::Clip,
+        op: crate::record::clip_chain::ClipOp,
+    ) {
         if self.current_segment.recording_result().is_err() {
             return;
         }
@@ -281,7 +293,6 @@ impl FramePainter {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
-        let rse = self.state.fit_rsuperellipse_bounds(rse);
         if !self.append_validated_clip(
             crate::record::clip_geometry::ValidatedClip::rsuperellipse(rse),
             op,
@@ -318,14 +329,9 @@ impl FramePainter {
         }
         // A path made as one shape clips as that shape, whichever widget or
         // command brought it: a `Material` clips to its shape's path.
-        if let Some(shape) = crate::record::clip_geometry::PathShape::of(path) {
-            use crate::record::clip_geometry::PathShape;
-            match shape {
-                PathShape::Rect(rect) => self.clip_rect_operation(rect, clip, op),
-                PathShape::RRect(rrect) => self.clip_rrect_operation(rrect, clip, op),
-                PathShape::Oval(oval) => self.clip_rrect_where_it_stands(oval, clip, op),
-                PathShape::RSuperellipse(rse) => self.clip_rsuperellipse_operation(rse, clip, op),
-            }
+        if let Some(shape) = crate::record::path_shape::PathShape::of(path)
+            && self.clip_path_shape(shape, clip, op)
+        {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
@@ -343,5 +349,49 @@ impl FramePainter {
             self.state
                 .clip_rect_enclosing(path.compute_bounds(), self.size);
         }
+    }
+
+    /// Clip to the shape a path was made as, with the bounds a plain fill of
+    /// that path has: on the device grid where the shape's own draw fits
+    /// them, as recorded otherwise (`PathShape`).
+    ///
+    /// `false`, with nothing clipped, where a mask node cannot hold the
+    /// shape at those bounds (`clip_chain::node_holds`): the path keeps its
+    /// own node, which takes every contour it took before a shape was read.
+    fn clip_path_shape(
+        &mut self,
+        shape: crate::record::path_shape::PathShape,
+        clip: flui_painting::paint::Clip,
+        op: crate::record::clip_chain::ClipOp,
+    ) -> bool {
+        use crate::record::{
+            clip_chain::node_holds, clip_geometry::ValidatedClip, path_shape::PathShape,
+        };
+        let rounded = match shape {
+            PathShape::Rect(rect) => {
+                let held = ValidatedClip::rect(self.state.fit_rect_bounds(rect))
+                    .is_ok_and(|link| node_holds(&link));
+                if held {
+                    self.clip_rect_operation(rect, clip, op);
+                }
+                return held;
+            }
+            PathShape::RSuperellipse(rse) => {
+                let rse = self.state.fit_rsuperellipse_bounds(rse);
+                let held = ValidatedClip::rsuperellipse(rse).is_ok_and(|link| node_holds(&link));
+                if held {
+                    self.clip_rsuperellipse_where_it_stands(rse, clip, op);
+                }
+                return held;
+            }
+            PathShape::RRect(rrect) => self.state.fit_rrect_bounds(rrect),
+            PathShape::Oval(bounds) => PathShape::oval_link(bounds),
+            PathShape::UnfittedRRect(rrect) => rrect,
+        };
+        let held = ValidatedClip::rrect(rounded).is_ok_and(|link| node_holds(&link));
+        if held {
+            self.clip_rrect_where_it_stands(rounded, clip, op);
+        }
+        held
     }
 }

@@ -332,9 +332,11 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// Known rounded rectangles and rounded superellipses with circular corners
-    /// use the direct SDF shape route for antialiased `SrcOver` fills without
-    /// shaders. Other geometry and paint semantics retain the path route below.
+    /// A plain fill (antialiased, `SrcOver`, no shader) of a path made as one
+    /// shape is the draw of that shape (`record::path_shape::PathShape`): a
+    /// rectangle, an oval, and a rounded rectangle or rounded superellipse
+    /// the direct fill draws. Any other path, and any other paint of such a
+    /// path, takes the path route below.
     ///
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
@@ -349,48 +351,30 @@ impl super::FramePainter {
         path: &flui_painting::paint::Path,
         paint: &flui_painting::paint::Paint,
     ) {
-        // Material surfaces retain their exact rounded-rectangle source in
-        // Path. Keep that geometry on the direct shape route instead of
-        // creating a supersampled attachment, resolve and composite per card.
-        // Elliptical corners stay on the path route: the direct shape shader
-        // currently uses circular radii. Strokes and other Paint semantics
-        // likewise retain their existing path implementation. `Path` leaves exactly the
-        // shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep them in step. A
-        // stroke or another paint of such a shape reads its curves, which each recorded
-        // clone then builds for itself; a clip to it reads the shape, as this route does
-        // (`record::clip_geometry::PathShape`).
+        // A `Material` fills its surface with the path of its shape, and a
+        // screen holds dozens of them: as a path each fill is tessellated and
+        // resolved through a supersampled tile in two passes of its own, as
+        // its shape it is an instance in the pass of its neighbours. A clip
+        // to the path reads the same shape, so the two end at one edge.
+        // `Path` leaves a rounded shape this route draws unbuilt
+        // (`ShapeHint::may_defer`): a stroke or another paint of it reads its
+        // curves, which each recorded clone then builds for itself.
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
             && !paint.has_shader()
         {
-            if let Some(rrect) = path.rrect_hint()
-                && crate::record::instancing::is_direct_circular_box(
-                    rrect.bounding_rect(),
-                    [
-                        rrect.top_left,
-                        rrect.top_right,
-                        rrect.bottom_right,
-                        rrect.bottom_left,
-                    ],
-                )
-            {
-                self.draw_rrect(rrect, paint);
-                return;
-            }
-            if let Some(rse) = path.rsuperellipse_hint()
-                && crate::record::instancing::is_direct_circular_box(
-                    rse.outer_rect(),
-                    [
-                        rse.tl_radius(),
-                        rse.tr_radius(),
-                        rse.br_radius(),
-                        rse.bl_radius(),
-                    ],
-                )
-            {
-                self.draw_rsuperellipse(rse, paint);
-                return;
+            use crate::record::path_shape::PathShape;
+            match PathShape::of(path) {
+                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+                Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                Some(PathShape::RSuperellipse(rse)) => {
+                    return self.draw_rsuperellipse(rse, paint);
+                }
+                Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
+                // Elliptical corners stay on the path route: the direct shape
+                // shader carries one radius a corner.
+                Some(PathShape::UnfittedRRect(_)) | None => {}
             }
         }
         let super::RecordBorrows {
