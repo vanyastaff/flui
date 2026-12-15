@@ -473,7 +473,8 @@ pub(super) struct DesktopFrameDriver {
     pub(super) reveal_window: std::rc::Weak<dyn PlatformWindow>,
     pub(super) device_retry: Option<crate::app::application_control::DeviceRetryWatch>,
     /// The first frame of a window opened through `Windows`, which answers
-    /// its open; taken by that frame.
+    /// its open; taken by the first frame whose pump ran or that the scene
+    /// plugin drew (`first_frame_ran`).
     pub(super) first_mount: Option<Rc<super::window_host::FirstMount>>,
 }
 
@@ -588,13 +589,6 @@ impl DesktopFrameDriver {
         // wake's frame.
         let _paced = caught.contain(|| self.after_settled(settled, crate::app::runner::run_now()));
         let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
-        // A wake that ran its frame, or panicked in it, has built the root a
-        // window opened through `Windows` mounted: its open is answered.
-        if deferred != Some(true)
-            && let Some(mount) = self.first_mount.take()
-        {
-            mount.frame_ran();
-        }
         // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
         // that panicked reports it now.
@@ -723,6 +717,10 @@ impl DesktopFrameDriver {
             let mut caught = FirstPanic::new();
             let _paced = caught.contain(|| self.after_presented(crate::app::runner::run_now()));
             let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
+            // No widget frame runs while the plugin draws, which may be for
+            // as long as the window lives: a window opened through
+            // `Windows` is answered at the plugin's first scene on it.
+            caught.contain(|| first_frame_ran(&mut self.first_mount));
             caught.resume();
             return false;
         }
@@ -761,6 +759,12 @@ impl DesktopFrameDriver {
         // frame, even when the frame unwinds.
         let mut caught = FirstPanic::new();
         let presented = caught.contain(|| self.raster.pump(ui_runtime, now, display_color));
+        // The pump ran the widget frame that builds the root, to its end or
+        // a panic, and the frame failures it reported reached the window's
+        // first mount: an open through `Windows` is answered. Only this frame
+        // and the scene plugin's answer it; a wake whose frames are off,
+        // whose gate skips or whose gate panics builds nothing.
+        caught.contain(|| first_frame_ran(&mut self.first_mount));
         caught.contain(|| {
             let window_seen = self
                 .reveal_window
@@ -815,5 +819,15 @@ impl DesktopFrameDriver {
             }
         }
         false
+    }
+}
+
+/// The window's first frame that shows its content ran: its widget frame
+/// through the pump, or the scene plugin's in its place. A window opened
+/// through `Windows` has its open answered at the next owner turn; later
+/// frames find `first_mount` empty.
+fn first_frame_ran(first_mount: &mut Option<Rc<super::window_host::FirstMount>>) {
+    if let Some(mount) = first_mount.take() {
+        mount.frame_ran();
     }
 }

@@ -1588,7 +1588,9 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// the frame request the wake served is consumed, and the frame reveals the
 /// window. A hook that panics is contained and the widget frame runs. A
 /// window whose frames are off, or whose executor turns on a raster
-/// thread, does not ask the hook.
+/// thread, does not ask the hook. The plugin's scene and a widget frame the
+/// pump ran each answer the open through `Windows` the window's first frame
+/// waits for; a wake whose frames are off answers nothing.
 ///
 /// Red-check: take the `ScenePlugin::own_frame` call out of
 /// `DesktopFrameDriver::turn` and the drawing hook is never asked, nothing is
@@ -1596,7 +1598,9 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// finishing it and the frame request stays scheduled; skip its
 /// `after_presented` and the window is never revealed; take the
 /// `frames_enabled` or the `lends_scenes` check out of `own_frame` and the
-/// hidden or threaded window asks the hook.
+/// hidden or threaded window asks the hook; take the first frame's answer
+/// out of the plugin's branch of `turn` and the window it draws never answers
+/// its open.
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -1697,6 +1701,9 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         revealed: bool,
         /// Outcomes of the reassemble the wake's boundary ran, reported to the hook.
         reassembled: usize,
+        /// Whether the wake ran the first frame an open through `Windows`
+        /// waits for: a widget frame the pump ran, or the plugin's scene.
+        answered: bool,
     }
 
     const SIZE: (u32, u32) = (20, 30);
@@ -1718,6 +1725,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 scheduled: Some(false),
                 revealed: true,
                 reassembled: 1,
+                answered: true,
             },
         ),
         // A hook that draws nothing lends no scene: the widget frame runs.
@@ -1734,6 +1742,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 scheduled: Some(false),
                 revealed: true,
                 reassembled: 1,
+                answered: true,
             },
         ),
         // A hook that panics is contained and dropped: the widget frame runs.
@@ -1750,6 +1759,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 scheduled: Some(false),
                 revealed: true,
                 reassembled: 0,
+                answered: true,
             },
         ),
         // A window whose frames are off is not drawn: the hook is not asked.
@@ -1766,6 +1776,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 scheduled: Some(false),
                 revealed: false,
                 reassembled: 1,
+                answered: false,
             },
         ),
         // A raster thread cannot draw a lent scene within the call: the hook
@@ -1783,6 +1794,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 scheduled: Some(false),
                 revealed: false,
                 reassembled: 1,
+                answered: true,
             },
         ),
     ] {
@@ -1814,6 +1826,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         let dispatcher = installation.dispatcher();
         attach_a_window(&shared, dispatcher.address, 1);
         let first_reveal = Rc::new(FirstReveal::new());
+        let first_mount = Rc::new(super::super::window_host::FirstMount::default());
         let frame = installation
             .frame_driver(FrameDriver::Desktop(DesktopFrameDriver {
                 deadlines: Rc::new(DesktopWakeDeadlines {
@@ -1831,7 +1844,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 code_reload: reload,
                 reveal_window: Rc::downgrade(&window),
                 device_retry: None,
-                first_mount: None,
+                first_mount: Some(Rc::clone(&first_mount)),
             }))
             .expect("the desktop driver");
         installation
@@ -1868,6 +1881,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             rendered: (placement == inline).then(|| slots.renders().len()),
             scheduled: scheduled.get(),
             reassembled: reassembled.load(std::sync::atomic::Ordering::Relaxed),
+            answered: first_mount.has_frame(),
             // A window the wake's frame revealed earns no second reveal.
             revealed: !first_reveal.after_frame(true, web_time::Instant::now()),
         };

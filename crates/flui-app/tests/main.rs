@@ -258,6 +258,11 @@ fn runner_windows() {
                 runner_windows::dropping_an_opening_window_leaves_no_window as fn(),
             ),
             (
+                "runner_windows::the_application_handler_hears_a_root_panic_of_an_opened_window",
+                runner_windows::the_application_handler_hears_a_root_panic_of_an_opened_window
+                    as fn(),
+            ),
+            (
                 "runner_windows::a_held_window_refuses_its_owner_and_close_now_passes_the_hold",
                 runner_windows::a_held_window_refuses_its_owner_and_close_now_passes_the_hold
                     as fn(),

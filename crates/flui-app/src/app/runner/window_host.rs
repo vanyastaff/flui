@@ -24,7 +24,14 @@
 //!   as the headless host answers after its first pump: `failed` with
 //!   [`OpenError::Panicked`] and closed when its tree recovered from a panic
 //!   while its root mounted ([`FirstMount`]), `installed` otherwise, and
-//!   `installed` then `closed` when it closed before that turn;
+//!   `installed` then `closed` when it closed before that turn. That frame is
+//!   the first wake that pumps the window's UI runtime, whether the pump
+//!   returns or panics; a wake whose frames are off (the window hidden,
+//!   paused or detached), whose gate skips or whose gate panics answers
+//!   nothing. A scene plugin that draws the window in place of its widget
+//!   frame (ADR-0391) answers the open at its first scene, since no widget
+//!   frame runs while the plugin draws: `installed`, unless a panic
+//!   the tree recovered from was reported before it;
 //! - an ask is the close a window's own `WindowHandle::request_close` makes,
 //!   put to its close guard and the close-request handler for
 //!   [`CloseReason::Owner`](flui_view::CloseReason::Owner);
@@ -32,9 +39,11 @@
 //! - each window that closes reaches [`WindowTable::closed`] from
 //!   `close_this_window`, the close every runner window goes through;
 //! - a quit or a development restart fails an open still waiting, installing
-//!   or mounting with [`OpenError::Quitting`] (`cancel_waiting_opens`, which
-//!   `cancel_queued_windows` runs), and a quit refuses a later one
-//!   with it.
+//!   or mounting with [`OpenError::Quitting`], through
+//!   `cancel_queued_windows`: the waiting and mounting ones in
+//!   `cancel_waiting_opens`, which it runs first, and an installing one (its
+//!   completion still queued) through that completion's `Answer::cancel`; a
+//!   quit refuses a later open with it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -156,6 +165,19 @@ pub(super) fn serve_opens() {
         first.retire(open);
     }
     first.resume();
+}
+
+/// The addresses of the installed windows whose opens wait for their first
+/// frame, for a test to reach their UI runtimes.
+#[cfg(all(test, feature = "testing"))]
+pub(super) fn mounting_addresses() -> Vec<PresentationAddress> {
+    loop_host().map_or_else(Vec::new, |host| {
+        host.mounting
+            .borrow()
+            .iter()
+            .map(|mounting| mounting.address)
+            .collect()
+    })
 }
 
 /// Whether an open waits for an owner turn: to start, or to be answered
@@ -357,11 +379,20 @@ impl FirstMount {
         }
     }
 
-    /// A frame of the window ran: the next owner turn answers its open.
+    /// The window's first frame that shows content ran (its widget frame
+    /// through the pump, or a scene plugin's in its place): the next owner
+    /// turn answers its open, and a later report is not the first mount's.
     pub(super) fn frame_ran(&self) {
         if !self.framed.replace(true) {
             super::host::ask_owner_turn();
         }
+    }
+
+    /// Whether the frame that answers the open ran, for a test of the wake
+    /// that runs it.
+    #[cfg(all(test, feature = "testing"))]
+    pub(super) fn has_frame(&self) -> bool {
+        self.framed.get()
     }
 }
 

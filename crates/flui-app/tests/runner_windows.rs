@@ -4,15 +4,21 @@
 //! `OpenWindow` asks that window to close for its owner, which a hold of the
 //! window's guard refuses as `CloseReason::Owner`; `close_now` passes the
 //! hold; a user close reads `Closed`; a drop before the owner turn leaves no
-//! window; a root that panics as it mounts fails as `Panicked`; a quit the
+//! window; a root that panics as it mounts fails as `Panicked`, and the
+//! application's own frame-failure handler still hears that panic; a quit the
 //! application asks for closes an opened window; and a window the last
 //! window opens as it closes opens and keeps the loop.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle};
-use flui_app::{AppConfig, Application, CloseRequestHandler, CloseResponse, ExitPolicy};
+use flui_app::{
+    AppConfig, Application, CloseRequestHandler, CloseResponse, ExitPolicy, FrameFailureHandler,
+    FrameFailureHandlerFactory, FrameFailureKind,
+};
 use flui_native::testing::HeadlessPlatform;
 use flui_view::{
     BuildContext, CloseGuard, CloseHold, CloseReason, IntoView, LifecycleContext, NewWindow,
@@ -189,7 +195,7 @@ pub(crate) fn a_window_the_user_closes_reads_closed() {
 /// `Closed`: the open is installed at the owner turn before the quit's, and
 /// the quit asks every window to close, the opened one included. A quit the
 /// platform delivers fails an open still waiting or mounting as `Quitting`
-/// instead (`a_restart_fails_an_open_the_retired_application_asked_for`
+/// instead (`a_restart_ends_the_opens_of_the_earlier_application`
 /// drives that cancel).
 pub(crate) fn a_quit_closes_a_window_on_ready_opened() {
     let kept = Kept::default();
@@ -482,4 +488,51 @@ pub(crate) fn an_open_from_the_last_window_keeps_the_loop() {
         assert_eq!(run.open_windows().len(), 1, "{case:?}: the opened window");
         drop(run);
     }
+}
+
+/// The application's own frame-failure handler hears a root panic of a window
+/// opened through `Windows`, beside the runner's watch that fails the open:
+/// the open reads `Failed(Panicked)` and the handler heard the panic once.
+pub(crate) fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let reports = Arc::clone(&heard);
+    let config =
+        AppConfig::new().frame_failure_handler(FrameFailureHandlerFactory::new(move || {
+            let reports = Arc::clone(&reports);
+            FrameFailureHandler::new(move |report| {
+                if matches!(report.kind, FrameFailureKind::RecoveredPanic { .. }) {
+                    reports.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        }));
+    let kept = Kept::default();
+    let ready = Rc::clone(&kept);
+    let application = Application::new()
+        .config(config)
+        .on_ready(move |_, windows| {
+            let windows = windows.expect("the desktop runner hands on_ready the capability");
+            let window = windows
+                .open(
+                    NewWindow::new().title("Content"),
+                    Content {
+                        shared: Shared::default(),
+                        hold: false,
+                        panics: true,
+                    },
+                )
+                .expect("the runner admits the open");
+            ready.replace(Some(window));
+        });
+    let run = HeadlessRun::start(application, SizedBox::new(10.0, 10.0));
+    let state = settle(&run, &kept);
+    assert!(
+        matches!(state, OpenState::Failed(OpenError::Panicked(_))),
+        "the runner's watch fails the open: {state:?}"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        1,
+        "the application's handler hears the root's panic once"
+    );
+    drop(run);
 }
