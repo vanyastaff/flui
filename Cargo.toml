@@ -844,15 +844,18 @@ flui-objects = { workspace = true }
 flui-interaction = { workspace = true }
 flui-scheduler = { workspace = true }
 flui-testing = { workspace = true, optional = true }
-# The product renderer a golden draws with, and the executor that waits for it
-# (feature `golden`).
-flui-engine = { workspace = true, optional = true }
-pollster = { workspace = true, optional = true }
 flui-material = { workspace = true, optional = true }
 flui-cupertino = { workspace = true, optional = true }
 # Capability crates (ADR-0154 §8): the facade alone names them, each behind
 # the feature of its name under `flui::services`.
 flui-system = { workspace = true, optional = true }
+
+# The product renderer a golden draws with, and the executor that waits for it
+# (feature `golden`). Not on wasm32: the browser's one thread cannot block on
+# the adapter request, so `flui::testing::golden` is absent there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flui-engine = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -1030,6 +1033,13 @@ serde = [
 [[test]]
 name = "facade_it"
 path = "tests/main.rs"
+
+# The frames a tester holds, held against `tests/goldens/` on the adapter its
+# `goldens.toml` names (ADR-0400 §6): one test at a time, in CI's goldens step.
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+required-features = ["golden"]
 
 # UI-runtime-bound handles refuse `std::thread::spawn` (compile-fail fixtures under
 # `tests/ui/thread_boundary/`), and the facade hides the unstable input vocabulary

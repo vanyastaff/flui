@@ -117,7 +117,9 @@ impl Goldens {
         let fail = |error: GoldenError| HoldFailure::new(format!("{name}: {error}"));
         let frame = GoldenFrame::try_new(name, size.0, size.1, rgba).map_err(fail)?;
         let store = GoldenStore::open(&self.store).map_err(fail)?;
-        let adapter = GoldenRun::adapter(adapter.name, adapter.driver_info, adapter.backend);
+        let adapter = self
+            .run
+            .adapter(adapter.name, adapter.driver_info, adapter.backend);
         self.run.hold(&store, &adapter, &frame)
     }
 }

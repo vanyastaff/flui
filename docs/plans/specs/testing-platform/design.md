@@ -68,7 +68,7 @@ flowchart TB
 let mut t = Tester::mount(counter());
 t.tap(&find::button("Increment"));
 t.expect(&find::id("count"), value("1"));
-t.settle().golden(&goldens!(), "counter_one");
+t.settle().golden(&flui::testing::golden::goldens!(), "counter_one");
 ```
 
 1. **Монтирование.** `Headless<Observed>` строит свой закрытый хост, отдаёт окно агенту до

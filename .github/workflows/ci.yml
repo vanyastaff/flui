@@ -909,7 +909,7 @@ jobs:
         run: |
           cargo nextest run -p flui-engine --features testing --test golden \
             --locked --no-fail-fast --test-threads 1
-          cargo nextest run -p flui --features golden --test facade_it -E 'test(/^golden::/)' \
+          cargo nextest run -p flui --features golden --test golden \
             --locked --no-fail-fast --test-threads 1
 
       - name: GPU readbacks on GL

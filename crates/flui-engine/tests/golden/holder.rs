@@ -55,8 +55,9 @@ pub(crate) fn hold(
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     let store = GoldenStore::open(STORE).unwrap_or_else(|error| panic!("{error}"));
     let info = renderer.adapter_info();
-    let adapter = GoldenRun::adapter(&info.name, &info.driver_info, info.backend.to_str());
-    match run().hold(&store, &adapter, &frame) {
+    let run = run();
+    let adapter = run.adapter(&info.name, &info.driver_info, info.backend.to_str());
+    match run.hold(&store, &adapter, &frame) {
         Ok(Held::Blessed(path)) => eprintln!("{name}: blessed {}", path.display()),
         Ok(Held::Skipped(report)) => eprintln!("skipping: {report}"),
         Ok(_) => {}

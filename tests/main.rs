@@ -2,8 +2,10 @@
 //!
 //! One binary for the package (`facade_it`): each suite is a module of this file, so the
 //! dependency stack links once. `thread_boundary_ui` (trybuild, a member of nextest's `trybuild`
-//! group), `wasm_consumer` (compiled for wasm32 by CI's `wasm-check` job) and `perf` (the
-//! acceptance application's perf scenarios, which install a counting global allocator) are
+//! group), `wasm_consumer` (compiled for wasm32 by CI's `wasm-check` job), `perf` (the
+//! acceptance application's perf scenarios, which install a counting global allocator) and
+//! `golden` (the frames a tester holds against `tests/goldens/`, one test at a time on the
+//! adapter its `goldens.toml` names, ADR-0400 §6) are
 //! targets of their own.
 
 #![allow(
@@ -54,12 +56,7 @@ mod facade_serde;
 // `flui::testing` exists only with `testing`.
 #[cfg(feature = "testing")]
 mod facade_scenarios;
-
 mod facade_smoke;
-
-// `flui::testing::golden` exists only with `golden`; without a usable GPU each test skips.
-#[cfg(feature = "golden")]
-mod golden;
 
 // The GPU readbacks of two adjacent clipped slivers: at a whole-pixel scroll offset, in CI's
 // readback filter, and at a fractional one, which CI leaves out until the engine snaps edges

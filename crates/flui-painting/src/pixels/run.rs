@@ -15,7 +15,7 @@
 //! - `LP_NUM_THREADS`: the rasteriser thread count, part of the adapter's
 //!   identity (lavapipe draws the same bytes only with one thread).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::golden::{AdapterIdentity, GoldenFrame, GoldenOutcome, GoldenStore};
 
@@ -56,6 +56,7 @@ pub struct GoldenRun {
     bless: bool,
     require: bool,
     failures: PathBuf,
+    rasterizer_threads: Option<u32>,
 }
 
 impl GoldenRun {
@@ -75,29 +76,16 @@ impl GoldenRun {
             bless: var(BLESS).is_some(),
             require: var(REQUIRE).is_some(),
             failures: var(DUMP_DIR).map_or_else(|| default_failures.into(), PathBuf::from),
+            rasterizer_threads: var(RASTERIZER_THREADS)
+                .and_then(|value| value.to_str()?.parse::<u32>().ok()),
         }
-    }
-
-    /// Whether the run writes each frame as its reference.
-    #[must_use]
-    pub const fn blesses(&self) -> bool {
-        self.bless
-    }
-
-    /// Where a failure's images go.
-    #[must_use]
-    pub fn failures_dir(&self) -> &Path {
-        &self.failures
     }
 
     /// The adapter of a renderer that reports `name`, `driver_info` and
     /// `backend`, with the rasteriser thread count the run fixed.
     #[must_use]
-    pub fn adapter(name: &str, driver_info: &str, backend: &str) -> AdapterIdentity {
-        let threads = std::env::var(RASTERIZER_THREADS)
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok());
-        AdapterIdentity::new(name, driver_info, backend).rasterizer_threads(threads)
+    pub fn adapter(&self, name: &str, driver_info: &str, backend: &str) -> AdapterIdentity {
+        AdapterIdentity::new(name, driver_info, backend).rasterizer_threads(self.rasterizer_threads)
     }
 
     /// What a run with no renderer does with a frame it was to hold: skip,
@@ -187,7 +175,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{BLESS, DUMP_DIR, GoldenRun, Held, REQUIRE};
+    use super::{BLESS, DUMP_DIR, GoldenRun, Held, RASTERIZER_THREADS, REQUIRE};
     use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
 
     const NAMED: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
@@ -227,14 +215,31 @@ mod tests {
     fn the_environment_names_the_policy() {
         let dir = Path::new("/scratch");
         let plain = run(&[], dir);
-        assert!(!plain.blesses());
-        assert_eq!(plain.failures_dir(), dir.join("failures"));
-        assert!(run(&[BLESS], dir).blesses());
-        let dumped = GoldenRun::from_vars(
-            |name| (name == DUMP_DIR).then(|| OsString::from("/dump")),
-            dir,
+        assert!(!plain.bless && !plain.require);
+        assert_eq!(plain.failures, dir.join("failures"));
+        assert!(run(&[BLESS], dir).bless && !run(&[BLESS], dir).require);
+        assert!(run(&[REQUIRE], dir).require && !run(&[REQUIRE], dir).bless);
+        let set = |value: &'static str| {
+            GoldenRun::from_vars(
+                move |name| match name {
+                    DUMP_DIR => Some(OsString::from("/dump")),
+                    RASTERIZER_THREADS => Some(OsString::from(value)),
+                    _ => None,
+                },
+                dir,
+            )
+        };
+        assert_eq!(set("1").failures, Path::new("/dump"));
+        assert_eq!(
+            set("1").adapter(NAMED, "Mesa 26.2.4", "vulkan"),
+            adapter(NAMED),
+            "the thread count the run fixed is part of the adapter"
         );
-        assert_eq!(dumped.failures_dir(), Path::new("/dump"));
+        assert_ne!(
+            set("x").adapter(NAMED, "Mesa 26.2.4", "vulkan"),
+            adapter(NAMED),
+            "a thread count that does not parse fixes none"
+        );
     }
 
     #[test]
@@ -280,7 +285,8 @@ mod tests {
         let skipped = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
         assert!(
             matches!(&skipped, Ok(Held::Skipped(report))
-                if report.contains("128 bits") && report.contains(NAMED)),
+                if report.contains("128 bits") && report.contains(NAMED)
+                    && report.contains("goldens.toml")),
             "a run that requires nothing skips and names both adapters: {skipped:?}"
         );
         assert!(dir.path().join("failures/dot.actual.png").is_file());
@@ -300,7 +306,8 @@ mod tests {
         let dir = Path::new("/scratch");
         let skipped = run(&[], dir).without_renderer("dot", "no adapter");
         assert!(
-            matches!(&skipped, Ok(Held::Skipped(report)) if report.contains("no adapter")),
+            matches!(&skipped, Ok(Held::Skipped(report))
+                if report.starts_with("dot:") && report.contains("no adapter")),
             "{skipped:?}"
         );
         assert!(

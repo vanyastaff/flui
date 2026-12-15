@@ -76,8 +76,9 @@ pub mod rendering {
 /// ```
 ///
 /// [`Settled::screenshot`](scenario::Settled::screenshot) draws the same frame for a page or
-/// a document, and [`renderer`](golden::renderer) gives it the renderer.
-#[cfg(feature = "golden")]
+/// a document with [`Goldens::renderer`](golden::Goldens::renderer). Not on wasm32, where the
+/// browser's one thread cannot wait for the adapter.
+#[cfg(all(feature = "golden", not(target_arch = "wasm32")))]
 pub mod golden {
     use std::path::PathBuf;
 
@@ -118,15 +119,5 @@ pub mod golden {
             Ok(renderer) => Goldens::new(store, failures, renderer),
             Err(error) => Goldens::without_renderer(store, failures, error),
         }
-    }
-
-    /// The engine's headless renderer, for a screenshot.
-    ///
-    /// # Errors
-    ///
-    /// When this host has no usable GPU adapter.
-    pub fn renderer() -> Result<Box<dyn Rasterize>, RasterizeError> {
-        let renderer = pollster::block_on(flui_engine::HeadlessRenderer::try_new())?;
-        Ok(Box::new(renderer))
     }
 }
