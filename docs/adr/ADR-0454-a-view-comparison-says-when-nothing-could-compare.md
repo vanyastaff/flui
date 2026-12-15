@@ -8,7 +8,7 @@
   unchanged
 - **Related:** [ADR-0245](ADR-0245-a-view-handed-back-unchanged-is-not-built-again.md) (the
   identity check that runs first), [ADR-0405](ADR-0405-an-elements-view-independent-code-is-compiled-once.md)
-  (code compiled per view type), [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-and-its-files-beside-it.md)
+  (code compiled per view type), [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   (perf scenario counts)
 - **Sources:** Jetpack Compose,
   [Diagnose stability issues](https://developer.android.com/develop/ui/compose/performance/stability/diagnose)
