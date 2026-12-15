@@ -17,7 +17,7 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Align, ClipRect, Column, CustomScrollView, ListView, ObservedVisibility, Offstage, Padding,
+    Align, ClipRect, Column, CustomScrollView, ObservedVisibility, Offstage, Padding,
     PinnedHeaderSliver, Row, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
     SliverToBoxAdapter, Transform, VisibilityObserver, VisibilityThresholds,
     VisibilityThresholdsError,
@@ -702,6 +702,18 @@ fn a_rebuilt_margin_is_read_for_a_box_that_stays() {
     assert_eq!(fractions(&reports), [0.25, 0.5], "the margin reaches half");
     t.pump();
     assert_eq!(reports.borrow().len(), 2, "a steady frame reports nothing");
+    t.replace_root(below_the_clip(
+        &reports,
+        EdgeInsets::only_bottom(20.0),
+        thresholds(&[0.0, 0.25, 0.5, 0.75, 1.0]),
+        SizedBox::new(40.0, 40.0),
+    ));
+    t.pump();
+    assert_eq!(
+        fractions(&reports),
+        [0.25, 0.5, 0.75],
+        "a second rebuilt margin is read too"
+    );
     t.finish();
 }
 
@@ -994,41 +1006,364 @@ fn a_visibility_observer_callback_writes_a_signal() {
     t.finish();
 }
 
-/// A row of a lazy list far below its viewport, past what the list builds
-/// ahead, observed with a margin that reaches it, reports nothing while the
-/// list does not paint it, and is reported once it scrolls in.
-#[test]
-fn a_lazy_row_reports_nothing_until_painted() {
+/// The first report of a box of `size` at `at` under a clip of `clip` from
+/// the window's corner, at one device pixel per logical pixel, where every
+/// edge reaches the window exactly.
+fn first_report(clip: Rect, at: (f64, f64), size: (f64, f64)) -> ObservedVisibility {
     let reports = Reports::default();
-    let controller = ScrollController::new();
-    let row = {
-        let reports = Rc::clone(&reports);
-        move |index: usize| {
-            (index < 50).then(|| {
-                if index == 20 {
-                    VisibilityObserver::new(recording(&reports), SizedBox::new(200.0, 40.0))
-                        .margin(EdgeInsets::only_bottom(1000.0))
-                        .boxed()
-                } else {
-                    SizedBox::new(200.0, 40.0).boxed()
-                }
-            })
-        }
-    };
-    let mut t = Tester::mount(
+    let t = Tester::mount(
         Align::new(Alignment::TOP_LEFT).child(
-            SizedBox::new(200.0, 100.0)
-                .child(ListView::builder(50, 40.0, row).controller(controller.clone())),
+            ClipRect::new().clipper(clip).child(
+                SizedBox::new(300.0, 300.0).child(
+                    Align::new(Alignment::TOP_LEFT).child(
+                        Transform::translate(at.0, at.1).child(
+                            VisibilityObserver::new(
+                                recording(&reports),
+                                SizedBox::new(size.0, size.1),
+                            )
+                            .thresholds(thresholds(&[0.0, 1.0])),
+                        ),
+                    ),
+                ),
+            ),
         ),
     );
+    let first = reports.borrow().clone();
+    t.finish();
+    let [report] = first.as_slice() else {
+        panic!("one report in the first frame: {first:?}");
+    };
+    *report
+}
+
+/// An edge of the clip within a billionth of a pixel (or of its place, past
+/// one pixel) of the box's own edge is that edge: inside it, the box reads
+/// whole; past its far edge, the box reads nothing, `Rect::ZERO`, as it does
+/// when the two only touch. An edge farther off cuts the box. Each pair
+/// stands on the bound a mutation of the tolerance moves: exactly a
+/// billionth from zero, a billionth and a fifth at half a pixel, and a pair
+/// a billionth of the larger place apart but more than a billionth of the
+/// smaller.
+///
+/// Red-check: compare with `<`, scale the tolerance by the smaller place or
+/// by none below a pixel, or move an edge onto the near side alone (a box
+/// that meets its clip within rounding reads a sliver).
+#[test]
+fn a_clip_edge_within_rounding_of_the_box_is_its_edge() {
+    let whole = |visibility: ObservedVisibility| visibility.fraction == 1.0;
+    let cut =
+        |visibility: ObservedVisibility| visibility.fraction > 0.0 && visibility.fraction < 1.0;
+    let nothing = |visibility: ObservedVisibility| {
+        visibility.fraction == 0.0 && visibility.visible_rect == Rect::ZERO
+    };
+    type Case = (
+        &'static str,
+        Rect,
+        (f64, f64),
+        (f64, f64),
+        fn(ObservedVisibility) -> bool,
+    );
+    let cases: [Case; 9] = [
+        (
+            "a billionth inside, at zero",
+            Rect::from_ltrb(1e-9, 0.0, 300.0, 300.0),
+            (0.0, 0.0),
+            (40.0, 40.0),
+            whole,
+        ),
+        (
+            "two billionths inside, at zero",
+            Rect::from_ltrb(2e-9, 0.0, 300.0, 300.0),
+            (0.0, 0.0),
+            (40.0, 40.0),
+            cut,
+        ),
+        (
+            "1.2 billionths inside, at half a pixel",
+            Rect::from_ltrb(0.5 + 1.2e-9, 0.0, 300.0, 300.0),
+            (0.5, 0.0),
+            (40.0, 40.0),
+            cut,
+        ),
+        (
+            "a billionth of the larger place inside",
+            Rect::from_ltrb(0.0, 0.0, 297.671_874_702_328_1, 300.0),
+            (0.0, 0.0),
+            (297.671_875, 40.0),
+            whole,
+        ),
+        (
+            "touching below",
+            Rect::from_ltrb(0.0, 0.0, 300.0, 40.0),
+            (0.0, 40.0),
+            (40.0, 40.0),
+            nothing,
+        ),
+        (
+            "a billionth over, below",
+            Rect::from_ltrb(0.0, 0.0, 300.0, 40.0),
+            (0.0, 40.0 - 1e-9),
+            (40.0, 40.0),
+            nothing,
+        ),
+        (
+            "a ten-millionth over, below",
+            Rect::from_ltrb(0.0, 0.0, 300.0, 40.0),
+            (0.0, 40.0 - 1e-7),
+            (40.0, 40.0),
+            cut,
+        ),
+        (
+            "a billionth over, beside",
+            Rect::from_ltrb(0.0, 0.0, 40.0, 300.0),
+            (40.0 - 1e-9, 0.0),
+            (40.0, 40.0),
+            nothing,
+        ),
+        (
+            "a billionth over, above",
+            Rect::from_ltrb(0.0, 40.0, 300.0, 300.0),
+            (0.0, 1e-9),
+            (40.0, 40.0),
+            nothing,
+        ),
+    ];
+    for (case, clip, at, size, expected) in cases {
+        let report = first_report(clip, at, size);
+        assert!(expected(report), "{case}: {report:?}");
+    }
+}
+
+/// An observer that starts offstage is never painted: a rebuild with a new
+/// margin, which reads its child again after that frame, reports nothing.
+/// Shown, it reports.
+///
+/// Red-check: read a child no frame has painted as one that left (a rebuild
+/// reports zero before the first paint).
+#[test]
+fn an_observer_never_painted_reports_nothing_when_rebuilt() {
+    let reports = Reports::default();
+    let view = |offstage: bool, margin: f64| {
+        Align::new(Alignment::TOP_LEFT).child(
+            Offstage::new().offstage(offstage).child(
+                VisibilityObserver::new(recording(&reports), SizedBox::new(20.0, 20.0))
+                    .margin(EdgeInsets::all(margin)),
+            ),
+        )
+    };
+    let mut t = Tester::mount(view(true, 0.0));
+    assert!(reports.borrow().is_empty(), "never painted");
+    t.replace_root(view(true, 10.0));
     t.pump();
     assert!(
         reports.borrow().is_empty(),
-        "the row below the viewport is not painted: {:?}",
+        "a rebuilt margin reads a child never painted as nothing: {:?}",
         fractions(&reports)
     );
-    controller.jump_to(780.0).expect("not during a build");
+    t.replace_root(view(false, 10.0));
     t.pump();
-    assert_eq!(fractions(&reports), [1.0], "painted, the row is reported");
+    assert_eq!(fractions(&reports), [1.0], "painted, it reports");
     t.finish();
+}
+
+/// A box under a perspective whose `w` depends on both coordinates, with
+/// every corner in front of the eye, is bounded by the rect over its
+/// corners each divided by its own `w`, at one device pixel per logical
+/// pixel and at a ratio of one and a half.
+///
+/// Red-check: read an entry of the matrix in another's place, multiply by
+/// `w`, or flip a sign.
+#[test]
+fn a_visibility_observer_under_a_perspective_is_bounded_by_its_projected_corners() {
+    let mut perspective = Matrix4::IDENTITY;
+    perspective.m[0] = 1.5;
+    perspective.m[1] = 0.2;
+    perspective.m[3] = 0.002;
+    perspective.m[4] = 0.3;
+    perspective.m[5] = 0.8;
+    perspective.m[7] = 0.004;
+    perspective.m[12] = 70.0;
+    perspective.m[13] = 50.0;
+    perspective.m[15] = 1.25;
+    let corners = [(0.0, 0.0), (60.0, 0.0), (0.0, 30.0), (60.0, 30.0)]
+        .map(|(x, y)| perspective.transform_point(x, y));
+    let expected = Rect::from_ltrb(
+        corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min),
+        corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min),
+        corners
+            .iter()
+            .map(|c| c.0)
+            .fold(f64::NEG_INFINITY, f64::max),
+        corners
+            .iter()
+            .map(|c| c.1)
+            .fold(f64::NEG_INFINITY, f64::max),
+    );
+    for ratio in [1.0, 1.5] {
+        let reports = Reports::default();
+        let t = Tester::mount_in(
+            Align::new(Alignment::TOP_LEFT).child(Transform::new(perspective).child(
+                VisibilityObserver::new(recording(&reports), SizedBox::new(60.0, 30.0)),
+            )),
+            TestWindow::new(
+                WindowSpec::new(400, 300)
+                    .scale(DevicePixelRatio::try_new(ratio).expect("a valid ratio")),
+            ),
+        );
+        let reported = *reports.borrow().first().expect("the first frame reports");
+        t.finish();
+        assert!(
+            reported.fraction == 1.0 && close(reported.visible_rect, expected),
+            "at {ratio}: the box covers {expected:?}, read {reported:?}"
+        );
+    }
+}
+
+/// A box with a corner behind the eye of a perspective reports nothing
+/// shown, never the rect over its corners as they divide: the corners in
+/// front of the eye stand at (300, 100) and (300, 140), those behind it
+/// reflected past them.
+///
+/// Red-check: let a corner behind the eye through (the box reads part of
+/// it shown).
+#[test]
+fn a_visibility_observer_with_a_corner_behind_the_eye_reports_zero() {
+    // w = 1 - x / 100: behind the eye right of x = 100.
+    let mut behind = Matrix4::translation(300.0, 100.0, 0.0);
+    behind.m[3] = -0.01;
+    let reports = Reports::default();
+    let t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(Transform::new(behind).child(
+            VisibilityObserver::new(recording(&reports), SizedBox::new(200.0, 40.0)),
+        )),
+    );
+    assert_eq!(fractions(&reports), [0.0]);
+    t.finish();
+}
+
+/// The margin grows what the window leaves past the window's own edge: a box
+/// 10 below a window 300 by 200, with no other clip, is half reached by a
+/// margin of 30 below.
+///
+/// Red-check: cut the grown clip by the window.
+#[test]
+fn a_visibility_observer_margin_reaches_past_the_window() {
+    let reports = Reports::default();
+    let t = Tester::mount_in(
+        Align::new(Alignment::TOP_LEFT).child(
+            Transform::translate(0.0, 210.0).child(
+                VisibilityObserver::new(recording(&reports), SizedBox::new(40.0, 40.0))
+                    .margin(EdgeInsets::only_bottom(30.0))
+                    .thresholds(thresholds(&[0.0, 0.5])),
+            ),
+        ),
+        TestWindow::new(WindowSpec::new(300, 200)),
+    );
+    assert_eq!(fractions(&reports), [0.5]);
+    t.finish();
+}
+
+/// The length of the post-frame lane each build reads, in order: built
+/// as an observer's child, after the observer took its rebuild, it shows
+/// whether that rebuild queued a report.
+#[derive(Clone, StatefulView)]
+struct LaneLength {
+    read: Rc<RefCell<Vec<usize>>>,
+}
+
+struct LaneLengthState {
+    lane: Option<flui_scheduler::PostFrameHandle>,
+}
+
+impl StatefulView for LaneLength {
+    type State = LaneLengthState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        LaneLengthState {
+            lane: ctx.post_frame_handle(),
+        }
+    }
+}
+
+impl ViewState<LaneLength> for LaneLengthState {
+    fn build(&self, view: &LaneLength, _ctx: &dyn BuildContext) -> impl IntoView {
+        let lane = self
+            .lane
+            .as_ref()
+            .expect("a mounted view has a post-frame lane");
+        view.read.borrow_mut().push(lane.pending_len());
+        SizedBox::new(40.0, 40.0)
+    }
+}
+
+/// A margin that is not finite counts as zero, and a rebuild with it again
+/// is no change of margin: it queues no report, while a rebuild with
+/// another margin queues one. A box that meets its clip is not reached by
+/// it.
+///
+/// Red-check: hold the margin as given (a NaN never equals itself, so each
+/// rebuild queues a report), or take a margin that is not finite as a
+/// pixel.
+#[test]
+fn a_margin_that_is_not_finite_is_zero_and_no_change_on_a_rebuild() {
+    let reports = Reports::default();
+    let read = Rc::new(RefCell::new(Vec::new()));
+    let view = |margin: EdgeInsets| {
+        Align::new(Alignment::TOP_LEFT).child(
+            ClipRect::new()
+                .clipper(Rect::from_ltrb(0.0, 0.0, 100.0, 40.0))
+                .child(
+                    SizedBox::new(100.0, 100.0).child(
+                        Align::new(Alignment::TOP_LEFT).child(
+                            Transform::translate(0.0, 40.0).child(
+                                VisibilityObserver::new(
+                                    recording(&reports),
+                                    LaneLength {
+                                        read: Rc::clone(&read),
+                                    },
+                                )
+                                .margin(margin),
+                            ),
+                        ),
+                    ),
+                ),
+        )
+    };
+    let not_finite = EdgeInsets::new(f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN);
+    let mut t = Tester::mount(view(not_finite));
+    assert_eq!(fractions(&reports), [0.0], "the margin is zero");
+    for _ in 0..2 {
+        t.replace_root(view(not_finite));
+        t.pump();
+    }
+    t.replace_root(view(EdgeInsets::only_top(5.0)));
+    t.pump();
+    let read = read.borrow().clone();
+    let [.., again, last, changed] = read.as_slice() else {
+        panic!("a reading per build: {read:?}");
+    };
+    assert_eq!(
+        again, last,
+        "a rebuild with the same margin queues nothing: {read:?}"
+    );
+    assert_eq!(
+        *changed,
+        last + 1,
+        "another margin queues one report: {read:?}"
+    );
+    t.finish();
+}
+
+/// An observer's `Debug` names it, its thresholds and its margin.
+#[test]
+fn a_visibility_observer_debugs_its_configuration() {
+    let observer = VisibilityObserver::new(|_ctx, _visibility| {}, SizedBox::new(1.0, 1.0))
+        .margin(EdgeInsets::all(2.0));
+    let shown = format!("{observer:?}");
+    assert!(
+        shown.starts_with("VisibilityObserver {")
+            && shown.contains("thresholds: VisibilityThresholds([0.0])")
+            && shown.contains("margin: "),
+        "{shown}"
+    );
 }

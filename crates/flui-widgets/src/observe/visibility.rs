@@ -57,7 +57,8 @@ impl ObservedVisibility {
             return Self::NONE;
         };
         // The fraction is a product of two ratios, not of two areas, so a
-        // bounding rectangle whose area overflows still reads its share.
+        // bounding rectangle whose area overflows still reads its share; one
+        // of no area shows nothing.
         let (width, height) = (bounds.width(), bounds.height());
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return Self::NONE;
@@ -70,7 +71,7 @@ impl ObservedVisibility {
         };
         let visible = flush(visible, bounds);
         let fraction = ((visible.width() / width) * (visible.height() / height)).clamp(0.0, 1.0);
-        if fraction.is_nan() || fraction <= 0.0 {
+        if fraction <= 0.0 {
             return Self::NONE;
         }
         Self {
@@ -108,24 +109,30 @@ fn bounds_in_window(transform: &Matrix4, size: Size) -> Option<Rect> {
 }
 
 /// `visible`, the part of `bounds` a clip leaves, with each edge that lies
-/// within rounding of the same edge of `bounds` moved onto it. The edges of
-/// the child and of its clip reach the window along different sums, so a
-/// child flush with its clip can read a unit in the last place inside it at
-/// a ratio that is not a power of two; moved onto the child's edge, it reads
-/// whole.
+/// within rounding of an edge of `bounds` on its axis moved onto it: onto
+/// the same edge first, so a child flush with its clip reads whole, and else
+/// onto the opposite one, so a child that only meets its clip reads nothing.
+/// The edges of the child and of its clip reach the window along different
+/// sums, so at a ratio that is not a power of two either can read a unit in
+/// the last place past the other.
 fn flush(visible: Rect, bounds: Rect) -> Rect {
-    let onto = |edge: f64, bound: f64| {
-        if (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs()).max(1.0) {
-            bound
+    let near = |edge: f64, bound: f64| {
+        (edge - bound).abs() <= FLUSH * edge.abs().max(bound.abs()).max(1.0)
+    };
+    let onto = |edge: f64, same: f64, opposite: f64| {
+        if near(edge, same) {
+            same
+        } else if near(edge, opposite) {
+            opposite
         } else {
             edge
         }
     };
     Rect::from_ltrb(
-        onto(visible.left(), bounds.left()),
-        onto(visible.top(), bounds.top()),
-        onto(visible.right(), bounds.right()),
-        onto(visible.bottom(), bounds.bottom()),
+        onto(visible.left(), bounds.left(), bounds.right()),
+        onto(visible.top(), bounds.top(), bounds.bottom()),
+        onto(visible.right(), bounds.right(), bounds.left()),
+        onto(visible.bottom(), bounds.bottom(), bounds.top()),
     )
 }
 
@@ -134,10 +141,10 @@ fn flush(visible: Rect, bounds: Rect) -> Rect {
 /// any pixel.
 const FLUSH: f64 = 1e-9;
 
-/// `clip` with each edge moved outward by `margin` (inward for a negative
-/// inset), an inset that is not finite taken as zero; `None` when `clip`
-/// leaves nothing or the margin shrinks it past nothing. Every edge stays
-/// finite: a sum past `f64::MAX` stops there.
+/// `clip` with each edge moved outward by `margin`, a finite inset each
+/// ([`VisibilityObserver::margin`] takes one that is not as zero), inward for
+/// a negative one; `None` when `clip` leaves nothing or the margin shrinks it
+/// past nothing. Every edge stays finite: a sum past `f64::MAX` stops there.
 ///
 /// `clip` is what the window and every clip on the chain leave together, so
 /// the margin reaches past the window's edge as past a viewport's. A clip
@@ -148,13 +155,12 @@ fn grown(clip: Rect, margin: EdgeInsets) -> Option<Rect> {
     if clip.is_empty() {
         return None;
     }
-    let inset = |value: f64| if value.is_finite() { value } else { 0.0 };
     let edge = |value: f64| value.clamp(-f64::MAX, f64::MAX);
     let grown = Rect::from_ltrb(
-        edge(clip.left() - inset(margin.left)),
-        edge(clip.top() - inset(margin.top)),
-        edge(clip.right() + inset(margin.right)),
-        edge(clip.bottom() + inset(margin.bottom)),
+        edge(clip.left() - margin.left),
+        edge(clip.top() - margin.top),
+        edge(clip.right() + margin.right),
+        edge(clip.bottom() + margin.bottom),
     );
     (grown.left() < grown.right() && grown.top() < grown.bottom()).then_some(grown)
 }
@@ -263,7 +269,8 @@ impl Default for VisibilityThresholds {
 /// the scene, whatever the margin: an observer whose child no frame has
 /// painted yet reports nothing, a row of a lazy list past what the list
 /// builds ahead of its viewport among them, and a child that was painted
-/// and then is not (taken offstage, or dropped by a lazy list) reports zero.
+/// and then is not, taken offstage, reports zero. A row a lazy list drops
+/// disposes its observer, which reports nothing more.
 /// A row a lazy list builds ahead is painted under the viewport's clip, so a
 /// margin reaches it.
 ///
@@ -354,7 +361,9 @@ impl VisibilityObserver {
     /// the type's documentation). An inset that is not finite counts as zero.
     #[must_use]
     pub fn margin(mut self, margin: EdgeInsets) -> Self {
-        self.margin = margin;
+        // Held finite, so a rebuild with the same margin compares equal to
+        // it: a NaN never does.
+        self.margin = margin.map(|&inset| if inset.is_finite() { inset } else { 0.0 });
         self
     }
 }
@@ -541,16 +550,19 @@ impl ViewState<VisibilityObserver> for VisibilityObserverState {
                 configuration.thresholds != new_view.thresholds
                     || configuration.margin != new_view.margin
             };
-            // Queued before the commit, whose release of the old callback
-            // runs user code: a panic there leaves the new configuration
-            // committed and its report still due.
-            if reconfigured {
-                observation.queue_report();
-            }
             let latest = Rc::clone(&new_view.on_change);
+            let queued = reconfigured.then(|| Rc::clone(observation));
+            // The new configuration is stored first. Queueing the report can
+            // run the scheduler's frame hook and releasing the old callback
+            // its `Drop`, both user code: each runs after the borrow ends and
+            // is contained, so a panic in either leaves the other done, the
+            // configuration stored and its report due.
             commit(&observation.configuration, |configuration, outbox| {
                 configuration.thresholds = new_view.thresholds.clone();
                 configuration.margin = new_view.margin;
+                if let Some(observation) = queued {
+                    outbox.call(move || observation.queue_report());
+                }
                 outbox.release(std::mem::replace(&mut configuration.on_change, latest));
             });
         }
