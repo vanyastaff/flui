@@ -128,7 +128,7 @@ The damage closure of a filter that colours transparent pixels:
 16. None for a filter whose stages each read one pixel, whatever they write.
 17. The region its clips allow.
 
-A filter parameter or an alpha that is NaN or infinite:
+A filter parameter that is NaN or infinite:
 
 18. It cannot be built: each parameter is a type whose constructor refuses it.
 19. It is normalised to `Hidden`, and the node that states the filter is skipped.
@@ -140,6 +140,7 @@ Chosen option: 1, because it is the order one saved layer already applies to an 
 a clip and a colour filter, because it keeps the update-only path for every effect, and because
 the node's clip then bounds everything the node draws. Option 10 is refused: a filter's lengths
 are the node's (§5). Inside option 1 the record takes 11 (§5), 14 (§6), 16 (§6) and 18 (§8).
+A group's alpha is not one of these parameters: it keeps the mapping it has on `main` (§3, §8).
 
 ### Targets
 
@@ -160,8 +161,8 @@ are the node's (§5). Inside option 1 the record takes 11 (§5), 14 (§6), 16 (�
 | A column of 500 rows, each under a blur of its own, in a clip that shows 20 | the rows whose reach, grown by its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
 | A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_over_a_small_subtree_draws_into_a_target_of_its_footprint` |
 | One group's cost | the render passes, texture copies and target texels one group adds, held as counts | a perf scenario of the blend group under `flui_testing::perf::Baselines` |
-| A filter parameter or an alpha that is NaN or infinite | refused by its type's `try_new` with `NonFiniteParameter`, and no `f64` or `f32` builds a filter field | `a_filter_parameter_that_is_not_finite_is_refused`, `an_alpha_that_is_not_finite_is_refused`, the trybuild case `a_filter_from_a_raw_float` |
-| An animated filter or alpha at a step that is not finite | 0 render objects painted, 0 layers updated; the node keeps the value of the step before | `an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite`, `an_animated_opacity_keeps_its_alpha_at_a_sample_that_is_not_finite` |
+| A filter parameter that is NaN or infinite | refused by its type's `try_new` with `NonFiniteParameter`; a literal one in a `const` does not compile; no `f64` or `f32` builds a filter field | `a_filter_parameter_that_is_not_finite_is_refused`, the trybuild cases `a_filter_from_a_raw_float` and `a_const_filter_parameter_that_is_not_finite` |
+| An animated filter at a step that is not finite | 0 render objects painted, 0 layers updated; the node keeps the filter of the step before | `an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite` |
 
 ### §1 A subtree filter is a field of `PaintEffects`
 
@@ -295,14 +296,9 @@ and whose blur is "explicitly clipped to the content bounds"
 pub struct GroupComposite { /* alpha, blend, isolated: private */ }
 
 impl GroupComposite {
-    /// Alpha 1, source-over, not isolated.
-    pub const OPAQUE: Self;
-    /// A finite alpha past an end of `0.0..=1.0` is that end, and `-0.0` is `0.0`.
-    ///
-    /// # Errors
-    ///
-    /// [`NonFiniteParameter`] for an alpha that is NaN or infinite.
-    pub const fn try_new(alpha: f64, blend: BlendMode) -> Result<Self, NonFiniteParameter>;
+    /// `PaintOpacity::new`'s mapping on `main`: NaN and a negative alpha are 0, positive
+    /// infinity and an alpha above 1 are 1, and both zero signs are positive zero.
+    pub const fn new(alpha: f64, blend: BlendMode) -> Self;
     #[must_use]
     pub const fn isolated(self) -> Self;
     pub const fn alpha(self) -> f64;
@@ -338,10 +334,7 @@ impl OpacityLayer {
 pub struct PaintOpacity { /* a GroupComposite: private */ }
 
 impl PaintOpacity {
-    pub const OPAQUE: Self;
-    pub const TRANSPARENT: Self;
-    /// Source-over, with the alpha rule of `GroupComposite::try_new`.
-    pub const fn try_new(alpha: f64) -> Result<Self, NonFiniteParameter>;
+    pub const fn new(alpha: f64) -> Self;        // source-over, as today
     #[must_use]
     pub const fn with_blend(self, mode: BlendMode) -> Self;
     #[must_use]
@@ -391,7 +384,7 @@ becomes:
 | `PaintedChild` records a scope's `alpha()` (`paint.rs`), and `presented_nodes` multiplies a node's own `alpha()` | `shown_alpha()` in both |
 | `OpacityLayer::is_opaque`, with no caller outside its documentation | deleted |
 | `own_effect_layers` and `scope_layer` build `OpacityLayer::with_offset(alpha, …)` and drop the mode | `OpacityLayer::group(opacity.composite(), …)` |
-| `unit_alpha` (`flui-layer`) shows a subtree whose alpha is not a number, and `PaintOpacity::new` hides it | deleted, both. `GroupComposite::try_new` is the one constructor of an alpha, and it refuses one that is not finite (§8) |
+| `unit_alpha` (`flui-layer`) shows a subtree whose alpha is not a number, and `PaintOpacity::new` hides it | `GroupComposite::new` is the one normalisation, and it hides (§8) |
 | The differ and the scene's links test `blend().keeps_destination_under_transparent_source()` on the layer | `composite().reaches_past_its_content()` |
 
 **When a node is skipped.** `skip_paint` is `is_hidden()` of the composite the node would
@@ -426,7 +419,7 @@ nested `DstIn` groups over an opaque picture erase the page: the inner one compo
 outer one's empty target and leaves it empty (the `dstin_depth2` rows of §7's bench assert
 it). The same group inside a node at alpha 1 and source-over reads the page, since that node
 has no target: a fade that ends at alpha 1 changes what a blend inside it reads. A parent that
-fades a blending child states its `PaintOpacity` with `isolated()`, and its group holds at
+fades a blending child states `PaintOpacity::new(alpha).isolated()`, and its group holds at
 alpha 1.
 
 `RenderBlendGroup` is a proxy whose `paint_effects` returns the composite.
@@ -435,8 +428,8 @@ alpha 1.
 
 `RenderMask` has two children, the content first. It states no effect of its own. Its `paint`
 opens three scopes: a hard-edged clip to its box, inside it an isolated group
-(`PaintOpacity::OPAQUE.isolated()`), and inside that the content and then the mask child in
-`ctx.with_opacity(PaintOpacity::OPAQUE.with_blend(BlendMode::DstIn), …)`. The content is
+(`PaintOpacity::new(1.0).isolated()`), and inside that the content and then the mask child in
+`ctx.with_opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn), …)`. The content is
 multiplied by the mask's alpha inside the isolated group, and the group is composited
 source-over.
 
@@ -911,10 +904,10 @@ Three rules follow:
 
 ### §8 Failure paths
 
-- **A parameter that is NaN or infinite cannot be built.** Every number a filter or a group
-  composite holds is a type whose constructor refuses NaN and both infinities with a typed
-  error, as `BlurSigma` holds a shadow's blur on `main` (ADR-0309 §4) and `ImageTransform`
-  holds a transform filter's coefficients (`try_new`, `InvalidImageTransform::NonFinite`).
+- **A filter parameter that is NaN or infinite cannot be built.** Every number a filter holds
+  is a type whose constructor refuses NaN and both infinities with a typed error, as
+  `BlurSigma` holds a shadow's blur on `main` (ADR-0309 §4) and `ImageTransform` holds a
+  transform filter's coefficients (`try_new`, `InvalidImageTransform::NonFinite`).
   `flui-painting` owns `ColorFilter` (`paint/image.rs`) and `ImageFilter` (`paint/effects.rs`),
   and the parameter types are a module of it beside them:
 
@@ -932,6 +925,23 @@ Three rules follow:
 
   impl FilterLength {
       pub const ZERO: Self;
+
+      /// `length`, with a negative one and `-0.0` as zero. For literals; use
+      /// [`Self::try_new`] for computed values.
+      ///
+      /// # Panics
+      ///
+      /// If `length` is NaN or infinite. In a const context the panic is a compile error.
+      pub const fn new(length: f64) -> Self {
+          match Self::try_new(length) {
+              Ok(length) => length,
+              Err(_) => panic!(
+                  "FilterLength::new takes a finite literal: build a computed length with \
+                   FilterLength::try_new"
+              ),
+          }
+      }
+
       /// `length`, with a negative one and `-0.0` as zero.
       ///
       /// # Errors
@@ -949,8 +959,9 @@ Three rules follow:
   #[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd)]
   pub struct UnitAmount(f32);
 
-  // Both: `try_new(amount: f32) -> Result<Self, NonFiniteParameter>` and `get(self) -> f32`;
-  // `UnitAmount::ZERO` and `UnitAmount::ONE`.
+  // Both: `const fn new(amount: f32) -> Self` with `FilterLength::new`'s rule and a message
+  // that names its own `try_new`, `const fn try_new(amount: f32) -> Result<Self,
+  // NonFiniteParameter>` and `get(self) -> f32`; `UnitAmount::ZERO` and `UnitAmount::ONE`.
   ```
 
   ```rust
@@ -958,10 +969,17 @@ Three rules follow:
   pub struct ColorMatrix { /* values: [f32; 20], private and finite */ }
 
   impl ColorMatrix {
+      /// For literals; use [`Self::try_new`] for computed values.
+      ///
+      /// # Panics
+      ///
+      /// If a cell is NaN or infinite, with a message that names `ColorMatrix::try_new`. In a
+      /// const context the panic is a compile error.
+      pub const fn new(values: [f32; 20]) -> Self;
       /// # Errors
       ///
       /// [`NonFiniteParameter`] for a cell that is NaN or infinite.
-      pub fn try_new(values: [f32; 20]) -> Result<Self, NonFiniteParameter>;
+      pub const fn try_new(values: [f32; 20]) -> Result<Self, NonFiniteParameter>;
       pub const fn values(&self) -> &[f32; 20];
       pub fn brightness(amount: FilterAmount) -> Self; // and contrast, saturation, hue_rotate
       pub fn opacity(opacity: UnitAmount) -> Self;
@@ -991,7 +1009,8 @@ Three rules follow:
       // `Matrix`, `ColorAdjust`, `ColorLut`, `Compose` and `Transform` as on `main`
   }
   // `ImageFilter::blur`, `blur_directional`, `blur_with_tile_mode`, `dilate` and `erode`
-  // take `FilterLength` where they take `f64` on `main`.
+  // take `FilterLength` where they take `f64` on `main`, and `ColorFilter::matrix` takes a
+  // `ColorMatrix` where it takes `[f32; 20]`.
   ```
 
   Each value of the record is covered:
@@ -1006,38 +1025,92 @@ Three rules follow:
   | A mode filter's colour | `Color`, whose private storage excludes NaN and infinity on `main` |
   | A lookup table | `ColorLut`, bytes checked by its `try_from_*` constructors on `main` |
   | The debug-only `OverflowIndicator`, which the framework alone builds from a box's overflow | `FilterLength` for both overflows and both sides of the container |
-  | A group's alpha | `GroupComposite::try_new` and `PaintOpacity::try_new` (§3) |
 
-  A negative sigma or radius is zero, and a finite alpha or `UnitAmount` past an end is that
-  end: an animation that overshoots an end filters or fades as at the end. No other value is
-  changed by its constructor. The constructors that compute a matrix from finite amounts give
-  finite cells: brightness, contrast and saturation are sums of an amount and a product of an
-  amount by a constant below 1, which round at `f32::MAX` and do not overflow,
-  `lerp_from_identity` moves no cell further than its distance from the identity, and
-  `hue_rotate` reduces its degrees modulo 360 before it takes radians. A product of two
-  matrices can overflow, so `multiply` becomes `try_multiply`.
-- **Where a number enters, its caller chooses.** A widget, a render object's setter, a
-  `PaintFilter` and the scene take these types and never an `f64` or `f32`, so the code that
-  turns a number into a parameter, an author's literal or a computed value, calls `try_new` and
-  handles `NonFiniteParameter` there. A deserialised filter or matrix runs the same `try_new`,
-  as `ImageTransform` and `CubicResampler` do on `main` (`flui-painting`'s `ARCHITECTURE.md`,
-  §20), so a value that is not finite fails the read and builds no filter. An opacity producer
-  (`RenderOpacity`, `RenderSliverOpacity`, `RenderImage`'s opacity) and the widgets that build
-  one (`Opacity`, `SliverOpacity`, `AnimatedOpacity`, `Image`) take a `PaintOpacity` where they
-  take an `f64` on `main`.
-- **An animation step that is NaN or infinite is not applied.** Whatever builds a filter or an
-  alpha from an animation's sample (a tween between two filters, a closure of the producer,
-  `OpacitySample::sample`) builds it through the same constructors, so each step is a
-  `Result`. The producer applies an `Ok` step. On an `Err` it keeps the value it holds,
-  requests no update, and then reports the refused step at `tracing::debug!`, since a
-  subscriber is user code; the next finite step applies. This is the rule the animation layer
-  holds on `main`: `AnimationController` drops a tick whose value is not finite and keeps its
-  value (`tick_time_based`), ends a simulation run whose sample is not finite
-  (`tick_simulation`), and warns once (`non_finite_warned`), and `AnimatedValue` refuses a
-  vector with a component that is not finite (`AnimationError::NonFiniteComponent`). A step
-  that is not finite therefore comes from a curve, a tween or a closure of the author's. On
-  `main` an animated opacity hides its subtree at such a step (`OpacitySample::sample` through
-  `PaintOpacity::new`), and with this record it keeps its alpha.
+  A negative sigma or radius is zero, and a `UnitAmount` past an end is that end: an animation
+  that overshoots an end filters as at the end. No other value is changed by its constructor.
+  The constructors that compute a matrix from finite amounts give finite cells: brightness,
+  contrast and saturation are sums of an amount and a product of an amount by a constant
+  below 1, which round at `f32::MAX` and do not overflow, `lerp_from_identity` moves no cell
+  further than its distance from the identity, and `hue_rotate` reduces its degrees modulo 360
+  before it takes radians. A product of two matrices can overflow, so `multiply` becomes
+  `try_multiply`.
+- **A literal is built by `new`, a computed value by `try_new`.** Each parameter type has a
+  `const fn new` beside `try_new`, documented "for literals; use `try_new` for computed
+  values". It maps a finite value as `try_new` does and panics on NaN or an infinity. This is
+  the convenience twin [`docs/PANIC-POLICY.md`](../PANIC-POLICY.md) allows over a fallible
+  form whose failure is a programming error: a `# Panics` section, a `try_` form with a typed
+  error, and a message that names it, which is also how `AGENTS.md`'s "Rules a reader holds"
+  takes a production `panic!` ("names its invariant (`BUG: `) or its `try_` twin"). The message
+  carries no `BUG:` prefix: a literal that is not finite is the author's error, and
+  `flui_foundation::panic::is_internal_invariant` would report it as a defect of FLUI. A
+  panic in a `const fn` takes a literal message, which is the shape above. Where `new` is
+  evaluated in a const context (a `const` or `static` item, a `const { … }` block) the panic
+  is a compile error (E0080); where it is called at run time it panics when it runs. An
+  authored filter:
+
+  ```rust
+  // A literal in a `const` item: `FilterLength::new(f64::NAN)` here does not compile.
+  const FROSTED: FilterLength = FilterLength::new(12.0);
+
+  ImageFiltered::new(ImageFilter::blur(FROSTED)).child(card);
+  ImageFiltered::new(ImageFilter::ColorAdjust(ColorAdjustment::Grayscale(UnitAmount::new(0.6))))
+      .child(photo);
+  ```
+- **Where a number enters, its caller chooses.** A widget (`ImageFiltered`, `ColorFiltered`,
+  `BackdropFilter`), a builder (`ImageFilter::blur`, `ColorFilter::matrix`), a render
+  object's setter, a `PaintFilter` and the scene take these types and never an `f64` or
+  `f32`, so a computed number (a sample, a sum, a value read from a setting) goes through
+  `try_new` at the author's site and `NonFiniteParameter` is handled there. A deserialised
+  filter or matrix runs the same `try_new`, as `ImageTransform` and `CubicResampler` do on
+  `main` (`flui-painting`'s `ARCHITECTURE.md`, §20), so a value that is not finite fails the
+  read and builds no filter.
+- **An animation step that is NaN or infinite is not applied to a filter.** A producer that
+  builds a filter from an animation's sample (a tween between two filters, a closure of the
+  producer) builds it through `try_new`, so each step is a `Result`. It applies an `Ok` step.
+  On an `Err` it keeps the filter it holds, requests no update, and then reports the refused
+  step at `tracing::debug!`, since a subscriber is user code; the next finite step applies.
+  The step a producer runs, for a blur:
+
+  ```rust
+  // The sample of the author's curve is a computed value.
+  match FilterLength::try_new(sample) {
+      // COMPOSITED_LAYER_UPDATE: the child is not painted (§1).
+      Ok(sigma) => self.set_filter(ImageFilter::blur(sigma)),
+      // The filter of the step before stays.
+      Err(NonFiniteParameter) => RenderUpdateImpact::NONE,
+  }
+  ```
+
+  This is the rule the animation layer holds on `main`: `AnimationController` drops a tick
+  whose value is not finite and keeps its value (`tick_time_based`), ends a simulation run
+  whose sample is not finite (`tick_simulation`), and warns once (`non_finite_warned`), and
+  `AnimatedValue` refuses a vector with a component that is not finite
+  (`AnimationError::NonFiniteComponent`). A step that is not finite therefore comes from a
+  curve, a tween or a closure of the author's. An author who computes a sigma in `build`
+  chooses at that site, the last filter or `FilterLength::ZERO`.
+- **A group's alpha keeps its mapping.** `PaintOpacity::new` and `GroupComposite::new` take an
+  `f64` and map it as `PaintOpacity::new` documents on `main`: NaN and a negative alpha are 0,
+  positive infinity and an alpha above 1 are 1, and both zero signs are positive zero. An
+  alpha is not a filter parameter. After the clamp every value of its domain has one meaning,
+  how much of the group shows, and NaN has a reading on `main`, nothing shown, which this
+  record does not revisit; `unit_alpha`, which reads it as everything shown, is deleted (§3),
+  so the reading is one. A filter parameter that is NaN has no meaningful image: no sigma, cell
+  or amount is the one the author meant (option 20). Moving every opacity widget and render
+  object (`Opacity`, `SliverOpacity`, `AnimatedOpacity`, `Image` and their producers) from an
+  `f64` to a validated alpha is outside this record. An animated opacity is unchanged:
+  `OpacitySample::sample` maps each sample through `PaintOpacity::new`, so a sample that is
+  NaN or negative infinity is alpha 0 and hides the subtree for that step (a `PAINT` and a
+  `SEMANTICS` update when the alpha before was not 0), positive infinity is alpha 1, and the
+  next sample applies. The keep-last rule above is for filter parameters alone.
+- **`BlurSigma` keeps its `Option`.** ADR-0309 §4's `BlurSigma::try_new` answers `None` for a
+  sigma that is NaN, infinite, negative or above `BlurSigma::MAX`, and this record does not
+  move it to `NonFiniteParameter`. Its refusal is a range as well as finiteness, so that error
+  would misname a negative sigma or one of 129. Its one production caller is
+  `from_blur_radius`, which maps a finite radius into the range and whose `None` its callers
+  read as no shadow (`styling/box_decoration_paint.rs`, `text_painter/decor.rs`), an outcome
+  a typed error would not change; its other callers are tests. A `FilterLength` is not a
+  `BlurSigma`: a filter's length has no bound of its own, and a length past the engine's
+  sampling budget is the engine's to refuse (below).
 - **`skip_paint` keeps the meanings that remain.** A node is skipped for a composite that
   `is_hidden()` (§3) and for the reasons it has on `main`. No filter value hides a node, and a
   backdrop filter always filters what is behind it.
@@ -1142,9 +1215,6 @@ The changes that build each section rewrite these, by path:
   parameter types of §8, and §20, "Serialized paint values pass the constructor's admission
   rules", which gains `FilterLength`, `FilterAmount`, `UnitAmount` and `ColorMatrix` beside
   `ImageTransform` and `CubicResampler`.
-- `crates/flui-rendering/src/traits/paint_effects.rs`: the documentation of `PaintOpacity`
-  ("NaN and negative values become zero; positive infinity becomes one"), which becomes
-  `try_new`'s rule (§3, §8).
 - Every sentence that gives three effects as the whole order, in each spelling: "opacity,
   clip, transform" (`crates/flui-rendering/ARCHITECTURE.md`,
   `pipeline/owner/paint/effect_layers.rs`, `storage/node.rs`, the comment of the patch arm in
@@ -1173,7 +1243,8 @@ The spec that builds this record changes with it, in
 - `tasks.md`, the subtree filter's task: its files gain the sources this record names in
   `flui-painting` (`is_identity`, the parameter types of §8 in `paint/effect_parameter.rs`
   and the constructors that take them, `device_sigma` and `device_radius`, `local_reach`, the
-  closing of `ColorFilter`, and the trybuild case `a_filter_from_a_raw_float`), `flui-layer` (`EffectReach`, `closure.rs`,
+  closing of `ColorFilter`, and the trybuild cases `a_filter_from_a_raw_float` and
+  `a_const_filter_parameter_that_is_not_finite`), `flui-layer` (`EffectReach`, `closure.rs`,
   `scene/geometry.rs`, `scene/footprint.rs`, the filter arms of `damage/differ.rs`) and
   `flui-engine` (`layer_scope.rs`, `state_stack.rs`, `painter/backdrop.rs`, `painter/layer.rs`,
   the scene walk and its set of reported layers), where it lists `flui-engine` for tests
@@ -1183,11 +1254,7 @@ The spec that builds this record changes with it, in
   and the opacity arm of `damage/differ.rs`, the engine's `layers/compositor.rs`,
   `record/command_ir.rs`, `painter/layer.rs`, `painter/opacity_elision.rs` and
   `painter/shader_mask.rs`, and `flui-rendering`'s `context/paint.rs`, `audit/backdrop.rs` and
-  `pipeline/owner/presented.rs`. It gains the opacity producers that take a `PaintOpacity`
-  (§8): `flui-objects`' `opacity_sample.rs`, `proxy/opacity.rs`, `proxy/animated_opacity.rs`,
-  `sliver/sliver_opacity.rs`, `sliver/sliver_animated_opacity.rs` and
-  `image/render_image.rs`, and `flui-widgets`' `paint/opacity.rs`,
-  `animated/animated_opacity.rs`, `scroll/sliver_opacity.rs` and `image/image.rs`.
+  `pipeline/owner/presented.rs`.
 
 ### What each change builds
 
@@ -1201,9 +1268,7 @@ Two changes build this record, the filter first.
   exact, `local_reach` with the stored bound, the closures and the differ's filter arms,
   `EffectReach` in the walk, and the closing of `ColorFilter` ("Confirmation").
 - **The blend group** builds §3, §4 and the rest of §8: `GroupComposite` and every reader of
-  the table, `GroupComposite::try_new` and `PaintOpacity::try_new` with the opacity producers
-  and widgets that take a `PaintOpacity`, the deletion of `force_isolation`, the differ's
-  opacity arm (§6), `RenderBlendGroup`,
+  the table, the deletion of `force_isolation`, the differ's opacity arm (§6), `RenderBlendGroup`,
   `RenderMask` and their widgets, and the perf scenario.
 
 Until the second lands, `OpacityLayer` keeps its alpha and mode as fields, and the copies of
@@ -1232,7 +1297,9 @@ identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives
 - Good, because a parameter that is NaN or infinite reaches no filter, layer or engine pass:
   the paint walk has no rule for a filter that hides its node, a backdrop filter always
   filters its backdrop, the engine's arms for such a parameter are deleted, and an animated
-  filter or alpha holds its last value at a bad step, as the animation controller does.
+  filter holds its last value at a bad step, as the animation controller does.
+- Good, because an authored literal costs one `new` and is checked when the program is
+  compiled, where it sits in a const context.
 - Bad, because a foreground blur under a scale draws a kernel of another size than it does
   today: its sigma becomes logical. A backdrop blur does not change, since its sigma already
   is. The change is a changelog entry of the change that builds §5.
@@ -1250,9 +1317,14 @@ identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives
   is recorded in `docs/gaps.md` with the walk's edge under a scale below 1.
 - Bad, because a blur whose tile mode is not `Decal` is never left out by the cull, and
   damage that meets it takes all its clips allow.
-- Bad, because an author writes `FilterLength::try_new(4.0)` where `main` takes `4.0`, and an
-  alpha as `PaintOpacity::try_new(0.5)` where `Opacity` takes `0.5`, and handles the error
-  there; every widget and setter that takes an alpha changes its signature (§8).
+- Bad, because an author writes `FilterLength::new(4.0)` where `main` takes `4.0`, and a
+  computed value through `try_new` with its error handled at that site (§8).
+- Bad, because a `new` called at run time with a value that is not finite panics there:
+  outside a const context the compiler does not see the literal, and a computed value passed
+  to `new` instead of `try_new` is a panic no type refuses.
+- Bad, because an alpha and a filter parameter answer NaN in two ways: an alpha maps it to 0
+  and a filter parameter refuses it (§8). An animated opacity hides its subtree for a step
+  that is not finite, where an animated filter keeps its value.
 - Bad, because a transform stage of a filter moves pixels and nothing else: hit testing,
   semantics bounds and the presented rect stay the layout's, as under Flutter's
   `ImageFiltered` and a CSS `filter`. A node that is to be hit where it is drawn states the
@@ -1281,8 +1353,9 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
 - **The compiler.** `PaintEffects` and `PaintOpacity` are `#[non_exhaustive]`, and
   `PaintFilter` and `GroupComposite` have no public field, so no crate builds an effect outside
   the constructors or states another order. `ColorMatrix`, `FilterLength`, `FilterAmount` and
-  `UnitAmount` have none either, so no filter holds a number their `try_new` did not take. `enter_layer` and `exit_layer` match `Layer` with
-  no wildcard, and `ImageFilter` is exhaustive, so a new layer or image filter does not compile
+  `UnitAmount` have none either, so no filter holds a number their `try_new` did not take
+  (`new` is `try_new` and a panic). `enter_layer` and `exit_layer` match `Layer` with no
+  wildcard, and `ImageFilter` is exhaustive, so a new layer or image filter does not compile
   until each lowering has an arm. `ColorFilter` is `#[non_exhaustive]` on `main`, and
   `push_color_filter` ends in a wildcard arm that draws a filter it does not know unfiltered.
   The change that builds the filter field closes the enum, with the reason `ImageFilter`
@@ -1320,7 +1393,7 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `a_composite_is_the_identity_only_at_full_alpha_source_over_and_not_isolated`,
   `an_isolated_composite_at_full_alpha_draws_as_recorded`,
   `an_opacity_layers_inspection_prints_its_isolation` and
-  `an_alpha_that_is_not_finite_is_refused` (§8). Readbacks:
+  `an_alpha_that_is_not_a_number_hides`. Readbacks:
   `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
   `a_half_transparent_blend_group_composites_once_against_the_page`, which also records one
   offscreen group, `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
@@ -1407,23 +1480,27 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   The trybuild case `a_filter_from_a_raw_float`
   (`crates/flui-painting/tests/compile_fail/`) holds that `ImageFilter::blur(4.0)`, an
   `ImageFilter::Blur` literal with `f64` sigmas, `ColorAdjustment::Grayscale(0.5)` and a
-  `ColorMatrix` literal do not compile. In `flui-layer`: `an_alpha_that_is_not_finite_is_refused`
-  (`GroupComposite::try_new` at NaN and both infinities, and an alpha past an end is that
-  end), and in `flui-rendering` `a_paint_opacity_that_is_not_finite_is_refused`, the same rows
-  through `PaintOpacity::try_new`. In `flui-objects`:
-  `an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite` and
-  `an_animated_opacity_keeps_its_alpha_at_a_sample_that_is_not_finite`, each driving a step
-  that is not finite between two finite ones: the node states the value of the step before
-  it, no render object is painted and no layer is updated at that step, and the next finite
-  step applies. On `main` the second hides its subtree at that step.
+  `ColorMatrix` literal do not compile. The trybuild case
+  `a_const_filter_parameter_that_is_not_finite`, beside it, holds that a `const` item of
+  `FilterLength::new(f64::NAN)`, `FilterLength::new(f64::INFINITY)`,
+  `FilterAmount::new(f32::NAN)`, `UnitAmount::new(f32::NEG_INFINITY)` and a
+  `ColorMatrix::new` with one NaN cell each fails const evaluation, its `.stderr` naming the
+  `try_new` of the type; the same file's `FilterLength::new(4.0)` in a `const` compiles.
+  `a_filter_parameter_built_at_run_time_from_nan_panics_naming_try_new`, a table over the
+  four `new` constructors, holds the run-time panic and its message, with no `BUG:` prefix. In
+  `flui-objects`: `an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite`, driving
+  a step that is not finite between two finite ones: the node states the filter of the step
+  before it, no render object is painted and no layer is updated at that step, and the next
+  finite step applies. `an_alpha_that_is_not_a_number_hides` (§3) holds the mapping an alpha
+  keeps.
 - **§9**: `an_inverted_tinted_image_inverts_after_the_tint`, which also records no offscreen
   group.
 - **Hit testing**: `a_filtered_subtree_is_hit_where_it_is_laid_out`, with a row for a filter
   whose transform stage moves the pixels.
 - **Replaced forms.** `rg` finds no `force_isolation`, `opacity_is_identity`, `unit_alpha`,
-  `PaintOpacity::new`, `ColorMatrix::new`, `ColorMatrix::multiply` or `is_opaque` on a layer
-  in `crates/`, and `rg -i 'opacity, clip,? (and |or )?transform'`
-  across `crates/` and `docs/` finds no sentence that gives three effects as the whole order.
+  `ColorMatrix::multiply` or `is_opaque` on a layer in `crates/`, and
+  `rg -i 'opacity, clip,? (and |or )?transform'` across `crates/` and `docs/` finds no sentence
+  that gives three effects as the whole order.
 
 ## Pros and cons of the options
 
@@ -1639,8 +1716,9 @@ The reach is `Unbounded` for a node that inked, as under a transform of its own.
 
 ### 18. A parameter that is not finite cannot be built
 
-Each parameter is a type whose `try_new` refuses NaN and both infinities (§8), as `BlurSigma`,
-`ImageTransform`, `CubicResampler` and `Color` already refuse them on `main`.
+Each parameter is a type whose `try_new` refuses NaN and both infinities, with a `const fn new`
+for a literal (§8), as `BlurSigma`, `ImageTransform`, `CubicResampler` and `Color` already
+refuse them on `main`.
 
 - Good, because it is the first rung of ADR-0303's ladder: the compiler holds that no filter,
   layer or engine pass receives such a value, so no reader downstream has a rule for one.
@@ -1649,8 +1727,9 @@ Each parameter is a type whose `try_new` refuses NaN and both infinities (§8), 
   choice, the last finite value, is already the controller's.
 - Good, because the engine's arms for such a parameter and the paint walk's rule for a hidden
   filter are deleted, and a backdrop filter has no outcome that leaves its backdrop sharp.
-- Bad, because a literal is written through `try_new` and its error is handled, and every
-  widget that takes an alpha changes its signature.
+- Bad, because every filter constructor and widget takes these types: a literal is written as
+  `FilterLength::new(4.0)`, checked at compile time only in a const context, and a computed
+  value through `try_new` with its error handled.
 - Bad, because a value can still overflow after it is built: a product of two matrices is
   `try_multiply`, and a length §5 scales past what an `f32` holds is still the engine's to
   refuse.
@@ -1682,8 +1761,9 @@ takes, and a matrix cell that is not finite is the identity's.
 - Bad, because the mapped value is a guess: a sigma of zero shows a hidden subtree sharp, the
   largest sigma costs the most expensive pass, and the identity's cell in one place of a
   matrix is a colour nobody stated.
-- Bad, because it is a check after the value is built, as option 19's is, and `main` already
-  holds two such mappings for one alpha that disagree (`PaintOpacity::new` and `unit_alpha`).
+- Bad, because it is a check after the value is built, as option 19's is.
+- Neutral, because it is the rule an alpha keeps (§8): after a clamp each alpha has one
+  meaning, and NaN reads as nothing shown on `main`. A filter parameter has no such reading.
 
 ## More information
 
