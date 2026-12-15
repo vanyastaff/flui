@@ -491,7 +491,7 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
 - A list's ordinal is its key. A grid computes its offsets from its delegate and has no index
   (`sliver_grid.rs:11`).
 - A two-axis viewport projects a `Vicinity` onto one ordinal per axis: `row` on one,
-  `column` on the other. Uniform cells need a division and no index; rows or columns of
+  `column` on the other. Cells of one extent need no index; rows or columns of
   varied extents take one `Virtualizer` per axis.
 - A structural edit reaches an index as a `splice` (ADR-0417), which carries the measured
   extents of the rows that moved in `O(log n)`. No measurement is cached by item identity.
@@ -531,8 +531,8 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
 - **More keys than a pass may want.** §2 item 6: `ChildLayout::Deferred`, and the fixpoint's
   bound.
 - **Arithmetic.** A region is built from half-open ranges of `usize`; `IndexBand::keeping` and
-  `AxisRuns` store bounds and add nothing, and a count of keys is never formed. The ordinal of
-  §7 is a division, which cannot overflow.
+  `AxisRuns` store bounds and add nothing, and a count of keys is never formed. The projection
+  of §7 reads a field of the key. The arithmetic from an offset to an ordinal is the object's.
 
 ### What acceptance changes in accepted records
 
