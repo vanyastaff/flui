@@ -478,6 +478,63 @@ which also apply at once.
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
+### A button's state colours are one record its surface reads at paint
+
+`ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
+one allocation the button makes for its painted state: a `flui_painting::PaintSource` (a
+`flui_foundation::Hosted` value) whose `PaintRecord` holds the background and the elevation as one
+`Cell` record beside a `ButtonStyleOwner` (the style tiers with the computed default style inline,
+the build fields of the last build as the listener compares them, and the mark of a running
+resolve), with the source's listener list in the same allocation. The source is the `Listenable`
+the `Material` surface's `RenderPhysicalShape` subscribes to, once for both values, so the
+surface's relay is the subscription's one allocation; the fields `SURFACE_FILL` and
+`SURFACE_ELEVATION` (`RecordField<0>` and `RecordField<1>` of the record) are read at paint by
+`flui_painting`'s own code, so no application code runs at paint, and a commit that changes either
+field notifies once. A resolve reads the tiers
+under a shared borrow: only `did_update_view` replaces them, and it never runs inside a resolve.
+The listener keeps the padding, the sizes and the shape of the last build only when a tier their
+resolution consults before the first constant value resolves through a function or a map
+(`StyleTiers::layout_varies`), since every change of the tiers is followed by a build that
+records again; M3's defaults set them as constants, so a button's source is 128 bytes smaller
+(`the_layout_is_kept_only_where_a_consulted_tier_varies`).
+After the first hover, a hover and a press allocate nothing on this path, the controller's real
+listener and the mounted surface's relay included
+(`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
+`CountingAllocator` around each state change). This is the first step of ADR-0423, which is
+Proposed: §4 adds the label's foreground to the record and §5 returns the source from a painter's
+`repaint`, each with its first reader.
+One function resolves every painted and build field of the style against the controller's states
+into locals, and only a whole resolve is committed; it runs in the controller's listener and in
+`build`, which follows every change of the view or of a dependency. Each holds the source's
+`Resolving` mark over the resolve and the commit, so a resolver or a reader of the record that
+writes the controller re-enters the listener as `Followed::Busy`, which changes nothing, and the
+running resolve reads the controller again: up to `RESOLVE_ROUNDS` resolves, after which the
+listener commits nothing and schedules a rebuild. A reader that moves the states during the
+listener's commit also schedules one; `build` reads the states again after its commit and
+resolves and commits again when they moved, up to `RESOLVE_ROUNDS` commits, and schedules nothing,
+since a rebuild asked during a build joins the same drain. A write the controller takes while a
+control under it disposes (`WidgetStatesController::is_disposing`, held over the whole of
+`InteractiveNode`'s dispose, a cancelled contact included) runs no resolver: the listener returns
+`Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
+a press builds nothing beyond `InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
+the shape, the text style or `Disabled` resolves otherwise than at the last build, when the
+states moved as above, or when a resolver panics; it schedules before a panicking reader's panic
+resumes. A resolver's panic is contained there, commits nothing, and the rebuild raises it in
+`build`, where the build boundary puts the error view in the button's place. `build` records the
+build fields only when its commit held no reader's panic, so the next change of the states
+rebuilds the button out of its error view. The label still takes the foreground at build, folded
+into its text style, so the text style compared for a rebuild carries it. A style or theme change
+that leaves the states alone commits in `build` and repaints the surface.
+`button_states_at_paint` (the hover and press counts, a padding that varies by state, a
+panicking resolver, a style or theme change, a button removed while pressed),
+`a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,
+`a_resolver_that_writes_the_states_commits_the_newest`,
+`a_resolver_that_flips_the_states_ends_in_one_rebuild`,
+`a_resolve_that_never_settles_commits_nothing_and_rebuilds`,
+`a_record_reader_that_writes_the_states_ends_in_one_rebuild`,
+`a_record_reader_that_writes_the_states_during_the_build_commits_the_newest` and
+`a_build_whose_record_reader_panics_rebuilds_on_the_next_change` pin it.
+
 ### A carousel's card covers the item's mask, its content keeps the item's extent
 
 `CarouselView` lays `flui_widgets::Carousel` out with no item spacing and puts each item's content

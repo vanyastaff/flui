@@ -1,12 +1,10 @@
 # layer-verification: задачи
 
-- **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
-  ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
-  первая часть LV1, её шов `Semantics`, файлы слепка и писатель тестера, глагол `recompute` из LV2 со строками `Build`,
-  `Configuration`, `Layout`, `Paint` и `Semantics`, проверка предсказаний бокса из LV7, генератор и чтение корпуса Flutter из LV8, группировка сдвинутых ключей из LV9. Следующая задача: остаток второй части LV1.
+- **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Состояние
+  каждой задачи в таблице «Задачи».
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
-- **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
+- **База:** `main` @ `0afed8f`. Имена сняты поиском; перед правкой сверить.
 
 ## Правила исполнения
 
@@ -37,6 +35,8 @@
 | LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; снятие пункта `docs/gaps.md` и `Implemented` ждут остальных задач | LV1, LV2 |
 | LV11. Цель `perf` движка | не начата | LV5; опыт X6 |
 
+Разделы и подтверждения сделанных частей лежат в этом файле на коммите [`0afed8f`](https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/layer-verification/tasks.md).
+
 ### LV1. Слепок кадра
 
 - **Что:** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (с шагом, номером кадра и списком
@@ -59,100 +59,9 @@
   `measure_counts_no_capture`; compile-fail `capture` на `Tester` над обобщённым `Connection`;
   ожидаемая ошибка `try_`-формы файлов не оставляет.
 
-**Сделано (часть 1).** `Seam` с `reads`, `FrameCapture`, `CaptureHeader`, `Divergences`, `NotComparable`,
-`Frame::capture` с записями `Build`
-(`flui_view::testing::seam::build`), `Configuration`, `Layout`, `Paint`
-(`flui_rendering::testing::seam`) и `Scene`. Текст записи пишет один писатель,
-`flui_foundation::testing::seam::Record`, поверх общего снимка дерева
-(`flui_foundation::inspect::snapshot`): паника описания одного узла остаётся в его строке,
-общий объект печатается номером. Держат: `captures_of_two_mounts_of_one_view_are_equal`,
-`a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`,
-`a_planted_change_moves_its_seam_and_its_readers` (строки `Build`, `Configuration`, `Layout`,
-`Paint`, подпись `Semantics`, которая двигает `Configuration` и `Semantics`, и каждое ребро
-`reads` между швами, которые слепок держит),
-`captures_of_other_windows_are_not_compared`, `a_restyled_span_moves_the_paint_record`,
-`a_capture_leaves_the_frame_as_it_was` и `frame::capture::tests` в `flui-testing`;
-`seam_records` в `flui-rendering`; `seam_record` в `flui-foundation`. Compile-fail на
-обобщённом `Connection` держит существующий `frame_on_a_connection`: `capture` есть только у
-`Frame`.
-
-**X1, первая половина.** Снята: число и вывод записаны в
-[design.md](design.md#опыты-до-размножения). По нему ADR-0406 §2 требует у `flui test --capture`
-фильтр тестов (LV10). Вторая половина (набор `flui-cupertino` со слепком каждого шага) снята там же: 1,0×.
-
-**Сделано (часть 2, шов `Semantics`).** `flui_rendering::testing::seam::semantics` печатает
-дерево семантики, которое собрал конвейер, пока семантика включена: узел пишет свою
-конфигурацию (`Inspect` у `SemanticsConfiguration` в `flui-semantics`) и преобразование, его
-прямоугольник идёт фактом. Конфигурацию пишет и `RenderSemanticsAnnotations`, так что шов
-`Configuration` видит подпись, которую обновление оставило старой. Слепок читает дерево
-конвейера окна, без агента.
-
-**Сделано (часть 2, файлы).** `FrameCapture::write` и `try_read` вне `wasm32`
-(`src/frame/capture/files.rs`): `header.txt` (размер, масштаб, платформенная конвенция, устоялось ли
-приложение, шаг журнала, номер кадра, список швов) и
-`<шов>.txt` на шов. Прежний слепок каталога это его заголовок и файлы, которые заголовок
-перечисляет: `write` убирает их и отказывает каталогу со всем прочим, с файлом имени шва без
-заголовка и с заголовком другой формы (`CaptureWriteError::Foreign`); `try_read` отказывает
-записи вне списка (`CaptureReadError::Unlisted`) и заголовку другой формы
-(`CaptureReadError::Header` со строкой), число в нём читается только в той форме, в какой его
-печатает `write`. Держат `a_capture_survives_its_text`, `a_second_run_leaves_nothing_of_the_first`,
-`a_directory_with_an_unlisted_seam_is_refused`, `entries_named_like_a_capture_are_not_taken_for_one`
-и `a_header_in_another_form_is_refused_at_its_line` (`tests/capture_files.rs`),
-`every_value_of_a_header_survives_its_text` (`frame::capture::files::tests`). Поля заголовка
-держит `a_capture_says_what_it_was_taken_on` (`tests/frame_capture.rs`): платформа окна, не
-машины, `settled` ложно, пока записанный сигнал должен кадр, а одолженный кадр не шаг.
-
-**Сделано (часть 2, писатель).** Хук соединения `Connection::write_frame_capture` (по умолчанию
-`FrameCaptureWrite::NoFrame`; `Headless` пишет слепок деревьев как они есть, без хода
-владельца, а без хоста отвечает `NoFrame`) и место
-`<корень>/<пакет>/<бинарник>/<тест>/<тестер>/<шаг>/` (`src/scenario/capture.rs`): имя берётся,
-только если оно одна простая часть пути (главный поток `main` теста не называет), первый
-тестер теста очищает каталог теста при монтировании, а его отказ получают все тестеры теста.
-Паникующая форма
-каждого глагола идёт через `Tester::raise`, который пишет слепок шага до паники под
-сдерживанием (паника записи это `StepCapture::Panicked`) и кладёт ответ (`StepCapture`) в
-`Diagnosis::capture`; `checks` пишет кадр конца тела, `recompute`, который разошёлся, пишет
-оба слепка (`<шаг>/` в диагнозе, `<шаг>.recomputed/` в `TestError::Stale`). Держат
-`every_raising_verb_leaves_a_capture`, `two_testers_of_a_test_write_apart`,
-`a_parted_recomputation_writes_both_captures` (и отказ второго слепка),
-`a_failure_writes_the_frame_as_it_stands` (запись не делает хода), `a_try_form_writes_no_capture`
-и `two_tests_and_two_testers_write_apart`
-(`tests/capture_writer.rs`: тест-родитель запускает бинарник снова с `FLUI_TEST_CAPTURE`),
-`only_the_step_that_raises_writes` (чистый `checks` не пишет, тестер без агента пишет свой шаг), `a_connection_without_a_frame_says_so` (`scenario::tester::tests`). Отказы держат
-`a_tester_off_a_test_thread_writes_nothing`, `a_step_directory_the_writer_cannot_use_is_refused`,
-`a_refused_emptying_refuses_every_tester_of_the_test` (корень-файл), `a_run_with_no_package_writes_nothing` и
-`a_run_with_no_place_writes_nothing` (пакет `..` тоже); имена путей
-`only_a_plain_name_is_a_directory_of_a_capture`, `only_a_test_thread_names_a_test` и
-`a_binary_name_loses_the_hash_cargo_appends`.
-
-**Сделано (часть 2, каждый шаг).** С `FLUI_TEST_CAPTURE_EVERY` шаг, который вернулся, пишет
-слепок через `Tester::returned`, одно закрытие вернувшегося шага; внутри окна
-`Tester::measure` шаги не пишут, и слепок последнего вернувшегося шага окна пишется, когда окно
-закрылось, при панике тоже; шаг после него, `connection_mut` и `frame` его отпускают. Держат
-`every_returning_verb_leaves_a_capture`, `measure_counts_no_capture`,
-`a_window_writes_only_its_last_returned_step`, `a_measure_that_unwinds_closes_its_window`
-(`tests/capture_every.rs`: счёт кучи окна с переменной и без неё равен).
-
 **Осталось (часть 2).** Строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
-
-**Модель описания: что пишет раскладка (сделано).** Описание render-объекта (`inspect`) это
-его конфигурация; то, что раскладка вычисляет сверх геометрии, объект пишет в
-`RenderBox::inspect_layout` или `RenderSliver::inspect_layout`, и дерево отдаёт это фактом
-узла после фактов самого дерева: запись `Layout` это печатает, запись `Configuration` нет.
-Тринадцать типов `flui-objects` перенесли такие поля; вьюпорт смещение не описывает (его
-несут ограничения sliver). Паника в
-`inspect_layout` стоит узлу только того, что он не успел написать. `LayerLink` и `TextureId`
-описывают себя как общий объект (`Shared::minted`), и список имён полей в
-`flui_rendering::testing::seam` удалён.
-Держат: `a_layout_leaves_the_configuration_as_it_was` (строка на каждый тип
-`RENDER_OBJECT_TYPES`: запись `Configuration` до первой раскладки, после неё и после раскладки
-под другими ограничениями одинакова), `what_a_layout_computes_is_a_fact_of_the_node` (каждое
-значение раскладки есть в `Layout` и нет в `Configuration`),
-`what_a_layout_computed_is_in_the_layout_record`,
-`a_selection_handle_names_its_link_by_where_it_was_met`,
-`a_texture_box_names_its_texture_by_where_it_was_met`, `an_identity_prints_as_where_it_was_met`.
 
 **Сбой описания.** Сбой фактов дерева записывается фактом, сбой `Inspect::inspect` полем
 `inspect_failed`; запись печатает текст паники только там, где её `Names` для упавшей части
@@ -174,26 +83,9 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV2. `recompute`
 
-- **Что:** `PipelineOwner::reassemble` чистит кэш layout каждого узла, как `markNeedsLayout` во
-  Flutter, и снимает с узла layout-poison: сделано, держат
-  `a_reassemble_forgets_a_memoized_intrinsic` и `a_reassemble_lifts_poison_and_layout_recovers`
-  в `flui-rendering`.
-  `Tester::recompute` и `try_recompute` над `request_reassemble`, `Recomputation`,
-  `TestError::Stale` с диагнозом и `TestError::NotRecomputed`: сделано, держат
-  `a_tree_with_no_stale_result_holds_its_recomputation`,
-  `a_planted_stale_result_is_named_at_its_seam` (строки `Build` и `Configuration` через
-  `flui_view::testing::stale::UnheardRead`; `Layout` размером без метки и запомненным intrinsic,
-  `Paint` цветом без метки, `Semantics` подписью без метки через
-  `flui_rendering::testing::stale::RenderUnmarked` и вид `flui_view::testing::stale::Unmarked`), `work_queued_before_a_recomputation_is_settled_first`,
-  `recompute_of_a_hidden_window_is_refused`,
-  `recompute_of_a_closed_window_answers_the_settle`,
-  `a_resize_asked_by_the_reassemble_leaves_the_window_compared`,
-  `a_window_the_reassemble_minimizes_presents_the_frame_it_computed` и случай `scenario_ui`
-  `recompute_on_a_connection`. Разошедшийся `recompute` пишет оба слепка (`<шаг>/` и
-  `<шаг>.recomputed/`, оба заголовка с шагом пересчёта): `a_parted_recomputation_writes_both_captures`
-  (`tests/capture_writer.rs`); строка `recompute` в `every_raising_verb_leaves_a_capture` держит
-  отказ без расхождения. Осталось: строка `Scene` (с LV5); тест удержанной
-  фоновой работы.
+- **Что:** исправление `reassemble` и глагол `Tester::recompute` со строками `Build`,
+  `Configuration`, `Layout`, `Paint` и `Semantics` на `main`. Осталось: строка `Scene` (с LV5)
+  и тест удержанной фоновой работы.
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы
   ADR-0406 §3 без `Pixels`: вид с нечистым `build`; элемент с пропущенной зависимостью;
   render-объект, сменивший размер без метки layout; render-объект, чей запомненный intrinsic
@@ -251,32 +143,6 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   идёт в один поток рядом с шагом снимков TP20; на адаптере, отличном от названного, набор
   отвечает `CannotVerify`.
 
-### LV7. Контракт предсказаний бокса в ките
-
-- **Что:** функция `flui_rendering::testing`, которая сверяет то, что бокс предсказывает о себе
-  (intrinsic, сухой layout, сухой baseline), с тем, что даёт layout при тех же ограничениях,
-  запросами мимо кэша; вызов в каталоге `render_object_harness`. Образец:
-  `debugCheckIntrinsicSizes` (`flutter/flutter@3.50.1 rendering/box.dart:2657`, `:2755`, `:2780`).
-- **Проверка:** три подложенных render-объекта, по одному на несогласованное предсказание,
-  отказаны; счётчики layout и метки дерева до и после проверки равны
-  (`a_prediction_check_leaves_the_layout_caches_alone`); дефекты, найденные в каталоге, чинятся
-  своими PR.
-
-**Сделано.** `flui_rendering::testing::check_predictions` и `BoxQueryRun::check_predictions`
-(`src/testing/predictions.rs`): каждый бокс поддерева с текущим layout спрашивается заново при
-своих ограничениях; intrinsic конечны и не отрицательны, минимум не больше максимума, при
-бесконечной протяжённости и при границе своей оси, если она ограничена; сухой layout равен
-размеру; сухой baseline обоих видов равен тому, что layout даёт родителю (через боксы, которые
-отдают baseline единственному ребёнку, `distance_to_actual_baseline`, общий с layout). Запросы
-идут обходом `Memo::Bypass`: кэш не читается и не пишется, отравление не записывается. Держат
-`each_wrong_prediction_is_refused_alone`, `a_parent_is_held_to_the_baseline_it_forwards` и
-`a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`), строки каталога
-`every_box_predicts_its_own_layout` (`flui-objects/tests/harness/predictions.rs`, по таблице
-типов `configuration.rs`, при двух ограничениях). Каталог нашёл три типа: сухой layout
-`RenderViewport` был `Size::ZERO` (исправлено отдельным PR, как у Flutter
-`constraints.biggest`); `RenderLayoutBuilder` и `RenderShrinkWrappingViewport` сухой layout
-дать не могут и перечислены в `NO_DRY_LAYOUT` с причиной.
-
 ### LV8. Корпус чисел Flutter
 
 - **Что:** `crates/flui-objects/tests/fixtures/flutter-3.50.1/`: `cases.json` (деревья и
@@ -309,20 +175,6 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   «Current forms» про слепок; пункт ADR-0406 в `docs/gaps.md` снят, запись `Implemented`.
 - **Проверка:** шаги docs-полосы зелёные; `flui test --capture` на двух коммитах даёт пары
   каталогов, которые читает `diff -r`.
-
-**Сделано.** `flui test` ставит `FLUI_TEST_CAPTURE` в `<target>/flui-captures/<ревизия>`
-(короткий хеш коммита, `-dirty` при изменённых отслеживаемых файлах, `worktree` вне git), если
-вызвавший не поставил свой корень; `flui test --capture <фильтр>` ставит и
-`FLUI_TEST_CAPTURE_EVERY`, без фильтра отказывает (`crates/flui-cli/src/commands/test.rs`).
-Держат `flui_test_names_the_capture_root_and_capture_every_step`,
-`capture_without_a_filter_is_refused` (`crates/flui-cli/tests/cli_test.rs`),
-`each_revision_has_its_own_root` и `a_directory_outside_a_work_tree_has_no_revision`. Раздел
-[«Finding the layer of a failure»](../../../testing.md#finding-the-layer-of-a-failure) и строка
-«Current forms» в `AGENTS.md`. Ручная сверка: `flui test --capture` над
-`frame_capture::a_capture_says_what_it_was_taken_on` на коммите и на том же коммите с отступом
-7 вместо 6 дал два корня; `diff -r` показал шаг 1 равным, а у шага 2 разошлись `configuration`
-(`padding=6` против `padding=7`), `layout`, `paint` и `scene`: первым расходится шов, который
-поменяли.
 
 ### LV11. Цель `perf` движка
 

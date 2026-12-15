@@ -1058,6 +1058,24 @@ fn every_render_outcome_settles_its_frame() {
             restamp: true,
         },
         Case {
+            answer: ScriptedAnswer::Fail(Error::GpuUnavailable),
+            verdict: FrameStatus::DeviceLost,
+            next_damage: RESET,
+            restamp: false,
+        },
+        Case {
+            answer: ScriptedAnswer::Fail(Error::SurfaceValidation),
+            verdict: FrameStatus::SurfaceStale,
+            next_damage: RESET,
+            restamp: true,
+        },
+        Case {
+            answer: ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded),
+            verdict: FrameStatus::NotShown,
+            next_damage: RESET,
+            restamp: true,
+        },
+        Case {
             answer: ScriptedAnswer::Fail(Error::UnsupportedMaskShader),
             verdict: FrameStatus::Failed,
             next_damage: RESET,
@@ -2915,9 +2933,9 @@ fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_no
     );
 }
 
-/// A render the backend was asked for counts as a draw whatever came of it:
-/// a frame that failed at its present filled the pools all the same, and a
-/// scene lent to `render_immediate` is drawn like a frame.
+/// A draw that reached the painter counts whatever came of it: a frame that
+/// failed at its present filled the pools all the same, and a scene lent to
+/// `render_immediate` is drawn like a frame.
 ///
 /// Red-check: with only a presented frame counted, a released executor whose
 /// next frame fails, or that draws only lent scenes, stays released and keeps

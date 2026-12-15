@@ -126,7 +126,7 @@ impl StatelessView for ElevatedButton {
 /// Verbatim, field-by-field port of `_ElevatedButtonDefaultsM3`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/elevated_button.dart:514`), narrowed to the slots —
 /// see [`ElevatedButton`]'s docs.
-fn default_style(theme: &ThemeData) -> ButtonStyle {
+pub(crate) fn default_style(theme: &ThemeData) -> ButtonStyle {
     let colors = theme.color_scheme;
 
     ButtonStyle {

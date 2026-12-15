@@ -403,6 +403,30 @@ Items below are concrete cleanups visible from `flui-foundation` outward. Each i
 
 ## Mapping decisions
 
+### A value shared through one `Rc` holds its listeners in a `Hosted`
+
+`Hosted<T>` is a value and a `ChangeNotifier`'s listener list held inline in the one `Rc`
+allocation the value is shared through. `Hosted::new` builds it with `Rc::new_cyclic` and keeps a
+weak reference to that allocation in it; a `Subscription` holds that weak reference as its
+channel and detaches from the list of the allocation it holds, so the list needs no allocation of
+its own, where a `ChangeNotifier` allocates its list apart the first time it is listened to. The
+layout is this crate's: no code of the value runs to find the list, so the `SubscribedChannel`
+implementations stay this crate's storages. A `Hosted` moved out of its `Rc` (`Rc::into_inner`)
+is orphaned, since the subscriptions made while it was shared can no longer reach it: it admits
+no listener (the subscription is inert), and its next `notify` delivers nothing and drops the
+listeners it still holds. Either use is its caller's defect, so a debug build panics after that
+cleanup and a release build warns. Moving it out is the only way a value leaves its allocation:
+the weak reference it keeps makes `Rc::get_mut` refuse. `notify` delivers as
+`ChangeNotifier::notify_listeners` does, through the channel's own `deliver` (registration order,
+each listener contained, the first panic resumed after the round, a nested round after a
+contained panic returning to its caller, ADR-0287), and keeps the allocation alive for the round.
+It is ADR-0423 §1, Proposed, and `flui_painting::PaintSource` is its first user: the M3 buttons'
+source, its painted record and the listener list its surface subscribes to are one allocation.
+`hosted_contract` (`tests/hosted.rs`) covers the order and the committed value a listener reads,
+a detach, a panicking listener, two panicking listeners, a listener that notifies again, a nested
+round after a contained panic, a listener detached during a round, a subscription that outlives
+its value and a value moved out of its allocation.
+
 ### Notification channels retain only the surfaces they serve
 
 `Notifier<T>` lends typed arguments; `ChangeNotifier` adapts it to zero-argument
