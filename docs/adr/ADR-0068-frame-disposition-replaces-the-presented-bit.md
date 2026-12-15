@@ -51,11 +51,13 @@ pub enum PresentOutcome { Presented, NoDamage, NotShown }
 - `NotShown` — content *was* owed and was not shown. The caller owes this
   frame a retry.
 
-`classify_frame(had_damage, acquired_surface)` holds the mapping
-(`(false, _) => NoDamage`, `(true, true) => Presented`, `(true, false) =>
-NotShown`) as a free function, so the table is testable without a window: the
-arm that feeds it `acquired_surface = false` needs a windowed surface with an
-occluded drawable, which no test in `flui-engine` can construct.
+`WindowSlot::present` answers each where it is known. `NotShown` is a slot
+that holds no configured surface, found before the frame plans, or an
+acquisition that hands out no texture with nothing wrong (`Acquired::Occluded`
+of `surface::present`). `NoDamage` is the frame plan finding nothing to
+repaint, before the surface is asked. `Presented` is the frame on the surface.
+A scripted acquisition reaches the occluded answer without a window:
+`an_occluded_window_answers_not_shown_and_keeps_its_surface`.
 
 ### 2. The enum is exhaustive, not `#[non_exhaustive]`
 

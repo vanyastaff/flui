@@ -1868,9 +1868,8 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// new surface with its factory, and the slot's next frame finds it
 /// released (ADR-0305 §2, §8).
 ///
-/// Red-check: drop the released-surface check from `WindowSlot::present`
-/// and the frame answers `Ok(NotShown)`: the owner never hears that it
-/// owes a surface.
+/// Red-check: answer `Acquired::Lost` as `Ok(NotShown)` in
+/// `WindowSlot::present` and the owner never hears that it owes a surface.
 #[cfg(feature = "testing")]
 #[test]
 fn a_lost_window_surface_is_left_for_its_owner_to_replace() {
@@ -1919,6 +1918,60 @@ fn a_lost_window_surface_is_left_for_its_owner_to_replace() {
         ),
         "the slot holds no surface until its owner restores one"
     );
+}
+
+/// An occluded window's surface hands out no texture, and a frame that owed
+/// the screen its damage then answers `NotShown`, never `NoDamage`: the
+/// caller keeps the frame owed, and the slot keeps its surface, which the
+/// next frame asks again (ADR-0068 §1).
+///
+/// Red-check: answer `Acquired::Occluded` as `Ok(NoDamage)` in
+/// `WindowSlot::present` and the first frame reports nothing owed, so the
+/// frame loop parks on a window that never drew.
+#[cfg(feature = "testing")]
+#[test]
+fn an_occluded_window_answers_not_shown_and_keeps_its_surface() {
+    use std::sync::Arc;
+
+    use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
+
+    let (mut context, factory) = noop_context();
+    let surface = factory
+        .create(Arc::new(crate::testing::FakeWindow::new(7)))
+        .expect("the no-op backend makes a surface for any window");
+    let window =
+        WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Occluded);
+    let slot = crate::executor::SlotMint::default()
+        .mint()
+        .expect("a slot id");
+    context
+        .insert(slot, super::ContextSlot::Window(Box::new(window)))
+        .expect("the slot's index is free");
+    let scene = square_and_glyph();
+    let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
+    for frame in ["first", "second"] {
+        assert!(
+            matches!(
+                context.render_window(
+                    slot,
+                    drawn_frame(),
+                    &scene,
+                    full,
+                    flui_layer::TrackTime::REST
+                ),
+                Ok(crate::executor::PresentOutcome::NotShown)
+            ),
+            "the {frame} occluded frame owed its damage and showed none of it"
+        );
+        let holds_surface = match context.slots.get(slot).map(|record| &record.target) {
+            Some(super::ContextSlot::Window(window)) => window.target_format().is_some(),
+            Some(super::ContextSlot::Offscreen(_)) | None => false,
+        };
+        assert!(
+            holds_surface,
+            "an occluded surface is not lost: the slot keeps it after the {frame} frame"
+        );
+    }
 }
 
 /// A device the owner probed for a retry is on another instance than
