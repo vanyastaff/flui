@@ -106,6 +106,7 @@ pub(crate) fn dxgi_frame_statistics(
 
 /// The surface's answer to one request for its next texture, apart from wgpu's
 /// concrete frame type so the escalation is tested without a GPU surface.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SurfaceAcquireOutcome<T> {
     Success(T),
     Suboptimal(T),
@@ -658,6 +659,29 @@ mod surface_acquisition_tests {
                 "{}: the case scripted an acquisition nothing asked for",
                 case.name
             );
+        }
+    }
+
+    /// The surface's answer about its own texture is the same answer about
+    /// the texture a slot draws into: a texture keeps the answer it came
+    /// with, and an answer without one stays what it was.
+    ///
+    /// Red-check: swap two arms of `SurfaceAcquireOutcome::map` and the row
+    /// of the first no longer matches.
+    #[test]
+    fn mapping_an_answer_changes_its_texture_alone() {
+        let doubled =
+            |answer: SurfaceAcquireOutcome<u8>| answer.map(|texture| u16::from(texture) * 2);
+        for (answer, mapped) in [
+            (Success(7), Success(14)),
+            (Suboptimal(7), Suboptimal(14)),
+            (Timeout, Timeout),
+            (Occluded, Occluded),
+            (Outdated, Outdated),
+            (Lost, Lost),
+            (Validation, Validation),
+        ] {
+            assert_eq!(doubled(answer), mapped);
         }
     }
 }

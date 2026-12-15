@@ -814,7 +814,8 @@ and a glyph run is a primitive family of the segment.
   image age, so `damage::plan_frame` sends it into `RetainedTarget`, blitted whole to the surface.
   A full frame renders directly and invalidates the target; the next partial frame renders in
   full into it. A surface without `COPY_SRC`, and one whose output encoding is not the identity
-  (wide gamut, HDR), always goes through the target (`WindowSlot::needs_intermediate`).
+  (wide gamut, HDR), always goes through the target (`Configured::needs_intermediate` in
+  `surface/slot.rs`; `a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture`).
 - **The retained target commits only after submission**
   ([ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)). A partial
   candidate copies the committed pixels and repaints the damage; a failed candidate keeps the
@@ -872,9 +873,13 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   repaint staying owed (`a_suboptimal_window_frame_presents_configures_and_presents_once_more`,
   `a_second_pass_without_a_texture_answers_for_its_frame`). The episode is a field of the slot's
   configuration, so a configuration derived again from the surface's capabilities starts a new one
-  and a released surface leaves none. Those tests run on wgpu's no-op backend, whose surface hands
-  out no texture: a scripted acquisition (`testing::AcquireScript`) hands the slot an offscreen
-  texture made from its surface's configuration, which the frame draws into and no surface shows.
+  and a released surface leaves none. The slot's frame tests run on wgpu's no-op backend, whose
+  surface hands out no texture and whose adapter refuses every surface configure. A scripted
+  acquisition (`testing::AcquireScript`) hands the slot an offscreen texture of its
+  configuration's size, format and usage in place of the surface's; the refused configures count
+  the ones the slot made, and any other call wgpu refuses fails the test
+  (`testing::RefusedCalls`). What only a surface's own texture reaches is a
+  [gap](../../docs/gaps.md#no-engine-test-presents-to-a-surface).
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass
   through to wgpu and are unified per target by `Cargo.toml`, whose per-target entries must stay
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in

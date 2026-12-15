@@ -1091,6 +1091,13 @@ Seven limits of `flui-engine`, each stated where the code holds it:
 - The experiment ADR-0400 §6 sets before the golden target (30 snapshots run 100 times on the CI image and on two processor generations) has not run. The tolerance of 0 rests on two runs equal byte for byte on one Intel Xeon with AVX-512: whether runners of another processor family draw the same bytes on one Mesa version is not measured.
 - The goldens cover SDF cards, the blend modes, the Dual Kawase backdrop blur, distance-field and `COLRv1` text and one PBR scene with weighted blended transparency, on Vulkan alone. Not covered: image draws and image filters other than the blur, colour filters and shader masks, path strokes and dashes, gradients in Oklab, a scene with damage (a partial repaint), and the GL backend. The comparison is exact per channel; no SSIM or other perceptual metric is built, and ADR-0400 §6 weighs a tolerance only as one measured for an adapter.
 
+### No engine test presents to a surface
+
+> **Environments:** all · **Who it hurts:** Contributors, whose change to what a window frame does with its surface's own texture is held by no test of the engine · **Parity:** none (a test tier)
+
+- `flui-engine`'s window slot tests run on wgpu's no-op backend, whose surface answers every acquisition `Timeout`, and no test can make a `wgpu::SurfaceTexture`. A scripted acquisition (`testing::AcquireScript`) hands the slot an offscreen texture in its place, so those tests run a window frame through its plans, its passes, the notification before the present, the configure a suboptimal texture is owed and the pass after it, and read the frame's answer, the presents announced, the counters and each call wgpu refuses. Three things run in no engine test: the surface's own texture (`SwapchainTexture::Surface` and the `Queue::present` that shows it), the order of the notification and the present, which a scripted texture's present cannot show, and the pixels of a window frame, since the no-op backend executes nothing. The frame protocol's pixels are held by the headless suites, which present to no surface.
+- The entry closes when an engine test presents to a real surface and reads it back, on a software adapter CI can run.
+
 ### Desktop probes drive the desktop the user works on
 
 > **Environments:** Windows · **Who it hurts:** Contributors whose machine runs the probes, and the probes, which fail when the user moves the mouse · **Parity:** none (test infrastructure)

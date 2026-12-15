@@ -215,6 +215,18 @@ impl WindowSlot {
         }
     }
 
+    /// The slot as if its surface also offered `COPY_SRC`: with the identity
+    /// output of 8-bit sRGB, a frame painted in full draws straight into the
+    /// surface's texture, and no intermediate target comes between them.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn offering_copy_src(mut self) -> Self {
+        if let Some(configured) = self.configured.as_mut() {
+            configured.supports_copy_src = true;
+            configured.config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        self
+    }
+
     /// Give the surface `size` device pixels, both sides positive and within
     /// the device's limit.
     ///
@@ -816,40 +828,21 @@ struct Acquire<'a, 'g> {
     answers: Option<&'a mut AcquireScript>,
 }
 
-#[cfg(all(test, feature = "testing"))]
-impl Acquire<'_, '_> {
-    /// A texture as the surface's configuration describes its own, for a
-    /// scripted acquisition to hand out.
-    fn scripted_texture(&self) -> SwapchainTexture {
-        SwapchainTexture::Scripted(self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("scripted surface texture"),
-            size: wgpu::Extent3d {
-                width: self.config.width,
-                height: self.config.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.config.format,
-            usage: self.config.usage,
-            view_formats: &self.config.view_formats,
-            texture_binding_view_dimension: None,
-        }))
-    }
-}
-
 impl SurfaceAcquireBackend for Acquire<'_, '_> {
     type Frame = SwapchainTexture;
 
     fn acquire(&mut self) -> SurfaceAcquireOutcome<Self::Frame> {
         #[cfg(all(test, feature = "testing"))]
         if let Some(answer) = self.answers.as_deref_mut().map(AcquireScript::answer) {
+            let texture = || {
+                SwapchainTexture::Scripted(crate::testing::scripted_surface_texture(
+                    self.gpu.device,
+                    self.config,
+                ))
+            };
             return match answer {
-                ScriptedAcquire::Success => SurfaceAcquireOutcome::Success(self.scripted_texture()),
-                ScriptedAcquire::Suboptimal => {
-                    SurfaceAcquireOutcome::Suboptimal(self.scripted_texture())
-                }
+                ScriptedAcquire::Success => SurfaceAcquireOutcome::Success(texture()),
+                ScriptedAcquire::Suboptimal => SurfaceAcquireOutcome::Suboptimal(texture()),
                 ScriptedAcquire::Timeout => SurfaceAcquireOutcome::Timeout,
                 ScriptedAcquire::Occluded => SurfaceAcquireOutcome::Occluded,
                 ScriptedAcquire::Outdated => SurfaceAcquireOutcome::Outdated,

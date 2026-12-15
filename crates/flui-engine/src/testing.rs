@@ -1023,13 +1023,13 @@ impl flui_platform::DisplayConnection for FakeDisplay {}
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
 /// presents to. It records whether the host asked to keep it past its close
 /// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
-/// and each frame that told it a present follows
+/// and the frame each pass named when it told the window a present follows
 /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
-    presents_announced: std::sync::atomic::AtomicUsize,
+    announced: flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
 }
 
 impl FakeWindow {
@@ -1039,7 +1039,7 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
-            presents_announced: std::sync::atomic::AtomicUsize::new(0),
+            announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
         }
     }
 
@@ -1050,12 +1050,12 @@ impl FakeWindow {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// How many presents a renderer announced to this window: one for each
-    /// pass of a frame that reached its present.
+    /// The presents a renderer announced to this window, in order: the frame
+    /// each named (`None` for a scene lent outside the frames), one for each
+    /// pass that reached its present.
     #[must_use]
-    pub fn presents_announced(&self) -> usize {
-        self.presents_announced
-            .load(std::sync::atomic::Ordering::SeqCst)
+    pub fn announced_presents(&self) -> Vec<Option<flui_foundation::FrameStamp>> {
+        self.announced.lock().clone()
     }
 }
 
@@ -1085,11 +1085,10 @@ impl raw_window_handle::HasDisplayHandle for FakeWindow {
 impl flui_platform::SurfaceTarget for FakeWindow {
     fn pre_present_notify(
         &self,
-        _frame: Option<flui_foundation::FrameStamp>,
+        frame: Option<flui_foundation::FrameStamp>,
         _statistics: flui_platform::SwapChainStatistics,
     ) {
-        self.presents_announced
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.announced.lock().push(frame);
     }
 
     fn keep_past_close(&self) {
@@ -1126,19 +1125,19 @@ pub(crate) enum ScriptedAcquire {
 #[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct AcquireScript {
-    first: std::collections::VecDeque<ScriptedAcquire>,
+    first: VecDeque<ScriptedAcquire>,
     rest: ScriptedAcquire,
 }
 
 #[cfg(test)]
 impl AcquireScript {
     /// `first`, in order, then `rest` for every later acquisition.
-    pub(crate) fn first(
+    pub(crate) fn new(
         first: impl IntoIterator<Item = ScriptedAcquire>,
         rest: ScriptedAcquire,
     ) -> Self {
         Self {
-            first: first.into_iter().collect(),
+            first: first.into_iter().collect::<VecDeque<ScriptedAcquire>>(),
             rest,
         }
     }
@@ -1153,7 +1152,59 @@ impl AcquireScript {
 #[cfg(test)]
 impl From<ScriptedAcquire> for AcquireScript {
     fn from(every: ScriptedAcquire) -> Self {
-        Self::first([], every)
+        Self::new([], every)
+    }
+}
+
+/// The texture a scripted acquisition hands a window slot in place of its
+/// surface's: an offscreen one of the size, format, usage and view formats
+/// of `config`, the slot's surface configuration. No surface shows it.
+#[cfg(test)]
+pub(crate) fn scripted_surface_texture(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scripted surface texture"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: config.usage,
+        view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// The calls wgpu refused on a device, as the text of each error: the
+/// device's uncaptured-error handler, replaced by one that keeps them.
+/// wgpu validates every call over its no-op backend, which executes none, so
+/// a test of a frame on that backend reads here whether the frame's passes,
+/// pipelines and bindings fit the textures they were given.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RefusedCalls(Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>);
+
+#[cfg(test)]
+impl RefusedCalls {
+    /// Keep what wgpu refuses on `device` from here on.
+    pub(crate) fn of(device: &wgpu::Device) -> Self {
+        let refused = Self::default();
+        let kept = Arc::clone(&refused.0);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            kept.lock().push(error.to_string());
+        }));
+        refused
+    }
+
+    /// What was refused since the last call, in order.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock())
     }
 }
 

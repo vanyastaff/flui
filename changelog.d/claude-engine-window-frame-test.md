@@ -1,4 +1,4 @@
 ### Added
 
-- **`flui-engine`**: `testing::FakeWindow::presents_announced` counts the presents a renderer
-  announced to the window, one for each pass of a frame that reached its present.
+- **`flui-engine`**: `testing::FakeWindow::announced_presents` lists the presents a renderer
+  announced to the window with the frame each named, one for each pass that reached its present.
