@@ -205,8 +205,9 @@ fn a_path_made_as_one_shape_records_the_clip_of_its_shape() {
 /// it stands, a corner below the smallest `f32`, and bounds that leave the
 /// bound only once they are fitted to the grid.
 ///
-/// Red-check: with the shape clipped whatever its node holds, the frame of
-/// the wide box is refused (`Unrepresentable`, clip payload).
+/// Red-check: with the shape clipped whatever its node holds, each row leaves
+/// the link of its shape, and the frame of the wide rounded box is refused
+/// (`Unrepresentable`, clip payload).
 #[test]
 fn a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path() {
     type Transform = fn(&mut FramePainter);
@@ -270,16 +271,21 @@ fn a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path() {
     }
     painter.finish_frame();
 
+    // Antialiased and rounded, so that the clip is a mask node and neither a
+    // scissor nor a slot: the node of the path packs the contour's points,
+    // each inside the bound.
+    let rounded = Path::from_rrect(RRect::from_rect_circular(wide, 9.5));
     let mut stage = Stage::new((SIZE, SIZE));
     let frame = stage
         .frame(|painter| {
-            painter.clip_path_operation(&Path::rectangle(wide), Clip::HardEdge, ClipOp::Intersect);
+            painter.clip_path_operation(&rounded, Clip::AntiAlias, ClipOp::Intersect);
             painter.draw_rect(
                 Rect::from_ltrb(-100.0, -100.0, 200.0, 200.0),
                 &Paint::fill(Color::GREEN),
             );
         })
         .expect("a frame clipped to the wide box renders");
+    assert_eq!(frame.work.clip_masks, 1, "{:?}", frame.work);
     for x in [0, 40, 95] {
         assert_eq!(pixel_at(&frame.pixels, SIZE, x, 9), BLACK, "above, {x}");
         assert_eq!(
@@ -597,9 +603,9 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
 /// the four samples of a path's tile.
 ///
 /// Red-check: with the clip of a rounded rectangle with an elliptical
-/// corner fitted to the grid, or the fill of a rectangle left on the path
-/// route, the first column of the shape off the grid reads a clip of 255
-/// over a fill of 128.
+/// corner fitted to the grid, pixel (16, 10) of that shape off the grid reads
+/// a clip of 0 over a fill of 128; with the fill of a rectangle left on the
+/// path route, pixel (12, 10) reads a clip of 0 over a fill of 64.
 #[test]
 fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
     type Transform = fn(&mut FramePainter);
@@ -717,7 +723,8 @@ fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
 /// Red-check: a clip left at the contour covers six of the eight sample
 /// columns of column 12 and keeps 64 of the fill's red there: row 25 reads
 /// (64, 191, 0) for the content's green. A rectangle's fill left on the path
-/// route covers 7 tenths of column 12, which reads (0, 179, 0).
+/// route runs three tenths into column 72, past its clip, which reads
+/// (128, 0, 0) for black.
 #[test]
 fn a_material_clips_where_its_fill_ends_off_the_grid() {
     let shapes = [
@@ -862,7 +869,7 @@ fn a_screen_of_material_cards_reads_no_clip_mask() {
 /// ends on a pixel boundary under its child.
 ///
 /// Red-check: with a path's fill left on the path route, each surface is
-/// tessellated and resolved through a supersampled tile of its own: 25
+/// tessellated and resolved through a supersampled tile of its own: 37
 /// passes for the frame's 2.
 #[test]
 fn a_screen_of_rectangular_materials_is_one_pass() {

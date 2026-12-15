@@ -115,15 +115,15 @@ pub(super) fn contour_of(path: &Path) -> Path {
 
 /// How far a pixel's coverage moves between a curve and its contour: a clip
 /// flattens a contour to within 0.1 device pixels of the curve
-/// (`record::clip_chain::flatten_path`), and an edge that crosses a pixel
-/// along its diagonal moves the pixel's coverage by that times the square
-/// root of 2.
+/// (`record::clip_chain::flatten_path`), an edge that crosses a pixel along
+/// its diagonal moves the pixel's coverage by that times the square root of
+/// 2, which is 36 of 255, and each mask counts whole samples of its 64.
 pub(super) const FLATTENED: u8 = 40;
 
 /// How far a draw's clip slot stands from the area a pixel has inside the
 /// clip: the slot feathers its edge by a smoothstep across one pixel
-/// (`sdfToAlpha`), which leaves the area's straight ramp by at most 0.0963 of
-/// a pixel's coverage, a quarter of the way in from either end.
+/// (`sdfToAlpha`), which leaves the area's straight ramp by at most 0.0962 of
+/// a pixel's coverage, 0.211 of the way in from either end.
 pub(super) const RAMP: u8 = 25;
 
 /// How far the fill of a path stands from the area a pixel has inside it: a
