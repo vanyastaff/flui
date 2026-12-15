@@ -598,6 +598,14 @@ pub(super) fn close_this_window(dispatcher: PresentationDispatcher) {
     if let Err(error) = close_presentation(dispatcher, dispatcher.address.presentation_id) {
         tracing::warn!(?dispatcher, ?error, "close_this_window: dispatch refused");
     }
+    // A window opened through `Windows` ends its record (ADR-0446); the table
+    // ignores every other window.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    super::window_host::window_closed(dispatcher.address);
 }
 
 /// Route every input event of `window` to its UI runtime: the one input wiring
