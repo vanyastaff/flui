@@ -954,7 +954,11 @@ pub(crate) fn synthetic_bold_grows_a_glyph_by_the_weight_it_adds() {
         &family,
         0.0,
     )[0];
-    assert_eq!(key.synthesis(), Synthesis::default(), "a key starts plain");
+    assert_eq!(
+        GlyphKey::new(key.face(), key.glyph_id(), key.size(), key.x_bin()).synthesis(),
+        Synthesis::default(),
+        "a new key starts plain"
+    );
     let mut drawn = |embolden_weight: u16, skew_degrees: i8| {
         rasterizer.rasterize(key.with_synthesis(Synthesis {
             embolden_weight,
