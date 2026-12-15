@@ -66,6 +66,14 @@ pub(in crate::app) mod placement;
     not(target_arch = "wasm32")
 ))]
 mod raster_idle_tests;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod window_host_tests;
 mod window_install;
 pub(in crate::app) mod window_routes;
 

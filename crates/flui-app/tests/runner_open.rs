@@ -188,14 +188,26 @@ pub(crate) fn an_undeclared_scheme_opens_nothing() {
     drop(run);
 }
 
+/// Opened files reach `on_open_files` in order, beside the loop's `Windows`,
+/// which opens a window for a document.
 pub(crate) fn opened_files_reach_on_open_files() {
     let built = Built::default();
     let heard = Rc::new(RefCell::new(Vec::new()));
     let files = Rc::clone(&heard);
-    let application = Application::new().on_open_files(move |opened: &[OpenedFile], _| {
+    let document: Rc<RefCell<Option<flui_view::OpenWindow>>> = Rc::default();
+    let opened_for = Rc::clone(&document);
+    let application = Application::new().on_open_files(move |opened: &[OpenedFile], windows| {
         files
             .borrow_mut()
             .extend(opened.iter().map(|file| file.path.clone()));
+        let windows = windows.expect("the desktop runner hands on_open_files the capability");
+        let window = windows
+            .open(
+                flui_view::NewWindow::new().title("Document"),
+                SizedBox::new(10.0, 10.0),
+            )
+            .expect("the runner admits the open");
+        opened_for.replace(Some(window));
     });
     let run = HeadlessRun::start(application, router("main", &built));
     run.run_owner_turn();
@@ -212,6 +224,20 @@ pub(crate) fn opened_files_reach_on_open_files() {
             std::path::PathBuf::from("/a.note"),
             std::path::PathBuf::from("/b.note")
         ]
+    );
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    let state = document
+        .borrow()
+        .as_ref()
+        .map(flui_view::OpenWindow::state)
+        .expect("the callback opened a window");
+    assert!(state.is_open(), "the document's window opens: {state:?}");
+    assert_eq!(
+        run.open_windows().len(),
+        2,
+        "the main window and the document's"
     );
     drop(run);
 }

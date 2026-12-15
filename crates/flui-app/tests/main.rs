@@ -242,8 +242,25 @@ fn runner_windows() {
                 runner_windows::a_window_the_user_closes_reads_closed as fn(),
             ),
             (
-                "runner_windows::a_quit_ends_an_open_on_ready_asked_for",
-                runner_windows::a_quit_ends_an_open_on_ready_asked_for as fn(),
+                "runner_windows::a_quit_closes_a_window_on_ready_opened",
+                runner_windows::a_quit_closes_a_window_on_ready_opened as fn(),
+            ),
+            (
+                "runner_windows::an_open_from_the_last_window_keeps_the_loop",
+                runner_windows::an_open_from_the_last_window_keeps_the_loop as fn(),
+            ),
+            (
+                "runner_windows::a_root_that_panics_while_mounting_fails_as_panicked",
+                runner_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
+            ),
+            (
+                "runner_windows::dropping_an_opening_window_leaves_no_window",
+                runner_windows::dropping_an_opening_window_leaves_no_window as fn(),
+            ),
+            (
+                "runner_windows::a_held_window_refuses_its_owner_and_close_now_passes_the_hold",
+                runner_windows::a_held_window_refuses_its_owner_and_close_now_passes_the_hold
+                    as fn(),
             ),
         ],
     );

@@ -123,9 +123,19 @@ impl OpeningWindow {
     }
 }
 
-/// Install `root` in `host_window`, the window `opening` opened, as the run's main
-/// window or another (`is_main_window`: whether its runtime takes the opened URL for the
-/// application).
+/// Which window an installation makes.
+pub(super) enum InstalledWindow {
+    /// The run's main window, whose runtime takes the opened URL for the
+    /// application.
+    Main,
+    /// Another window; one opened through `Windows` carries the first frame
+    /// its open is answered at, which reads the panics its tree recovers from
+    /// until then.
+    Other(Option<Rc<super::window_host::FirstMount>>),
+}
+
+/// Install `root` in `host_window`, the window `opening` opened, as the
+/// `installed` window.
 pub(super) fn install_desktop_window<V>(
     root: V,
     config: &AppConfig,
@@ -133,13 +143,17 @@ pub(super) fn install_desktop_window<V>(
     host_window: Rc<dyn HostWindow>,
     host_lifecycle: AppLifecycleState,
     opening: OpeningWindow,
-    is_main_window: bool,
+    installed: InstalledWindow,
 ) -> Result<RenderedMain, crate::app::AppWindowError>
 where
     V: View + Clone + 'static,
 {
     let presentation_window = super::presentation_window(Rc::clone(&host_window))
         .with_pointer_resampling(config.pointer_resampling);
+    let (is_main_window, first_mount) = match installed {
+        InstalledWindow::Main => (true, None),
+        InstalledWindow::Other(first_mount) => (false, first_mount),
+    };
     let window = Rc::clone(presentation_window.window());
     let mut rollback = std::mem::DropGuard::new(
         (Rc::clone(&window), None::<PresentationDispatcher>),
@@ -198,7 +212,15 @@ where
     // Typed frame-failure route: failures are contained
     // per presentation either way; this only adds the embedder's
     // delivery.
-    config.install_frame_failure_handler(&ui_runtime);
+    match &first_mount {
+        Some(mount) => {
+            let mount = Rc::clone(mount);
+            config.install_frame_failure_handler_beside(&ui_runtime, move |report| {
+                mount.witness(report);
+            });
+        }
+        None => config.install_frame_failure_handler(&ui_runtime),
+    }
     ui_runtime.set_frame_failure_detail(config.frame_failure_detail);
     config.install_input_tap(&ui_runtime);
     config.install_dev_tree_observer(&ui_runtime);
@@ -326,6 +348,7 @@ where
                 deadlines,
                 reveal_window: Rc::downgrade(&window),
                 device_retry,
+                first_mount,
             },
         ))
         .map_err(|error| crate::app::AppWindowError::Mount {
@@ -449,6 +472,9 @@ pub(super) struct DesktopFrameDriver {
     pub(super) scene_plugin: ScenePlugin,
     pub(super) reveal_window: std::rc::Weak<dyn PlatformWindow>,
     pub(super) device_retry: Option<crate::app::application_control::DeviceRetryWatch>,
+    /// The first frame of a window opened through `Windows`, which answers
+    /// its open; taken by that frame.
+    pub(super) first_mount: Option<Rc<super::window_host::FirstMount>>,
 }
 
 /// Presentation-owned pacing sources, retained even while its driver is leased.
@@ -562,6 +588,13 @@ impl DesktopFrameDriver {
         // wake's frame.
         let _paced = caught.contain(|| self.after_settled(settled, crate::app::runner::run_now()));
         let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
+        // A wake that ran its frame, or panicked in it, has built the root a
+        // window opened through `Windows` mounted: its open is answered.
+        if deferred != Some(true)
+            && let Some(mount) = self.first_mount.take()
+        {
+            mount.frame_ran();
+        }
         // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
         // that panicked reports it now.

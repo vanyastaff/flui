@@ -1173,6 +1173,7 @@ where
                 // A restart a frame finds due runs in the owner turn this asks
                 // for. The hook's wake asks for one too, in which a loop with
                 // no UI runtime polls it.
+                let windows_proxy = proxy.clone();
                 let turn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                     let _ = proxy.wake();
                 });
@@ -1191,7 +1192,10 @@ where
                         kept: None,
                         restart_turn_asked: false,
                         restarting: None,
-                        windows: super::window_host::LoopWindows::new(&application.config),
+                        windows: super::window_host::LoopWindows::new(
+                            &application.config,
+                            windows_proxy,
+                        ),
                     });
                 });
                 match compose(application, registry) {
@@ -1385,7 +1389,7 @@ where
             window,
             host,
             carried,
-            true, // the run's main window
+            super::desktop::InstalledWindow::Main,
         )
     });
     APP_RUNTIME.with(|slot| {

@@ -1,17 +1,22 @@
 //! A window opened through `Windows` on the desktop runner (ADR-0446): one a
 //! widget opens from `init_state` and one `on_ready` opens each reach `Open`
 //! with a handle and a platform window of the loop, and dropping the
-//! `OpenWindow` asks that window to close for its owner; a user close reads
-//! `Closed`, and a quit ends an open the application just asked for.
+//! `OpenWindow` asks that window to close for its owner, which a hold of the
+//! window's guard refuses as `CloseReason::Owner`; `close_now` passes the
+//! hold; a user close reads `Closed`; a drop before the owner turn leaves no
+//! window; a root that panics as it mounts fails as `Panicked`; a quit the
+//! application asks for closes an opened window; and a window the last
+//! window opens as it closes opens and keeps the loop.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_app::Application;
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle};
+use flui_app::{AppConfig, Application, CloseRequestHandler, CloseResponse, ExitPolicy};
+use flui_native::testing::HeadlessPlatform;
 use flui_view::{
-    BuildContext, IntoView, LifecycleContext, NewWindow, OpenError, OpenState, OpenWindow,
-    StatefulView, View, ViewState, Windows,
+    BuildContext, CloseGuard, CloseHold, CloseReason, IntoView, LifecycleContext, NewWindow,
+    OpenError, OpenState, OpenWindow, StatefulView, View, ViewState, Windows,
 };
 use flui_widgets::SizedBox;
 
@@ -180,11 +185,13 @@ pub(crate) fn a_window_the_user_closes_reads_closed() {
     drop(run);
 }
 
-/// An application that asks to quit as it opens a window ends the open: the
-/// quit asks every window first, so the window opens and the quit closes it,
-/// or the quit is noted first and fails the open as `Quitting`; the record
-/// never stays `Opening` or `Open`.
-pub(crate) fn a_quit_ends_an_open_on_ready_asked_for() {
+/// An application that asks to quit as it opens a window ends the open as
+/// `Closed`: the open is installed at the owner turn before the quit's, and
+/// the quit asks every window to close, the opened one included. A quit the
+/// platform delivers fails an open still waiting or mounting as `Quitting`
+/// instead (`a_restart_fails_an_open_the_retired_application_asked_for`
+/// drives that cancel).
+pub(crate) fn a_quit_closes_a_window_on_ready_opened() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
     let application = Application::new().on_ready(move |handle, windows| {
@@ -208,11 +215,271 @@ pub(crate) fn a_quit_ends_an_open_on_ready_asked_for() {
         .expect("the window was opened")
         .state();
     assert!(
-        matches!(
-            state,
-            OpenState::Closed | OpenState::Failed(OpenError::Quitting)
-        ),
-        "the quit ends the open: {state:?}"
+        matches!(state, OpenState::Closed),
+        "the quit closes the opened window: {state:?}"
     );
     drop(run);
+}
+
+/// What an [`Content`] shares with the test.
+#[derive(Clone, Default)]
+struct Shared {
+    /// The close guard of the opened window's content, once it is built.
+    guard: Rc<RefCell<Option<CloseGuard>>>,
+    /// The holds the content took over its window's close.
+    holds: Rc<RefCell<Vec<CloseHold>>>,
+}
+
+/// The content of a window `on_ready` opens: acquires its window's close
+/// guard, holds the close when `hold` is set, and panics as it is built
+/// when `panics` is.
+#[derive(Clone)]
+struct Content {
+    shared: Shared,
+    hold: bool,
+    panics: bool,
+}
+
+struct ContentState;
+
+impl StatefulView for Content {
+    type State = ContentState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        assert!(!self.panics, "the opened window's root panics");
+        let guard = ctx.close_guard().expect("a hosted window has a guard");
+        if self.hold {
+            self.shared.holds.borrow_mut().push(guard.hold());
+        }
+        self.shared.guard.replace(Some(guard));
+        ContentState
+    }
+}
+
+impl View for Content {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+impl ViewState<Content> for ContentState {
+    fn build(&self, _view: &Content, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A run whose `on_ready` opens a window showing `content`, kept in the
+/// returned cell.
+fn opening(content: Content) -> (HeadlessRunHandle, Kept) {
+    let kept = Kept::default();
+    let ready = Rc::clone(&kept);
+    let application = Application::new().on_ready(move |_, windows| {
+        let windows = windows.expect("the desktop runner hands on_ready the capability");
+        let window = windows
+            .open(NewWindow::new().title("Content"), content)
+            .expect("the runner admits the open");
+        ready.replace(Some(window));
+    });
+    (
+        HeadlessRun::start(application, SizedBox::new(10.0, 10.0)),
+        kept,
+    )
+}
+
+/// A window whose root panics while it mounts, in its first frame, fails as
+/// `Panicked` with the panic's text, and the runner closes it, as the
+/// headless host does.
+pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
+    let (run, kept) = opening(Content {
+        shared: Shared::default(),
+        hold: false,
+        panics: true,
+    });
+    match settle(&run, &kept) {
+        OpenState::Failed(OpenError::Panicked(text)) => {
+            assert!(text.contains("the opened window's root panics"), "{text}");
+        }
+        other => panic!("the window fails as panicked, got {other:?}"),
+    }
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    assert_eq!(run.open_windows().len(), 1, "the failed window closes");
+    drop(run);
+}
+
+/// Dropping the `OpenWindow` before the owner turn that opens it cancels the
+/// open: no window appears and its root is never built.
+pub(crate) fn dropping_an_opening_window_leaves_no_window() {
+    let shared = Shared::default();
+    let content = Content {
+        shared: shared.clone(),
+        hold: false,
+        panics: false,
+    };
+    let application = Application::new().on_ready(move |_, windows| {
+        let windows = windows.expect("the desktop runner hands on_ready the capability");
+        let window = windows
+            .open(NewWindow::new().title("Dropped"), content)
+            .expect("the runner admits the open");
+        assert!(matches!(window.state(), OpenState::Opening));
+        drop(window);
+    });
+    let run = HeadlessRun::start(application, SizedBox::new(10.0, 10.0));
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    assert_eq!(run.open_windows().len(), 1, "only the main window is open");
+    assert!(shared.guard.borrow().is_none(), "the root was never built");
+    drop(run);
+}
+
+/// Dropping the `OpenWindow` asks its window to close for its owner: a hold
+/// of the content's guard refuses, records the refusal as
+/// `CloseReason::Owner` and keeps the window with the loop; `close_now`
+/// closes a window past the hold.
+pub(crate) fn a_held_window_refuses_its_owner_and_close_now_passes_the_hold() {
+    for drop_first in [true, false] {
+        let shared = Shared::default();
+        let (run, kept) = opening(Content {
+            shared: shared.clone(),
+            hold: true,
+            panics: false,
+        });
+        assert!(settle(&run, &kept).is_open(), "the window opens");
+        let window = kept.borrow_mut().take().expect("on_ready opened a window");
+        if drop_first {
+            drop(window);
+            for _ in 0..4 {
+                run.run_owner_turn();
+            }
+            assert_eq!(run.open_windows().len(), 2, "the hold keeps the window");
+            let guard = shared.guard.borrow().clone().expect("guard acquired");
+            assert_eq!(
+                guard.pending().map(|pending| pending.reason()),
+                Some(CloseReason::Owner),
+                "the refusal is recorded as the owner's close"
+            );
+        } else {
+            window.close_now();
+            for _ in 0..4 {
+                run.run_owner_turn();
+            }
+            assert_eq!(run.open_windows().len(), 1, "close_now passes the hold");
+        }
+        drop(run);
+    }
+}
+
+/// Opens one window from `dispose` through the capability its state was
+/// born with.
+#[derive(Clone)]
+struct DisposeOpener {
+    kept: Kept,
+}
+
+struct DisposeOpenerState {
+    windows: Option<Windows>,
+    kept: Kept,
+}
+
+impl StatefulView for DisposeOpener {
+    type State = DisposeOpenerState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        DisposeOpenerState {
+            windows: ctx.windows(),
+            kept: Rc::clone(&self.kept),
+        }
+    }
+}
+
+impl View for DisposeOpener {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+impl ViewState<DisposeOpener> for DisposeOpenerState {
+    fn build(&self, _view: &DisposeOpener, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+
+    fn dispose(&mut self) {
+        let windows = self
+            .windows
+            .as_ref()
+            .expect("the runner gives the capability");
+        let window = windows
+            .open(NewWindow::new().title("After"), SizedBox::new(10.0, 10.0))
+            .expect("the runner admits the open");
+        self.kept.replace(Some(window));
+    }
+}
+
+/// Where the last window's code opens a window as that window closes.
+#[derive(Clone, Copy, Debug)]
+enum LastClose {
+    /// The application's close-request handler, which lets the close through.
+    Handler,
+    /// The `dispose` of a state of the closing window.
+    Dispose,
+}
+
+/// A window the last window's code opens as it closes, from the close
+/// handler or from a `dispose`, opens, and the loop goes on under
+/// `ExitPolicy::OnLastWindowClosed` with it as its one window.
+pub(crate) fn an_open_from_the_last_window_keeps_the_loop() {
+    for case in [LastClose::Handler, LastClose::Dispose] {
+        let kept = Kept::default();
+        let capability: Rc<RefCell<Option<Windows>>> = Rc::default();
+        let (opened, windows) = (Rc::clone(&kept), Rc::clone(&capability));
+        let mut config = AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed);
+        if matches!(case, LastClose::Handler) {
+            config = config.close_request_handler(CloseRequestHandler::new(move |_| {
+                if opened.borrow().is_none() {
+                    let windows = windows.borrow().clone().expect("on_ready kept it");
+                    let window = windows
+                        .open(NewWindow::new().title("After"), SizedBox::new(10.0, 10.0))
+                        .expect("the runner admits the open");
+                    opened.replace(Some(window));
+                }
+                CloseResponse::Close
+            }));
+        }
+        let ready = Rc::clone(&capability);
+        let application = Application::new()
+            .config(config)
+            .on_ready(move |_, windows| {
+                ready.replace(windows);
+            });
+        let platform = HeadlessPlatform::new();
+        let exit = platform.exit_reevaluation();
+        let root = DisposeOpener {
+            kept: Rc::clone(&kept),
+        };
+        let run = match case {
+            LastClose::Handler => {
+                HeadlessRun::start_on(application, SizedBox::new(10.0, 10.0), platform)
+            }
+            LastClose::Dispose => HeadlessRun::start_on(application, root, platform),
+        };
+        run.run_owner_turn();
+        let main = run.open_windows().pop().expect("the main window is open");
+        assert!(main.simulate_close(), "{case:?}: the main window closes");
+        // The loop asks whether to exit once the close is through.
+        exit.drive();
+        assert!(
+            kept.borrow().is_some(),
+            "{case:?}: the closing window opened one"
+        );
+        assert!(
+            run.is_running(),
+            "{case:?}: the opened window keeps the loop"
+        );
+        let state = settle(&run, &kept);
+        assert!(state.is_open(), "{case:?}: the window opens: {state:?}");
+        assert_eq!(run.open_windows().len(), 1, "{case:?}: the opened window");
+        drop(run);
+    }
 }

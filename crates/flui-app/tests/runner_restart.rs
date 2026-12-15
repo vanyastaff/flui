@@ -267,6 +267,125 @@ fn a_restart_closes_the_windows_the_application_opened_without_asking() {
     run.join().expect("the run ends");
 }
 
+/// A window the earlier application keeps through `Windows`.
+type KeptWindow = Rc<RefCell<Option<flui_view::OpenWindow>>>;
+
+/// A root whose `dispose` opens a window through the capability its state
+/// was born with, as the restart retires it.
+#[derive(Clone)]
+struct OpensAsItGoes {
+    kept: KeptWindow,
+}
+
+struct OpensAsItGoesState {
+    windows: Option<flui_view::Windows>,
+    kept: KeptWindow,
+}
+
+impl flui_view::StatefulView for OpensAsItGoes {
+    type State = OpensAsItGoesState;
+
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+        OpensAsItGoesState {
+            windows: ctx.windows(),
+            kept: Rc::clone(&self.kept),
+        }
+    }
+}
+
+impl flui_view::View for OpensAsItGoes {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+impl flui_view::ViewState<OpensAsItGoes> for OpensAsItGoesState {
+    fn build(
+        &self,
+        _view: &OpensAsItGoes,
+        _ctx: &dyn flui_view::BuildContext,
+    ) -> impl flui_view::IntoView {
+        flui_widgets::SizedBox::square(10.0)
+    }
+
+    fn dispose(&mut self) {
+        let windows = self
+            .windows
+            .as_ref()
+            .expect("the runner gives the capability");
+        let window = windows
+            .open(
+                flui_view::NewWindow::new(),
+                flui_widgets::SizedBox::square(10.0),
+            )
+            .expect("the retiring application's open is admitted");
+        self.kept.replace(Some(window));
+    }
+}
+
+/// §4 step 1, for the windows opened through `Windows` (ADR-0446): a window
+/// the earlier application kept open closes with the restart and its record
+/// reads `Closed`, and an open it asked for as it was retired fails as
+/// `Quitting`, since the application that asked is gone.
+fn a_restart_ends_the_opens_of_the_earlier_application() {
+    let hook = ScriptedReload::new();
+    hook.entry(runs(note(&Lives::new())));
+    let (open, asked) = (KeptWindow::default(), KeptWindow::default());
+    let ready = Rc::clone(&open);
+    let application = Application::new()
+        .config(development(&hook))
+        .on_ready(move |_, windows| {
+            let windows = windows.expect("the desktop runner hands on_ready the capability");
+            let window = windows
+                .open(
+                    flui_view::NewWindow::new(),
+                    flui_widgets::SizedBox::square(10.0),
+                )
+                .expect("the runner admits the open");
+            ready.replace(Some(window));
+        });
+    let run = running_with(
+        &hook,
+        application,
+        OpensAsItGoes {
+            kept: Rc::clone(&asked),
+        },
+    );
+    let state = |kept: &KeptWindow| {
+        kept.borrow()
+            .as_ref()
+            .map(flui_view::OpenWindow::state)
+            .expect("the window was opened")
+    };
+    assert!(
+        state(&open).is_open(),
+        "the earlier application's window opened"
+    );
+
+    hook.load(version(2, 2));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
+    assert!(
+        matches!(state(&open), flui_view::OpenState::Closed),
+        "the kept window closed with the restart: {:?}",
+        state(&open)
+    );
+    assert!(
+        matches!(
+            state(&asked),
+            flui_view::OpenState::Failed(flui_view::OpenError::Quitting)
+        ),
+        "the open the retired application asked for fails: {:?}",
+        state(&asked)
+    );
+    assert_eq!(
+        window_ids(&run).len(),
+        1,
+        "only the kept main window is open"
+    );
+    run.join().expect("the run ends");
+}
+
 /// §4 step 1: the earlier application's scope is dropped: its services are
 /// stopped before the entry runs.
 fn a_restart_drops_the_earlier_scope() {
@@ -1223,6 +1342,10 @@ fn runner_restart() {
             (
                 "a_restart_closes_the_windows_the_application_opened_without_asking",
                 a_restart_closes_the_windows_the_application_opened_without_asking,
+            ),
+            (
+                "a_restart_ends_the_opens_of_the_earlier_application",
+                a_restart_ends_the_opens_of_the_earlier_application,
             ),
             (
                 "a_restart_drops_the_earlier_scope",
