@@ -1021,18 +1021,13 @@ mod tests {
                 (held, held),
                 "{name}: its slot, and its chain alone"
             );
-            assert_eq!(
-                chain_of(ClipOp::Difference, None).1,
-                false,
+            assert!(
+                !chain_of(ClipOp::Difference, None).1,
                 "{name}: cut out, a slot cannot say it"
             );
-            assert_eq!(
-                chain_of(
-                    ClipOp::Intersect,
-                    Some(Rect::from_ltrb(0.0, 0.0, 80.0, 80.0))
-                )
-                .1,
-                false,
+            let under = Some(Rect::from_ltrb(0.0, 0.0, 80.0, 80.0));
+            assert!(
+                !chain_of(ClipOp::Intersect, under).1,
                 "{name}: under another clip"
             );
 
