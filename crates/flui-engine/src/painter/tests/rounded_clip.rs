@@ -1,114 +1,14 @@
 //! A rounded clip cuts at its own corners on every route a frame takes.
 
-use super::*;
+use super::{
+    clip_frames::{FLATTENED, Rendered, Stage, contour_of},
+    *,
+};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius};
 use flui_painting::{
-    paint::{Clip, Paint, Path, PathCommand},
+    paint::{Clip, Paint, Path},
     styling::Color,
 };
-
-/// What one frame cost and what it left in its target.
-struct Rendered {
-    work: crate::frame::encoder::GpuWork,
-    pixels: Vec<u8>,
-}
-
-/// One painter and its target, for the frames of one test.
-struct Stage {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-    painter: FramePainter,
-    target: wgpu::Texture,
-    view: wgpu::TextureView,
-    size: (u32, u32),
-}
-
-impl Stage {
-    fn new(size: (u32, u32)) -> Self {
-        let (device, queue) = test_device_and_queue();
-        let (target, view) = crate::tests::support::create_target(
-            &device,
-            "rounded clip",
-            size.0,
-            size.1,
-            READBACK_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        );
-        let painter = FramePainter::with_shared_device(
-            Arc::clone(&device),
-            Arc::clone(&queue),
-            READBACK_FORMAT,
-            size,
-        );
-        Self {
-            device,
-            queue,
-            painter,
-            target,
-            view,
-            size,
-        }
-    }
-
-    /// One frame over a black target.
-    fn frame(&mut self, draw: impl FnOnce(&mut FramePainter)) -> crate::error::Result<Rendered> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
-        {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
-        self.painter.begin_frame()?;
-        draw(&mut self.painter);
-        let rendered = self.painter.render_to_view(&self.view, &mut encoder);
-        let work = encoder.work();
-        let submitted = rendered.and_then(|()| self.painter.submit_encoder(encoder).map(drop));
-        self.painter.finish_frame();
-        submitted?;
-        Ok(Rendered {
-            work,
-            pixels: crate::tests::support::readback_bytes(
-                &self.device,
-                &self.queue,
-                &self.target,
-                self.size.0,
-                self.size.1,
-            ),
-        })
-    }
-}
-
-/// The curves of `path` in a path rebuilt command by command, which a clip
-/// resolves edge by edge whatever shape made them.
-fn contour_of(path: &Path) -> Path {
-    let mut contour = Path::new();
-    for command in path.commands() {
-        match command {
-            PathCommand::MoveTo(point) => contour.move_to(point),
-            PathCommand::LineTo(point) => contour.line_to(point),
-            PathCommand::QuadraticTo(control, end) => contour.quadratic_bezier_to(control, end),
-            PathCommand::CubicTo(first, second, end) => contour.cubic_to(first, second, end),
-            PathCommand::Close => contour.close(),
-        }
-    }
-    contour
-}
-
-/// How far a pixel's coverage moves between a curve and its contour: a clip
-/// flattens a contour to within 0.1 device pixels of the curve
-/// (`record::clip_chain::flatten_path`), and an edge that crosses a pixel
-/// along its diagonal moves the pixel's coverage by that times the square
-/// root of 2.
-const FLATTENED: u8 = 40;
 
 /// Three cards in one frame, each under its own rounded clip, are cut at the
 /// corners their contours have, at a ratio of 1 and of 2, antialiased and

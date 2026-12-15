@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod clip_frames;
 mod command_transform;
 mod external_surface;
 mod frame_graph;
