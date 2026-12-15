@@ -985,7 +985,9 @@ navigator of `WidgetsApp`. It answers `handles_back` and `pop_back` through the
 oldest live root only; a second root is warned about and waits until the first
 leaves. The slot holds the root weakly and the returned `BackRootRegistration`
 owns it, so the root lives exactly as long as its registration. Which nested
-navigator takes a Back is the root's descent, in `flui-widgets`, not the slot's.
+navigator takes a Back is the root's descent, in `flui-widgets`, not the slot's;
+the Back key and `NavigationOp::Pop` reach it through the slot as well, and
+descend on their own only where `has_back_root` answers `false`.
 
 ### Not adopted
 
