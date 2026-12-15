@@ -476,7 +476,12 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 | Axis-parallel hairline, butt or square caps | `fit_hairline` | an oblique line, round caps |
 | Hard and anti-aliased rectangle clip | `fit_edges` for scissor and link | off `Direct`: the bounding box is covered |
 | Rounded and superellipse clip | `fit_edges` on the bounds, `fit_cover` for the scissor | the corner curves |
-| Path clip bounds | `fit_cover`; a path made as one rectangle, rounded rectangle or rounded superellipse clips as that shape, by the two rows above | the path; an oval |
+| Path clip bounds | `fit_cover` | the path |
+
+A path made as one shape is routed before this table is read ([Shapes and paths](#shapes-and-paths)):
+its plain fill and its clip take the row of the shape they become, and a shape whose draw fits
+nothing (an oval, a rounded rectangle with an elliptical or wider corner) stands as recorded in
+both.
 
 A recording keys a chunk by the grid's variant and, under `Direct`, the rest frame's scale and
 fraction (`RasterKey::from_ctm`), so a carried translation replays through the whole-pixel
@@ -497,18 +502,23 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   nodes and `MAX_CLIP_EDGES` edges. Membership is Boolean on a common 8×8 sample grid before one
   `R8` coverage resolve; an all-hard expression tests the pixel centre once. Cumulative membership
   work is admitted per frame against a ceiling of 10⁹ units (`GpuResources::admit_clip_work`).
-- **A path made as one shape clips as that shape.** A clip to a path that is still one rectangle,
-  oval, rounded rectangle or rounded superellipse (`clip_geometry::PathShape`, read from the
-  path's shape hint) is recorded as the clip of that shape, whichever widget or command brought
-  it: its bounds fit the grid as the shape's do (an oval's stay as recorded), its mask tests a
-  sample against the shape's curve and answers the pixels clear of every corner of a box without
-  sampling, and a draw carries it in its slot where the slot is the shape, so a screen
-  of `Material` cards, each clipped to the path of its rounded rectangle, resolves no mask
+- **A clip to a path made as one shape is the clip of that shape** (`PathShape`, under
+  [Shapes and paths](#shapes-and-paths)), whichever widget or command brought the path. A
+  rectangle, and a rounded rectangle or superellipse the direct fill draws, leave what the clip
+  of that shape leaves, bounds fitted to the grid. An oval and a rounded rectangle with an
+  elliptical or wider corner leave a rounded link at their bounds as recorded, where their fill
+  stands. Such a mask tests a sample against the shape's curve, not against every edge of a
+  contour; a box on the axes answers the pixels clear of its corners without sampling, which an
+  oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
+  shape is read only where a mask node holds it (`clip_chain::node_holds`): a box wider than
+  `GPU_CLIP_LIMIT` between two points inside it, or an extent or radius an `f32` loses, keeps the
+  link of its path, so reading the shape refuses no frame the path would draw
   (`a_path_made_as_one_shape_records_the_clip_of_its_shape`,
-  `a_screen_of_material_cards_reads_no_clip_mask`,
+  `a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path`,
+  `a_path_made_as_one_shape_clips_the_pixels_its_contour_covers`,
   `several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours`).
 - **Any other path clip** lowers through Lyon into a bounded edge tape; the GPU evaluates the
-  fill rule at every sample against every edge, and the bounding box only limits work
+  fill rule at every antialiased sample against every edge, and the bounding box only limits work
   (`a_path_clip_lets_through_what_lies_inside_the_box_but_outside_the_shape` asserts the exterior
   keeps the backdrop; `an_empty_clip_path_clips_everything`).
 - **Superellipse clips** evaluate the n=4 curve at the membership samples with independent
@@ -623,6 +633,24 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Shapes and paths
 
+- **A path made as one shape is drawn and clipped as that shape.** `PathShape::of`
+  (`record/path_shape.rs`) answers the shape a path was constructed as and still is, from the
+  path's hint, and its two readers are `FramePainter::draw_path`, for an antialiased `SrcOver`
+  fill without a shader, and `FramePainter::clip_path_operation`. A rectangle becomes the
+  rectangle's draw, an oval the oval's, and a rounded rectangle or superellipse with circular
+  corners no wider than half its shorter side the direct SDF instance: one draw in the frame's
+  content pass, with no tile of its own. A `Material` fills its surface and clips its child by
+  the path of its shape, so a screen of them is one pass without a mask
+  (`a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape`,
+  `a_screen_of_material_cards_reads_no_clip_mask`,
+  `a_screen_of_rectangular_materials_is_one_pass`). One answer serves both readers, so the fill
+  and the clip of a path end at one edge: on the grid for the three shapes whose draw fits it,
+  as recorded for an oval and for a rounded rectangle with an elliptical or wider corner, whose
+  fill is tessellated (`a_path_made_as_one_shape_is_clipped_where_its_fill_ends`,
+  `a_material_clips_where_its_fill_ends_off_the_grid`). A rounded superellipse with such a
+  corner is no shape to either reader. Any other paint of such a path (a stroke, an aliased
+  fill, another blend, a shader) reads its curves
+  (`any_other_paint_of_a_path_made_as_one_shape_reads_its_curves`).
 - **The direct SDF route** draws circular-cornered rounded rectangles and superellipse path fills
   under antialiased `SrcOver` without a shader; radii must be finite, nonnegative and at most half
   either extent. Other corners, strokes and paints keep tessellation

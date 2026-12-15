@@ -9,13 +9,14 @@ use flui_painting::paint::Path;
 ///
 /// A path that holds one rectangle, oval, rounded rectangle or rounded
 /// superellipse is that shape wherever a frame reads it. A plain fill of it
-/// is the shape's own draw (`FramePainter::draw_path`): an instance in the
-/// pass of its neighbours, where the path route tessellates the contour and
-/// resolves a supersampled tile in two passes of its own. A clip to it is the
-/// shape's own clip (`FramePainter::clip_path_operation`): one test of a
-/// sample against the curve, and none for the pixels of an upright box clear
-/// of its corners, where the node of a path walks every flattened edge for
-/// every sample of every pixel (`replay::clip_mask::membership_work`).
+/// is the shape's own draw wherever the shape has one
+/// (`FramePainter::draw_path`): an instance in the pass of its neighbours,
+/// where the path route tessellates the contour and resolves a supersampled
+/// tile in two passes of its own. A clip to it is the shape's own clip
+/// (`FramePainter::clip_path_operation`): one test of a sample against the
+/// curve, and none for the pixels of an upright box clear of its corners,
+/// where the node of a path walks every flattened edge for every sample of
+/// every pixel (`replay::clip_mask::membership_work`).
 ///
 /// Both routes read the shape here, so the fill and the clip of one path end
 /// at one edge: on the device grid for a rectangle and for a rounded shape

@@ -1074,15 +1074,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, one that draws elliptical corners under a transform, and one that clips a large area to a free-form path · **Parity:** none (the engine)
 
-Eight limits of `flui-engine`, each stated where the code holds it:
+Nine limits of `flui-engine`, each stated where the code holds it:
 
 - a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
   changes the frame contract and needs its own ADR;
 - clip mask atlases are not bounded and a mask is not reused across frames;
-- a clip to a path that is no single shape tests each of 64 samples of every pixel of its box
-  against every edge of the path, so one of 780 by 500 device pixels with 40 edges asks for more
-  than the clip membership work a frame admits (`GpuResources::admit_clip_work`) and its frame is
-  refused; a mask that samples only the pixels an edge crosses is not built;
+- an antialiased clip to a path that is no single shape tests each of 64 samples of every pixel
+  of its box against every edge of the path, so one of 780 by 500 device pixels with 40 edges
+  asks for more than the clip membership work a frame admits (`GpuResources::admit_clip_work`)
+  and its frame is refused; a mask that samples only the pixels an edge crosses is not built;
+- a path made as a rectangle, or as a rounded rectangle or superellipse with circular corners,
+  is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its stroke, its
+  aliased, blended or shaded fill stand where the path was recorded while a clip to the same
+  path fits the device grid, up to half a pixel apart off the grid; and one whose radii are
+  written past half its shorter side (a pill as a radius of 999) is filled from its curves
+  through a tile of its own, and fitted by neither its fill nor its clip, since no reader
+  normalizes the radii before it asks whether the direct fill draws them;
 - no cap covers the engine's whole memory: `DrawItem` metadata is admitted by no budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, a filter's foreground input
