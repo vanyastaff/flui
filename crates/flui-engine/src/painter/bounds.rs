@@ -135,6 +135,14 @@ pub(super) fn segment_content_aabb(segment: &DrawSegment) -> Option<Rect<f64>> {
         )?);
     }
 
+    for instance in &segment.elliptical_rect_batch.instances {
+        union_aabb(transform_quad_aabb(
+            instance.bounds,
+            instance.transform,
+            instance.transform_translate,
+        )?);
+    }
+
     for instance in &segment.circle_batch.instances {
         let radius = instance.center_radius[2].max(1e-6);
         union_aabb(transformed_circle_aabb(

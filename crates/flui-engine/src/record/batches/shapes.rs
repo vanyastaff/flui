@@ -84,6 +84,15 @@ pub(super) fn affine_rect_instance(
     )
 }
 
+/// The corners an instanced rounded box fill bends.
+#[derive(Debug, Clone, Copy)]
+enum FillCorners {
+    /// Circular or elliptical arcs.
+    Arcs(crate::record::instancing::BoxCorners),
+    /// `n = 4` superellipse corners of these circular radii.
+    Superellipse([f32; 4]),
+}
+
 /// The four device corners of a fitted rectangle, clockwise from the top
 /// left: the four-vertex route's rectangle on the grid (ADR-0425 §4).
 fn fitted_corners(fitted: &crate::record::state_stack::Fitted) -> [Point<f64>; 4] {
@@ -420,21 +429,24 @@ impl DrawBatcher {
                 return;
             }
 
-            // SrcOver rrect: preserve local curvature through non-translation transforms.
-            let radii = [
-                rrect.top_left.x.max(rrect.top_left.y).max(0.0) as f32,
-                rrect.top_right.x.max(rrect.top_right.y).max(0.0) as f32,
-                rrect.bottom_right.x.max(rrect.bottom_right.y).max(0.0) as f32,
-                rrect.bottom_left.x.max(rrect.bottom_left.y).max(0.0) as f32,
-            ];
+            // SrcOver rrect: preserve local curvature through non-translation
+            // transforms, each corner the ellipse it is.
+            let corners = crate::record::instancing::BoxCorners::of_normalized(
+                rrect.rect,
+                [
+                    rrect.top_left,
+                    rrect.top_right,
+                    rrect.bottom_right,
+                    rrect.bottom_left,
+                ],
+            );
             Self::record_rounded_box_fill(
                 target,
                 state,
                 rrect.rect,
                 color,
-                radii,
+                FillCorners::Arcs(corners),
                 paint.anti_alias,
-                false,
             );
         } else {
             if let Some(outer) = super::bands::stroke_band_outer(&rrect, paint)
@@ -479,13 +491,35 @@ impl DrawBatcher {
         state: &GpuStateStack,
         rect: Rect<f64>,
         color: flui_painting::styling::Color,
-        radii: [f32; 4],
+        corners: FillCorners,
         anti_alias: bool,
-        superellipse: bool,
     ) {
+        use crate::record::instancing::{BoxCorners, EllipticalRectInstance};
         if !(rect.width() > 0.0 && rect.height() > 0.0 && rect.is_finite()) {
             return;
         }
+        // An elliptical box is placed as a circular one with no radii, whose
+        // placement its own instance takes.
+        let (radii, superellipse, elliptical) = match corners {
+            FillCorners::Arcs(BoxCorners::Circular(radii)) => (radii, false, None),
+            FillCorners::Arcs(BoxCorners::Elliptical { x, y }) => ([0.0; 4], false, Some((x, y))),
+            FillCorners::Superellipse(radii) => (radii, true, None),
+        };
+        if let Some((x, y)) = elliptical
+            && !x.into_iter().chain(y).all(f32::is_finite)
+        {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::Unrepresentable {
+                        context: "shape rect packing",
+                    },
+                ));
+            return;
+        }
+        // From a recorded radius to the units of the instance's bounds.
+        let mut radius_scale = 1.0;
         let mut instance = match state.fit_edges(rect) {
             // The bounds go through the grid (ADR-0425 §4); the radii keep
             // their recorded values, clamped to the fitted size, and the corner
@@ -514,6 +548,7 @@ impl DrawBatcher {
                     .pixel_frame()
                     .expect("BUG: a fitted rectangle is fitted on a Direct grid")
                     .scale();
+                radius_scale = EllipticalRectInstance::fitted_radius_scale(&fitted, scale);
                 crate::record::instancing::RectInstance::rounded_rect_corners(
                     &fitted, scale, color, radii,
                 )
@@ -534,6 +569,21 @@ impl DrawBatcher {
             instance = instance.aliased();
         }
         let clip_id = Self::intern_state_clip(target, state);
+        if let Some((x, y)) = elliptical {
+            let instance = EllipticalRectInstance::placed_as(&instance, radius_scale, x, y);
+            let batch = &mut target.segment.elliptical_rect_batch;
+            let _ = batch.add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+            let run = batch.len().saturating_sub(1)..batch.len();
+            target
+                .segment
+                .record_run(DrawRun::EllipticalRect(run), state.clip_chain_ref());
+            DrawSegment::push_scissor_region(
+                &mut target.segment.budget,
+                &mut target.segment.elliptical_rect_scissors,
+                state.current_scissor(),
+            );
+            return;
+        }
         let _ = target
             .segment
             .rect_batch
@@ -595,9 +645,8 @@ impl DrawBatcher {
                 state,
                 rsuperellipse.outer_rect(),
                 color,
-                radii,
+                FillCorners::Superellipse(radii),
                 paint.anti_alias,
-                true,
             );
             return;
         }

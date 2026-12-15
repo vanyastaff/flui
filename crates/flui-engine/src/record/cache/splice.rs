@@ -48,6 +48,7 @@ impl DrawSegment {
         let Self {
             budget: _,
             rect_batch: _,
+            elliptical_rect_batch: _,
             circle_batch: _,
             arc_batch: _,
             shadow_batch: _,
@@ -63,6 +64,7 @@ impl DrawSegment {
             glyph_batch: _,
             glyph_scissors: _,
             rect_scissors: _,
+            elliptical_rect_scissors: _,
             circle_scissors: _,
             arc_scissors: _,
             shadow_scissors: _,
@@ -78,6 +80,7 @@ impl DrawSegment {
         } = &*self;
         let ChunkRecording {
             rects,
+            elliptical_rects,
             circles,
             arcs,
             shadows,
@@ -94,6 +97,7 @@ impl DrawSegment {
             first_batch_grew,
             glyph_scissors,
             rect_scissors,
+            elliptical_rect_scissors,
             circle_scissors,
             arc_scissors,
             shadow_scissors,
@@ -152,6 +156,7 @@ impl DrawSegment {
         let entry = ambient.clip;
         let bases = ArenaBases {
             rects: self.rect_batch.instances.len(),
+            elliptical_rects: self.elliptical_rect_batch.instances.len(),
             circles: self.circle_batch.instances.len(),
             arcs: self.arc_batch.instances.len(),
             shadows: self.shadow_batch.instances.len(),
@@ -179,6 +184,18 @@ impl DrawSegment {
             self.rect_batch.instances.extend(
                 &mut self.budget,
                 rects
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.elliptical_rect_batch
+                .instances
+                .extend_from_slice(&mut self.budget, elliptical_rects);
+        } else {
+            self.elliptical_rect_batch.instances.extend(
+                &mut self.budget,
+                elliptical_rects
                     .iter()
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
@@ -319,6 +336,7 @@ impl DrawSegment {
         }
         for (regions, captured) in [
             (&mut self.rect_scissors, rect_scissors),
+            (&mut self.elliptical_rect_scissors, elliptical_rect_scissors),
             (&mut self.circle_scissors, circle_scissors),
             (&mut self.arc_scissors, arc_scissors),
             (&mut self.shadow_scissors, shadow_scissors),

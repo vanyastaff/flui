@@ -240,7 +240,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         run: &DrawRun,
         tess: Option<&PreparedTess>,
-        buffers: &[Option<wgpu::Buffer>; 8],
+        buffers: &[Option<wgpu::Buffer>; 9],
         gradient_mesh: Option<&GradientMesh>,
         stops: Option<&wgpu::BindGroup>,
         clip_table_binding: &wgpu::BindGroup,

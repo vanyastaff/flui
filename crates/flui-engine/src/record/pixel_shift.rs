@@ -36,7 +36,8 @@ use crate::record::effects::{
     LinearGradientInstance, RadialGradientInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, GlyphInstance, RectInstance, TextureInstance,
+    ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, RectInstance,
+    TextureInstance,
 };
 use crate::record::vertex::Vertex;
 
@@ -150,6 +151,23 @@ impl Shift for RectInstance {
             clip_id: _,
             shape_flags: _,
             stroke_width: _,
+        } = &mut self;
+        place(bounds, *transform, transform_translate, by);
+        self
+    }
+}
+
+impl Shift for EllipticalRectInstance {
+    fn shifted(mut self, by: PixelShift) -> Self {
+        let Self {
+            bounds,
+            color: _,
+            radii_x: _,
+            radii_y: _,
+            transform,
+            transform_translate,
+            clip_id: _,
+            shape_flags: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self
@@ -321,9 +339,9 @@ mod tests {
     use std::mem::offset_of;
 
     use super::{
-        ArcInstance, CircleInstance, GlyphInstance, IDENTITY, LinearGradientInstance, PixelOrigin,
-        RadialGradientInstance, RectInstance, ShadowInstance, Shift, SweepGradientInstance,
-        TextureInstance, Vertex,
+        ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, IDENTITY,
+        LinearGradientInstance, PixelOrigin, RadialGradientInstance, RectInstance, ShadowInstance,
+        Shift, SweepGradientInstance, TextureInstance, Vertex,
     };
 
     /// `T` with every word a distinct whole float.
@@ -381,7 +399,12 @@ mod tests {
             ..patterned()
         };
         type Row = (&'static str, Vec<(usize, f32)>, Vec<usize>);
-        let rows: [Row; 13] = [
+        let baked_elliptical_rect = EllipticalRectInstance {
+            transform: IDENTITY,
+            transform_translate: [0.0; 2],
+            ..patterned()
+        };
+        let rows: [Row; 15] = [
             (
                 "an affine rect",
                 moved(patterned::<RectInstance>()),
@@ -391,6 +414,16 @@ mod tests {
                 "a baked rect",
                 moved(baked_rect),
                 vec![offset_of!(RectInstance, bounds)],
+            ),
+            (
+                "an affine elliptical rect",
+                moved(patterned::<EllipticalRectInstance>()),
+                vec![offset_of!(EllipticalRectInstance, transform_translate)],
+            ),
+            (
+                "a baked elliptical rect",
+                moved(baked_elliptical_rect),
+                vec![offset_of!(EllipticalRectInstance, bounds)],
             ),
             (
                 "a circle",

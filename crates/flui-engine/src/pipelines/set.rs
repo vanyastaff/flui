@@ -53,6 +53,7 @@ pub(crate) struct PipelineSet {
 
     pub(crate) instanced_rect: wgpu::RenderPipeline,
     pub(crate) instanced_rect_unclipped: wgpu::RenderPipeline,
+    pub(crate) instanced_elliptical_rect: wgpu::RenderPipeline,
     pub(crate) instanced_rect_opaque_z: wgpu::RenderPipeline,
     pub(crate) instanced_rrect_unclipped_z: wgpu::RenderPipeline,
     pub(crate) instanced_rrect_clipped_z: wgpu::RenderPipeline,
@@ -517,6 +518,19 @@ impl PipelineSet {
                 constants: &[],
             },
         );
+        let instanced_elliptical_rect = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &instanced_shape_clipped_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Elliptical Rect Shader",
+                pipeline_label: "Instanced Elliptical Rect Pipeline",
+                shader_source: crate::shaders::RECT_ELLIPTICAL,
+                instance_layout: crate::record::instancing::EllipticalRectInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
         let instanced_rect_opaque_z = create_unit_quad_pipeline_with_depth(
             gpu,
             surface_format,
@@ -779,6 +793,7 @@ impl PipelineSet {
             shape_cache,
             instanced_rect,
             instanced_rect_unclipped,
+            instanced_elliptical_rect,
             instanced_rect_opaque_z,
             instanced_rrect_unclipped_z,
             instanced_rrect_clipped_z,

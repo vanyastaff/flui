@@ -80,12 +80,12 @@ fn evalShadowCorner(
     if (q.x <= 0.0 || q.y <= 0.0) {
         return cur;
     }
-    let u = vec2<f32>(q.x / rx, q.y / ry);
-    let m = max(u.x, u.y);
-    let v = u / m;
     var d_local: f32;
     var n_local: vec2<f32>;
     if (is_superellipse) {
+        let u = vec2<f32>(q.x / rx, q.y / ry);
+        let m = max(u.x, u.y);
+        let v = u / m;
         let v2 = v * v;
         let norm4 = sqrt(sqrt(v2.x * v2.x + v2.y * v2.y));
         let norm_u = m * norm4;
@@ -95,12 +95,9 @@ fn evalShadowCorner(
         d_local = (norm_u - 1.0) / grad_len;
         n_local = (grad / grad_len) * csgn;
     } else {
-        let lv = max(length(v), 1e-20);
-        let norm_u = m * lv;
-        let grad = vec2<f32>(v.x / rx, v.y / ry) / lv;
-        let grad_len = max(length(grad), 1e-20);
-        d_local = (norm_u - 1.0) / grad_len;
-        n_local = (grad / grad_len) * csgn;
+        let field = ellipseQuadrantField(q, vec2<f32>(rx, ry));
+        d_local = field.x;
+        n_local = field.yz * csgn;
     }
     let slope = vec2<f32>(
         dot(n_local, inv_linear.xy),
