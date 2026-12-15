@@ -6,7 +6,7 @@
 
 use flui::prelude::*;
 use flui::testing::golden::{self, Held};
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
 
 /// Whether the run requires every golden to be verified.
@@ -78,7 +78,7 @@ fn a_held_frame_holds_its_golden() {
     let goldens = golden::goldens!();
     let mut t = Tester::mount_in(card(), window());
     let held = t.settle().golden(&goldens, "facade_card");
-    if required() {
+    if required() && std::env::var_os("FLUI_BLESS").is_none() {
         assert_eq!(held, Held::Matches, "the run requires a verified golden");
     }
 }
@@ -88,6 +88,10 @@ fn a_golden_name_is_refused_before_the_frame_is_drawn() {
     let goldens = golden::goldens!();
     let mut t = Tester::mount_in(card(), window());
     let refused = t.settle().try_golden(&goldens, "Card-1");
-    let error = refused.expect_err("an upper-case name with a dash is refused on every host");
-    assert!(error.to_string().contains("Card-1"), "{error}");
+    // The check that runs before the renderer says the name alone; a refusal after the frame
+    // was drawn, or of a host with no renderer, opens with the name and a colon.
+    let Err(TestError::Golden { reason, .. }) = &refused else {
+        panic!("an upper-case name with a dash is refused as a golden failure: {refused:?}");
+    };
+    assert!(reason.starts_with("the golden name \"Card-1\""), "{reason}");
 }
