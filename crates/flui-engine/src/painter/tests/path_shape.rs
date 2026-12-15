@@ -586,7 +586,12 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
                 "{shape}, {name}: the contour's pixels"
             );
             assert!(
-                of_path.pixels.chunks_exact(4).any(|pixel| pixel[0] > 0),
+                of_path
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[0] > 0),
                 "{shape}, {name}: the paint draws"
             );
         }
