@@ -9,10 +9,10 @@ error[E0277]: `RefCell<Vec<String>>` is not a `ViewValue`: two of its values are
    = help: the following other types implement trait `ViewValue`:
              &T
              ()
-             (A,)
              (A, B)
              (A, B, C)
              (A, B, C, D)
+             (A,)
              Arc<T>
              Box<T>
            and $N others
