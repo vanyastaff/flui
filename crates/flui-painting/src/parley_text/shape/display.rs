@@ -191,7 +191,7 @@ fn face_of(font: &FontData) -> FontFace {
 /// A face with a `wght` axis reaches the weight through its variation
 /// coordinates, and a face whose weight class is not a CSS weight
 /// (`1..=1000`) has no weight to compare: neither is emboldened.
-fn synthesis_of(
+pub(super) fn synthesis_of(
     synthesis: &parley::fontique::Synthesis,
     requested_weight: f32,
     face: &FaceTraits,
@@ -223,7 +223,7 @@ fn warn_glyph_id(id: u32) {
 
 /// What a run's paint reads of its face's tables.
 #[derive(Clone, Copy)]
-struct FaceTraits {
+pub(super) struct FaceTraits {
     /// The `head` bounds in em units: `[x_min, y_min, x_max, y_max]`, y up.
     /// `None` when the face has no `head` table or no units per em.
     em_bounds: Option<[f32; 4]>,
@@ -236,7 +236,7 @@ struct FaceTraits {
 }
 
 impl FaceTraits {
-    fn of(font: &FontData) -> Self {
+    pub(super) fn of(font: &FontData) -> Self {
         use skrifa::MetadataProvider;
         use skrifa::raw::TableProvider;
 

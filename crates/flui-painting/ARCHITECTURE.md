@@ -625,7 +625,14 @@ glyph shader moves the field's edge outward by the remainder, half on each
 side (the instance's edge bias), so bold text weighs the same on both routes.
 The bias fades out where the field has saturated, so the slot's padding takes
 no tint, and a segment holding a biased glyph leaves the early-Z compact path,
-whose instance carries its depth in the lane the bias takes.
+whose instance carries its depth in the lane the bias takes. A run drawn with
+synthetic bold
+advances each cluster by `embolden_width` at its size: the paragraph is shaped
+again with that width added to the letter spacing of each span the run covers,
+so line breaking, carets and hit-testing see the wider run, and `liga` and
+`clig` are switched back on over spans that set no spacing of their own, since
+Parley turns the optional ligatures off under any letter spacing. A paragraph
+with no emboldened run is shaped once; one with any is shaped twice.
 
 **Flutter:** Skia's paragraph module emboldens when the wanted weight is at
 least SemiBold and at least 200 above the face, and then by one width
@@ -639,7 +646,9 @@ offset (`gfxFont::GetSyntheticBoldOffset`).
 **Why:** the CSS threshold makes `FontWeight::W600` on the bundled Roboto
 Regular paint heavier than W400, as Skia's paragraph rule does by its source,
 and the strength scaled by the missing weight keeps 600, 700 and 900 apart,
-where Skia draws all three alike.
+where Skia draws all three alike. The widened advance keeps the face's side
+bearings around the grown outline, as Gecko does, where Skia's fixed advances
+let heavy synthetic weights touch.
 
 **Alternatives:** fontique's rule (past 200 above the face; a SemiBold on
 Regular paints Regular); Skia's fixed width at every heavier weight;
@@ -648,10 +657,11 @@ size); no fake bold, as cosmic-text did. Bundled Medium and Bold faces of
 Roboto were not taken: each adds about 300 KB to every app, and a variable
 Roboto more.
 
-**Accepted trade-off:** Parley measures an emboldened run with the face's own
-advances, so heavy synthetic weights sit tighter than a real bold face; Gecko
-widens advances, Skia does not. A medium weight (500) on Regular paints as
-Regular. A face whose `OS/2` class understates the weight the platform matched
+**Accepted trade-off:** a paragraph with an emboldened run is shaped twice,
+since which face a run gets and so whether it is emboldened is known only after
+shaping; Parley takes no advance adjustment between the two. The advance
+grows after every cluster, the line's last and spaces included, as letter
+spacing does. A medium weight (500) on Regular paints as Regular. A face whose `OS/2` class understates the weight the platform matched
 it by is emboldened again. The field route grows the edge symmetrically by
 the remainder, where the rasterizer grows the right and top edges, so a glyph
 drawn there is offset from where the grid draws it by half that remainder,
@@ -660,6 +670,7 @@ checked against Skia's source per platform.
 Locked by `embolden_weight_is_the_weight_the_face_lacks` and
 `synthetic_bold_grows_a_glyph_by_the_weight_it_adds`
 (`tests/parley_oracle.rs`), `synthetic_bold_adds_the_weight_the_face_lacks`
+and `synthetic_bold_advances_each_cluster_by_its_growth`
 (`tests/text_paint_attributes.rs`), and the readbacks
 `synthetic_bold_inks_more_than_regular` and `field_bold_inks_as_grid_bold`
 (`flui-engine`).
@@ -916,8 +927,8 @@ default text is the same face on every host and in every collection.
   which the fed collection measures in that face (decision 17);
 - a weight from SemiBold up in the default family, in "Roboto" or in a generic paints as
   Regular synthetically emboldened by the weight it lacks, because only Regular is bundled
-  (decision 10); a medium weight paints as Regular. Parley measures those runs
-  with Regular's advances;
+  (decision 10); a medium weight paints as Regular. Those runs are
+  wider than Regular by the advance the bold adds;
 - `monospace` is the proportional Roboto, so `RenderErrorBox` and
   `flui-material`'s error style lose their fixed pitch.
 

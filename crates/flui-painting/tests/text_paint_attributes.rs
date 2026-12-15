@@ -472,6 +472,90 @@ pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
     }
 }
 
+/// A run painted with synthetic bold advances each cluster by the width its
+/// outline grows, so emboldened glyphs keep the face's side bearings; over
+/// spans that set their own letter spacing the growth adds to it, and the
+/// optional ligatures the face forms at the requested weight's spacing stay
+/// formed.
+pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
+    use flui_painting::glyphs::Synthesis;
+    use flui_painting::typography::FontWeight;
+
+    let fonts = FontCollection::new();
+    let size = 20.0_f32;
+    let span = |text: &str, weight: FontWeight, spacing: Option<f64>| {
+        TextSpan::styled(
+            text,
+            TextStyle {
+                font_weight: Some(weight),
+                letter_spacing: spacing,
+                ..base()
+            },
+        )
+    };
+    let width = |spans: Vec<TextSpan>| {
+        laid_out(
+            &fonts,
+            TextPainter::new().with_text(TextSpan::with_children(spans)),
+            f64::INFINITY,
+        )
+        .width()
+    };
+    let grown = |embolden_weight: u16| {
+        f64::from(
+            Synthesis {
+                embolden_weight,
+                skew_degrees: 0,
+            }
+            .embolden_width(size),
+        )
+    };
+    // "Hamburg" is seven clusters: one span, then two spans of one run with
+    // their own spacing.
+    for (weight, added) in [
+        (FontWeight::W500, 0),
+        (FontWeight::W600, 200),
+        (FontWeight::W700, Synthesis::FULL_EMBOLDEN_WEIGHT),
+        (FontWeight::W900, 500),
+    ] {
+        let expected = 7.0 * grown(added);
+        let one = width(vec![span("Hamburg", weight, None)])
+            - width(vec![span("Hamburg", FontWeight::W400, None)]);
+        let two = width(vec![
+            span("Ham", weight, None),
+            span("burg", weight, Some(1.5)),
+        ]) - width(vec![
+            span("Ham", FontWeight::W400, None),
+            span("burg", FontWeight::W400, Some(1.5)),
+        ]);
+        for (case, measured) in [("one span", one), ("two spans", two)] {
+            assert!(
+                (measured - expected).abs() < 0.01,
+                "{weight:?}, {case}: synthetic bold widens the line by {measured} px, \
+                 not seven clusters of {} px",
+                grown(added)
+            );
+        }
+    }
+    let glyphs = |weight: FontWeight| {
+        let painter = laid_out(
+            &fonts,
+            TextPainter::new().with_text(TextSpan::with_children(vec![span("fi", weight, None)])),
+            f64::INFINITY,
+        );
+        text_paragraph(&painted(&painter))
+            .runs()
+            .map(|run| run.glyphs().len())
+            .sum::<usize>()
+    };
+    assert_eq!(glyphs(FontWeight::W400), 1, "Roboto forms the fi ligature");
+    assert_eq!(
+        glyphs(FontWeight::W700),
+        1,
+        "the bold's advance keeps the fi ligature"
+    );
+}
+
 /// A face whose `OS/2` weight class is not a CSS weight (here 0) has no
 /// weight to compare, so a bold style on it is not emboldened: read as 0 it
 /// would lack the capped 600 and paint at twice the Bold growth.
