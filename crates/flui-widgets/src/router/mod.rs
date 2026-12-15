@@ -19,12 +19,15 @@
 
 mod handle;
 mod nested;
+mod outlet;
+mod placement;
 mod routable;
 #[expect(
     clippy::module_inception,
     reason = "`router::router` follows the one-type family module naming of the catalog"
 )]
 mod router;
+mod run;
 
 /// What `#[derive(Routable)]` generates calls to, and the types the hidden
 /// `Routable` methods name: no semver guarantee, and no caller outside the
@@ -38,5 +41,6 @@ pub mod __derive;
 pub use flui_macros::Routable;
 pub use handle::{RouterError, RouterHandle};
 pub use nested::Nested;
+pub use outlet::{Outlet, OutletState};
 pub use routable::Routable;
 pub use router::{Router, RouterState};

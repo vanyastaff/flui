@@ -8,7 +8,8 @@ use flui_foundation::{ListenerCallback, MutatedDuringBuild, Subscription};
 
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, clone_routes, paths};
-use crate::navigator::{NavigatorHandle, RouteId, RouteResult};
+use super::run::Shown;
+use crate::navigator::{NavigatorHandle, RouteResult};
 use flui_view::navigation::{RouteParseError, RoutePath};
 
 /// An owned, cloneable capability to drive the nearest
@@ -75,21 +76,17 @@ impl<R: Routable> RouterHandle<R> {
         Ok(Editing::begin(&self.shared.editing))
     }
 
-    /// The id of the top page.
-    fn top_page(&self) -> RouteId {
-        self.shared
-            .stack
-            .borrow()
-            .last()
-            .map(|entry| entry.id)
-            .expect("BUG: a mounted Router's stack always holds a page")
-    }
-
     /// Pop the popups above the top page of `navigator`: they belong to it
     /// (ADR-0330 §2).
     fn dismiss_popups(&self, navigator: &NavigatorHandle) {
-        let top = self.top_page();
-        navigator.pop_until(|id| id == top);
+        navigator.pop_until(|id| self.shared.pages.borrow().contains_key(&id));
+    }
+
+    /// Whether a popup is above the top page of `navigator`.
+    fn popup_on_top(&self, navigator: &NavigatorHandle) -> bool {
+        navigator
+            .current()
+            .is_some_and(|id| !self.shared.pages.borrow().contains_key(&id))
     }
 
     /// Push `route` as a new page, with its entrance transition. A value equal
@@ -123,12 +120,31 @@ impl<R: Routable> RouterHandle<R> {
         let _editing = self.editable()?;
         let navigator = self.shared.navigator()?;
         let _told = self.shared.announce_on_exit();
-        let page = self.shared.page_route::<T>(&route);
+        let below = self.shared.top_entry();
+        let runs = self.shared.runs_for(&route, below.as_ref());
+        let continued = below
+            .as_ref()
+            .and_then(|below| below.runs.first().copied())
+            .filter(|run| runs.first() == Some(run));
+        let entry = RouterEntry {
+            key: self.shared.keys.entry(),
+            route: Rc::new(route),
+            runs,
+        };
+        drop(below);
+        // A value that continues the top run is a page of the run's
+        // `Outlet`; the shell stays (ADR-0443 §2).
+        if let Some(run) = continued {
+            return Ok(self.shared.push_into_run(run, entry));
+        }
+        let shown = entry
+            .runs
+            .first()
+            .map_or(Shown::Entry(entry.key), |&run| Shown::Shell(run));
+        let page = self.shared.outer_page::<T>(shown, &entry.route);
         let ((), result) = navigator.push_page(page, |id| {
-            self.shared
-                .stack
-                .borrow_mut()
-                .push(RouterEntry::new(id, route));
+            self.shared.pages.borrow_mut().insert(id, shown);
+            self.shared.stack.borrow_mut().push(entry);
         });
         Ok(result)
     }
@@ -146,19 +162,30 @@ impl<R: Routable> RouterHandle<R> {
         let _told = self.shared.announce_on_exit();
         self.dismiss_popups(&navigator);
         self.mounted()?;
-        let target = self.top_page();
-        let page = self.shared.page_route::<()>(&route);
-        let retired = navigator.push_replacement_page(target, page, |id| {
-            let mut stack = self.shared.stack.borrow_mut();
-            let retired = stack
-                .iter()
-                .position(|entry| entry.id == target)
-                .map(|index| stack.remove(index));
-            stack.push(RouterEntry::new(id, route));
-            RouterRetiredValues(retired.into_iter().collect())
-        });
+        // The value continues the run of the entry it replaces, else of the
+        // entry below it.
+        let entries = self.shared.entries();
+        let replaced = entries.0.len().checked_sub(1);
+        let runs = {
+            let candidates = replaced
+                .map(|top| entries.0[top.saturating_sub(1)..].iter().rev())
+                .into_iter()
+                .flatten();
+            self.shared.runs_joining(&route, candidates)
+        };
+        let entry = RouterEntry {
+            key: self.shared.keys.entry(),
+            route: Rc::new(route),
+            runs,
+        };
+        let mut next = entries.0.clone();
+        next.pop();
+        next.push(entry);
+        let retired = self.shared.commit(next);
+        let synced = self.shared.sync();
         drop(retired);
-        Ok(())
+        drop(entries);
+        synced
     }
 
     /// Pop the top navigator route: a popup above the top page if there is
@@ -172,13 +199,31 @@ impl<R: Routable> RouterHandle<R> {
     /// [`RouterError::Disposed`] once the router has unmounted, and
     /// [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn pop(&self) -> Result<bool, RouterError> {
+        self.pop_top(NavigatorHandle::pop)
+    }
+
+    /// Pop with `pop` on the navigator that shows the top: a popup above
+    /// the outer navigator's top page, else the `Outlet` that shows the top
+    /// entry while its run holds another page, else the outer navigator's
+    /// top page, unless it is the last.
+    fn pop_top(&self, pop: impl FnOnce(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         let navigator = self.shared.navigator()?;
-        let popup_on_top = navigator.current() != Some(self.top_page());
-        if !popup_on_top && self.shared.stack.borrow().len() <= 1 {
+        if self.popup_on_top(&navigator) {
+            return Ok(pop(&navigator));
+        }
+        if let Some(inner) = self.shared.inner_pop_target() {
+            return Ok(pop(&inner));
+        }
+        if self.shared.stack.borrow().len() <= 1 {
             return Ok(false);
         }
-        Ok(navigator.pop())
+        if let Some(retired) = self.shared.take_unplaced_top() {
+            let _told = self.shared.announce_on_exit();
+            drop(retired);
+            return Ok(true);
+        }
+        Ok(pop(&navigator))
     }
 
     /// Pop the top navigator route, as [`pop`](Self::pop) does, delivering
@@ -196,13 +241,7 @@ impl<R: Routable> RouterHandle<R> {
     /// [`RouterError::Disposed`] once the router has unmounted, and
     /// [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, RouterError> {
-        let _editing = self.editable()?;
-        let navigator = self.shared.navigator()?;
-        let popup_on_top = navigator.current() != Some(self.top_page());
-        if !popup_on_top && self.shared.stack.borrow().len() <= 1 {
-            return Ok(false);
-        }
-        Ok(navigator.pop_with(value))
+        self.pop_top(move |navigator| navigator.pop_with(value))
     }
 
     /// Navigate to `location`: derive its stack with
@@ -246,20 +285,20 @@ impl<R: Routable> RouterHandle<R> {
             }));
         }
         // The routes' `==` runs on a snapshot, outside the stack's borrow, and
-        // may navigate: only the matching pages still in place are kept.
+        // may navigate: only the matching entries still in place are kept.
         let common_prefix = || {
-            let pages = self.shared.pages();
-            let equal = pages
+            let entries = self.shared.entries();
+            let equal = entries
                 .0
                 .iter()
                 .zip(&target.0)
-                .take_while(|((_, route), target)| **route == **target)
+                .take_while(|(entry, target)| *entry.route == **target)
                 .count();
             let stack = self.shared.stack.borrow();
             let shared_len = stack
                 .iter()
-                .zip(&pages.0[..equal])
-                .take_while(|(entry, (id, _))| entry.id == *id)
+                .zip(&entries.0[..equal])
+                .take_while(|(entry, kept)| entry.key == kept.key)
                 .count();
             (shared_len, stack.len())
         };
@@ -268,46 +307,31 @@ impl<R: Routable> RouterHandle<R> {
             self.dismiss_popups(&navigator);
             self.mounted()?;
             // Popup observers may have navigated again. No cached index or
-            // kept-page identity survives that user-effect boundary.
+            // kept-entry identity survives that user-effect boundary.
             prefix = common_prefix();
         }
         let (shared_len, current_len) = prefix;
-        if shared_len == target.0.len() {
-            if shared_len < current_len {
-                let keep = self.shared.stack.borrow()[shared_len - 1].id;
-                navigator.pop_until(|id| id == keep);
-            }
+        if shared_len == target.0.len() && shared_len == current_len {
             return Ok(());
         }
-
-        let keep = shared_len
-            .checked_sub(1)
-            .map(|index| self.shared.stack.borrow()[index].id);
-        // Move the admitted values into the stack; do not leave their original
-        // copies in an unguarded temporary across observer delivery.
+        let mut next = RouterRetiredValues(self.shared.stack.borrow()[..shared_len].to_vec());
+        // The admitted values move into entries one at a time, the rest
+        // staying in a guard, so an unwind retires them instead of dropping
+        // them.
         let mut added = RouterRetiredValues(target.0.split_off(shared_len));
-        let top = added
-            .0
-            .last()
-            .expect("BUG: the new stack is longer than the shared part");
-        let below_pages = added.0[..added.0.len() - 1]
-            .iter()
-            .map(|route| self.shared.page_route::<()>(route))
-            .collect();
-        let top_page = self.shared.page_route::<()>(top);
-
-        let retired = navigator.replace_tail(keep, below_pages, top_page, |ids| {
-            let mut stack = self.shared.stack.borrow_mut();
-            let retired = stack.split_off(shared_len);
-            stack.extend(
-                ids.into_iter()
-                    .zip(std::mem::take(&mut added.0))
-                    .map(|(id, route)| RouterEntry::new(id, route)),
-            );
-            RouterRetiredValues(retired)
-        });
+        added.0.reverse();
+        while let Some(route) = added.0.pop() {
+            let runs = self.shared.runs_for(&route, next.0.last());
+            next.0.push(RouterEntry {
+                key: self.shared.keys.entry(),
+                route: Rc::new(route),
+                runs,
+            });
+        }
+        let retired = self.shared.commit(std::mem::take(&mut next.0));
+        let synced = self.shared.sync();
         drop(retired);
-        Ok(())
+        synced
     }
 
     /// The current location: the top route's path.

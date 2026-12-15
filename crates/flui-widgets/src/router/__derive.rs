@@ -2,9 +2,10 @@
 //! `Routable` methods name: no semver guarantee, and no caller but the
 //! generated code and the `router` module.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::fmt::Display;
 use std::mem::Discriminant;
+use std::rc::{Rc, Weak};
 use std::str::FromStr;
 
 // The route vocabulary the generated signatures name, at the path the derive
@@ -14,6 +15,8 @@ pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
 use super::nested::Nested;
 use super::routable::Routable;
+use super::router::RouterShared;
+use super::run::RunKey;
 
 /// The first `N` segments of a location, read in place as its text spells
 /// them, and whether more follow.
@@ -246,18 +249,21 @@ pub trait Nest<M>: Routable {
 
 /// The `#[nest]` variant a route value is, for code that holds the value
 /// and not the variant's marker: `Routable::__nest_site`.
-pub struct NestSite<R> {
+pub struct NestSite<R: Routable> {
     variant: Discriminant<R>,
     name: &'static str,
     child: TypeId,
     child_name: &'static str,
     prefix: fn(&R) -> Option<RoutePath>,
+    /// Builds the level an `Outlet` of the child type reaches a run of this
+    /// variant through (ADR-0443 §2).
+    level: fn(Weak<RouterShared<R>>, RunKey) -> Rc<dyn Any>,
 }
 
 impl<R: Routable> NestSite<R> {
     /// The site of `route`, the variant named `name` whose marker is `M`.
     #[must_use]
-    pub fn of<M>(route: &R, name: &'static str) -> Self
+    pub fn of<M: 'static>(route: &R, name: &'static str) -> Self
     where
         R: Nest<M>,
     {
@@ -267,6 +273,7 @@ impl<R: Routable> NestSite<R> {
             child: TypeId::of::<<R as Nest<M>>::Child>(),
             child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
             prefix: <R as Nest<M>>::prefix,
+            level: super::run::nest_level::<R, M>,
         }
     }
 
@@ -300,9 +307,15 @@ impl<R: Routable> NestSite<R> {
     pub fn prefix(&self, route: &R) -> Option<RoutePath> {
         (self.prefix)(route)
     }
+
+    /// The level an `Outlet` of this variant's child type reaches the run
+    /// `run` of the Router whose state is `shared` through.
+    pub(super) fn level(&self, shared: Weak<RouterShared<R>>, run: RunKey) -> Rc<dyn Any> {
+        (self.level)(shared, run)
+    }
 }
 
-impl<R> std::fmt::Debug for NestSite<R> {
+impl<R: Routable> std::fmt::Debug for NestSite<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NestSite")
             .field("variant", &self.name)
