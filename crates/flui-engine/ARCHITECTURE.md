@@ -819,9 +819,9 @@ and a glyph run is a primitive family of the segment.
   ([ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)). A partial
   candidate copies the committed pixels and repaints the damage; a failed candidate keeps the
   committed pixels and forces a full retry; an invalidated source returns
-  `MissingRetainedSource`. Resize, reconfigure and recreation invalidate the content; a release,
-  a hidden window and a device rebuild drop the targets (`WindowSlot::release`,
-  `WindowSlot::set_shown`; `an_invalid_target_promotes_to_full`,
+  `MissingRetainedSource`. Every configuration of the surface (a resize, a reconfigure, a restore)
+  invalidates the content; a release, a hidden window and a device rebuild drop the targets
+  (`WindowSlot::release`, `WindowSlot::set_shown`; `an_invalid_target_promotes_to_full`,
   `bounded_reused_targets_preserve_pixels`).
 - **Presentation copies when it can.** The blit copies bytes when the surface supports
   `COPY_DST` and matches format and extent, and otherwise draws through the shader blit
@@ -848,13 +848,26 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   [ADR-0356](../../docs/adr/ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)):
   `Fifo` where the display paces, `Mailbox` or else `Immediate` where the compositor does, read
   once from `SurfaceTarget::frame_pacing`.
-- **Acquisition escalates.** `Outdated`, `Lost` and `Validation` reconfigure and retry once; a
-  surface still `Lost` is dropped and the frame answers `SurfaceReplacementNeeded`, so the owner
-  makes a new one and sends it in a `Restore`: the executor never makes a surface (ADR-0305 §2,
-  §8). The seam (`surface::present::acquire_surface_texture_with`) keeps the obligation a failed
-  recreation leaves. A frame acquired `Suboptimal` reconfigures right after it presents and
-  presents the same scene again, once per episode. `WindowSlot::present` plans again after
-  acquisition (`acquisition_escalates_from_reconfigure_to_recreate`).
+- **Acquisition escalates.** `Outdated`, `Lost` and `Validation` reconfigure and ask once more,
+  and the second answer is the frame's. `surface::present::acquire_surface_texture_with` decides
+  what that answer is: a texture with what its surface is owed once it is presented
+  (`Acquired::Texture`, `AfterPresent`), an occluded window, or the frame's error, which is
+  `Timeout` or, after the reconfigure, `SurfaceLost` for a surface still outdated,
+  `SurfaceValidation`, and `SurfaceReplacementNeeded` for one still lost. No step of the seam's
+  backend fails. A texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent`
+  borrows the episode its acquisition read (`SuboptimalEpisode`), and its `settle` configures the
+  surface right after the present (`acquisition_reconfigures_once_and_reports_what_stays_wrong`).
+  `WindowSlot::present` asks only a surface the slot holds configured. It drops a surface that
+  needs replacing, so the owner makes a new one and sends it in a `Restore` (the executor never
+  makes a surface, ADR-0305 §2, §8), keeps every other, and answers an occluded window `NotShown`,
+  never `NoDamage`
+  ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1;
+  `a_window_frame_without_a_texture_answers_its_acquisition`). With a texture it plans again,
+  since the acquisition may have configured the surface, and after a configure `settle` made it
+  presents the same scene again. The episode is a field of the slot's configuration, so a
+  configuration derived again from the surface's capabilities starts a new one and a released
+  surface leaves none. No engine test runs a window frame past its acquisition
+  ([gaps](../../docs/gaps.md#no-engine-test-presents-a-window-frame)).
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass
   through to wgpu and are unified per target by `Cargo.toml`, whose per-target entries must stay
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in

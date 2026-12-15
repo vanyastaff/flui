@@ -746,7 +746,7 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
 
         // Without a child nothing is clipped, so the fill needs no clip scope.
         if !has_child {
-            shape.fill(ctx.canvas(), &Paint::fill(self.color));
+            shape.fill(ctx.canvas(), &Paint::fill(self.color()));
             return;
         }
 

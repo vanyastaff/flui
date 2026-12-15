@@ -1540,6 +1540,46 @@ sequence of its own through its own chain, never a remainder of the move below i
 §3). **Tests:** `collapsing_header_reveals_focused_row_from_tab_and_assistive_request`,
 `a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own`.
 
+### A lazy list is one Tab stop, and its focused row stays built
+
+**Choice:** `ListView::focusable`, `GridView::focusable` and `FocusableSliver` put the rows'
+host under one list node (`scroll/list_focus.rs`), a `Focus` registered as a traversal entry
+(ADR-0026), so Tab stops at the list once and enters on the row it remembers, or on the first
+visible one. The list node's keys move focus between rows: the arrows along the scroll axis,
+Page Up/Down by a page, Home/End to the ends, and over a grid the cross-axis arrows along a row
+of tiles. A target row that is built takes focus at once; one that is not is remembered, the
+list scrolls to its offset, and the row's `ListItemFocus` marker focuses it when it mounts. The
+marker pins its row (`KeepAliveHandle::pin`, ADR-0265) while the row holds focus or is the
+remembered row, so a row the pointer scrolls away stays built, focused and announced; the bound
+on built rows is the band, the cache and one pinned row. A list with nothing in it is one
+focusable node named by its `empty_label`, or by its `semantics_label` when it has none.
+
+**Why:** a Tab stop per row makes a 10 000-row list 10 000 stops, and a focused row disposed when
+it leaves the band loses focus and its announcement, as Flutter's list does; growing the band to
+reach the row builds every row between the viewport and it (ADR-0265). **Tests:**
+`list_keyboard_navigation`, `focused_row_is_pinned_while_scrolled_away`,
+`sliver_keyboard_navigation`, `grid_keyboard_navigation`, and for the pin itself
+`a_pinned_row_stays_announced_until_its_pin_is_released`.
+
+### The focus ring is two bands inside the control, shown only for visible focus
+
+**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) sets
+its `RenderInteractive`'s ring while its node has visible focus (a key, traversal or assistive
+technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
+bands around any child under a `Focus`. The ring is painted after the child and inside the
+control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
+default 2 px black and 1 px white (`FocusRingStyle::BUILT_IN`, the WinUI focus visual), so one
+band contrasts with any fill. The style is inherited from `DefaultFocusRingStyle`; Material's
+`Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
+`InkWell` draws it around buttons, tabs and list rows, while a checkbox, switch or radio draws
+the M3 halo from the well's `FocusVisible` state instead.
+
+**Why:** a ring outside the box is clipped by a scroll viewport or covered by the next sibling,
+and a single-colour indicator vanishes on a fill of its own colour. **Tests:**
+`focus_indicator_follows_input_modality`, `theme_installs_the_focus_ring_style`, and
+`focus_indicator_is_painted` (the facade's GPU readback: every band on all four sides, and 3:1
+contrast against the unfocused pixels).
+
 ## Text and editing
 
 ### Editable text separates its document from the visible viewport
