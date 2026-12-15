@@ -33,10 +33,12 @@ impl FocusRingStyle {
     /// The widths meet WCAG 2.2's focus appearance (2.4.13) on any fill: over
     /// a fill of one band's colour only the other band changes its pixels, so
     /// each band alone covers at least the area of a 2 px band along the
-    /// control's edge. The outer band lies on that edge; the inner one, inset
-    /// by 2 px, needs 3 px to match it on a control whose width and height add
-    /// up to 34 px or more, which every control of at least the 24 by 24 px
-    /// target size (2.5.8) does.
+    /// control's edge, the least indicator WCAG's Understanding document
+    /// accepts. The outer band lies on that edge; the inner one, inset by 2 px,
+    /// needs 3 px to match it (the document's own figure for an inset line) on
+    /// a control whose width and height add up to 34 px or more, which every
+    /// control of at least the 24 by 24 px target size (2.5.8) does. Around a
+    /// focused link both bands lie outside its glyphs, 5 px in all.
     pub const BUILT_IN: Self = Self {
         outer: Color::BLACK,
         inner: Color::WHITE,
