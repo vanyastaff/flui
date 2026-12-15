@@ -337,8 +337,6 @@ impl WidgetsAppState {
             };
         };
         let handle = NavigatorHandle::new(build_phase.clone());
-        // The home navigator is the presentation's Back root (ADR-0443 §3).
-        handle.mark_back_root();
         let cell = Rc::new(RefCell::new(home.clone()));
         let reader = Rc::clone(&cell);
         // A page route, as the router form's pages are: it owns a focus

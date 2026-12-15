@@ -22,7 +22,9 @@ use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::PointerScript;
 use flui_view::navigation::{NavigationIntent, NavigationOp, RoutePath};
 use flui_widgets::prelude::*;
-use flui_widgets::{AnimatedBuilder, Focus, Offstage, Row, SizedBox, Visibility, WidgetsApp};
+use flui_widgets::{
+    AnimatedBuilder, Focus, IndexedStack, Offstage, Row, SizedBox, Visibility, WidgetsApp,
+};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -212,6 +214,7 @@ fn back_enters_the_focused_local_router_of_two() {
 enum Hiding {
     Offstage,
     Visibility,
+    IndexedStack,
 }
 
 fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
@@ -241,6 +244,12 @@ fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
                         .maintain_animation(true)
                         .maintain_size(true)
                         .boxed(),
+                    Hiding::IndexedStack => IndexedStack::new(vec![
+                        side(&inner, false),
+                        SizedBox::new(10.0, 10.0).boxed(),
+                    ])
+                    .index(Some(if shown.get() { 0 } else { 1 }))
+                    .boxed(),
                 },
             )
             .boxed()
@@ -285,6 +294,109 @@ fn back_never_enters_a_local_router_kept_offstage() {
 #[test]
 fn back_never_enters_a_local_router_visibility_hides() {
     a_hidden_router_takes_no_back_until_shown(Hiding::Visibility);
+}
+
+#[test]
+fn back_never_enters_a_local_router_in_an_unselected_tab() {
+    a_hidden_router_takes_no_back_until_shown(Hiding::IndexedStack);
+}
+
+#[test]
+fn selecting_a_tab_activates_its_local_router() {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(600, 400));
+    let window = host.primary_window();
+    let outer = Captured::<AppRoute>::default();
+    let left = Captured::<SideRoute>::default();
+    let right = Captured::<SideRoute>::default();
+    let selected = Rc::new(Cell::new(false));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let field = FocusNode::new();
+    let app = {
+        let (left, right, field) = (Rc::clone(&left), Rc::clone(&right), Rc::clone(&field));
+        let (selected, toggle) = (Rc::clone(&selected), Rc::clone(&toggle));
+        app(&outer, move || {
+            let (left, right, field) = (Rc::clone(&left), Rc::clone(&right), Rc::clone(&field));
+            let selected = Rc::clone(&selected);
+            AnimatedBuilder::new(
+                Rc::clone(&toggle) as Rc<dyn flui_foundation::Listenable>,
+                move || {
+                    // The left Router mounts first, in a tab not selected;
+                    // the right one mounts after it, shown.
+                    let tabs = IndexedStack::new(vec![
+                        side_on_second(&left),
+                        SizedBox::new(10.0, 10.0).boxed(),
+                    ])
+                    .index(Some(if selected.get() { 0 } else { 1 }))
+                    .boxed();
+                    let field = Focus::new(SizedBox::new(200.0, 400.0))
+                        .focus_node(Rc::clone(&field))
+                        .boxed();
+                    Row::new(vec![tabs, side_on_second(&right), field]).boxed()
+                },
+            )
+            .boxed()
+        })
+    };
+    host.attach(&app).expect("a fresh window");
+    settle(&mut host);
+    let _ = field.request_focus();
+    settle(&mut host);
+
+    // A tap stamps the right Router; selecting the tab then stamps the left
+    // one after it.
+    tap(&mut host, 300.0, 200.0);
+    selected.set(true);
+    toggle.notify_listeners();
+    settle(&mut host);
+    assert!(host.simulate_system_back(window));
+    settle(&mut host);
+    assert_eq!(stack(&left), [SideRoute::First]);
+    assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
+}
+
+#[test]
+fn a_home_navigator_moved_by_the_app_builder_stays_the_back_root() {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let inner = Captured::<SideRoute>::default();
+    let wide = Rc::new(Cell::new(false));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let app = {
+        let (wide, toggle) = (Rc::clone(&wide), Rc::clone(&toggle));
+        WidgetsApp::new(side(&inner, false)).builder(move |_ctx, child| {
+            let child = child.expect("the home page");
+            let wide = Rc::clone(&wide);
+            AnimatedBuilder::new(
+                Rc::clone(&toggle) as Rc<dyn flui_foundation::Listenable>,
+                move || {
+                    // Unkeyed and matched at neither end, so the sidebar
+                    // swapping sides moves the home navigator to a new
+                    // element over the same handle, mounted before the old
+                    // one is disposed.
+                    let side = SizedBox::new(10.0, 10.0).boxed();
+                    let row = if wide.get() {
+                        vec![side, child.clone()]
+                    } else {
+                        vec![child.clone(), side]
+                    };
+                    Row::new(row).boxed()
+                },
+            )
+            .boxed()
+        })
+    };
+    host.attach(&app).expect("a fresh window");
+    settle(&mut host);
+
+    wide.set(true);
+    toggle.notify_listeners();
+    settle(&mut host);
+    push(&inner, SideRoute::Second);
+    settle(&mut host);
+    assert!(host.window().system_navigation_state().handles_back);
+    assert!(host.simulate_system_back(window));
+    settle(&mut host);
+    assert_eq!(stack(&inner), [SideRoute::First]);
 }
 
 /// A Router built in a page that opens on `First` under `Second`.

@@ -937,13 +937,6 @@ impl NavigatorHandle {
         &self.shared.back
     }
 
-    /// Make this navigator its presentation's Back root (ADR-0443 §3): the
-    /// URL-owning `Router`'s and a `WidgetsApp`'s home navigator. Called
-    /// before it mounts.
-    pub(crate) fn mark_back_root(&self) {
-        self.shared.back.mark_root();
-    }
-
     /// How many attached observers drive hero flights — the auto-default plus any
     /// hand-attached `HeroController`s. Test-facing: pins that automatic attach adds
     /// exactly one, and that a manual controller suppresses it. Read through

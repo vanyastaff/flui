@@ -42,6 +42,13 @@ impl View for HiddenScope {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::stateless(self)
     }
+
+    // The scope stands where its child stood among siblings, so a sibling
+    // list reconciles by the child's local key. A global key stays on the
+    // child alone: the registry holds one element per global key.
+    fn key(&self) -> Option<&dyn flui_foundation::ViewKey> {
+        self.child.key().filter(|key| !key.is_global_key())
+    }
 }
 
 impl StatelessView for HiddenScope {

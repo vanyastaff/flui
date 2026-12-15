@@ -1,13 +1,14 @@
 //! A presentation's one Back root and the descent from it (ADR-0443 §3).
 //!
-//! Every Back (the platform's, the Back key's `BackIntent`) reaches the
-//! presentation's Back root: the navigator of the `Router` that owns the URL,
-//! or the root navigator of a `WidgetsApp` with a home page. The root asks
-//! the stacks built in its top page first: the one whose subtree holds the
-//! focus, then the others by activation, latest first. A stack below a
-//! hidden scope is never asked. The first stack that has a page to pop, or a
-//! scope that refuses the pop, takes the Back; with none, the root pops its
-//! own top page.
+//! Every Back (the platform's, the Back key's `BackIntent`, a
+//! `NavigationOp::Pop`) reaches the presentation's Back root: the navigator
+//! built under no page, which is the navigator of the `Router` that owns the
+//! URL or the home navigator of a `WidgetsApp`. The root asks the stacks
+//! built in its top page first: the one whose subtree holds the focus, then
+//! the others by activation, latest first. A stack below a hidden scope is
+//! not among them. The first stack that has a page to pop, or a scope that
+//! refuses the pop, takes the Back; with none, the root pops its own top
+//! page.
 //!
 //! Android's `OnBackPressedDispatcher` asks its callbacks latest first and
 //! only while their owner is started; Flutter's root `BackButtonDispatcher`
@@ -34,9 +35,6 @@ use super::route::RouteId;
 /// What a navigator holds for the descent: its place in it, the stacks
 /// built in its pages, and what orders it among its siblings.
 pub(super) struct BackStacks {
-    /// Whether this navigator is its presentation's Back root; set before
-    /// it mounts by the constructor that builds a root.
-    is_root: Cell<bool>,
     /// The URL owner slot of the presentation this navigator is mounted in,
     /// whose Back root answers a Back that starts at this navigator.
     slot: RefCell<Option<UrlOwnerSlot>>,
@@ -104,7 +102,6 @@ impl BackStacks {
         focus.set_can_request_focus(false);
         focus.set_skip_traversal(true);
         Self {
-            is_root: Cell::new(false),
             slot: RefCell::new(None),
             place: RefCell::new(BackPlace::Unplaced),
             inner: RefCell::new(Vec::new()),
@@ -113,11 +110,6 @@ impl BackStacks {
             hidden: Cell::new(false),
             focus,
         }
-    }
-
-    /// Mark this navigator as its presentation's Back root.
-    pub(super) fn mark_root(&self) {
-        self.is_root.set(true);
     }
 
     /// The node the navigator's build places around its overlay.
@@ -132,10 +124,10 @@ impl BackStacks {
     }
 }
 
-/// Register `navigator` where it belongs: as the Back root of `slot` when it
-/// is one, else in the page of `enclosing` that holds it. A navigator that is
-/// neither takes no Back. A registration already in that place is kept, so
-/// this runs on every change of dependencies.
+/// Register `navigator` where it belongs: in the page of `enclosing` that
+/// holds it, or, built under no page, as the Back root of `slot`. A
+/// registration already in that place is kept, so this runs on every change
+/// of dependencies.
 pub(super) fn place(
     navigator: &NavigatorHandle,
     slot: Option<&UrlOwnerSlot>,
@@ -143,12 +135,12 @@ pub(super) fn place(
 ) {
     let back = navigator.back();
     back.slot.replace(slot.cloned());
-    let unchanged = match (&*back.place.borrow(), back.is_root.get(), slot, &enclosing) {
-        (BackPlace::Root(registration), true, Some(slot), _) => registration.is_in(slot),
-        (BackPlace::Inner(registration), false, _, Some((host, page))) => {
+    let unchanged = match (&*back.place.borrow(), slot, &enclosing) {
+        (BackPlace::Inner(registration), _, Some((host, page))) => {
             registration.page == *page && registration.host.same_navigator(&host.downgrade())
         }
-        (BackPlace::Unplaced, true, None, _) | (BackPlace::Unplaced, false, _, None) => true,
+        (BackPlace::Root(registration), Some(slot), None) => registration.is_in(slot),
+        (BackPlace::Unplaced, None, None) => true,
         _ => false,
     };
     if unchanged {
@@ -156,14 +148,10 @@ pub(super) fn place(
     }
     // The old registration leaves before the new one is made, so a host
     // never lists this navigator twice.
-    back.unplace();
-    let placed = if back.is_root.get() {
-        slot.map(|slot| {
-            let root: Rc<dyn BackParticipant> = Rc::new(BackRoot(navigator.downgrade()));
-            BackPlace::Root(slot.register_back_root(root))
-        })
-    } else {
-        enclosing.map(|(host, page)| {
+    let old = back.place.replace(BackPlace::Unplaced);
+    drop(old);
+    let placed = match (enclosing, slot) {
+        (Some((host, page)), _) => {
             host.back().inner.borrow_mut().push(InnerStack {
                 page,
                 stack: navigator.downgrade(),
@@ -173,13 +161,19 @@ pub(super) fn place(
                 page,
                 stack: navigator.downgrade(),
             })
-        })
+        }
+        (None, Some(slot)) => {
+            let root: Rc<dyn BackParticipant> = Rc::new(BackRoot(navigator.downgrade()));
+            let registration = slot.register_back_root(root);
+            BackPlace::Root(registration)
+        }
+        (None, None) => BackPlace::Unplaced,
     };
-    let first = back.activated.get().is_none();
-    *back.place.borrow_mut() = placed.unwrap_or_default();
-    if first {
-        activate(navigator);
-    }
+    *back.place.borrow_mut() = placed;
+    // A new place is a mount for the descent: the stamp is drawn from the
+    // mint of the root it now sits under, so it never compares against
+    // stamps of another root.
+    activate(navigator);
 }
 
 /// Record whether a hidden scope covers `navigator`; being shown again
@@ -311,7 +305,14 @@ fn root_of(navigator: &NavigatorHandle) -> NavigatorHandle {
 impl std::fmt::Debug for BackStacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BackStacks")
-            .field("is_root", &self.is_root.get())
+            .field(
+                "placed",
+                &self
+                    .place
+                    .try_borrow()
+                    .map(|place| !matches!(*place, BackPlace::Unplaced))
+                    .ok(),
+            )
             .field(
                 "inner",
                 &self.inner.try_borrow().map(|inner| inner.len()).ok(),
