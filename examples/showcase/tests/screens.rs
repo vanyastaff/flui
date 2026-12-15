@@ -7,7 +7,7 @@ use flui::geometry::DevicePixelRatio;
 use flui::prelude::*;
 use flui::testing::golden::{self, Held};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_showcase::{ScreenSize, pulse};
+use flui_showcase::{ScreenSize, pulse, trips};
 
 /// Settles `view` in a window of `size` at two device pixels per logical pixel, writes it to
 /// `FLUI_SHOWCASE_SHOTS` when that is set, and holds it as the golden `name`.
@@ -37,4 +37,9 @@ fn hold(view: impl IntoView, size: ScreenSize, name: &str) {
 #[test]
 fn pulse_holds_its_golden() {
     hold(pulse::Pulse, pulse::SIZE, "pulse");
+}
+
+#[test]
+fn trips_holds_its_golden() {
+    hold(trips::Trips, trips::SIZE, "trips");
 }

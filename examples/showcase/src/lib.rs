@@ -14,6 +14,8 @@
 
 pub mod pulse;
 
+pub mod trips;
+
 mod ink;
 
 /// A screen's logical size, the size its window or phone has.
