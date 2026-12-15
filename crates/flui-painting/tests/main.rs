@@ -1154,6 +1154,10 @@ fn golden_store_contract() {
                 "a_reference_that_does_not_decode_is_an_error",
                 gs::a_reference_that_does_not_decode_is_an_error,
             ),
+            (
+                "a_png_is_written_at_its_size_or_refused",
+                gs::a_png_is_written_at_its_size_or_refused,
+            ),
         ],
     );
 }

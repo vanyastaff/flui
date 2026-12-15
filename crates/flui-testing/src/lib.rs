@@ -99,6 +99,8 @@ pub mod find;
 pub mod fixture;
 pub mod frame;
 pub mod gesture_alternatives;
+#[cfg(feature = "golden")]
+pub mod golden;
 pub mod heap;
 pub mod host;
 pub mod motion;
