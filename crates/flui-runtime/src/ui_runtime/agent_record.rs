@@ -520,6 +520,11 @@ pub(crate) struct RecordingHold {
 }
 
 impl RecordingHold {
+    /// The recording's number in its window.
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
     /// Offer its tap alone the rows the runtime admitted for it, then write its `end` row, and
     /// remove its tap: what it came to. No tap of the application runs (they are offered the
     /// same rows at the next pass), so a close ends a recording before its siblings are

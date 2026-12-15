@@ -373,6 +373,21 @@ impl UiRuntime {
             report.dropped_stale += 1;
             return;
         };
+        // The ask of what the lease holds is the one call that is no window method: read from
+        // the table the role was just read from, in the turn, so it follows every call the lease
+        // sent before it.
+        let call = match call.open_holds() {
+            Ok(reply) => {
+                let answer = self
+                    .lease_holds(presentation, lease)
+                    .ok_or_else(|| AgentError::LeaseEnded.into_error(window));
+                // The asker's waker runs contained inside the send.
+                reply.send(answer);
+                report.invoked += 1;
+                return;
+            }
+            Err(call) => call,
+        };
         macro_rules! dispatch {
             ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
                 $(
@@ -392,8 +407,15 @@ impl UiRuntime {
     }
 }
 
-/// Answers `call` with `error`, whichever window method it is.
+/// Answers `call` with `error`, whichever window method it is, or the ask of a lease's holds.
 fn refuse_call(call: WindowCall, error: &ErrorObject) {
+    let call = match call.open_holds() {
+        Ok(reply) => {
+            reply.send(Err(error.clone()));
+            return;
+        }
+        Err(call) => call,
+    };
     macro_rules! refuse {
         ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
             $(

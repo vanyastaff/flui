@@ -686,6 +686,37 @@ impl AgentInput {
             .map_or_default(|held| held.let_go(&mut self.device, time).0);
         (batch, dropped.into_iter().map(Abandoned::from).collect())
     }
+
+    /// What lease `lease` holds, as `session.holds` names it (ADR-0421 §6): the sources with a
+    /// contact down or a button pressed, the earliest down first, which its release cancels; the
+    /// keys pressed, the earliest first; and whether a gesture one of its sources began is under
+    /// way.
+    pub(super) fn held_by(&self, lease: LeaseId) -> HeldInput {
+        let Some(held) = self.leases.get(&lease) else {
+            return HeldInput::default();
+        };
+        let Held { pointers, keys } = held;
+        HeldInput {
+            pointers: pointers
+                .iter()
+                .filter(|contact| contact.buttons != PointerButtons::NONE)
+                .map(|contact| contact.source.clone())
+                .collect(),
+            keys: keys.iter().map(input_lowering::key_name).collect(),
+            gesture: self.device.gesture_is_of(held),
+        }
+    }
+}
+
+/// The input one lease holds in its window, by the names its sequences gave it.
+#[derive(Debug, Default)]
+pub(super) struct HeldInput {
+    /// The sources with a contact down or a button pressed.
+    pub(super) pointers: Vec<String>,
+    /// The keys pressed.
+    pub(super) keys: Vec<String>,
+    /// Whether a scroll or trackpad gesture one of its sources began is under way.
+    pub(super) gesture: bool,
 }
 
 /// A queued job that will not run, to be answered why.

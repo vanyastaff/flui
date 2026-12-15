@@ -28,13 +28,15 @@ use flui_animation::PlaybackRate;
 use flui_foundation::IdMint;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::{FirstPanic, catch, discard_payload, drop_contained};
-use flui_protocol::session::ClientRole;
+use flui_protocol::session::{ClientRole, WindowHolds};
+use flui_protocol::tree::WindowId;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
 use flui_view::dev_agent::WindowLease;
 
 use super::UiRuntime;
 use super::agent::{AgentError, window_of};
 use super::agent_events::Subscriber;
+use super::agent_input::HeldInput;
 use super::agent_perf::PerfSpan;
 use super::agent_record::RecordingHold;
 use super::commands::{UiCommand, UiCommandSender};
@@ -305,6 +307,35 @@ impl Leases {
         self.overlay = id;
     }
 
+    /// What lease `id`'s record holds in `window`, every kind of [`DriverHolds`] and
+    /// [`ObserverHolds`] named, and whether its report set the build status drawn; `None` once
+    /// the lease is out of the table. Its held input is the window's input's, added by the
+    /// caller.
+    fn record_of(&self, id: LeaseId, window: WindowId) -> Option<WindowHolds> {
+        let (observed, clock) = match self.driver.as_ref().filter(|lease| lease.id == id) {
+            Some(lease) => {
+                let DriverHolds { observed, clock } = &lease.holds;
+                (observed, *clock)
+            }
+            None => {
+                let lease = self.observers.iter().find(|lease| lease.id == id)?;
+                (&lease.holds, None)
+            }
+        };
+        let ObserverHolds {
+            span,
+            recordings,
+            subscriptions,
+        } = observed;
+        let mut holds = WindowHolds::new(window);
+        holds.clock_rate = clock.map(PlaybackRate::get);
+        holds.span = span.is_some();
+        holds.recordings = recordings.iter().map(RecordingHold::number).collect();
+        holds.subscriptions = subscriptions.iter().map(Subscriber::number).collect();
+        holds.build_status = self.overlay == Some(id);
+        Some(holds)
+    }
+
     /// Lease `id`, taken out of the table.
     fn take(&mut self, id: LeaseId) -> Option<Taken> {
         if self.driver.as_ref().is_some_and(|lease| lease.id == id) {
@@ -482,6 +513,29 @@ impl UiRuntime {
             });
         }
         Ok((lease, id))
+    }
+
+    /// What lease `lease` of `presentation` holds (`session.holds`, ADR-0421 §6): its record in
+    /// the table and the input it holds in the window. `None` once the lease is out of the table
+    /// (its end or the window's close took it). Reads only; no code outside the runtime runs.
+    pub(super) fn lease_holds(
+        &self,
+        presentation: PresentationId,
+        lease: LeaseId,
+    ) -> Option<WindowHolds> {
+        let state = self.presentations.get(presentation)?;
+        let window = window_of(presentation);
+        let mut holds =
+            Self::with_leases(state, |leases| leases.record_of(lease, window)).flatten()?;
+        let HeldInput {
+            pointers,
+            keys,
+            gesture,
+        } = state.agent_input.borrow().held_by(lease);
+        holds.pointers = pointers;
+        holds.keys = keys;
+        holds.gesture = gesture;
+        Some(holds)
     }
 
     /// End lease `lease` of `presentation`: it is taken out of the table, then everything it
