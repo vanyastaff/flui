@@ -73,7 +73,8 @@ vocabulary! {
 pub struct EventFilter {
     /// The event.
     pub event: EventName,
-    /// Only this window's; every window's when absent.
+    /// The window whose events it selects; absent, the window of the lease the subscription is
+    /// asked through.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -82,7 +83,7 @@ pub struct EventFilter {
 }
 
 impl EventFilter {
-    /// `event` from every window.
+    /// `event` from the window of the lease the subscription is asked through.
     #[must_use]
     pub const fn new(event: EventName) -> Self {
         Self {
