@@ -4,9 +4,9 @@
 //!
 //! What is keyed by the presentation lives here: the surface and the target it
 //! needs, the size the owner configured, the colour request and latency, the
-//! damage and retained target of the frame protocol, and what the acquire path
-//! owes the surface between frames. Everything keyed by content (pipelines,
-//! glyphs, images, the blit pipelines) is the context's.
+//! configuration the surface holds with the suboptimal episode it is in, and
+//! the damage and retained target of the frame protocol. Everything keyed by
+//! content (pipelines, glyphs, images, the blit pipelines) is the context's.
 
 use std::sync::Arc;
 
@@ -555,17 +555,14 @@ impl WindowSlot {
         // configure owes a repaint nothing else asks for: present the same
         // scene again, at most once (the episode is answered). The second
         // pass is the same frame's: its counters add to this one's.
-        let configured_again = after_present.settle(
-            &mut Acquire {
-                surface,
-                config: &configured.config,
-                frame: &mut self.frame,
-                gpu,
-                #[cfg(all(test, feature = "testing"))]
-                answers: self.acquire_answers,
-            },
-            &mut configured.suboptimal,
-        );
+        let configured_again = after_present.settle(&mut Acquire {
+            surface,
+            config: &configured.config,
+            frame: &mut self.frame,
+            gpu,
+            #[cfg(all(test, feature = "testing"))]
+            answers: self.acquire_answers,
+        });
         if configured_again {
             return self.present(gpu, painter, offscreen, scene, frame, None);
         }
@@ -795,6 +792,8 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
             return match answer {
                 ScriptedAcquire::Timeout => SurfaceAcquireOutcome::Timeout,
                 ScriptedAcquire::Occluded => SurfaceAcquireOutcome::Occluded,
+                ScriptedAcquire::Outdated => SurfaceAcquireOutcome::Outdated,
+                ScriptedAcquire::Validation => SurfaceAcquireOutcome::Validation,
                 ScriptedAcquire::Lost => SurfaceAcquireOutcome::Lost,
             };
         }

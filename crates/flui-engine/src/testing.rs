@@ -1093,6 +1093,11 @@ pub(crate) enum ScriptedAcquire {
     /// The window is occluded: the surface hands out no texture, and nothing
     /// is wrong with it.
     Occluded,
+    /// The surface is outdated, and stays outdated after a reconfigure.
+    Outdated,
+    /// wgpu's validation refuses the acquisition, before and after a
+    /// reconfigure.
+    Validation,
     /// The surface is lost, and stays lost after a reconfigure.
     Lost,
 }

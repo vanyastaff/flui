@@ -854,19 +854,20 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   (`Acquired::Texture`, `AfterPresent`), an occluded window, or the frame's error, which is
   `Timeout` or, after the reconfigure, `SurfaceLost` for a surface still outdated,
   `SurfaceValidation`, and `SurfaceReplacementNeeded` for one still lost. No step of the seam's
-  backend fails. `WindowSlot::present` asks only a surface the slot holds configured. It drops a
-  surface that needs replacing, so the owner makes a new one and sends it in a `Restore` (the
-  executor never makes a surface, ADR-0305 §2, §8), and it answers an occluded window `NotShown`,
+  backend fails. A texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent`
+  borrows the episode its acquisition read (`SuboptimalEpisode`), and its `settle` configures the
+  surface right after the present (`acquisition_reconfigures_once_and_reports_what_stays_wrong`).
+  `WindowSlot::present` asks only a surface the slot holds configured. It drops a surface that
+  needs replacing, so the owner makes a new one and sends it in a `Restore` (the executor never
+  makes a surface, ADR-0305 §2, §8), keeps every other, and answers an occluded window `NotShown`,
   never `NoDamage`
-  ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1). A
-  texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent::settle`
-  configures the surface right after the present, and the slot presents the same scene again. The
-  episode (`SuboptimalEpisode`) is a field of the slot's configuration, so a configuration derived
-  again from the surface's capabilities starts a new one and a released surface leaves none.
-  `WindowSlot::present` plans again after acquisition
-  (`acquisition_reconfigures_once_and_reports_what_stays_wrong`,
-  `a_lost_window_surface_is_left_for_its_owner_to_replace`,
-  `an_occluded_window_answers_not_shown_and_keeps_its_surface`).
+  ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1;
+  `a_window_frame_without_a_texture_answers_its_acquisition`). With a texture it plans again,
+  since the acquisition may have configured the surface, and after a configure `settle` made it
+  presents the same scene again. The episode is a field of the slot's configuration, so a
+  configuration derived again from the surface's capabilities starts a new one and a released
+  surface leaves none. No engine test runs a window frame past its acquisition
+  ([gaps](../../docs/gaps.md#no-engine-test-presents-a-window-frame)).
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass
   through to wgpu and are unified per target by `Cargo.toml`, whose per-target entries must stay
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in

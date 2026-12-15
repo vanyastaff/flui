@@ -132,8 +132,9 @@ borrowed-safe `create_surface(&W)` that #1043 names, sound only by GPUI's owners
      development host.
 6. **The renderer releases its surface on a signal and rebuilds unconditionally when a window
    returns.** `Renderer::release_surface()` and `Renderer::recreate_surface() -> flui_engine::Result<()>`;
-   a frame of a slot whose surface is released settles `NotShown` before it asks the surface for a
-   texture (`WindowSlot::present`: a skip, distinct from `Lost`, which would churn generations
+   a frame of a slot whose surface is released settles `NotShown` before a painter is taken for it
+   and before any surface is asked for a texture (`GpuContext::draw_window`, on
+   `WindowSlot::target_format`: a skip, distinct from `Lost`, which would churn generations
    through a deliberately absent surface). `flui-native`
    carries the signal as the per-window `on_surface_status_change(Box<dyn FnMut(bool) + Send>)`:
    `false` before the handle dies, `true` when one is available again. It defaults to a no-op, so a

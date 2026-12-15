@@ -132,29 +132,30 @@ impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTe
 
 /// What a request for the surface's next texture came to, once the acquire
 /// path reconfigured where that could help ([`acquire_surface_texture_with`]).
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Acquired<F> {
+#[derive(Debug)]
+pub(crate) enum Acquired<'e, F> {
     /// A texture to draw into, and what its surface is owed once the frame
     /// has presented it.
-    Texture(F, AfterPresent),
+    Texture(F, AfterPresent<'e>),
     /// No texture, and nothing is wrong: the window is occluded.
     Occluded,
 }
 
 /// What a surface is owed once the frame that acquired its texture has
-/// presented it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// presented it: nothing, or the one configure of its suboptimal episode.
+///
+/// It borrows the episode the acquisition read, so the configure it makes
+/// answers that episode and no other, and a frame that fails before its
+/// present drops it with the episode as it was.
+#[derive(Debug)]
 #[must_use = "a frame that presents settles what its acquisition left owed"]
-pub(crate) enum AfterPresent {
-    /// Nothing: the surface matches its configuration, or its suboptimal
-    /// episode has had its configure.
-    Nothing,
-    /// A configure: the texture was suboptimal and its episode has had none
-    /// ([`SuboptimalEpisode`]).
-    Configure,
+pub(crate) struct AfterPresent<'e> {
+    /// The episode a configure answers: the texture was suboptimal and its
+    /// episode has had no configure. `None` when the surface is owed nothing.
+    unanswered: Option<&'e mut SuboptimalEpisode>,
 }
 
-impl AfterPresent {
+impl AfterPresent<'_> {
     /// The frame presented its texture: configure the surface where that is
     /// owed and mark its episode answered. Runs after the present, where the
     /// configure cannot wait on a later frame that may never come.
@@ -163,18 +164,16 @@ impl AfterPresent {
     /// caller knows about (the frame reported itself presented), so the
     /// caller repaints the same scene at once and does not leave the
     /// configured surface waiting for unrelated damage.
-    pub(crate) fn settle<B>(self, backend: &mut B, episode: &mut SuboptimalEpisode) -> bool
+    pub(crate) fn settle<B>(self, backend: &mut B) -> bool
     where
         B: SurfaceAcquireBackend,
     {
-        match self {
-            Self::Nothing => false,
-            Self::Configure => {
-                backend.reconfigure();
-                episode.answered = true;
-                true
-            }
-        }
+        let Some(episode) = self.unanswered else {
+            return false;
+        };
+        backend.reconfigure();
+        episode.answered = true;
+        true
     }
 }
 
@@ -234,10 +233,10 @@ pub(crate) trait SurfaceAcquireBackend {
 /// for a surface still lost: the surface itself is gone and no configuration
 /// of it returns a texture, so its holder drops it and its owner makes
 /// another (ADR-0305 §2, §8).
-pub(crate) fn acquire_surface_texture_with<B>(
+pub(crate) fn acquire_surface_texture_with<'e, B>(
     backend: &mut B,
-    episode: &mut SuboptimalEpisode,
-) -> Result<Acquired<B::Frame>>
+    episode: &'e mut SuboptimalEpisode,
+) -> Result<Acquired<'e, B::Frame>>
 where
     B: SurfaceAcquireBackend,
 {
@@ -246,14 +245,16 @@ where
         match backend.acquire() {
             SurfaceAcquireOutcome::Success(frame) => {
                 episode.answered = false;
-                return Ok(Acquired::Texture(frame, AfterPresent::Nothing));
+                return Ok(Acquired::Texture(frame, AfterPresent { unanswered: None }));
             }
             SurfaceAcquireOutcome::Suboptimal(frame) => {
-                if episode.answered {
-                    return Ok(Acquired::Texture(frame, AfterPresent::Nothing));
-                }
-                tracing::debug!("Surface suboptimal; reconfiguring after this frame presents");
-                return Ok(Acquired::Texture(frame, AfterPresent::Configure));
+                let unanswered = if episode.answered {
+                    None
+                } else {
+                    tracing::debug!("Surface suboptimal; reconfiguring after this frame presents");
+                    Some(episode)
+                };
+                return Ok(Acquired::Texture(frame, AfterPresent { unanswered }));
             }
             SurfaceAcquireOutcome::Timeout => return Err(Error::Timeout),
             SurfaceAcquireOutcome::Occluded => {
@@ -394,10 +395,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
 #[cfg(all(test, feature = "testing"))]
 mod surface_acquisition_tests {
-    use super::{
-        Acquired, AfterPresent, SuboptimalEpisode, SurfaceAcquireOutcome,
-        acquire_surface_texture_with,
-    };
+    use super::{Acquired, SuboptimalEpisode, SurfaceAcquireOutcome, acquire_surface_texture_with};
     use crate::error::Error;
     use crate::testing::ScriptedSurface;
 
@@ -409,7 +407,14 @@ mod surface_acquisition_tests {
     /// named, since [`Error`] does not compare.
     #[derive(Debug, PartialEq, Eq)]
     enum Answer {
-        Texture(u8, AfterPresent),
+        /// A texture the frame presented, and whether settling it configured
+        /// the surface.
+        Presented {
+            texture: u8,
+            configured: bool,
+        },
+        /// A texture the frame failed to present, so nothing settled it.
+        Unpresented(u8),
         Occluded,
         Timeout,
         SurfaceLost,
@@ -419,41 +424,47 @@ mod surface_acquisition_tests {
 
     /// One frame of a case.
     struct Frame {
+        /// Whether the frame fails between its acquisition and its present.
+        fails_before_present: bool,
         /// What its acquisition answered.
         answer: Answer,
         /// The calls the frame made on the surface, its settling after the
         /// present included.
         calls: &'static [&'static str],
-        /// Whether the frame failed between its acquisition and its present.
-        fails_before_present: bool,
     }
 
     /// A frame that presents whatever texture it acquired.
     const fn frame(answer: Answer, calls: &'static [&'static str]) -> Frame {
         Frame {
-            answer,
-            calls,
             fails_before_present: false,
-        }
-    }
-
-    /// A frame that acquired a texture and failed before presenting it.
-    const fn failed(answer: Answer, calls: &'static [&'static str]) -> Frame {
-        Frame {
             answer,
             calls,
-            fails_before_present: true,
         }
     }
 
-    /// A texture whose surface is owed nothing.
-    const fn texture(texture: u8) -> Answer {
-        Answer::Texture(texture, AfterPresent::Nothing)
+    /// A frame that acquired `texture` and failed before presenting it.
+    const fn failed(texture: u8, calls: &'static [&'static str]) -> Frame {
+        Frame {
+            fails_before_present: true,
+            answer: Answer::Unpresented(texture),
+            calls,
+        }
     }
 
-    /// A texture whose surface is owed a configure once it is presented.
+    /// A presented texture whose surface was owed nothing.
+    const fn texture(texture: u8) -> Answer {
+        Answer::Presented {
+            texture,
+            configured: false,
+        }
+    }
+
+    /// A presented texture whose surface was configured after the present.
     const fn suboptimal(texture: u8) -> Answer {
-        Answer::Texture(texture, AfterPresent::Configure)
+        Answer::Presented {
+            texture,
+            configured: true,
+        }
     }
 
     struct Case {
@@ -565,7 +576,7 @@ mod surface_acquisition_tests {
                 name: "a suboptimal frame that fails before its present leaves the configure owed",
                 outcomes: vec![Suboptimal(1), Suboptimal(2), Suboptimal(3)],
                 frames: vec![
-                    failed(suboptimal(1), &["acquire"]),
+                    failed(1, &["acquire"]),
                     frame(suboptimal(2), CONFIGURED_AFTER),
                     frame(texture(3), &["acquire"]),
                 ],
@@ -574,7 +585,7 @@ mod surface_acquisition_tests {
                 name: "a success after an unanswered suboptimal frame is owed no configure",
                 outcomes: vec![Suboptimal(1), Success(2), Suboptimal(3)],
                 frames: vec![
-                    failed(suboptimal(1), &["acquire"]),
+                    failed(1, &["acquire"]),
                     frame(texture(2), &["acquire"]),
                     frame(suboptimal(3), CONFIGURED_AFTER),
                 ],
@@ -604,20 +615,16 @@ mod surface_acquisition_tests {
             for (index, frame) in case.frames.into_iter().enumerate() {
                 surface.calls.clear();
                 let answer = match acquire_surface_texture_with(&mut surface, &mut episode) {
-                    Ok(Acquired::Texture(texture, after_present)) => {
-                        // A frame that presents settles what its acquisition
-                        // left owed, as `WindowSlot::present` does.
-                        if !frame.fails_before_present {
-                            let configured = after_present.settle(&mut surface, &mut episode);
-                            assert_eq!(
-                                configured,
-                                after_present == AfterPresent::Configure,
-                                "{}: frame {index} repaints exactly when it configured",
-                                case.name
-                            );
-                        }
-                        Answer::Texture(texture, after_present)
+                    // A frame that fails before its present drops what its
+                    // acquisition left owed, as `WindowSlot::present` does
+                    // when its draw fails.
+                    Ok(Acquired::Texture(texture, _)) if frame.fails_before_present => {
+                        Answer::Unpresented(texture)
                     }
+                    Ok(Acquired::Texture(texture, after_present)) => Answer::Presented {
+                        texture,
+                        configured: after_present.settle(&mut surface),
+                    },
                     Ok(Acquired::Occluded) => Answer::Occluded,
                     Err(Error::Timeout) => Answer::Timeout,
                     Err(Error::SurfaceLost) => Answer::SurfaceLost,

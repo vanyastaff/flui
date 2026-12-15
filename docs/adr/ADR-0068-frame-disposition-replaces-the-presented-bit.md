@@ -51,13 +51,15 @@ pub enum PresentOutcome { Presented, NoDamage, NotShown }
 - `NotShown` — content *was* owed and was not shown. The caller owes this
   frame a retry.
 
-`WindowSlot::present` answers each where it is known. `NotShown` is a slot
-that holds no configured surface, found before the frame plans, or an
-acquisition that hands out no texture with nothing wrong (`Acquired::Occluded`
-of `surface::present`). `NoDamage` is the frame plan finding nothing to
-repaint, before the surface is asked. `Presented` is the frame on the surface.
-A scripted acquisition reaches the occluded answer without a window:
-`an_occluded_window_answers_not_shown_and_keeps_its_surface`.
+The engine answers each where it is known. `NotShown` is a window slot that
+holds no configured surface, which `GpuContext::draw_window` answers before it
+takes a painter for the frame (`WindowSlot::target_format`), or an acquisition
+that hands out no texture with nothing wrong (`Acquired::Occluded` of
+`surface::present`), which `WindowSlot::present` answers. `NoDamage` is the
+frame plan finding nothing to repaint, before the surface is asked.
+`Presented` is the frame on the surface. Scripted acquisitions reach both
+`NotShown` answers without a window:
+`a_window_frame_without_a_texture_answers_its_acquisition`.
 
 ### 2. The enum is exhaustive, not `#[non_exhaustive]`
 
@@ -155,11 +157,9 @@ is justified by the mechanism and carries its own tests.
 
 **Residual.** The consumer half is executed end to end: a backend reporting
 `NotShown` is classified at the lane and retained and bounded by the UI
-runtime. The producer is executed up to the surface: `WindowSlot::present`
-answers `NotShown` for a slot that holds no surface
-(`a_lost_window_surface_is_left_for_its_owner_to_replace`) and for an
-acquisition scripted `Occluded`
-(`an_occluded_window_answers_not_shown_and_keeps_its_surface`). A real surface
+runtime. The producer is executed up to the surface: a slot that holds no
+surface and an acquisition scripted `Occluded` both answer `NotShown` in
+`a_window_frame_without_a_texture_answers_its_acquisition`. A real surface
 that answers `Occluded` is read, not executed: no test of `flui-engine`
 constructs an occluded drawable, and wgpu's no-op surface answers every
 acquisition `Timeout`. The runtime contract registry tracked this as
