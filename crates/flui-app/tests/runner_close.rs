@@ -997,6 +997,43 @@ pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
     }
 }
 
+/// A close asked through the handle as the user's (a drawn close button) is
+/// put to the close-request handler as `CloseReason::User` by the runner's
+/// window queue, and a refusal is recorded as the user's close.
+///
+/// Red-check: consult every queued close as `CloseReason::Owner` in the
+/// window queue; the handler hears `Owner`.
+pub(crate) fn a_handle_close_the_user_pressed_is_the_users() {
+    let observed = Observed::default();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let counted = Rc::clone(&asked);
+    let handler = CloseRequestHandler::new(move |request| {
+        counted.borrow_mut().push(request.reason());
+        CloseResponse::KeepOpen
+    });
+    let started = start_with(&observed, Some(handler));
+
+    observed
+        .window
+        .borrow()
+        .as_ref()
+        .expect("the root mounted with its window's handle")
+        .request_user_close()
+        .expect("the window is open");
+    started.run.run_owner_turn();
+    started.run.run_owner_turn();
+    assert_nothing_disposed(&observed, &started, "user close");
+    assert_eq!(*asked.borrow(), [CloseReason::User], "asked as the user");
+    assert_eq!(
+        observed.pending().map(|pending| pending.reason()),
+        Some(CloseReason::User),
+        "recorded as the user's close"
+    );
+    ask_quit(&started, QuitFrom::Application);
+    turn_until_stopped(&started.run, 6);
+    join_ok(started.run);
+}
+
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,
 /// not at once: the turn that lost it tries one rebuild, reports the failed
 /// rebuild with the dropped frame, and asks its loop to wake later instead of
@@ -1761,6 +1798,10 @@ fn runner_close() {
             (
                 "a_handle_close_is_the_owners_and_holds_no_quit",
                 a_handle_close_is_the_owners_and_holds_no_quit,
+            ),
+            (
+                "a_handle_close_the_user_pressed_is_the_users",
+                a_handle_close_the_user_pressed_is_the_users,
             ),
             (
                 "a_lost_device_waits_out_its_rebuild_backoff",

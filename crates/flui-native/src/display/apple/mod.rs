@@ -893,15 +893,14 @@ pub(crate) mod screen_cadence {
 #[cfg(any(target_os = "ios", test))]
 #[forbid(unsafe_code)]
 pub(crate) mod link_rate {
-    //! The two pure rules behind iOS frame pacing: which frame-rate request a
-    //! `CADisplayLink` gets on a given iOS version, and when the cadence the link
-    //! measures becomes a new published refresh period, by the contract's
+    //! The two pure rules behind iOS frame pacing: which frame-rate range a
+    //! `CADisplayLink` asks for under a window's hint, and when the cadence the
+    //! link measures becomes a new published refresh period, by the contract's
     //! constructor and the display model's one publisher.
 
     use flui_platform::{FrameRateHint, RefreshPeriod};
 
     use crate::display::source::MeasuredPeriod;
-    use crate::version::gate::{Gate, Since, apple::AppleVersion};
 
     /// The floor of the requested range: an adaptive ProMotion panel may drop to
     /// 60 Hz when nothing moves, never lower while a frame source is running.
@@ -914,31 +913,13 @@ pub(crate) mod link_rate {
     /// cadence a [`RefreshPeriod`] describes.
     const MAXIMUM_CEILING: u16 = 1000;
 
-    /// `CADisplayLink.preferredFrameRateRange`, which iOS 15 introduced.
-    /// Without it the link gets a single `preferredFramesPerSecond`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) struct FrameRateRangeProperty;
-
-    impl Gate for FrameRateRangeProperty {
-        type Version = AppleVersion;
-        const SINCE: u64 = AppleVersion::new(15, 0, 0).rank();
-    }
-
-    /// A frame-rate range in frames per second.
+    /// A frame-rate range in frames per second, the value of
+    /// `CADisplayLink.preferredFrameRateRange` (iOS 15, the floor).
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) struct FrameRateRange {
         pub(crate) minimum: f32,
         pub(crate) maximum: f32,
         pub(crate) preferred: f32,
-    }
-
-    /// How a `CADisplayLink` is told to run at the screen's best rate.
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub(crate) enum FrameRatePreference {
-        /// iOS 15 and later: a range, carrying the proof the property exists.
-        Range(Since<FrameRateRangeProperty>, FrameRateRange),
-        /// Before iOS 15: a single `preferredFramesPerSecond`.
-        FramesPerSecond(u16),
     }
 
     impl FrameRateRange {
@@ -950,20 +931,18 @@ pub(crate) mod link_rate {
         };
     }
 
-    /// The request a link gets on `version` for the window's `hint`, given the
-    /// screen's `maximumFramesPerSecond`.
+    /// The range a link asks for under the window's `hint`, given the screen's
+    /// `maximumFramesPerSecond`.
     ///
     /// [`FrameRateHint::High`] runs the link at the screen's best rate: a maximum
     /// below one is a screen that reports nothing and reads as 60; one above 1000
     /// is held at 1000; the range's minimum is 60, or the maximum when that is
     /// lower, so the range is never inverted. Any other hint withdraws the
-    /// request: the default range, or `preferredFramesPerSecond` zero before
-    /// iOS 15, both of which leave the rate to the system.
-    pub(crate) fn frame_rate_preference(
-        version: AppleVersion,
+    /// request: the default range, which leaves the rate to the system.
+    pub(crate) fn frame_rate_range(
         maximum_frames_per_second: i64,
         hint: FrameRateHint,
-    ) -> FrameRatePreference {
+    ) -> FrameRateRange {
         let wanted = match hint {
             FrameRateHint::High => Some(if maximum_frames_per_second < 1 {
                 ASSUMED_MAXIMUM
@@ -974,17 +953,11 @@ pub(crate) mod link_rate {
             }),
             _ => None,
         };
-        match version.since::<FrameRateRangeProperty>() {
-            Some(proof) => FrameRatePreference::Range(
-                proof,
-                wanted.map_or(FrameRateRange::NO_PREFERENCE, |maximum| FrameRateRange {
-                    minimum: f32::from(RANGE_FLOOR.min(maximum)),
-                    maximum: f32::from(maximum),
-                    preferred: f32::from(maximum),
-                }),
-            ),
-            None => FrameRatePreference::FramesPerSecond(wanted.unwrap_or(0)),
-        }
+        wanted.map_or(FrameRateRange::NO_PREFERENCE, |maximum| FrameRateRange {
+            minimum: f32::from(RANGE_FLOOR.min(maximum)),
+            maximum: f32::from(maximum),
+            preferred: f32::from(maximum),
+        })
     }
 
     /// How far a measured period may sit from the published one, as a fraction of
@@ -1074,101 +1047,47 @@ pub(crate) mod link_rate {
     mod tests {
         use flui_platform::{FrameRateHint, RefreshPeriod};
 
-        use super::{
-            AppleVersion, FrameRatePreference, FrameRateRange, LinkPeriod, ScreenPeriods,
-            frame_rate_preference,
-        };
+        use super::{FrameRateRange, LinkPeriod, ScreenPeriods, frame_rate_range};
 
         fn period_hz(hz: f64) -> RefreshPeriod {
             RefreshPeriod::from_hz(hz).expect("BUG: a test rate describes a cadence")
         }
 
-        fn range(preference: FrameRatePreference) -> Option<FrameRateRange> {
-            match preference {
-                FrameRatePreference::Range(_, range) => Some(range),
-                FrameRatePreference::FramesPerSecond(_) => None,
-            }
-        }
-
         #[test]
-        fn ios_14_uses_preferred_frames_per_second() {
-            for (version, maximum, expected) in [
-                (AppleVersion::new(13, 0, 0), 60, 60),
-                (AppleVersion::new(14, 8, 1), 120, 120),
-                (AppleVersion::new(14, 0, 0), 0, 60),
-                (AppleVersion::new(14, 0, 0), -4, 60),
-                (AppleVersion::new(14, 0, 0), 1_000_000, 1000),
+        fn a_high_hint_asks_for_the_screens_best_rate() {
+            for (maximum, minimum, ceiling) in [
+                (120, 60.0, 120.0),
+                (60, 60.0, 60.0),
+                (240, 60.0, 240.0),
+                // A maximum below the range's floor never inverts the range.
+                (30, 30.0, 30.0),
+                // A screen reporting nothing, or nonsense, reads as 60.
+                (0, 60.0, 60.0),
+                (-4, 60.0, 60.0),
+                // A rate above the ceiling is held at it.
+                (1_000_000, 60.0, 1000.0),
             ] {
                 assert_eq!(
-                    frame_rate_preference(version, maximum, FrameRateHint::High),
-                    FrameRatePreference::FramesPerSecond(expected),
-                    "{version:?} max {maximum}"
-                );
-            }
-        }
-
-        #[test]
-        fn ios_15_uses_the_frame_rate_range() {
-            for (version, maximum, minimum, ceiling) in [
-                (AppleVersion::new(15, 0, 0), 120, 60.0, 120.0),
-                (AppleVersion::new(17, 4, 1), 60, 60.0, 60.0),
-                (AppleVersion::new(18, 0, 0), 240, 60.0, 240.0),
-                // A maximum below the floor never inverts the range.
-                (AppleVersion::new(16, 0, 0), 30, 30.0, 30.0),
-                // A screen reporting nothing reads as 60.
-                (AppleVersion::new(16, 0, 0), 0, 60.0, 60.0),
-            ] {
-                let range = range(frame_rate_preference(version, maximum, FrameRateHint::High))
-                    .unwrap_or_else(|| panic!("{version:?} has the range property"));
-                assert_eq!(
-                    range,
+                    frame_rate_range(maximum, FrameRateHint::High),
                     FrameRateRange {
                         minimum,
                         maximum: ceiling,
                         preferred: ceiling,
                     },
-                    "{version:?} max {maximum}"
+                    "max {maximum}"
                 );
             }
         }
 
         /// The window's hint is what the link asks for: `High` the screen's
-        /// best rate, the default no preference at all, on either side of the
-        /// range property's gate.
+        /// best rate, the default no preference at all.
         #[test]
         fn the_link_asks_for_what_the_window_hints() {
-            let ios_15 = AppleVersion::new(15, 0, 0);
-            let ios_14 = AppleVersion::new(14, 0, 0);
             assert_eq!(
-                range(frame_rate_preference(ios_15, 120, FrameRateHint::Default)),
-                Some(FrameRateRange::NO_PREFERENCE)
+                frame_rate_range(120, FrameRateHint::Default),
+                FrameRateRange::NO_PREFERENCE
             );
-            assert_eq!(
-                frame_rate_preference(ios_14, 120, FrameRateHint::Default),
-                FrameRatePreference::FramesPerSecond(0)
-            );
-            assert_eq!(
-                range(frame_rate_preference(ios_15, 120, FrameRateHint::High))
-                    .map(|range| range.preferred),
-                Some(120.0)
-            );
-            assert_eq!(
-                frame_rate_preference(ios_14, 120, FrameRateHint::High),
-                FrameRatePreference::FramesPerSecond(120)
-            );
-        }
-
-        /// The display link's gate, the row of `version::gate`'s table for the
-        /// marker declared here.
-        #[test]
-        fn frame_rate_range_gate_table() {
-            let failures = crate::version::gate::testing::row::<super::FrameRateRangeProperty>(
-                "FrameRateRangeProperty",
-                AppleVersion::new(14, 99, 99),
-                AppleVersion::new(15, 0, 0),
-                AppleVersion::UNKNOWN,
-            );
-            assert!(failures.is_empty(), "{failures:#?}");
+            assert_eq!(frame_rate_range(120, FrameRateHint::High).preferred, 120.0);
         }
 
         #[test]

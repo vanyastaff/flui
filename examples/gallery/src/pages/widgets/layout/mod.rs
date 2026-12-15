@@ -34,6 +34,7 @@ mod table;
 mod transform;
 mod transform_3d;
 mod unconstrained_box;
+mod visibility_observer;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -74,4 +75,5 @@ const PAGES: &[&Page] = &[
     &transform::PAGE,
     &transform_3d::PAGE,
     &unconstrained_box::PAGE,
+    &visibility_observer::PAGE,
 ];

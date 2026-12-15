@@ -22,6 +22,13 @@
 
 pub(crate) mod bookmark;
 pub(crate) mod content_types;
+#[cfg_attr(
+    all(target_os = "ios", not(test)),
+    expect(
+        dead_code,
+        reason = "no iOS feature above the floor is gated in this crate; the first gate ends the expectation"
+    )
+)]
 mod floor;
 pub(crate) mod modal;
 pub(crate) mod os;
@@ -29,6 +36,13 @@ pub(crate) mod os;
 pub(crate) mod queue;
 pub(crate) mod share;
 pub(crate) mod user_dirs;
+#[cfg_attr(
+    all(target_os = "ios", not(test)),
+    expect(
+        dead_code,
+        reason = "no iOS feature above the floor is gated in this crate; the first gate ends the expectation"
+    )
+)]
 pub(crate) mod version;
 
 use flui_platform::SystemFailure;

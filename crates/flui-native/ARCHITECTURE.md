@@ -1617,9 +1617,8 @@ trait depends on `flui-platform` instead.
   is a base: it names no feature, in its tests too. Each
   module that declares markers checks them, at the version before `SINCE`, at
   `SINCE` and at an unknown version: `os_version_gate_table` the markers of
-  `version::gate`, `ndk_gate_table` the NDK functions' (`owner::android::ndk`)
-  and `frame_rate_range_gate_table` the display link's
-  (`display::apple::link_rate`), through `version::gate::testing::row`, and
+  `version::gate` and `ndk_gate_table` the NDK functions'
+  (`owner::android::ndk`), through `version::gate::testing::row`, and
   `virtual_mode_gate_table` the display query's (`display::windows::sample`).
 - **Every collection the peer fills is bounded.** A Wayland compositor and an
   X server are peers, not trusted parts of the process: what one of their
@@ -2034,15 +2033,16 @@ invalidated takes its period back.
 
 **ProMotion.** An iPhone caps the link at 60 Hz unless the bundle sets
 `CADisableMinimumFrameDurationOnPhone`, which `flui build` writes into the
-`Info.plist`. On iOS 15 and later the link is asked for
-`preferredFrameRateRange` 60 to `maximumFramesPerSecond` (a maximum under 60
-lowers the minimum with it); before iOS 15 the property does not exist and the
-link gets `preferredFramesPerSecond` instead. The platform reads
-`NSProcessInfo.operatingSystemVersion` once into a value it owns (no `static`),
-and the range call takes a `Since<FrameRateRangeProperty>` proof that only the
-version check makes, so it cannot be written without the check. The 60 Hz
-floor and the 5% band are choices to confirm on a device; no Apple code runs in CI.
-macOS has no version-gated call here, so it reads no version.
+`Info.plist`. The link is asked for `preferredFrameRateRange` 60 to
+`maximumFramesPerSecond` (a maximum under 60 lowers the minimum with it); the
+property came with iOS 15, the floor, so the call takes no version proof. The
+platform reads `NSProcessInfo.operatingSystemVersion` once into a value it owns
+(no `static`) for the gates above the floor. The 60 Hz floor of the range and
+the 5% band are choices to confirm on a device; no Apple code runs in CI.
+macOS reads it when the platform starts, for the refusal, and again into its displays for the
+gates above the floor (the power state, the screen's safe area, the display link and, on x86_64,
+the potential headroom); a reported 10.16, which version-compatibility mode gives, reads as
+unknown (`MacOSVersion::from_reported`).
 
 The rules (UUID keying, screen ledger, version proof, frame-rate request, band)
 are pure modules of `display::apple` and `version::gate` built for tests on

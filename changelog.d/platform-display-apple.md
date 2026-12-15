@@ -1,8 +1,7 @@
 ### Added
 
 - **ProMotion on iOS** (`flui-native`, `flui-cli`): the display link asks for the screen's best
-  rate (`preferredFrameRateRange` from 60 to `maximumFramesPerSecond` on iOS 15 and later,
-  `preferredFramesPerSecond` before it), and `flui build` writes
+  rate (`preferredFrameRateRange` from 60 to `maximumFramesPerSecond`), and `flui build` writes
   `CADisableMinimumFrameDurationOnPhone` into the app's `Info.plist`, which an iPhone needs to run
   the link above 60 Hz.
 - **iOS display identity and period** (`flui-native`): a window reports its screen through

@@ -457,13 +457,19 @@ accessibility tree, retaining the host/key identity (ADR-0223).
 
 ### An observer is a watch on a leader it places
 
-**Choice:** `GeometryObserver` (`observe/`) wraps its child in a leader of its own
-(`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
-`LeaderWatch` on that link in `create_state`. The state owns the watch and the
+**Choice:** `GeometryObserver` and `VisibilityObserver` (`observe/`) each wrap their child in
+a leader of their own (`RenderLeaderLayer` under a `LayerLink` minted with the state) and take
+a `LeaderWatch` on that link in `create_state`. The state owns the watch and the
 listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
 lane, and is dropped with the state; the listener holds a `Weak` to the record that keeps the
-latest callback, and runs it through `commit`. The report divides the watch's origin,
-which is in the scene root's device pixels, by the pipeline's device pixel ratio.
+latest callback (and, for the visibility observer, its thresholds and margin), and runs it
+through `commit`. The watch reports in logical pixels. `GeometryObserver` reports its size and
+corner; `VisibilityObserver` maps the child's box through the watch's transform, takes the
+rectangle that covers it, and reports the part of it inside the watch's clip grown by the
+margin, over its area, only when that fraction moves across a threshold
+(`a_visibility_observer_reports_only_when_a_threshold_is_crossed`). The clip is the paint clip,
+so a pinned header over the child does not lower the fraction
+(`a_visibility_observer_under_a_pinned_header_counts_what_the_header_paints_over`).
 
 **Why:** the pipeline owner already compares every live watch with each applied scene
 and queues one post-frame delivery for a leader that changed, so the observer asks for
@@ -473,13 +479,13 @@ as much (once per observer on each frame, where the pass runs once per watch on 
 applied scene), and it would add a registration to each frame that each observer must keep
 and drop with its state. The pass holds when a delivery is queued, the re-queue after a
 listener's panic and the pruning of dead watches; each observer holds its latest callback
-and the geometry it last reported (next section). What the pass and the
+and what it last reported (next section). What the pass and the
 leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
 in its boundary").
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
 
-### An observer keeps the geometry it last reported
+### An observer keeps what it last reported
 
 **Choice:** the record a report reads (`Observation`) keeps the `ObservedGeometry` its last
 report carried, in logical pixels, `None` before the first and after a report that found the
@@ -502,6 +508,17 @@ callback would end on the wrong geometry; it would also change the watch in
 heard. The watch's comparison stays the one source of when a delivery is
 queued; the kept value decides only whether a queued delivery still carries news.
 **Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
+
+`VisibilityObserver`'s `Observation` keeps the fraction its last report carried, `None` before
+the first, not the geometry: a report is due when the fraction now lies on another side of the
+current thresholds than the kept one, so a rebuild that changes the thresholds compares the two
+under the new ones. The watch hears only a change of the leader, so a rebuild that changes the
+thresholds or the margin of a child that stays put queues a read of its own in the post-frame
+lane, one however many rebuilds ask before it runs, and never calls the callback during the
+build. Before the leader is first painted, a read reports nothing.
+**Test:** `a_rebuilt_margin_is_read_for_a_box_that_stays`,
+`a_rebuilt_observer_reports_its_latest_thresholds_to_its_latest_callback`,
+`a_visibility_observer_that_panicked_reports_its_next_crossing`.
 
 ## Controls
 

@@ -688,7 +688,7 @@ impl FluiView {
         // argument the center sends, and the four names are UIKit's constant
         // strings, set before any code of the app runs and never written. The
         // center does not retain its observer and drops a selector observer
-        // when it deallocates (iOS 9 and later, below the iOS 13 floor), so
+        // when it deallocates (iOS 9 and later, below the floor), so
         // no removal is owed; a `nil` object observes every sender's
         // keyboard.
         unsafe {
@@ -769,16 +769,14 @@ impl FluiView {
                 Some(sel!(onMouseWheel:)),
             )
         };
-        // A scroll is no touch: each pan takes none, only the scroll events of
-        // iOS 13.4, which it does not know before. A trackpad's continuous
-        // scroll and a wheel's discrete notches get one recognizer each, so
-        // the notches never read as fingers.
-        if scroll.respondsToSelector(sel!(setAllowedScrollTypesMask:)) {
-            scroll.setAllowedScrollTypesMask(UIScrollTypeMask::Continuous);
-            install(&scroll, &NSArray::<NSNumber>::new());
-            wheel.setAllowedScrollTypesMask(UIScrollTypeMask::Discrete);
-            install(&wheel, &NSArray::<NSNumber>::new());
-        }
+        // A scroll is no touch: each pan takes none, only the scroll events
+        // (`allowedScrollTypesMask`, iOS 13.4, below the floor). A trackpad's
+        // continuous scroll and a wheel's discrete notches get one recognizer
+        // each, so the notches never read as fingers.
+        scroll.setAllowedScrollTypesMask(UIScrollTypeMask::Continuous);
+        install(&scroll, &NSArray::<NSNumber>::new());
+        wheel.setAllowedScrollTypesMask(UIScrollTypeMask::Discrete);
+        install(&wheel, &NSArray::<NSNumber>::new());
         // SAFETY: as for the scroll.
         let pinch = unsafe {
             UIPinchGestureRecognizer::initWithTarget_action(
@@ -1531,7 +1529,7 @@ pub struct IOSWindow {
     screen: Rc<Cell<ScreenIdentity>>,
     id: WindowId,
     /// Why the window does not set the pointer's shape on this device; `None`
-    /// on an iPad running iOS 13.4 or later.
+    /// on an iPad.
     pointer: Option<flui_platform::CapabilityAbsence>,
     /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
     pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
@@ -1591,12 +1589,8 @@ impl IOSWindow {
             keyboard: flui_platform::SoftKeyboard::HIDDEN,
         }));
         let dark = Rc::new(Cell::new(false));
-        let pointer = pointer_absence(displays.version(), displays.shows_a_pointer());
-        let pointer_lock = pointer_lock_absence(
-            displays.version(),
-            displays.shows_a_pointer(),
-            locks.tells_locks(),
-        );
+        let pointer = pointer_absence(displays.shows_a_pointer());
+        let pointer_lock = pointer_lock_absence(displays.shows_a_pointer(), locks.tells_locks());
         let status_bar = status_bar::StatusBar::new(
             mtm,
             pointer_lock.is_none().then(|| status_bar::PreferredLock {
@@ -2301,7 +2295,6 @@ impl host::Window<IOSLoop> for IOSWindow {
         let tells_locks =
             MainThreadMarker::new().is_some_and(|marker| windows.locks(marker).tells_locks());
         scene_capabilities(pointer_lock_absence(
-            owner.displays.version(),
             owner.displays.shows_a_pointer(),
             tells_locks,
         ))
@@ -2506,8 +2499,7 @@ impl PlatformWindow for IOSWindow {
     }
 
     /// Each window's `CADisplayLink` asks for the rate the hint names
-    /// (`preferredFrameRateRange` from iOS 15, `preferredFramesPerSecond`
-    /// before). A closed window answers `NoWindow`. The owner lane is the main
+    /// (`preferredFrameRateRange`). A closed window answers `NoWindow`. The owner lane is the main
     /// thread: a call from another thread is a caller's mistake, answered
     /// `Unavailable` while the capability stays `Native`, which the owner's
     /// next hint makes good.
@@ -2543,9 +2535,9 @@ impl PlatformWindow for IOSWindow {
         None
     }
 
-    /// Apply a `UIPointerStyle` on an iPad running iOS 13.4+ through the
-    /// view's `UIPointerInteraction`; refuses on iPhone, below iOS 13.4, or
-    /// for custom RGBA cursor images.
+    /// Apply a `UIPointerStyle` on an iPad through the view's
+    /// `UIPointerInteraction`; refuses on iPhone, or for custom RGBA cursor
+    /// images.
     fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
         if self.admission.closed.get() {
             return Err(flui_platform::Unsupported::new(
