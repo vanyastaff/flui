@@ -1941,7 +1941,7 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
                 first_reveal: Rc::new(FirstReveal::new()),
             }),
             raster: RasterSlot {
-                host: shared.clone(),
+                host: shared,
                 address: dispatcher.address,
                 size: SIZE,
                 device: flui_engine::device::DeviceHealth::Healthy,
