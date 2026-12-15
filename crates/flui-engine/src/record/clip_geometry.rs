@@ -257,19 +257,22 @@ impl ValidatedClip {
 /// The shape a path made as one rectangle, oval, rounded rectangle or rounded
 /// superellipse clips as.
 ///
-/// A clip to such a path resolves through the shape's own mask node, which
-/// tests a corner as a curve and answers the pixels clear of every corner
-/// without sampling. The node of a path walks every flattened edge of the
-/// contour for every sample of every pixel
-/// (`replay::clip_mask::membership_work`), 69 edges for a rounded rectangle,
-/// and never reads the shape. Flutter's display list turns a clip to such a
-/// path into the clip of its rectangle, oval or rounded rectangle the same
-/// way (`flutter/flutter@3.50.3`
+/// A clip to such a path resolves through the shape's own mask node: one test
+/// of a sample against the curve, and none for the pixels clear of every
+/// corner of a rectangle, rounded or not. The node of a path walks every
+/// flattened edge of the contour for every sample of every pixel
+/// (`replay::clip_mask::membership_work`) and never reads the shape. Flutter's
+/// display list turns a clip to such a path into the clip of its rectangle,
+/// oval or rounded rectangle the same way (`flutter/flutter@3.50.3`
 /// `engine/src/flutter/display_list/dl_builder.cc:1170-1192`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PathShape {
     Rect(Rect<f64>),
     RRect(RRect),
+    /// An oval, as the rounded rectangle whose corners are its half extents.
+    /// No edge of it is parallel to an axis, so its clip keeps the bounds a
+    /// rounded rectangle's clip fits to the device grid (ADR-0425 §4).
+    Oval(RRect),
     RSuperellipse(RSuperellipse),
 }
 
@@ -281,8 +284,6 @@ impl PathShape {
     /// with one component zero or negative, which the contour squares while
     /// the node would still fit its other component to the side. Such a path
     /// keeps the path's node.
-    ///
-    /// An oval is the rounded rectangle whose corners are its half extents.
     pub(crate) fn of(path: &Path) -> Option<Self> {
         let runs_forward = |rect: Rect<f64>| {
             rect.is_finite()
@@ -306,7 +307,7 @@ impl PathShape {
         if let Some(rect) = path.oval_hint() {
             let (half_width, half_height) = (rect.width() * 0.5, rect.height() * 0.5);
             return (runs_forward(rect) && half_width > 0.0 && half_height > 0.0)
-                .then(|| Self::RRect(RRect::from_rect_elliptical(rect, half_width, half_height)));
+                .then(|| Self::Oval(RRect::from_rect_elliptical(rect, half_width, half_height)));
         }
         if let Some(rrect) = path.rrect_hint() {
             let corners = [
@@ -361,5 +362,205 @@ fn validate_radii(radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
         Ok(())
     } else {
         Err(GeometryError::InvalidRadius)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::Offset;
+
+    use super::*;
+
+    const BOUNDS: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 54.0);
+
+    /// A path rebuilt command by command: the curves of `path` with no shape.
+    fn contour_of(path: &Path) -> Path {
+        let mut contour = Path::new();
+        for command in path.commands() {
+            match command {
+                PathCommand::MoveTo(point) => contour.move_to(point),
+                PathCommand::LineTo(point) => contour.line_to(point),
+                PathCommand::QuadraticTo(control, end) => contour.quadratic_bezier_to(control, end),
+                PathCommand::CubicTo(first, second, end) => contour.cubic_to(first, second, end),
+                PathCommand::Close => contour.close(),
+            }
+        }
+        contour
+    }
+
+    /// Every constructor of one shape answers the shape its clip resolves
+    /// as, read from the path as it stands after a move.
+    #[test]
+    fn a_path_made_as_one_shape_is_that_shape() {
+        let four_corners = [
+            Radius::circular(4.0),
+            Radius::elliptical(20.0, 9.0),
+            Radius::ZERO,
+            Radius::circular(14.0),
+        ];
+        let [tl, tr, br, bl] = four_corners;
+        let rrect = RRect::from_rect_and_corners(BOUNDS, tl, tr, br, bl);
+        let rse = RSuperellipse::from_rect_and_corners(BOUNDS, tl, tr, br, bl);
+        let moved_by = Offset::new(6.5, -4.25);
+        let moved = BOUNDS.translate_offset(moved_by);
+        let no_width = Rect::from_ltrb(12.0, 10.0, 12.0, 54.0);
+        let rows: [(&str, Path, PathShape); 11] = [
+            (
+                "rectangle",
+                Path::rectangle(BOUNDS),
+                PathShape::Rect(BOUNDS),
+            ),
+            (
+                "rectangle with no width",
+                Path::rectangle(no_width),
+                PathShape::Rect(no_width),
+            ),
+            (
+                "rounded rectangle with no rounding",
+                Path::from_rrect(RRect::from_rect_circular(BOUNDS, 0.0)),
+                PathShape::Rect(BOUNDS),
+            ),
+            (
+                "rounded superellipse with no rounding",
+                Path::from_rsuperellipse(RSuperellipse::from_rect_circular(BOUNDS, 0.0)),
+                PathShape::Rect(BOUNDS),
+            ),
+            (
+                "oval",
+                Path::oval(BOUNDS),
+                PathShape::Oval(RRect::from_rect_elliptical(BOUNDS, 30.0, 22.0)),
+            ),
+            (
+                "circle",
+                Path::circle(Point::new(40.0, 30.0), 8.0),
+                PathShape::Oval(RRect::from_rect_circular(
+                    Rect::from_ltrb(32.0, 22.0, 48.0, 38.0),
+                    8.0,
+                )),
+            ),
+            (
+                "rounded rectangle",
+                Path::from_rrect(RRect::from_rect_circular(BOUNDS, 9.5)),
+                PathShape::RRect(RRect::from_rect_circular(BOUNDS, 9.5)),
+            ),
+            (
+                "rounded rectangle, four corners, one of them square",
+                Path::from_rrect(rrect),
+                PathShape::RRect(rrect),
+            ),
+            (
+                "rounded rectangle whose radii pass its sides",
+                Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
+                PathShape::RRect(RRect::from_rect_circular(BOUNDS, 80.0)),
+            ),
+            (
+                "rounded superellipse, four corners, one of them square",
+                Path::from_rsuperellipse(rse),
+                PathShape::RSuperellipse(rse),
+            ),
+            (
+                "rounded rectangle moved after it was made",
+                Path::from_rrect(RRect::from_rect_circular(BOUNDS, 12.0)).translate(moved_by),
+                PathShape::RRect(RRect::from_rect_circular(moved, 12.0)),
+            ),
+        ];
+        for (name, path, shape) in rows {
+            assert_eq!(PathShape::of(&path), Some(shape), "{name}");
+        }
+    }
+
+    /// A path that is no longer one shape, and a shape whose node would not
+    /// resolve the contour `Path` builds for it, keep the path's node.
+    #[test]
+    fn a_path_its_shape_does_not_describe_stays_a_path() {
+        let backwards = Rect::from_ltrb(72.0, 10.0, 12.0, 54.0);
+        let upside_down = Rect::from_ltrb(12.0, 54.0, 72.0, 10.0);
+        let unbounded = Rect::from_ltrb(12.0, 10.0, f64::INFINITY, 54.0);
+        let one_corner = |corner: Radius<f64>| {
+            RRect::from_rect_and_corners(
+                BOUNDS,
+                Radius::circular(6.0),
+                corner,
+                Radius::circular(6.0),
+                Radius::circular(6.0),
+            )
+        };
+        let one_superellipse_corner = |corner: Radius<f64>| {
+            RSuperellipse::from_rect_and_corners(
+                BOUNDS,
+                Radius::circular(6.0),
+                corner,
+                Radius::circular(6.0),
+                Radius::circular(6.0),
+            )
+        };
+        let mut edited = Path::rectangle(BOUNDS);
+        edited.line_to(Point::new(40.0, 60.0));
+        let mut two_shapes = Path::from_rrect(RRect::from_rect_circular(BOUNDS, 9.5));
+        two_shapes.add_rect(BOUNDS);
+        let rows: [(&str, Path); 20] = [
+            ("empty path", Path::new()),
+            ("rectangle with a line added", edited),
+            ("rounded rectangle with a rectangle added", two_shapes),
+            (
+                "contour of a rounded rectangle",
+                contour_of(&Path::from_rrect(RRect::from_rect_circular(BOUNDS, 9.5))),
+            ),
+            (
+                "rectangle that runs right to left",
+                Path::rectangle(backwards),
+            ),
+            (
+                "rectangle that runs bottom to top",
+                Path::rectangle(upside_down),
+            ),
+            ("rectangle without an end", Path::rectangle(unbounded)),
+            ("oval that runs right to left", Path::oval(backwards)),
+            ("oval that runs bottom to top", Path::oval(upside_down)),
+            ("oval without an end", Path::oval(unbounded)),
+            (
+                "oval with no width",
+                Path::oval(Rect::from_ltrb(12.0, 10.0, 12.0, 54.0)),
+            ),
+            (
+                "oval with no height",
+                Path::oval(Rect::from_ltrb(12.0, 10.0, 72.0, 10.0)),
+            ),
+            (
+                "rounded rectangle that runs right to left",
+                Path::from_rrect(RRect::from_rect_circular(backwards, 9.5)),
+            ),
+            (
+                "rounded rectangle with a corner of no height",
+                Path::from_rrect(one_corner(Radius::elliptical(8.0, 0.0))),
+            ),
+            (
+                "rounded rectangle with a corner of no width",
+                Path::from_rrect(one_corner(Radius::elliptical(0.0, 8.0))),
+            ),
+            (
+                "rounded rectangle with a negative corner",
+                Path::from_rrect(one_corner(Radius::circular(-4.0))),
+            ),
+            (
+                "rounded rectangle with a corner that is not a number",
+                Path::from_rrect(one_corner(Radius::elliptical(f64::NAN, 8.0))),
+            ),
+            (
+                "rounded rectangle with a corner without an end",
+                Path::from_rrect(one_corner(Radius::elliptical(8.0, f64::INFINITY))),
+            ),
+            (
+                "rounded superellipse that runs bottom to top",
+                Path::from_rsuperellipse(RSuperellipse::from_rect_circular(upside_down, 9.5)),
+            ),
+            (
+                "rounded superellipse with a corner of no height",
+                Path::from_rsuperellipse(one_superellipse_corner(Radius::elliptical(8.0, 0.0))),
+            ),
+        ];
+        for (name, path) in rows {
+            assert_eq!(PathShape::of(&path), None, "{name}");
+        }
     }
 }

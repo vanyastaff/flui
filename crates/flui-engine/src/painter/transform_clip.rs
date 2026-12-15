@@ -178,6 +178,19 @@ impl FramePainter {
         clip: flui_painting::paint::Clip,
         op: crate::record::clip_chain::ClipOp,
     ) {
+        let rrect = self.state.fit_rrect_bounds(rrect);
+        self.clip_rrect_where_it_stands(rrect, clip, op);
+    }
+
+    /// Clip to `rrect` with the bounds it has: a rounded rectangle's after
+    /// its fit to the device grid, and an oval's as recorded, which has no
+    /// edge to fit (ADR-0425 §4).
+    fn clip_rrect_where_it_stands(
+        &mut self,
+        rrect: RRect,
+        clip: flui_painting::paint::Clip,
+        op: crate::record::clip_chain::ClipOp,
+    ) {
         if self.current_segment.recording_result().is_err() {
             return;
         }
@@ -185,7 +198,6 @@ impl FramePainter {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
-        let rrect = self.state.fit_rrect_bounds(rrect);
         if !self.append_validated_clip(
             crate::record::clip_geometry::ValidatedClip::rrect(rrect),
             op,
@@ -311,6 +323,7 @@ impl FramePainter {
             match shape {
                 PathShape::Rect(rect) => self.clip_rect_operation(rect, clip, op),
                 PathShape::RRect(rrect) => self.clip_rrect_operation(rrect, clip, op),
+                PathShape::Oval(oval) => self.clip_rrect_where_it_stands(oval, clip, op),
                 PathShape::RSuperellipse(rse) => self.clip_rsuperellipse_operation(rse, clip, op),
             }
             return;

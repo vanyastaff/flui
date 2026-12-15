@@ -356,8 +356,9 @@ impl super::FramePainter {
         // currently uses circular radii. Strokes and other Paint semantics
         // likewise retain their existing path implementation. `Path` leaves exactly the
         // shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep them in step. A
-        // stroke, another paint or a clip of such a shape reads its curves, which each
-        // recorded clone then builds for itself.
+        // stroke or another paint of such a shape reads its curves, which each recorded
+        // clone then builds for itself; a clip to it reads the shape, as this route does
+        // (`record::clip_geometry::PathShape`).
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
