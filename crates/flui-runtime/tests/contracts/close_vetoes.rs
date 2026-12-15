@@ -43,21 +43,21 @@ fn close_vetoes_follow_the_window_system_named() {
         (
             WindowSystem::Platform(TargetPlatform::Android),
             background,
-            vec![],
+            vec![Owner],
         ),
         (
             WindowSystem::Platform(TargetPlatform::iOS),
             background,
-            vec![],
+            vec![Owner],
         ),
         (
             WindowSystem::Browser,
             Some(SessionEndSupport::NotifyOnly),
-            vec![],
+            vec![Owner],
         ),
         // A page only tells, whatever its host reports: `Browser` with
         // `Hold` cannot make its session end refusable.
-        (WindowSystem::Browser, hold, vec![]),
+        (WindowSystem::Browser, hold, vec![Owner]),
         (
             WindowSystem::Platform(TargetPlatform::MacOS),
             None,

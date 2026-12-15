@@ -114,8 +114,8 @@ impl CloseRequest {
         self.address
     }
 
-    /// Why the close was requested: by the user, by the code that opened
-    /// the window (`WindowHandle::request_close`), by the application's own
+    /// Why the close was requested: by the user, by code holding the
+    /// window's handle (`WindowHandle::request_close`), by the application's own
     /// code quitting (`AppHandle::request_quit`), or by the session ending.
     #[must_use]
     pub fn reason(&self) -> CloseReason {

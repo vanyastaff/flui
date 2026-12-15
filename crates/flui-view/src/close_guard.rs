@@ -50,11 +50,11 @@ pub enum CloseReason {
     /// The user asked: the window's close button, a keyboard shortcut, the
     /// window manager.
     User,
-    /// The code that opened the window asked to close it, or let it go
-    /// (`WindowHandle::request_close`, ADR-0446). A close of this one
-    /// window, as the user's is: the window's guard and its close-request
-    /// handler may refuse it, and its recorded close, once carried out,
-    /// closes the window. Its record is its own, never the quit's: it
+    /// Code holding the window's handle, most often the window's own content,
+    /// asked to close it (`WindowHandle::request_close`, ADR-0446). A close of
+    /// this one window, as the user's is: on every host the window's guard
+    /// and its close-request handler may refuse it, and its recorded close,
+    /// once carried out, closes the window. Its record is its own, never the quit's: it
     /// neither answers a [`Program`](Self::Program) close nor is consent to
     /// one, and keeping the window open for it cancels no quit.
     Owner,
