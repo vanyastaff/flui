@@ -1,0 +1,278 @@
+//! [`MenuAnchor`]: a menu that hangs from the view that opens it, such as a
+//! button, shown as a popup route of the nearest navigator.
+//!
+//! The Flutter counterpart is `MenuAnchor` (flutter/flutter@3.50.3,
+//! `packages/flutter/lib/src/material/menu_anchor.dart`, over `RawMenuAnchor`
+//! in `widgets/raw_menu_anchor.dart`). Where this one differs:
+//!
+//! - The items are [`GestureCommand`]s, performed through the
+//!   [`Actions`](crate::Actions) chain where the anchor is mounted, so a menu
+//!   item, a key and assistive technology perform the same intent; Flutter's
+//!   `menuChildren` are free widgets with their own `onPressed`.
+//! - The [`MenuHandle`] exists only inside the anchor's builder, so there is
+//!   no controller to open before it is attached (Flutter's
+//!   `MenuController.open` asserts on an unattached controller and does
+//!   nothing in release, `raw_menu_anchor.dart:1050`).
+//! - Opening and closing rebuild the anchor alone, however the menu closed
+//!   (a choice, Escape, a tap outside, the navigator removing it), so a
+//!   builder that reads [`MenuHandle::is_open`] is never stale; Flutter's
+//!   anchor rebuilds through `setState`, deferred to after the frame when the
+//!   change comes during one (`raw_menu_anchor.dart:574`).
+//! - The menu is the crate's popup menu: placed below the anchor, flipped
+//!   above it without room, kept inside the overlay less the keyboard and the
+//!   safe area, with the arrow keys, Home, End, Escape and the focus restored
+//!   on close.
+
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::Offset;
+use flui_objects::SubtreeAnchor;
+use flui_rendering::pipeline::PipelineCell;
+use flui_view::BoxedView;
+use flui_view::prelude::*;
+
+use crate::anchored_box::AnchoredBox;
+use crate::interaction::actions::EnclosingActions;
+use crate::interaction::{GestureCommand, MenuCause, MenuItem, MenuRequest};
+use crate::localization::Directionality;
+use crate::navigator::NavigatorHandle;
+use crate::popup_menu::{MenuSession, MenuStyle, Presenter};
+
+/// What builds the view a menu hangs from, given the handle that opens it.
+type AnchorBuilder = Rc<dyn Fn(MenuHandle, &dyn BuildContext) -> BoxedView>;
+
+/// A menu of commands that hangs from the view its builder returns.
+///
+/// ```rust,ignore
+/// MenuAnchor::new(|menu, _ctx| {
+///     Button::new(Text::new("Export"))
+///         .on_pressed(move |ctx| menu.toggle(ctx))
+/// })
+/// .item(GestureCommand::new("Export CSV", Export::Csv))
+/// .item(GestureCommand::new("Export PDF", Export::Pdf))
+/// ```
+///
+/// The menu opens below the anchor's view, starting at the reading
+/// direction's leading edge and moved by [`offset`](Self::offset), as a
+/// popup route of the nearest navigator: opening it builds the menu and
+/// rebuilds the anchor, and nothing else of the page. Choosing an item
+/// closes the menu and performs its command's intent through the
+/// [`Actions`](crate::Actions) chain where the anchor is mounted. Escape or
+/// a tap outside closes it, and the tap does not reach what is under it.
+/// Unmounting the anchor closes its menu.
+///
+/// The anchor's position is read when the menu opens: a menu open while its
+/// anchor moves stays where it opened.
+#[derive(Clone, StatefulView)]
+pub struct MenuAnchor {
+    builder: AnchorBuilder,
+    commands: Rc<[GestureCommand]>,
+    style: Option<Rc<MenuStyle>>,
+    offset: Offset<f64>,
+}
+
+impl MenuAnchor {
+    /// An anchor with no items, hanging its menu from what `builder` returns.
+    /// The builder runs in the anchor's `build`, each time a menu opens or
+    /// closes among others, and gets the handle that opens the menu.
+    #[must_use]
+    pub fn new<F, V>(builder: F) -> Self
+    where
+        F: Fn(MenuHandle, &dyn BuildContext) -> V + 'static,
+        V: IntoView,
+    {
+        Self {
+            builder: Rc::new(move |menu, ctx| builder(menu, ctx).into_view().boxed()),
+            commands: Rc::from([]),
+            style: None,
+            offset: Offset::ZERO,
+        }
+    }
+
+    /// Add `command` as the menu's last item.
+    #[must_use]
+    pub fn item(mut self, command: GestureCommand) -> Self {
+        let mut commands = self.commands.to_vec();
+        commands.push(command);
+        self.commands = commands.into();
+        self
+    }
+
+    /// How the menu looks, in place of the theme-free [`MenuStyle::new`].
+    #[must_use]
+    pub fn style(mut self, style: MenuStyle) -> Self {
+        self.style = Some(Rc::new(style));
+        self
+    }
+
+    /// Move the menu by `offset` from where it would hang: `dx` towards the
+    /// reading direction's trailing side, `dy` down. Flutter's
+    /// `alignmentOffset`.
+    #[must_use]
+    pub fn offset(mut self, offset: Offset<f64>) -> Self {
+        self.offset = offset;
+        self
+    }
+}
+
+impl fmt::Debug for MenuAnchor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuAnchor")
+            .field(
+                "items",
+                &self
+                    .commands
+                    .iter()
+                    .map(GestureCommand::label)
+                    .collect::<Vec<_>>(),
+            )
+            .field("offset", &self.offset)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a mounted anchor shares with its handles.
+struct AnchorShared {
+    session: Rc<MenuSession>,
+    /// How the last build would show the menu, and its items; `None` before
+    /// the first build and after the anchor is gone.
+    request: RefCell<Option<(Presenter, Rc<[MenuItem]>)>>,
+}
+
+/// Opens and closes the menu of one mounted [`MenuAnchor`]: the handle its
+/// builder gets. Clones share the menu.
+#[derive(Clone)]
+pub struct MenuHandle {
+    shared: Rc<AnchorShared>,
+}
+
+impl MenuHandle {
+    /// Whether the menu is open. The anchor rebuilds each time this changes,
+    /// so its builder reads it like a signal.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.shared.session.is_open()
+    }
+
+    /// Open the menu, unless it is open, has no items or the anchor is gone.
+    /// The event context is what proves the call is not part of a build.
+    pub fn open(&self, _ctx: &mut EventContext<'_>) {
+        if self.is_open() {
+            return;
+        }
+        // The request leaves the cell before it is shown: showing pushes a
+        // route, whose page reads nothing of the anchor.
+        let request = self
+            .shared
+            .request
+            .borrow()
+            .as_ref()
+            .map(|(presenter, items)| (presenter.clone(), Rc::clone(items)));
+        let Some((presenter, items)) = request else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        presenter.present(MenuRequest::new(items, MenuCause::Anchor, None));
+    }
+
+    /// Close the menu, if it is open.
+    pub fn close(&self, _ctx: &mut EventContext<'_>) {
+        self.shared.session.close_current();
+    }
+
+    /// Open the menu when it is closed, close it when it is open.
+    pub fn toggle(&self, ctx: &mut EventContext<'_>) {
+        if self.is_open() {
+            self.close(ctx);
+        } else {
+            self.open(ctx);
+        }
+    }
+}
+
+impl fmt::Debug for MenuHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuHandle")
+            .field("open", &self.is_open())
+            .finish_non_exhaustive()
+    }
+}
+
+impl StatefulView for MenuAnchor {
+    type State = MenuAnchorState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        MenuAnchorState {
+            anchor: SubtreeAnchor::new(),
+            shared: Rc::new(AnchorShared {
+                session: Rc::new(MenuSession::default()),
+                request: RefCell::new(None),
+            }),
+            owner: None,
+        }
+    }
+}
+
+/// What a mounted [`MenuAnchor`] keeps: where its view is, and its menu.
+pub struct MenuAnchorState {
+    anchor: SubtreeAnchor,
+    shared: Rc<AnchorShared>,
+    owner: Option<PipelineCell>,
+}
+
+impl fmt::Debug for MenuAnchorState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuAnchorState")
+            .field("open", &self.shared.session.is_open())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ViewState<MenuAnchor> for MenuAnchorState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.owner = ctx.pipeline_owner();
+        self.shared.session.watch(ctx.rebuild_handle());
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.owner = ctx.pipeline_owner();
+    }
+
+    /// The anchor of an open menu is gone, so the menu closes with it, and
+    /// a handle kept past it opens nothing.
+    fn dispose(&mut self) {
+        let outgoing = self.shared.request.take();
+        drop(outgoing);
+        self.shared.session.close_current();
+    }
+
+    fn build(&self, view: &MenuAnchor, ctx: &dyn BuildContext) -> impl IntoView {
+        let chain = EnclosingActions::depend_on(ctx);
+        let items: Rc<[MenuItem]> = view
+            .commands
+            .iter()
+            .map(|command| MenuItem::new(command.clone(), chain.clone()))
+            .collect();
+        let presenter = Presenter {
+            session: Rc::clone(&self.shared.session),
+            navigator: NavigatorHandle::maybe_of(ctx),
+            anchor: self.anchor.clone(),
+            owner: self.owner.clone(),
+            direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
+            style: view.style.clone(),
+            offset: view.offset,
+            name: "MenuAnchor",
+        };
+        let outgoing = self.shared.request.replace(Some((presenter, items)));
+        drop(outgoing);
+        let handle = MenuHandle {
+            shared: Rc::clone(&self.shared),
+        };
+        AnchoredBox::new(self.anchor.clone(), (view.builder)(handle, ctx))
+    }
+}
