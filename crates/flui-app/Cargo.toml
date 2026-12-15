@@ -192,8 +192,8 @@ flui-foundation = { workspace = true, features = ["testing"] }
 # The session controller's installer type, which the desktop tests build.
 anyhow = { workspace = true }
 # The `testing` kit, for this crate's integration tests; `http`, so the
-# built-in HTTP provider is tested with the crate; and the multi-window
-# entry points.
+# built-in HTTP provider is tested with the crate; and `single-instance`, so
+# the second-launch hand-off is tested with the crate.
 flui-app = { path = ".", features = ["testing", "http", "single-instance"] }
 static_assertions.workspace = true
 # A throwaway data root for the host storage tests.
