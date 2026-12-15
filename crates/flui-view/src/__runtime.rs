@@ -61,7 +61,7 @@ pub use crate::flush_registry::{
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
 pub use crate::navigation::url_owner::{
-    BackParticipant, BackRegistration, UrlOwnerRegistration, UrlOwnerSlot,
+    BackParticipant, BackRootRegistration, UrlOwnerRegistration, UrlOwnerSlot,
 };
 pub use crate::owner::{
     BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,

@@ -22,7 +22,7 @@ to.
 | A preview is found by the compiler | a preview function with a parameter, with generics or in an `impl`, an unknown platform name, a non-finite or non-positive text scale, or a size that is not two finite positive numbers does not compile, with or without the development cfg | trybuild cases `tests/ui/preview/*.rs` |
 | Nothing in a release build | a library built without the development cfg has no preview table and no preview code | `flui-cli` test `a_build_without_the_development_cfg_has_no_preview_table`, which builds a fixture with a preview without the cfg and reads its sections and symbols |
 | A cell keeps its `State` across a reassemble | a counter cell pressed to 3 reads 3 after an edit of its label | `flui-cli` test `a_previewed_counter_keeps_its_count_across_two_images`, beside `an_edited_counter_keeps_its_count_across_two_images` |
-| Headless capture | one PNG per cell and `index.json`; on the canonical adapter of ADR-0400 §6 the bytes of two runs are equal, on any other adapter the run says it cannot verify them; built once ADR-0400 §6's `Rasterize` is on main | `flui-cli` test `preview_capture_writes_one_png_per_cell` |
+| Headless capture | one PNG per cell and `index.json`; on the canonical adapter of ADR-0400 §6 the bytes of two runs are equal, on any other adapter the run says it cannot verify them; drawn through ADR-0400 §6's `Rasterize` (`Settled::screenshot`) | `flui-cli` test `preview_capture_writes_one_png_per_cell` |
 
 The application author writes:
 

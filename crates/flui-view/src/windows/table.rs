@@ -1,5 +1,5 @@
 //! The loop's window table: one record per window opened through
-//! [`Windows`](super::Windows), and every rule of ADR-0446 over them.
+//! [`Windows`], and every rule of ADR-0446 over them.
 //!
 //! Each record is shared by the table, while its window is opening or open,
 //! and by its [`OpenWindow`](super::OpenWindow), while the opener keeps it.
@@ -166,7 +166,7 @@ impl Release {
 }
 
 /// The loop's table of the windows opened through
-/// [`Windows`](super::Windows), and the rules over them (ADR-0446).
+/// [`Windows`], and the rules over them (ADR-0446).
 ///
 /// A host keeps it in an `Rc`, hands [`windows`](Self::windows) to the code
 /// that may open windows, and answers each admitted open through

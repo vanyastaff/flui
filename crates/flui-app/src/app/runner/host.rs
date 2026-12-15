@@ -1757,7 +1757,11 @@ pub(super) fn ask_owner_turn() {
 
 /// Have the running application's inline raster executor give its transient
 /// pools back at once (`RasterHost::release_idle_now`).
-#[cfg(all(test, feature = "testing"))]
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 pub(crate) fn release_raster_idle_now() {
     let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
     host.try_with(super::raster_host::RasterHost::release_idle_now)
