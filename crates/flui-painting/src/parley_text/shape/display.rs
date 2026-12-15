@@ -283,7 +283,7 @@ const GLYPH_INK_MARGIN: f32 = 2.0;
 /// widths: half a width of offset, plus a miter at most `sqrt(2 / 0.0604)`
 /// (about 5.75) half-widths long at the sharpest corner it still miters
 /// (`dot > -0.9396` in `rasterizer.rs`), rounded up.
-const EMBOLDEN_REACH: f64 = 3.375;
+const EMBOLDEN_REACH: f64 = 3.4;
 
 /// The union of every glyph's ink box, relative to the paragraph's origin.
 #[derive(Default)]

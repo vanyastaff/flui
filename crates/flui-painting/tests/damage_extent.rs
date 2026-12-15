@@ -74,7 +74,7 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
     let host = FontCollection::with_host_fonts(&scan);
     let size = TextStyle::new().with_font_size(40.0);
     let rows: [(&str, &str, TextStyle, bool); 8] = [
-        // The capped added weight under a skew, at a display size where the
+        // The heaviest weight under a skew, at a display size where the
         // emboldener's miters at the apexes reach farthest, and at a size
         // below 9 px, where the fake-bold ratio is widest.
         (

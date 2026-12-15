@@ -1111,6 +1111,10 @@ fn text_paint_attributes_contract() {
                 tpa::synthetic_bold_adds_the_weight_the_face_lacks,
             ),
             (
+                "a_face_with_no_css_weight_class_is_not_emboldened",
+                tpa::a_face_with_no_css_weight_class_is_not_emboldened,
+            ),
+            (
                 "a_text_shadow_extent_covers_its_blur",
                 tpa::a_text_shadow_extent_covers_its_blur,
             ),

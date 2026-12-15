@@ -471,3 +471,54 @@ pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
         );
     }
 }
+
+/// A face whose `OS/2` weight class is not a CSS weight (here 0) has no
+/// weight to compare, so a bold style on it is not emboldened: read as 0 it
+/// would lack the capped 600 and paint at twice the Bold growth.
+pub(crate) fn a_face_with_no_css_weight_class_is_not_emboldened() {
+    use flui_painting::typography::FontWeight;
+
+    let mut bytes = include_bytes!("../assets/fonts/probe-sans-400.ttf").to_vec();
+    set_weight_class(&mut bytes, 0);
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(bytes)
+        .expect("the probe face with a patched weight class loads");
+    let style = TextStyle {
+        font_family: Some("FLUI Probe Sans".into()),
+        font_weight: Some(FontWeight::W700),
+        ..base()
+    };
+    let painter = laid_out(
+        &fonts,
+        TextPainter::new().with_text(TextSpan::styled("A", style)),
+        f64::INFINITY,
+    );
+    let paragraph = text_paragraph(&painted(&painter));
+    let runs = paragraph
+        .runs()
+        .map(|run| run.synthesis().embolden_weight)
+        .collect::<Vec<u16>>();
+    assert_eq!(runs, [0], "a bold style on a face of weight class 0");
+}
+
+/// Writes `class` into the `OS/2` table's `usWeightClass` (offset 4) of the
+/// single-face font `bytes`.
+fn set_weight_class(bytes: &mut [u8], class: u16) {
+    let read_u16 = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let tables = usize::from(read_u16(4));
+    let os2 = (0..tables)
+        .map(|index| 12 + 16 * index)
+        .find(|&record| &bytes[record..record + 4] == b"OS/2")
+        .map(|record| {
+            u32::from_be_bytes([
+                bytes[record + 8],
+                bytes[record + 9],
+                bytes[record + 10],
+                bytes[record + 11],
+            ])
+        })
+        .expect("the probe face has an OS/2 table");
+    let at = usize::try_from(os2).expect("a table offset fits usize") + 4;
+    bytes[at..at + 2].copy_from_slice(&class.to_be_bytes());
+}
