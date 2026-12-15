@@ -37,6 +37,9 @@ pub(super) struct BackStacks {
     /// Whether this navigator is its presentation's Back root; set before
     /// it mounts by the constructor that builds a root.
     is_root: Cell<bool>,
+    /// The URL owner slot of the presentation this navigator is mounted in,
+    /// whose Back root answers a Back that starts at this navigator.
+    slot: RefCell<Option<UrlOwnerSlot>>,
     /// Where this navigator is registered.
     place: RefCell<BackPlace>,
     /// The stacks built in this navigator's pages, in mount order.
@@ -102,6 +105,7 @@ impl BackStacks {
         focus.set_skip_traversal(true);
         Self {
             is_root: Cell::new(false),
+            slot: RefCell::new(None),
             place: RefCell::new(BackPlace::Unplaced),
             inner: RefCell::new(Vec::new()),
             activated: Cell::new(None),
@@ -138,6 +142,7 @@ pub(super) fn place(
     enclosing: Option<(NavigatorHandle, RouteId)>,
 ) {
     let back = navigator.back();
+    back.slot.replace(slot.cloned());
     let unchanged = match (&*back.place.borrow(), back.is_root.get(), slot, &enclosing) {
         (BackPlace::Root(registration), true, Some(slot), _) => registration.is_in(slot),
         (BackPlace::Inner(registration), false, _, Some((host, page))) => {
@@ -188,9 +193,7 @@ pub(super) fn set_hidden(navigator: &NavigatorHandle, hidden: bool) {
 
 /// Stamp `navigator` as the latest activated stack of its presentation.
 pub(super) fn activate(navigator: &NavigatorHandle) {
-    let Some(root) = navigator.self_and_enclosing().last() else {
-        return;
-    };
+    let root = root_of(navigator);
     // An exhausted mint keeps the stack's last stamp: 2^64 activations are
     // not reached, and a stale order is the only cost.
     if let Ok(stamp) = root.back().activations.next() {
@@ -201,7 +204,7 @@ pub(super) fn activate(navigator: &NavigatorHandle) {
 /// The descent from `navigator`: the stacks built in its top page first,
 /// then its own top page. With `act`, the first that can take the Back pops
 /// (or hears its scope refuse); without, it answers whether one could.
-pub(crate) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
+fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
     if !navigator.is_mounted() {
         return false;
     }
@@ -266,12 +269,43 @@ impl BackParticipant for BackRoot {
     }
 }
 
-/// The Back root above `navigator`: the outermost navigator it is nested in.
-pub(super) fn root_of(navigator: &NavigatorHandle) -> NavigatorHandle {
-    navigator
-        .self_and_enclosing()
-        .last()
-        .unwrap_or_else(|| navigator.clone())
+/// A Back that starts at `navigator`, such as the Back key in one of its
+/// pages: it goes to the presentation's Back root, so it takes the same
+/// descent as a system Back whichever navigator holds the focus. Where the
+/// presentation has no root (no URL-owning Router, no home navigator) the
+/// descent starts at the outermost navigator above this one.
+pub(crate) fn take_back(navigator: &NavigatorHandle, act: bool) -> bool {
+    // The slot is cloned out of its cell: the root may place or unplace
+    // this navigator while it pops.
+    let slot = navigator.back().slot.borrow().clone();
+    match slot {
+        Some(slot) if slot.has_back_root() => {
+            if act {
+                slot.pop_back()
+            } else {
+                slot.handles_back()
+            }
+        }
+        _ => descend(&root_of(navigator), act),
+    }
+}
+
+/// The Back root above `navigator`: the outermost navigator its Back
+/// placement leads to. It follows the hosts `place` recorded rather than
+/// the enclosing navigator `build` records, so a navigator that has just
+/// mounted already draws its stamp from its root's mint.
+fn root_of(navigator: &NavigatorHandle) -> NavigatorHandle {
+    let mut root = navigator.clone();
+    loop {
+        let host = match &*root.back().place.borrow() {
+            BackPlace::Inner(registration) => registration.host.upgrade(),
+            BackPlace::Unplaced | BackPlace::Root(_) => None,
+        };
+        match host {
+            Some(host) => root = host,
+            None => return root,
+        }
+    }
 }
 
 impl std::fmt::Debug for BackStacks {

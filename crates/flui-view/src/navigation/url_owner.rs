@@ -196,6 +196,13 @@ impl UrlOwnerSlot {
         self.0.back_roots.borrow().iter().find_map(Weak::upgrade)
     }
 
+    /// Whether a Back root is registered: without one, `pop_back` answers
+    /// `false` and a Back that starts in the tree descends on its own.
+    #[must_use]
+    pub fn has_back_root(&self) -> bool {
+        self.back_root().is_some()
+    }
+
     /// Whether a system Back now would pop a page or be refused by a scope,
     /// rather than leave the application to the platform shell.
     #[must_use]

@@ -1660,18 +1660,6 @@ impl NavigatorHandle {
         self.maybe_pop_erased(Some(AnyResult::new(result)))
     }
 
-    /// This navigator, then each mounted navigator enclosing it, nearest
-    /// first: where a pop request this one bubbles goes next.
-    pub(super) fn self_and_enclosing(&self) -> impl Iterator<Item = Self> {
-        std::iter::successors(Some(self.clone()), |navigator| {
-            let shared = navigator.shared.enclosing.borrow().clone()?;
-            Some(Self {
-                shared: shared.upgrade()?,
-                _owner_affine: PhantomData,
-            })
-        })
-    }
-
     /// The topmost present route.
     #[must_use]
     pub fn current(&self) -> Option<RouteId> {

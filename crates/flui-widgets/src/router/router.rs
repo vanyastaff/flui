@@ -794,7 +794,7 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
                 // the pop counts as handled; the last page is
                 // left to the platform.
                 NavigationOp::Pop => match shared.navigator() {
-                    Ok(navigator) if crate::navigator::back_root::descend(&navigator, true) => {
+                    Ok(navigator) if crate::navigator::back_root::take_back(&navigator, true) => {
                         Ok(())
                     }
                     Ok(_) => Err(Refusal::Refused(NavigationRefused::NothingToPop)),

@@ -19,19 +19,19 @@ use flui_view::{BoxedView, BuildContext, EventContext, IntoView, StatelessView, 
 use super::navigator::NavigatorHandle;
 use crate::interaction::{Action, ActionOutcome, Actions, BackIntent, DismissIntent};
 
-/// Takes the Back through the presentation's Back descent (ADR-0443 §3),
-/// from the root above the route's navigator: the focus is in this route,
-/// so the descent reaches this navigator first. Declines when nothing along
-/// it can pop, so the key reaches the host.
+/// Takes the Back through the presentation's Back root (ADR-0443 §3), as a
+/// system Back does: the focus is in this route, so the descent reaches
+/// this navigator first. Declines when nothing along it can pop, so the key
+/// reaches the host.
 struct PopOnBack(NavigatorHandle);
 
 impl Action<BackIntent> for PopOnBack {
     fn is_enabled(&self, _intent: &BackIntent) -> bool {
-        super::back_root::descend(&super::back_root::root_of(&self.0), false)
+        super::back_root::take_back(&self.0, false)
     }
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &BackIntent) -> ActionOutcome {
-        if super::back_root::descend(&super::back_root::root_of(&self.0), true) {
+        if super::back_root::take_back(&self.0, true) {
             ActionOutcome::Performed
         } else {
             ActionOutcome::NotPerformed

@@ -365,20 +365,19 @@ fn a_second_back_root_waits_until_the_first_leaves() {
         AnimatedBuilder::new(
             Rc::clone(&toggle) as Rc<dyn flui_foundation::Listenable>,
             move || {
-                let mut roots = Vec::new();
-                if both.get() {
-                    roots.push(
-                        SizedBox::new(200.0, 400.0)
-                            .child(app(&first, || SizedBox::new(10.0, 10.0).boxed()))
-                            .boxed(),
-                    );
-                }
-                roots.push(
+                // The first slot stays in the row when its Router leaves, so
+                // the second Router keeps its element.
+                let first_slot = if both.get() {
                     SizedBox::new(200.0, 400.0)
-                        .child(app(&second, || SizedBox::new(10.0, 10.0).boxed()))
-                        .boxed(),
-                );
-                Row::new(roots).boxed()
+                        .child(app(&first, || SizedBox::new(10.0, 10.0).boxed()))
+                        .boxed()
+                } else {
+                    SizedBox::new(200.0, 400.0).boxed()
+                };
+                let second_slot = SizedBox::new(200.0, 400.0)
+                    .child(app(&second, || SizedBox::new(10.0, 10.0).boxed()))
+                    .boxed();
+                Row::new(vec![first_slot, second_slot]).boxed()
             },
         )
     };
