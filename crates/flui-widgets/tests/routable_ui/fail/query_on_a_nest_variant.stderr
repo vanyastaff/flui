@@ -1,0 +1,5 @@
+error: a `#[nest]` variant reads no query: the query is its child's, and the innermost route reads it
+  --> tests/routable_ui/fail/query_on_a_nest_variant.rs:10:9
+   |
+10 |         #[query]
+   |         ^^^^^^^^
