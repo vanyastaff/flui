@@ -188,7 +188,9 @@ impl WindowHost for WindowRequests {
 
     fn ask_close(&self, address: PresentationAddress) {
         if let Some(presentation) = self.presentation(address) {
-            self.close_asks.borrow_mut().push(presentation);
+            self.close_asks
+                .borrow_mut()
+                .push((presentation, flui_platform::CloseAsker::Owner));
         }
     }
 

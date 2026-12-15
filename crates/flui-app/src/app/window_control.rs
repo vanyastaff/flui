@@ -20,8 +20,8 @@ use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::PlatformWindow;
 use flui_platform::{
-    AdmissionError, AdmittedCommand, ApplyError, CommandRefusal, SubmitError, WindowCommand,
-    WindowControl, WindowState,
+    AdmissionError, AdmittedCommand, ApplyError, CloseAsker, CommandRefusal, SubmitError,
+    WindowCommand, WindowControl, WindowState,
 };
 use flui_view::__runtime::WindowSource;
 use flui_view::WindowHandle;
@@ -34,7 +34,7 @@ enum Queued {
     Command(AdmittedCommand),
     /// Ask the window to close through the application's close-request
     /// handler, which may veto.
-    Close,
+    Close(CloseAsker),
     /// Carry out a close the window's close guard recorded and has now let
     /// through, without asking again.
     DueClose,
@@ -98,8 +98,8 @@ impl WindowQueue {
                         report(&*window, &refusal);
                     }
                 }
-                Queued::Close => {
-                    if self.close_with_veto() {
+                Queued::Close(asker) => {
+                    if self.close_with_veto(asker) {
                         batch.rest.clear();
                     }
                 }
@@ -120,8 +120,8 @@ impl WindowQueue {
     /// batch. A close the window refused (its capabilities do not take one) or
     /// its window system failed leaves the window open, so the rest of the
     /// batch still applies to it.
-    fn close_with_veto(&self) -> bool {
-        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
+    fn close_with_veto(&self, asker: CloseAsker) -> bool {
+        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
             return false;
         }
         self.close_now()
@@ -362,9 +362,9 @@ impl WindowControl for HostWindowControl {
         self.enqueue(Queued::Command(admitted))
     }
 
-    fn request_close(&self) {
+    fn request_close(&self, asker: CloseAsker) {
         // A window that is already gone has nothing left to close.
-        let _ = self.enqueue(Queued::Close);
+        let _ = self.enqueue(Queued::Close(asker));
     }
 }
 

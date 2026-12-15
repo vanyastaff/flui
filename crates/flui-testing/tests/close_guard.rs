@@ -1137,6 +1137,50 @@ pub(crate) fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_as
     }
 }
 
+/// A close a control the user pressed asks through the handle's `request_user_close` is the
+/// user's: refused by a hold, it is recorded for [`CloseReason::User`], while
+/// `request_close` records [`CloseReason::Owner`].
+///
+/// Fails against a host that asks the user's close as the owner's.
+pub(crate) fn a_close_asked_as_the_user_through_the_handle_is_the_users() {
+    for user in [true, false] {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+        let second = host.open_window(HeadlessWindow::new(10, 10));
+        let seen = Seen::default();
+        host.attach_to(
+            second,
+            &Guarded {
+                hold: true,
+                seen: seen.clone(),
+            },
+        )
+        .expect("a fresh window has no root");
+        let _ = host.pump(Duration::ZERO);
+        let guard = seen.guard.borrow().clone().expect("guard acquired");
+
+        let window = seen.window.borrow().clone();
+        let window = window.expect("a hosted window has a handle");
+        if user {
+            window.request_user_close()
+        } else {
+            window.request_close()
+        }
+        .expect("the window is open");
+        let _ = host.pump(Duration::ZERO);
+        assert!(!host.is_closed(second), "user={user}: the hold refuses");
+        let expected = if user {
+            CloseReason::User
+        } else {
+            CloseReason::Owner
+        };
+        assert_eq!(
+            guard.pending().map(|pending| pending.reason()),
+            Some(expected),
+            "user={user}"
+        );
+    }
+}
+
 #[test]
 fn close_guard_hosting() {
     crate::run_table(
@@ -1177,6 +1221,10 @@ fn close_guard_hosting() {
             (
                 "a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks",
                 a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks,
+            ),
+            (
+                "a_close_asked_as_the_user_through_the_handle_is_the_users",
+                a_close_asked_as_the_user_through_the_handle_is_the_users,
             ),
             (
                 "every_due_close_is_carried_out_past_one_that_panics",

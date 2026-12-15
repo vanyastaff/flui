@@ -32,9 +32,9 @@
 //!   frame (ADR-0391) answers the open at its first scene, since no widget
 //!   frame runs while the plugin draws: `installed`, unless a panic
 //!   the tree recovered from was reported before it;
-//! - an ask is the close a window's own `WindowHandle::request_close` makes,
-//!   put to its close guard and the close-request handler for
-//!   [`CloseReason::Owner`](flui_view::CloseReason::Owner);
+//! - an ask is the close a window's own `WindowHandle::request_close` or `request_user_close` makes,
+//!   put to its close guard and the close-request handler for the asker's reason,
+//!   [`CloseReason::Owner`](flui_view::CloseReason::Owner) or [`CloseReason::User`](flui_view::CloseReason::User);
 //! - a close without asking is queued as the close a guard let through;
 //! - each window that closes reaches [`WindowTable::closed`] from
 //!   `close_this_window`, the close every runner window goes through;

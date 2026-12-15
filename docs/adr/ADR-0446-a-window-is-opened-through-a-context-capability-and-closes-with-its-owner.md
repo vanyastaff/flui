@@ -120,7 +120,8 @@ Chosen option: 2, because it is the only one that holds every driver.
   to the loop to stay until the user closes it, which a launch callback does with a window it does
   not keep. `Windows::open` is `#[must_use]`. `WindowHandle::request_close` asks with
   `CloseReason::Owner` too (`crates/flui-app/src/app/window_control.rs`), so its refusal is
-  recorded as the window's close and never settles as a quit's consent.
+  recorded as the window's close and never settles as a quit's consent. `WindowHandle::request_user_close`
+  asks as `CloseReason::User` for a control the user pressed (the drawn caption close button).
 - **Removed.** `WindowPolicy`, `open_window`, `open_secondary_window` and the open variants of
   `AppWindowError` (`NoOwnerLoop`, `UnsupportedPolicy` and the causes `OpenError` now carries) go.
   `Shared` refuses content and has no caller: state shared by windows is ADR-0266 §5's app-scope

@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 use flui_platform::{
-    SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowExtent, WindowFrame,
-    WindowMode, WindowPosition, WindowRevision, WindowState,
+    CloseAsker, SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowExtent,
+    WindowFrame, WindowMode, WindowPosition, WindowRevision, WindowState,
 };
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
@@ -254,7 +254,22 @@ impl WindowHandle {
     /// # Errors
     /// [`WindowClosed`] once the window has closed.
     pub fn request_close(&self) -> Result<(), WindowClosed> {
-        self.open()?.control.request_close();
+        self.open()?.control.request_close(CloseAsker::Owner);
+        Ok(())
+    }
+
+    /// Ask the window to close as the user, through the same vetoed close path
+    /// as [`request_close`](Self::request_close): the window's close guard and
+    /// the application's close-request handler see
+    /// [`CloseReason::User`](crate::CloseReason::User), as for the title bar's
+    /// own button. For a control the user pressed, such as a drawn close
+    /// button; code that closes the window on its own account uses
+    /// [`request_close`](Self::request_close).
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn request_user_close(&self) -> Result<(), WindowClosed> {
+        self.open()?.control.request_close(CloseAsker::User);
         Ok(())
     }
 

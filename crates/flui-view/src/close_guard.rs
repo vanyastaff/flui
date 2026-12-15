@@ -68,6 +68,18 @@ pub enum CloseReason {
     SessionEnd,
 }
 
+impl From<flui_platform::CloseAsker> for CloseReason {
+    /// The reason a close asked through `WindowControl::request_close` is
+    /// consulted with.
+    fn from(asker: flui_platform::CloseAsker) -> Self {
+        match asker {
+            flui_platform::CloseAsker::User => Self::User,
+            flui_platform::CloseAsker::Owner => Self::Owner,
+            other => unreachable!("BUG: a CloseAsker with no CloseReason: {other:?}"),
+        }
+    }
+}
+
 /// Which of the two kinds of hold a [`CloseHold`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HoldKind {

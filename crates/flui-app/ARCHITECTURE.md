@@ -813,7 +813,8 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
   since no widget frame runs while it draws.
 - A cancel takes the root out of the open's slot and lets the reservation go: a waiting open is
   never started, and an installation that finds the slot empty discards its window.
-- An ask is the window handle's `request_close` (`CloseReason::Owner`); a close without asking
+- An ask is the window handle's `request_close` (`CloseReason::Owner`) or `request_user_close`
+  (`CloseReason::User`); a close without asking
   is the queued `DueClose` a guard lets through. Every close of a runner window reaches
   `WindowTable::closed` from `close_this_window`.
 - A quit, and a development restart that retires the application, fail the opens still waiting,
