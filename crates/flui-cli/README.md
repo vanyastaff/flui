@@ -303,6 +303,7 @@ runs. Tools:
 | `flui_motion` | Read, pause or step the animation clock. |
 | `window_log` | Read a window's log, the failures it contained (`window.log`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
 | `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`, and `fallback` when the run replaced the process because the app did not apply the build (`no_outcome`, `unapplied`, `restart_failed`, `agent_gone`, `unrecognized_outcome`). |
+| `app_process` | Read the app's current or last process (`app.process`): `running`, how it ended (`code` or `signal`) and the tail of its standard error (`stderr`, `dropped`). |
 
 `flui_reload` is answered by the `flui run --agent` that started the app, not
 by the app: a run that rebuilds on each save serves it at a run endpoint of its
@@ -311,6 +312,24 @@ the session file (ADR-0401) before `run.agent.ready`. A run that does not rebuil
 (`--no-hot-reload`, `--release`) names none, and
 `flui_reload` answers `not_supported` there. No mechanism restarts the app in its
 process yet, so `restart` is applied as `process_restart`.
+
+`app_process` is answered there too, so it still answers after the app has
+crashed and its own endpoint is gone. It reads the process the run started
+last: whether it runs, its exit `code` or the `signal` that ended it, and the
+last 100 lines of its standard error (`stderr`, each cut at 1 KiB, a line over
+64 KiB counting as one line per piece, with
+`dropped` counting the older lines). The exit is reported once the app's output
+is read to its end, or 2 s after the exit when a process the app left behind
+holds the pipe open. An app the run stops itself, to restart it or as the run
+ends, reads as ended by that stop: signal 9 on Unix, code 1 on Windows. A run
+that serves no run endpoint (`--no-hot-reload`,
+`--release`) has no `app_process` either; a run that starts the app on a device
+or in a page answers `not_supported`, and before the first build has started
+the app it answers `not_found`. To keep the tail, a desktop `--agent` run that
+rebuilds on saves pipes the app's standard error in human mode too and writes
+it on to the terminal: byte for byte on Unix, line by line on Windows, whose
+console refuses bytes that are not UTF-8 (a line over 64 KiB is written as
+several lines there).
 
 `window` may be left out when the app has one. Failures carry the wire's
 error object (`code`, `message`, `retry`, `effect`). The token keeps out other
@@ -672,7 +691,8 @@ object with an `event` field; human text, if any, goes to stderr.
 | `error` | any command that fails (`message`, `code`) |
 
 In `--json` mode `flui run` pipes both of the app's output streams and
-forwards each line as `run.app.log {stream: "stdout"|"stderr", line}`, so a
+forwards each line as `run.app.log {stream: "stdout"|"stderr", line}` (a line
+over 64 KiB arrives as several events, cut after a whole character), so a
 tool driving the dev loop sees the build, the app and everything it prints
 on one stream. `run.stop {interrupted}` closes every `run.start`; a failure
 or Ctrl-C then adds the final `error {code}` event.

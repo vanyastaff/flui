@@ -89,10 +89,8 @@ impl OpeningWindow {
     /// The deferral is a promise to call
     /// `PlatformWindow::reveal_after_first_frame`, and
     /// [`install_desktop_window`] is what keeps it (the [`FirstReveal`]
-    /// policy wired into its frame closure), so only the windows it installs
-    /// open this way. The bare `open_secondary_window` takes
-    /// the same options and reveals at open, because nothing in it would ever
-    /// perform the reveal.
+    /// policy wired into its frame closure), and every window the runner
+    /// opens is one it installs.
     pub(super) fn open(
         &self,
         config: &AppConfig,
@@ -128,10 +126,9 @@ pub(super) enum InstalledWindow {
     /// The run's main window, whose runtime takes the opened URL for the
     /// application.
     Main,
-    /// Another window; one opened through `Windows` carries the first frame
-    /// its open is answered at, which reads the panics its tree recovers from
-    /// until then.
-    Other(Option<Rc<super::window_host::FirstMount>>),
+    /// A window opened through `Windows`, with the first frame its open is
+    /// answered at, which reads the panics its tree recovers from until then.
+    Opened(Rc<super::window_host::FirstMount>),
 }
 
 /// Install `root` in `host_window`, the window `opening` opened, as the
@@ -152,7 +149,7 @@ where
         .with_pointer_resampling(config.pointer_resampling);
     let (is_main_window, first_mount) = match installed {
         InstalledWindow::Main => (true, None),
-        InstalledWindow::Other(first_mount) => (false, first_mount),
+        InstalledWindow::Opened(first_mount) => (false, Some(first_mount)),
     };
     let window = Rc::clone(presentation_window.window());
     let mut rollback = std::mem::DropGuard::new(
@@ -270,9 +267,7 @@ where
 
     // 3c1. Wire this presentation into the close-request seam: the
     // application's own answer to "may this window close?", plus the entry
-    // that makes the window closable programmatically afterwards. One shared
-    // implementation with `open_secondary_window`'s window — see that
-    // function's own doc.
+    // that makes the window closable programmatically afterwards.
     installation.close_requests(config.close_request_handler.clone());
 
     // 3c2. The frame-pacing fallback (ADR-0353): a non-blocking bound on
@@ -381,12 +376,10 @@ where
     // ever removes it — and the exit-policy hook would report "don't
     // exit" on every subsequent window close, including the very last
     // one, silently hanging the app open with no window left at all.
-    // `close_this_window` (not `request_ui_runtime_uninstall` directly): the
-    // primary window closing while a `WindowPolicy::Shared` sibling
-    // survives must remove only THIS presentation, never the whole
-    // ui_runtime out from under that sibling; `close_this_window` reduces to
-    // the same full-ui_runtime-uninstall effect exactly when this is the
-    // ui_runtime's sole presentation (today's single-window desktop shape).
+    // `close_this_window` (not `request_ui_runtime_uninstall` directly) closes
+    // this presentation, which reduces to the full uninstall of its
+    // ui_runtime because every runner window is its ui_runtime's sole
+    // presentation.
     // The tail `teardown_platform_ui_runtime()` call still runs once
     // `Platform::run` actually returns, for the clipboard/redraw-window
     // cleanup no per-window close performs.
@@ -408,7 +401,7 @@ where
         // callback clear existed, the GPU surface teardown chained
         // behind it) to after the loop was gone: the Wayland post-quit
         // SIGSEGV. Keyed by id, not unconditional, so
-        // closing a `WindowPolicy::Shared` sibling never unpins the primary.
+        // closing another window never unpins this one.
         // Dropped outside the TLS borrow: the native window's own drop
         // may re-enter platform code.
         let released =
@@ -597,6 +590,12 @@ impl DesktopFrameDriver {
             let _reported = caught
                 .contain(|| ui_runtime.enter(|ui_runtime| code_reload.report_owed(ui_runtime)));
         }
+        // A wake that leaves no frame on a raster thread (none ran, none
+        // presented, or the thread settled the last one) tells the host, which
+        // may hold the next frame for the one it delivered (Wayland's
+        // configure). The host's code is contained like the reveal's.
+        let raster = &self.raster;
+        let _told = caught.contain(|| raster.notify_if_settled());
         caught.resume();
     }
 

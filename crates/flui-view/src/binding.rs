@@ -949,14 +949,15 @@ impl WidgetsBinding {
 
         before_finalize();
 
-        // Finalization phase: unmount inactive elements
+        // Finalization phase: unmount inactive elements, and build what their
+        // disposals scheduled.
         {
             let WidgetsBindingInner {
                 ref mut build_owner,
                 ref mut element_tree,
                 ..
             } = *inner;
-            build_owner.finalize_tree(element_tree);
+            build_owner.finalize_tree_and_build_what_waits(element_tree);
         }
 
         // `debug_building_dirty_elements` resets when `_building_guard`

@@ -83,24 +83,6 @@ pub enum AppWindowError {
     /// Shutdown cancelled an admitted intent before installation completed.
     #[error("application shutdown cancelled the window request")]
     Cancelled,
-    /// The request was refused at admission because the application is
-    /// quitting, or because the loop it was made against has stopped or
-    /// been replaced. Unlike [`Self::Cancelled`], nothing was admitted.
-    #[error("window admission is closed: the application loop is quitting or gone")]
-    AdmissionClosed,
-    /// Called from a thread that hosts no running platform loop. Window
-    /// entry points must run on the owner thread, from inside or after a
-    /// running `Platform::run`'s `on_ready`.
-    #[error("no application loop runs on this thread; call from the owner thread")]
-    NoOwnerLoop,
-    /// The requested `WindowPolicy` (under `unstable-windows`) is not
-    /// supported by this entry point in the application's current state;
-    /// `reason` says which precondition failed.
-    #[error("window policy not supported here: {reason}")]
-    UnsupportedPolicy {
-        /// Why this policy was refused, in one sentence.
-        reason: &'static str,
-    },
 }
 
 pub(crate) type Reply = ClaimSlot<Result<PresentationAddress, AppWindowError>>;
@@ -208,7 +190,7 @@ impl AppHandle {
     }
 }
 
-/// Receipt for opening or showing a window. Success means mounted/wired and redraw requested,
+/// Receipt for showing the main window. Success means mounted/wired and redraw requested,
 /// not that the compositor presented a frame or the OS granted focus.
 /// Dropping the receipt abandons observation, without cancelling admitted work.
 #[derive(Debug)]
@@ -217,10 +199,6 @@ pub struct WindowRequest {
     reply: ClaimHandle<Result<PresentationAddress, AppWindowError>>,
 }
 impl WindowRequest {
-    pub(crate) fn new() -> (Arc<Reply>, Self) {
-        let (reply, receiver) = claim_slot(Arc::new(|| {}));
-        (Arc::new(reply), Self { reply: receiver })
-    }
     /// Take a completed result without blocking the owner thread.
     pub fn try_result(&mut self) -> Option<Result<PresentationAddress, AppWindowError>> {
         let mut ctx = Context::from_waker(std::task::Waker::noop());

@@ -190,6 +190,14 @@ pub trait RasterBackend {
     /// attempt instead of walking the backoff.
     fn can_request_devices(&self) -> bool;
 
+    /// A frame of `slot` the owner sent settles without a present (nothing to
+    /// draw, occluded, hidden, stale or refused): the backend tells a window
+    /// slot's surface target
+    /// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify))
+    /// before the settlement wakes the window. A tick of the slot's tracks is
+    /// not such a frame: the owner's frame may still be on its way.
+    fn frame_not_presented(&mut self, slot: SlotId);
+
     /// The oldest GPU time of `slot`'s frames that was read back and not
     /// taken yet; `None` once none is left, or for a backend that times
     /// nothing (ADR-0388). The executor takes them after each frame of the
@@ -298,6 +306,9 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn can_request_devices(&self) -> bool {
         (**self).can_request_devices()
+    }
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        (**self).frame_not_presented(slot);
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {

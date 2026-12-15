@@ -1500,9 +1500,13 @@ trait depends on `flui-platform` instead.
   configure that only sizes the window is acknowledged when the frame laid out
   at its size starts, and that frame's present commits it; the first, one that
   changes the states and one of a window that draws nothing are acknowledged
-  and committed at once, and, with a viewport, one no frame takes up within
-  100 ms is committed without one (`frame::ConfigureCommit`,
-  `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`).
+  and committed at once. While one waits, no frame starts until the frame
+  under way presented or the renderer or the app runner said no frame is on
+  its way to a present (`SurfaceTarget::frames_settled_notify`), for 100 ms
+  at most. With a viewport, one no frame takes up within 100 ms is committed
+  without one; without a viewport it waits for its frame (`frame::ConfigureCommit`,
+  `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`,
+  `wayland_scripted::a_frame_that_presents_nothing_holds_no_configure_back`).
   Of a burst the window takes up only the newest configure, whose size it
   takes, so a burst costs one acknowledgement per read of the socket or per
   frame, not one per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
@@ -4224,13 +4228,11 @@ performs the reveal.
 Opt-in rather than the backend's default, because the reveal report is a
 promise only a frame-loop owner can keep, and the promise is selected at the
 one place that keeps it: `flui-app`'s desktop runner asks for
-`AfterFirstFrame` at its two open sites (the main window and a content-bearing
-secondary window, through `runner::desktop::OpeningWindow::open`), whose
+`AfterFirstFrame` at its two open sites (the main window and a window opened
+through `Windows`, both through `runner::desktop::OpeningWindow::open`), whose
 frame closure performs the reveal. The options every open site builds
-(`AppConfig::window_options`) stay at `AtOpen` on purpose — the bare
-`open_secondary_window` uses them and has no frame loop that would
-reveal.
-A direct consumer of this crate — the platform probes — likewise has no first frame to report, and a window
+(`AppConfig::window_options`) stay at `AtOpen` on purpose.
+A direct consumer of this crate, such as the platform probes, has no first frame to report, and a window
 whose reveal waits for a call that never comes is a window nobody sees. The
 default `WindowReveal::AtOpen` therefore leaves alpha untouched and those
 windows appear at open, as they always did. A backend that cannot defer treats

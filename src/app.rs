@@ -46,22 +46,14 @@ pub use flui_app::{
     PresentationCloseError, request_presentation_close, window_handle,
 };
 
-// Windows an application opens and controls while it runs.
-#[cfg(all(not(target_os = "ios"), feature = "unstable-windows"))]
-pub use flui_app::WindowPolicy;
+// The main window's handle and its requests while the application runs. A window beyond the
+// first is opened through `flui::view::Windows` (ADR-0446).
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
 pub use flui_app::{AppControlError, AppHandle, AppWindowError, WindowRequest};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32"),
-    feature = "unstable-windows"
-))]
-pub use flui_app::{open_secondary_window, open_window};
 
 // The input tap a development build installs through `AppConfig::input_tap`, and the rows it
 // receives.

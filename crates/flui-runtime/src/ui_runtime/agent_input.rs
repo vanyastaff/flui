@@ -1,8 +1,8 @@
 //! Synthetic input an agent injects (`input.inject`, `input.release_actions`, and the gestures it answers
 //! on the synthetic path; ADR-0288 §9, ADR-0400 §2): the action sequence lowered once by
 //! [`crate::input_lowering`] into the events the window takes, played at frame boundaries through
-//! the entry native input takes ([`UiRuntime::handle_input_on`]), and what each input lease of
-//! the window holds.
+//! the entry native input takes ([`UiRuntime::handle_input_on`]), and what the window's driver
+//! lease holds.
 //!
 //! An injection plays the plan's ticks in order, on the plan's timeline: a tick starts at a frame
 //! boundary, each of its inputs goes out at the first boundary at or past its offset in the tick
@@ -13,13 +13,13 @@
 //! after the last tick, so `ran` means the window has presented what the input did. A window runs
 //! one injection at a time, in the order they came.
 //!
-//! What an injection leaves held (a contact down, a button or a key pressed) is its lease's
-//! ([`flui_view::dev_agent::InputLease`]) and stays held across injections, as the platform's
-//! input would. The scroll or trackpad gesture it leaves under way (a trackpad gesture begun, the
-//! scroll gesture a wheel opened with a phase and has not closed) is the agent's device's, one
-//! for the window and shared by its leases, which carries one at a time
-//! ([`AgentDevice`], ADR-0410). `input.release_actions`, or the lease going, lets go: the gesture under
-//! way is taken back when a source of this lease began it or when the release cancels a contact
+//! What an injection leaves held (a contact down, a button or a key pressed) is a hold of the
+//! window's driver lease ([`flui_view::dev_agent::WindowLease`], ADR-0421) and stays held across
+//! injections, as the platform's input would. The scroll or trackpad gesture it leaves under way
+//! (a trackpad gesture begun, the scroll gesture a wheel opened with a phase and has not closed)
+//! is the agent's device's, one for the window, which carries one at a time ([`AgentDevice`],
+//! ADR-0410). `input.release_actions`, or the lease going, lets go: the gesture under way is
+//! taken back when a source of this lease began it or when the release cancels a contact
 //! (a pointer's cancel withdraws the device's streams in the window), cancelled in each stream
 //! the window was told of (a trackpad's pan-zoom and its phased scroll, a wheel's scroll
 //! gesture); then contacts are cancelled, never lifted (a lift could click), then keys come up,
@@ -41,7 +41,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState};
@@ -97,7 +96,7 @@ pub(crate) fn injected_pointers() -> Vec<PointerDevice> {
         .collect()
 }
 
-/// What a window's input leases hold, and the injections and releases it is running.
+/// What a window's driver lease holds, and the injections and releases it is running.
 #[derive(Default)]
 pub(crate) struct AgentInput {
     leases: BTreeMap<LeaseId, Held>,
@@ -544,6 +543,18 @@ impl AgentInput {
         Ok(())
     }
 
+    /// Whether `lease` has a job queued or playing: an injection, an act's input or a release.
+    pub(super) fn has_work_of(&self, lease: LeaseId) -> bool {
+        self.jobs.iter().any(|job| job.lease() == lease)
+    }
+
+    /// Whether any lease holds input here (an entry is kept from its first press until its end)
+    /// or has work queued.
+    #[cfg(test)]
+    pub(super) fn holds_any(&self) -> bool {
+        !self.jobs.is_empty() || !self.leases.is_empty()
+    }
+
     /// The window closed: every queued job, to be answered that it is gone.
     pub(crate) fn abandon(&mut self) -> Vec<Abandoned> {
         self.leases.clear();
@@ -680,6 +691,37 @@ impl AgentInput {
             .map_or_default(|held| held.let_go(&mut self.device, time).0);
         (batch, dropped.into_iter().map(Abandoned::from).collect())
     }
+
+    /// What lease `lease` holds, as `session.holds` names it (ADR-0421 §6): the sources with a
+    /// contact down or a button pressed, the earliest down first, which its release cancels; the
+    /// keys pressed, the earliest first; and whether a gesture one of its sources began is under
+    /// way.
+    pub(super) fn held_by(&self, lease: LeaseId) -> HeldInput {
+        let Some(held) = self.leases.get(&lease) else {
+            return HeldInput::default();
+        };
+        let Held { pointers, keys } = held;
+        HeldInput {
+            pointers: pointers
+                .iter()
+                .filter(|contact| contact.buttons != PointerButtons::NONE)
+                .map(|contact| contact.source.clone())
+                .collect(),
+            keys: keys.iter().map(input_lowering::key_name).collect(),
+            gesture: self.device.gesture_is_of(held),
+        }
+    }
+}
+
+/// The input one lease holds in its window, by the names its sequences gave it.
+#[derive(Debug, Default)]
+pub(super) struct HeldInput {
+    /// The sources with a contact down or a button pressed.
+    pub(super) pointers: Vec<String>,
+    /// The keys pressed.
+    pub(super) keys: Vec<String>,
+    /// Whether a scroll or trackpad gesture one of its sources began is under way.
+    pub(super) gesture: bool,
 }
 
 /// A queued job that will not run, to be answered why.
@@ -704,8 +746,8 @@ impl Abandoned {
     }
 
     /// Answer that the lease it was asked through was released first.
-    fn lease_released(self) {
-        self.refuse(|| AgentError::LeaseReleased);
+    fn lease_ended(self) {
+        self.refuse(|| AgentError::LeaseEnded);
     }
 
     fn refuse(self, error: impl FnOnce() -> AgentError) {
@@ -850,6 +892,7 @@ impl UiRuntime {
                 }
                 Turn::Played(batch, injection) => {
                     let Injection {
+                        lease,
                         element,
                         snapshot,
                         before,
@@ -872,7 +915,7 @@ impl UiRuntime {
                     let owed = ReadingOwed::new(outcome, snapshot, before);
                     let act_ends = deadline
                         .map(|(deadline, plays)| deadline.checked_add(plays).unwrap_or(deadline));
-                    self.park_act_read(state, owed, act_ends, reply, &mut sent.panic);
+                    self.park_act_read(state, owed, lease, act_ends, reply, &mut sent.panic);
                     sent.resume();
                     return;
                 }
@@ -907,65 +950,36 @@ impl UiRuntime {
         }
     }
 
-    /// How many leases each window's handles have let go so far, counted before a drain reads its
-    /// commands: every call asked through one of them was enqueued before it was let go, so the
-    /// drain takes the call first and releases the lease after ([`Self::release_counted_leases`]).
-    pub(super) fn count_released_leases(&self) -> Vec<(PresentationId, usize)> {
-        self.presentations
-            .iter()
-            .filter_map(|state| {
-                let count = state.dev_agent.borrow().as_ref()?.released_count();
-                (count > 0).then(|| (state.id(), count))
-            })
-            .collect()
-    }
-
-    /// Release the leases [`Self::count_released_leases`] counted, every window's even if one's
-    /// handler panics; the first panic is returned. A lease counted but not yet taken stays with
-    /// its port for the next drain.
-    pub(super) fn release_counted_leases(
+    /// Let go what driver lease `lease` held in `state`'s window, the latest press first, and
+    /// answer the injections queued and the acts held through it `gone`: its holder has gone.
+    /// The first panic of a handler or an answer's wake is returned, after the last answer.
+    pub(super) fn release_lease_input(
         &self,
-        counted: Vec<(PresentationId, usize)>,
+        state: &PresentationState,
+        lease: LeaseId,
     ) -> FirstPanic {
         let mut first = FirstPanic::new();
-        for (presentation, count) in counted {
-            let Some(state) = self.presentations.get(presentation) else {
-                // It closed, and released everything as it did.
-                continue;
-            };
-            let leases = state
-                .dev_agent
-                .borrow()
-                .as_ref()
-                .map_or_default(|slot| slot.take_released(count));
-            first.contain(|| self.release_agent_leases(state, leases));
-        }
+        first.contain(|| self.release_agent_lease(state, lease));
         first
     }
 
-    /// Release what each of `leases` holds in `state`'s window, and drop the work queued and the
-    /// acts held through them: their holders have gone.
-    fn release_agent_leases(&self, state: &PresentationState, leases: Vec<LeaseId>) {
+    /// Release what `lease` holds in `state`'s window, and drop the work queued and the acts
+    /// held through it: its holder has gone.
+    fn release_agent_lease(&self, state: &PresentationState, lease: LeaseId) {
         let time = self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock));
-        let mut batch = Vec::new();
-        let mut dropped = Vec::new();
-        {
-            let mut input = state.agent_input.borrow_mut();
-            for lease in &leases {
-                let (released, jobs) = input.forget(*lease, time);
-                batch.extend(released);
-                dropped.extend(jobs);
-            }
-        }
-        let held = state.agent_acts.borrow_mut().forget(&leases);
+        let (batch, dropped) = state.agent_input.borrow_mut().forget(lease, time);
+        let held = state
+            .agent_acts
+            .borrow_mut()
+            .forget(std::slice::from_ref(&lease));
         let mut sent = self.send_agent_input(state, batch);
         // An answer wakes its asker, user code: they go after the input is let go, and before a
         // panic continues.
         sent.panic
-            .absorb(super::deliver_each(dropped, Abandoned::lease_released));
+            .absorb(super::deliver_each(dropped, Abandoned::lease_ended));
         sent.panic.absorb(super::deliver_each(
             held,
-            super::agent_held::HeldAct::lease_released,
+            super::agent_held::HeldAct::lease_ended,
         ));
         sent.resume();
     }

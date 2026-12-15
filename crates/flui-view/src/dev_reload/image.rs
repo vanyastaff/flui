@@ -40,8 +40,8 @@ impl CodeAddress {
     }
 }
 
-/// The adopter an image's table holds for one view type: [`adopt`](crate::reload::adopt) of the
-/// element that view type mounts, monomorphized in that image.
+/// The adopter an image's table holds for one view type: `reload::adopt` of the element that
+/// view type mounts, monomorphized in that image.
 #[derive(Clone, Copy)]
 // One function pointer, so that an all-zero `Option<Adopter>` in an image's table is `None`.
 #[repr(transparent)]

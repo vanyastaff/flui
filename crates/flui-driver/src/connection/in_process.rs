@@ -339,7 +339,7 @@ fn serve(
             break;
         }
     }
-    // The driver left: the conversation's input leases go with it, and the frame after delivers
+    // The driver left: the conversation's leases go with it, and the frame after delivers
     // their release before the app ends.
     conversation.peer_closed();
     conversation.poll(start + elapsed);

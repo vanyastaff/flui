@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer, TeardownStep};
 use flui_app::{
-    AppConfig, AppHandle, AppWindowError, Application, CloseReason, CloseRequestHandler,
-    CloseResponse, DeviceRecovery, ExitPolicy, FrameFailureHandler, FrameFailureHandlerFactory,
-    FrameFailureKind, WindowPolicy, open_window, request_presentation_close,
+    AppConfig, AppHandle, Application, CloseReason, CloseRequestHandler, CloseResponse,
+    DeviceRecovery, ExitPolicy, FrameFailureHandler, FrameFailureHandlerFactory, FrameFailureKind,
+    request_presentation_close,
 };
 use flui_foundation::Leaf;
 use flui_foundation::PresentationAddress;
@@ -26,7 +26,7 @@ use flui_rendering::{
 use flui_testing::drop_ledger::{DropLedger, DropSentinel};
 use flui_view::element::FutureBuilder;
 use flui_view::prelude::*;
-use flui_view::{CloseGuard, PendingClose};
+use flui_view::{CloseGuard, NewWindow, OpenError, OpenState, PendingClose, Windows};
 
 /// The order every loop's teardown runs in.
 const TEARDOWN_ORDER: [TeardownStep; 6] = [
@@ -262,12 +262,15 @@ impl ViewState<ObservedRoot> for ObservedRootState {
     }
 }
 
+/// What `on_ready` gave the application: its handle and the loop's `Windows`.
+type Ready = Rc<RefCell<Option<(AppHandle, Option<Windows>)>>>;
+
 /// An application whose main window holds the observed tree and which exits
 /// when its last window closes, with what `configure` adds to its
 /// configuration. It hands its control to `ready`.
 fn observed_app(
     observed: Observed,
-    ready: Rc<RefCell<Option<AppHandle>>>,
+    ready: Ready,
     configure: impl FnOnce(AppConfig) -> AppConfig,
 ) -> (Application, ObservedRoot) {
     let device_reports = Arc::clone(&observed.device_reports);
@@ -289,8 +292,8 @@ fn observed_app(
     let root = ObservedRoot { observed };
     let application = Application::new()
         .config(config)
-        .on_ready(move |handle, _| {
-            ready.replace(Some(handle.clone()));
+        .on_ready(move |handle, windows| {
+            ready.replace(Some((handle.clone(), windows)));
         });
     (application, root)
 }
@@ -299,6 +302,8 @@ fn observed_app(
 struct Started {
     run: HeadlessRunHandle,
     handle: AppHandle,
+    /// The loop's capability to open windows.
+    windows: Windows,
     window: flui_native::testing::HeadlessHostWindow,
     renderer: StandInRenderer,
     /// What the platform reports, as the operating system does.
@@ -331,7 +336,8 @@ fn start_configured(
     let clock = ManualClock::new();
     let run = HeadlessRun::start_on_clock(application, root, platform, clock.clone());
     run.run_owner_turn();
-    let handle = ready.take().expect("on_ready ran during start");
+    let (handle, opens) = ready.take().expect("on_ready ran during start");
+    let opens = opens.expect("the desktop runner hands on_ready the capability");
     let windows = run.open_windows();
     assert_eq!(windows.len(), 1, "the main window opened");
     let window = windows.into_iter().next().expect("one window");
@@ -344,6 +350,7 @@ fn start_configured(
     Started {
         run,
         handle,
+        windows: opens,
         window,
         renderer,
         events,
@@ -1126,16 +1133,13 @@ pub(crate) fn two_windows_draw_on_one_device() {
     let ready_slot = Rc::clone(&ready);
     let opened = secondary.clone();
     let (application, root) = observed_app(main.clone(), Rc::clone(&ready), |config| config);
-    let application = application.on_ready(move |handle, _| {
-        ready_slot.replace(Some(handle.clone()));
-        drop(
-            open_window(
-                AppConfig::new(),
-                WindowPolicy::Isolated,
-                ObservedRoot { observed: opened },
-            )
-            .expect("an isolated window opens on the headless platform"),
-        );
+    let application = application.on_ready(move |handle, windows| {
+        ready_slot.replace(Some((handle.clone(), None)));
+        windows
+            .expect("the desktop runner hands on_ready the capability")
+            .open(NewWindow::new(), ObservedRoot { observed: opened })
+            .expect("the runner admits the open")
+            .detach();
     });
     let clock = ManualClock::new();
     let run = HeadlessRun::start_on_clock(
@@ -1279,23 +1283,22 @@ pub(crate) fn a_window_the_gpu_refuses_does_not_open() {
     let observed = Observed::default();
     let started = start(&observed);
     started.renderer.refuse_next_window();
-    let mut request = open_window(
-        AppConfig::new(),
-        WindowPolicy::Isolated,
-        ObservedRoot {
-            observed: Observed::default(),
-        },
-    )
-    .expect("the window is admitted");
+    let opened = started
+        .windows
+        .open(
+            NewWindow::new(),
+            ObservedRoot {
+                observed: Observed::default(),
+            },
+        )
+        .expect("the window is admitted");
     for _ in 0..4 {
         started.run.run_owner_turn();
     }
-    let answer = request
-        .try_result()
-        .expect("the window request is answered");
+    let state = opened.state();
     assert!(
-        matches!(answer, Err(AppWindowError::Renderer { .. })),
-        "{answer:?}"
+        matches!(state, OpenState::Failed(OpenError::Renderer(_))),
+        "{state:?}"
     );
     assert_eq!(
         started.run.open_windows().len(),

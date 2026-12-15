@@ -731,9 +731,9 @@ the facade. Every production use of `with_backend` becomes:
   can delay another's; the per-platform run measures it before a platform is threaded.
 - Bad, because a raster thread wedged past the teardown deadline stops every window, where a
   wedged per-window lane stopped one.
-- Neutral, because `WindowPolicy::Shared` stays refused: slots remove its raster reason
-  (`crates/flui-app/src/app/runner/secondary_window.rs:924-930`), and ADR-0037 §11's element forest
-  is still missing.
+- Neutral, because a UI runtime still draws one presentation: slots remove the raster reason a
+  runtime could not draw a second window, ADR-0037 §11's element forest is still missing, and a
+  window beyond the first is a UI runtime of its own (ADR-0446).
 - Neutral, because the web build's `fragile-send-sync-non-atomic-wasm` feature is justified by
   "flui-app's Send-bounded frame callbacks" (`crates/flui-engine/Cargo.toml:115-118`), which §12
   removes; the change that moves the web runner onto the executor drops the feature once no `Send`
