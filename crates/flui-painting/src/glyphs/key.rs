@@ -178,9 +178,7 @@ impl Synthesis {
             clippy::cast_sign_loss,
             reason = "clamped to 100..=MAX_EMBOLDEN_WEIGHT, which u16 holds"
         )]
-        let added = added
-            .round()
-            .min(f32::from(Self::MAX_EMBOLDEN_WEIGHT)) as u16;
+        let added = added.round().min(f32::from(Self::MAX_EMBOLDEN_WEIGHT)) as u16;
         added
     }
 
