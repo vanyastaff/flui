@@ -423,8 +423,8 @@ pub(crate) fn a_text_shadow_extent_covers_its_blur() {
 
 /// The bold a run paints on a face that lacks its weight: the bundled
 /// Roboto, which has only Regular, is emboldened from SemiBold up by the
-/// weight it lacks (none at Medium, 200 at SemiBold, where fontique's rule
-/// drew Regular), and a face with a `wght` axis reaches every weight through
+/// weight it lacks (none at Medium, 200 at SemiBold, 500 at Black), and a
+/// face with a `wght` axis reaches every weight through
 /// its instance and is never emboldened.
 pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
     use flui_painting::glyphs::Synthesis;

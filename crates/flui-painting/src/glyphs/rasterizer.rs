@@ -346,7 +346,7 @@ impl std::fmt::Debug for FontRasterizer {
 /// ([`Synthesis::FULL_EMBOLDEN_WEIGHT`]), in total: `size * ratio`, with
 /// the ratio interpolated linearly from 1/24 at 9 px to 1/32 at 36 px and
 /// clamped outside. A FLUI choice; painting ARCHITECTURE, mapping decision 10.
-pub(crate) fn fake_bold_width(size: f32) -> f32 {
+fn fake_bold_width(size: f32) -> f32 {
     const KEYS: [f32; 2] = [9.0, 36.0];
     const RATIOS: [f32; 2] = [1.0 / 24.0, 1.0 / 32.0];
     let t = ((size - KEYS[0]) / (KEYS[1] - KEYS[0])).clamp(0.0, 1.0);

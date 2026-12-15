@@ -14,7 +14,7 @@ use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
     SpanDescription,
 };
-use crate::glyphs::{FaceKey, Synthesis, fake_bold_width};
+use crate::glyphs::{FaceKey, Synthesis};
 use crate::styling::Color;
 use flui_foundation::geometry::{Rect, Size};
 
@@ -50,6 +50,8 @@ impl ParagraphLayout {
                 PositionedLayoutItem::InlineBox(_) => (runs, glyphs),
             });
         let mut faces: SmallVec<[FontFace; INLINE_FACES]> = SmallVec::new();
+        // Each face's tables, read once per paragraph: `face_traits[i]` is `faces[i]`'s.
+        let mut face_traits: SmallVec<[FaceTraits; INLINE_FACES]> = SmallVec::new();
         let mut runs: SmallVec<[RunData; INLINE_RUNS]> = SmallVec::with_capacity(run_count);
         let mut glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]> =
             SmallVec::with_capacity(glyph_count);
@@ -97,10 +99,11 @@ impl ParagraphLayout {
                     .position(|face| face.key() == key)
                     .unwrap_or_else(|| {
                         faces.push(face_of(font));
+                        face_traits.push(FaceTraits::of(font));
                         faces.len() - 1
                     });
                 let face = u32::try_from(position).unwrap_or(u32::MAX);
-                let traits = FaceTraits::of(font);
+                let traits = face_traits[position];
                 let em_bounds = traits.em_bounds;
                 let synthesis =
                     synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
@@ -181,12 +184,13 @@ fn face_of(font: &FontData) -> FontFace {
     let (bytes, id) = font.data.clone().into_raw_parts();
     FontFace::new(FontBlob::new(id, bytes), font.index)
 }
+
 /// A run's raster synthesis: fontique's skew rounded to whole degrees, and
-/// FLUI's own bold (painting ARCHITECTURE, mapping decision 10). fontique
-/// emboldens only past 200 above the face, so a SemiBold (600) asked of a
-/// Regular face drew Regular; the weight here follows
-/// [`Synthesis::embolden_weight_for`]. A face with a `wght` axis reaches the
-/// weight through its variation coordinates and is never emboldened.
+/// the bold of painting ARCHITECTURE mapping decision 10, from the run's
+/// requested weight and the face's own ([`Synthesis::embolden_weight_for`]).
+/// A face with a `wght` axis reaches the weight through its variation
+/// coordinates, and a face whose weight class is not a CSS weight
+/// (`1..=1000`) has no weight to compare: neither is emboldened.
 fn synthesis_of(
     synthesis: &parley::fontique::Synthesis,
     requested_weight: f32,
@@ -218,11 +222,14 @@ fn warn_glyph_id(id: u32) {
 }
 
 /// What a run's paint reads of its face's tables.
+#[derive(Clone, Copy)]
 struct FaceTraits {
     /// The `head` bounds in em units: `[x_min, y_min, x_max, y_max]`, y up.
     /// `None` when the face has no `head` table or no units per em.
     em_bounds: Option<[f32; 4]>,
-    /// The `OS/2` weight class; `None` when the face cannot be read.
+    /// The `OS/2` weight class (skrifa falls back to `head`'s `macStyle`);
+    /// `None` when the face cannot be read or the class is outside
+    /// `1..=1000`.
     weight: Option<f32>,
     /// Whether `fvar` has a `wght` axis.
     has_weight_axis: bool,
@@ -251,10 +258,11 @@ impl FaceTraits {
                 ]
             })
         });
+        let weight = face.attributes().weight.value();
         let weight_axis = skrifa::Tag::new(b"wght");
         Self {
             em_bounds,
-            weight: Some(face.attributes().weight.value()),
+            weight: (1.0..=1000.0).contains(&weight).then_some(weight),
             has_weight_axis: face.axes().iter().any(|axis| axis.tag() == weight_axis),
         }
     }
@@ -271,6 +279,12 @@ fn skew_slant(skew_degrees: i8) -> f32 {
 /// pixels, in logical pixels.
 const GLYPH_INK_MARGIN: f32 = 2.0;
 
+/// How far the contour emboldener moves an outline point, in fake-bold
+/// widths: half a width of offset, plus a miter at most `sqrt(2 / 0.0604)`
+/// (about 5.75) half-widths long at the sharpest corner it still miters
+/// (`dot > -0.9396` in `rasterizer.rs`), rounded up.
+const EMBOLDEN_REACH: f64 = 3.375;
+
 /// The union of every glyph's ink box, relative to the paragraph's origin.
 #[derive(Default)]
 struct InkBounds {
@@ -285,11 +299,13 @@ impl InkBounds {
     ///
     /// A glyph's outline lies within its face's `head` bounds (the union of
     /// every glyph in the face), scaled to its size and placed at its pen
-    /// position. An oblique grows it by the skew over the taller of ascent
-    /// and descent, a synthetic bold by the rasterizer's outline growth on
-    /// each side at any scale (at most `size / 48`), and every glyph by
-    /// [`GLYPH_INK_MARGIN`] plus a twentieth of an em for a variable face's
-    /// instance reaching past its default one's bounds.
+    /// position. A synthetic bold moves an outline point by up to
+    /// [`EMBOLDEN_REACH`] fake-bold widths, each at most `size / 24` at any
+    /// device scale, times the run's `embolden_scale`; an oblique grows it by
+    /// the skew over the taller of ascent and descent plus that bold reach;
+    /// and every glyph grows by [`GLYPH_INK_MARGIN`] plus a twentieth of an
+    /// em for a variable face's instance reaching past its default one's
+    /// bounds.
     fn add(&mut self, em: Option<[f32; 4]>, x: f32, y: f32, size: f32, synthesis: Synthesis) {
         let Some([x_min, y_min, x_max, y_max]) = em else {
             self.unbounded = true;
@@ -300,14 +316,13 @@ impl InkBounds {
         // the face's overhang in f32.
         let [x_min, y_min, x_max, y_max] = [x_min, y_min, x_max, y_max].map(f64::from);
         let logical_size = f64::from(size);
+        // `fake_bold_width`'s ratio peaks at 1/24, so a width is at most
+        // `size / 24` whatever the device scale the rasterizer draws at.
+        let bold = EMBOLDEN_REACH * logical_size / 24.0 * f64::from(synthesis.embolden_scale());
+        // The rasterizer skews after it emboldens, so the bold reach is
+        // skewed too.
         let slant = f64::from(skew_slant(synthesis.skew_degrees))
-            * y_max.abs().max(y_min.abs())
-            * logical_size;
-        // `fake_bold_width` over two is at most `size / 48` per side at any
-        // device scale: its ratio peaks at 1/24 for small sizes. The added
-        // weight scales it.
-        let bold = (f64::from(fake_bold_width(size)) / 2.0).max(logical_size / 48.0)
-            * f64::from(synthesis.embolden_scale());
+            * (y_max.abs().max(y_min.abs()) * logical_size + bold);
         let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold;
         let x = f64::from(x);
         let y = f64::from(y);

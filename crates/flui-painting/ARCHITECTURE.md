@@ -603,11 +603,11 @@ intrinsics: **Unasserted:** no test pins this.
 **Rule:** a face with no `wght` axis is emboldened at raster time when the
 style asks for SemiBold (600) or heavier and the face is at least 100 lighter.
 The run's `Synthesis::embolden_weight` is that difference, capped at 600
-(`Synthesis::embolden_weight_for`); a face with a `wght` axis reaches the
-weight through its instance and is never emboldened. FLUI decides this from
-the run's requested weight and the face's `OS/2` weight class, not from
-fontique's suggestion, which emboldens only past 200 above the face and so
-drew a SemiBold on Regular as Regular.
+(`Synthesis::embolden_weight_for`). The face's weight is its `OS/2` weight
+class; a class outside `1..=1000` counts as unknown and is not emboldened, and
+a face with a `wght` axis reaches the weight through its instance and is never
+emboldened. FLUI decides this from the run's requested weight, not from
+fontique's suggestion, which emboldens only past 200 above the face.
 
 **Choice:** `FontRasterizer` grows the outline by
 `size * ratio * embolden_weight / 300` in total, the ratio interpolated
@@ -617,7 +617,8 @@ a Black by five thirds. The constants are the interpolation `SkScalerContext`
 uses (`kStdFakeBoldInterpKeys` `{9, 36}`, `kStdFakeBoldInterpValues`
 `{1/24, 1/32}`), recalled from Skia source and not checked against a clone.
 The contour emboldener moves each point by its strength on each side, so the
-strength passed is half the width.
+strength passed is half the width. Colour (`COLR`) and bitmap glyphs are drawn
+without the growth.
 
 **Flutter:** Skia's paragraph module emboldens when the wanted weight is at
 least SemiBold and at least 200 above the face, and then by one width
@@ -629,22 +630,28 @@ request on a face that supports no bold weight and widens advances by the
 offset (`gfxFont::GetSyntheticBoldOffset`).
 
 **Why:** the CSS threshold makes `FontWeight::W600` on the bundled Roboto
-Regular paint heavier than W400, as it does in Flutter on Linux and in every
-browser, and the strength scaled by the missing weight keeps 600, 700 and 900
-apart, where Skia draws all three alike.
+Regular paint heavier than W400, as Skia's paragraph rule does by its source,
+and the strength scaled by the missing weight keeps 600, 700 and 900 apart,
+where Skia draws all three alike.
 
 **Alternatives:** fontique's rule (past 200 above the face; a SemiBold on
-Regular paints Regular, the defect this replaces); Skia's fixed width at every
-heavier weight; FreeType's `FT_GlyphSlot_Embolden` (about `size / 24` in
-total at every size); no fake bold, as cosmic-text did. Bundled Medium and
-Bold faces of Roboto were not taken: each adds about 300 KB to every app,
-and a variable Roboto more.
+Regular paints Regular); Skia's fixed width at every heavier weight;
+FreeType's `FT_GlyphSlot_Embolden` (about `size / 24` in total at every
+size); no fake bold, as cosmic-text did. Bundled Medium and Bold faces of
+Roboto were not taken: each adds about 300 KB to every app, and a variable
+Roboto more.
 
 **Accepted trade-off:** Parley measures an emboldened run with the face's own
 advances, so heavy synthetic weights sit tighter than a real bold face; Gecko
 widens advances, Skia does not. A medium weight (500) on Regular paints as
-Regular. The strength is not yet checked against Skia's source per platform.
-Locked by `synthetic_bold_adds_the_weight_the_face_lacks`
+Regular. A face whose `OS/2` class understates the weight the platform matched
+it by is emboldened again. The field (MSDF) route rasterizes at its canonical
+48 px, so below 36 px its growth is the 1/32 ratio and text drawn there is up
+to a quarter lighter than the same run on the grid. The strength is not yet
+checked against Skia's source per platform. Locked by
+`embolden_weight_is_the_weight_the_face_lacks` and
+`synthetic_bold_grows_a_glyph_by_the_weight_it_adds`
+(`tests/parley_oracle.rs`), `synthetic_bold_adds_the_weight_the_face_lacks`
 (`tests/text_paint_attributes.rs`) and `synthetic_bold_inks_more_than_regular`
 (a readback, `flui-engine`).
 

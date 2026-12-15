@@ -73,7 +73,27 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
     let scan = flui_painting::HostFonts::scan();
     let host = FontCollection::with_host_fonts(&scan);
     let size = TextStyle::new().with_font_size(40.0);
-    let rows: [(&str, &str, TextStyle, bool); 6] = [
+    let rows: [(&str, &str, TextStyle, bool); 8] = [
+        // The capped added weight under a skew, at a display size where the
+        // emboldener's miters at the apexes reach farthest, and at a size
+        // below 9 px, where the fake-bold ratio is widest.
+        (
+            "synthetic_black_italic",
+            "WAVE",
+            TextStyle::new()
+                .with_font_size(200.0)
+                .with_font_weight(FontWeight::W900)
+                .with_font_style(FontStyle::Italic),
+            false,
+        ),
+        (
+            "synthetic_black_small",
+            "WAVE",
+            TextStyle::new()
+                .with_font_size(8.0)
+                .with_font_weight(FontWeight::W900),
+            false,
+        ),
         ("latin", "Hello, FLUI!", size.clone(), false),
         (
             "tight_line_height",

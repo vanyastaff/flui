@@ -912,7 +912,7 @@ pub(crate) fn placed_glyphs_keep_cancelling_vertical_coordinates() {
 /// face, rounded and capped at `MAX_EMBOLDEN_WEIGHT`; none below the
 /// threshold, under a 100 gap, or for a weight that is not a number.
 pub(crate) fn embolden_weight_is_the_weight_the_face_lacks() {
-    let cases: [(f32, f32, u16); 14] = [
+    let cases: [(f32, f32, u16); 15] = [
         (400.0, 400.0, 0),
         (500.0, 400.0, 0),
         (599.9, 400.0, 0),
@@ -927,6 +927,7 @@ pub(crate) fn embolden_weight_is_the_weight_the_face_lacks() {
         (1000.0, 401.0, 599),
         (f32::NAN, 400.0, 0),
         (700.0, f32::NAN, 0),
+        (f32::INFINITY, 400.0, Synthesis::MAX_EMBOLDEN_WEIGHT),
     ];
     for (requested, face, added) in cases {
         assert_eq!(

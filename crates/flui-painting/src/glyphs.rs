@@ -25,7 +25,6 @@ mod registry;
 pub use crate::error::RegisterFaceError;
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
 pub use rasterizer::FontRasterizer;
-pub(crate) use rasterizer::fake_bold_width;
 pub use registry::{FontBytes, FontRegistry, RunKey};
 
 use crate::styling::Color;

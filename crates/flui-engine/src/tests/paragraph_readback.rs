@@ -373,8 +373,7 @@ fn latin_breaks_at_a_line_separator(renderer: &crate::headless::HeadlessRenderer
 /// Bold on the bundled Roboto, which has no bold face, is synthesised by the
 /// weight it lacks: from SemiBold up each weight inks more than the one
 /// below it, a medium weight inks as Regular, and Bold inks more than the
-/// Regular word by a margin, where cosmic-text
-/// painted the regular face for both.
+/// Regular word by a margin.
 fn synthetic_bold_inks_more_than_regular(renderer: &crate::headless::HeadlessRenderer) {
     use flui_painting::typography::FontWeight;
 
