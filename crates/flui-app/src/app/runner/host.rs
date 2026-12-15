@@ -415,6 +415,11 @@ pub(super) fn build_lending_ui_runtime(
     let native = Rc::clone(window.window());
     let ui_runtime = crate::app::ui_runtime::UiRuntime::try_new(window, scale_factor, host)?;
     attach_window_control(&ui_runtime, &native);
+    // Before its root mounts, so every window's widgets reach the loop's
+    // window table, the first window's included (ADR-0446).
+    if let Some(windows) = super::loop_windows() {
+        ui_runtime.widgets().set_windows(windows);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     feed_service_lifecycle(&ui_runtime);
     // Before its first presentation can hear an opened URL, and before its
@@ -1757,7 +1762,11 @@ pub(super) fn ask_owner_turn() {
 
 /// Have the running application's inline raster executor give its transient
 /// pools back at once (`RasterHost::release_idle_now`).
-#[cfg(all(test, feature = "testing"))]
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 pub(crate) fn release_raster_idle_now() {
     let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
     host.try_with(super::raster_host::RasterHost::release_idle_now)
@@ -1824,9 +1833,10 @@ pub(super) fn merge_wake_deadlines(
 /// instant on every idle iteration once it comes due, which is a
 /// `WaitUntil(past)` busy-spin, forced by this hook instead of a stale UI
 /// runtime deadline. The deadline is not lost by staying unreported while
-/// disabled: presentation lifecycle reconciliation
-/// redirties the restored root and wakes the loop through the ordinary
-/// `needs_redraw` channel, which
+/// disabled: a failed frame leaves what its retry draws (a full repaint, a
+/// withheld version) as frame work on its presentation, and
+/// presentation lifecycle reconciliation wakes a restored presentation with
+/// that frame work through the ordinary `needs_redraw` channel, which
 /// lets a real `WakeAction::Render` resume the retry then.
 // Desktop-only, like its sole caller `bootstrap_desktop`: the mobile backends
 // have no `ControlFlow`/`WaitUntil` to feed and wasm has no loop, so compiling

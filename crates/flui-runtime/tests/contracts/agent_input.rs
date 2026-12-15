@@ -1,4 +1,4 @@
-//! A driver injects input into a window through an input lease (ADR-0288): the input enters
+//! A driver injects input into a window through its driver lease (ADR-0421): the input enters
 //! the window's own input path one tick per frame boundary, what it leaves held is the lease's
 //! until it is released or the lease is dropped, and the answer comes once a frame has passed
 //! since its last tick.
@@ -25,10 +25,10 @@ use flui_protocol::{
     input::InputParams, input::InputPath, input::InputPolicy, input::InputSource, input::Journal,
     input::JournalEntry, input::JournalParams, input::KeyAction, input::PointerAction,
     input::PointerButton, input::PointerDevice, input::Released, input::TrackpadAction,
-    session::WindowParams,
+    session::ClientRole, session::WindowParams,
 };
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_widgets::{Listener, SizedBox};
 
 /// What the window's listener saw, in order.
@@ -121,7 +121,7 @@ fn pause(duration_ms: u64) -> PointerAction {
     PointerAction::Pause { duration_ms }
 }
 
-fn inject(lease: &InputLease, sources: Vec<InputSource>) -> AgentAnswer<ActOutcome> {
+fn inject(lease: &WindowLease, sources: Vec<InputSource>) -> AgentAnswer<ActOutcome> {
     lease
         .call::<InputInject>(InputParams::new(
             lease.window(),
@@ -130,7 +130,7 @@ fn inject(lease: &InputLease, sources: Vec<InputSource>) -> AgentAnswer<ActOutco
         .expect("the inbox has room")
 }
 
-fn release(lease: &InputLease) -> AgentAnswer<Released> {
+fn release(lease: &WindowLease) -> AgentAnswer<Released> {
     lease
         .call::<InputReleaseActions>(WindowParams::new(lease.window()))
         .expect("the inbox has room")
@@ -161,8 +161,8 @@ fn answered<T>(
 #[test]
 fn an_injected_tap_reaches_the_app_one_tick_per_frame_and_answers_after_a_frame() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut tap = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down(), up()])]);
 
@@ -185,8 +185,8 @@ fn an_injected_tap_reaches_the_app_one_tick_per_frame_and_answers_after_a_frame(
 #[test]
 fn a_pause_holds_the_injection_for_its_duration() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut press = inject(
         &lease,
@@ -207,8 +207,8 @@ fn a_pause_holds_the_injection_for_its_duration() {
 #[test]
 fn held_input_stays_down_until_the_lease_releases_it() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut press = inject(
         &lease,
@@ -284,8 +284,8 @@ fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
             .behavior(HitTestBehavior::Opaque)
             .child(SizedBox::new(200.0, 200.0)),
     );
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let pad = |actions: Vec<TrackpadAction>| {
         vec![InputSource::Trackpad {
@@ -339,8 +339,8 @@ fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
 #[test]
 fn dropping_the_lease_lets_go_what_it_holds_and_answers_its_queued_work() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut press = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down()])]);
     answered(&mut host, &mut press, 10)
@@ -355,62 +355,205 @@ fn dropping_the_lease_lets_go_what_it_holds_and_answers_its_queued_work() {
     assert_eq!(*seen.borrow(), ["down", "cancel"], "the contact is let go");
 
     // A new lease starts with nothing held, and its pointer is a new one.
-    let lease = window.input_lease().expect("leased again");
+    let lease = host
+        .lease(&window, ClientRole::Driver)
+        .expect("leased again");
     let mut tap = inject(&lease, vec![pointer(vec![to(60.0, 60.0), down(), up()])]);
     answered(&mut host, &mut tap, 10).0.expect("the tap plays");
     assert_eq!(*seen.borrow(), ["down", "cancel", "down", "up"]);
 }
 
-/// Two leases hold their own input: one's release does not let go the other's.
+/// A waker whose wake panics.
+struct PanicsWhenWoken;
+
+impl std::task::Wake for PanicsWhenWoken {
+    fn wake(self: Arc<Self>) {
+        panic!("the asker's waker panicked");
+    }
+}
+
+/// A lease's end lets go of every hold even when code it does not own panics on the way: two held
+/// contacts whose cancel handler panics both times are both cancelled, a parked wait whose
+/// asker's waker panics is still answered `gone`, the first panic is the one the owner's turn
+/// raises, and the kinds released after them are released too: the recordings give back their
+/// places in the runtime's count of eight, so two observers then find room for six, the clock
+/// runs at its own rate again and the seat is free.
+///
+/// Fails if a panic stops the release (the second contact stays down, the wait stays parked, the
+/// recordings keep their places, the rate stays leased), or if a later panic is the one raised.
 #[test]
-fn a_lease_releases_only_its_own_input() {
+fn a_panic_in_a_release_still_releases_the_rest() {
+    let cancels = Rc::new(std::cell::Cell::new(0_u32));
+    let (mut host, _agent, window) = {
+        let cancels = Rc::clone(&cancels);
+        opened(
+            &Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_cancel(move |_, _| {
+                    let count = cancels.get() + 1;
+                    cancels.set(count);
+                    // Every cancel panics; an assertion gives the handler its `()` outcome.
+                    assert!(count == 0, "cancel {count}");
+                })
+                .child(SizedBox::new(200.0, 200.0)),
+        )
+    };
+    let start = |lease: &WindowLease| {
+        lease
+            .call::<method::RecordingStart>(flui_protocol::record::RecordParams::input(Some(
+                lease.window(),
+            )))
+            .expect("the inbox has room")
+    };
+    let lease = host
+        .lease(&window, ClientRole::Driver)
+        .expect("an open window leases its input");
+    let mut press = inject(
+        &lease,
+        vec![
+            pointer(vec![to(50.0, 50.0), down()]),
+            InputSource::Pointer {
+                id: "thumb".to_owned(),
+                device: PointerDevice::Touch,
+                actions: vec![to(120.0, 120.0), down()],
+            },
+        ],
+    );
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("the press plays");
+    for _ in 0..4 {
+        let mut started = start(&lease);
+        answered(&mut host, &mut started, 4)
+            .0
+            .expect("a driver holds four recordings");
+    }
+
+    let mut slowed = lease
+        .call::<method::ClockSet>(flui_protocol::clock::ClockParams::new(
+            lease.window(),
+            flui_protocol::clock::ClockRequest::new().rate(0.5),
+        ))
+        .expect("the inbox has room");
+    assert_eq!(
+        answered(&mut host, &mut slowed, 4)
+            .0
+            .expect("the driver sets the rate")
+            .rate,
+        0.5
+    );
+    let mut wait = lease
+        .call::<method::WaitFrames>(
+            serde_json::from_value(serde_json::json!({
+                "window": lease.window(),
+                "frames": 1_000_000,
+                "timeout_ms": 60_000,
+            }))
+            .expect("the parameters a client writes"),
+        )
+        .expect("the inbox has room");
+    let _ = host.pump(Duration::from_millis(16));
+    wait.register(&std::task::Waker::from(Arc::new(PanicsWhenWoken)));
+    assert!(wait.try_take().is_none(), "the wait is parked");
+
+    lease.end();
+    let caught = flui_foundation::panic::catch(|| host.pump(Duration::from_millis(16)))
+        .expect_err("the cancel handler's panic reaches the owner's turn");
+    assert_eq!(caught.text(), Some("cancel 1"), "the first panic is kept");
+    assert_eq!(cancels.get(), 2, "the second contact is let go too");
+    let gone = wait
+        .try_take()
+        .expect("the wait is answered")
+        .expect_err("the lease ended");
+    assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
+    assert!(
+        !host.input_taps().is_recording(),
+        "the recordings were let go after the panics"
+    );
+    let next = host
+        .lease(&window, ClientRole::Driver)
+        .expect("the seat is free");
+    let mut read = next
+        .call::<method::ClockSet>(flui_protocol::clock::ClockParams::new(
+            next.window(),
+            flui_protocol::clock::ClockRequest::new(),
+        ))
+        .expect("the inbox has room");
+    assert_eq!(
+        answered(&mut host, &mut read, 4)
+            .0
+            .expect("the clock is read")
+            .rate,
+        1.0,
+        "the clock runs at its own rate"
+    );
+    next.end();
+
+    let watchers = [(); 2].map(|()| {
+        host.lease(&window, ClientRole::Observer)
+            .expect("an observer leases the window")
+    });
+    for (watcher, starts) in watchers.iter().zip([4, 2]) {
+        for nth in 1..=starts {
+            let mut started = start(watcher);
+            answered(&mut host, &mut started, 4)
+                .0
+                .unwrap_or_else(|refused| panic!("recording {nth} finds a place: {refused:?}"));
+        }
+    }
+}
+
+/// An observer's lease holds no input and lets go of none: its release is refused `not_driver`,
+/// and its end leaves the driver's contact down (ADR-0421 §1).
+#[test]
+fn an_observers_lease_lets_go_of_no_input() {
     let (mut host, _agent, window, seen) = shown();
-    let first = window.input_lease().expect("leased");
-    let second = window.input_lease().expect("leased");
-    let mut press = inject(&first, vec![pointer(vec![to(50.0, 50.0), down()])]);
+    let driver = host.lease(&window, ClientRole::Driver).expect("leased");
+    let observer = host.lease(&window, ClientRole::Observer).expect("leased");
+    let mut press = inject(&driver, vec![pointer(vec![to(50.0, 50.0), down()])]);
     answered(&mut host, &mut press, 10)
         .0
         .expect("the press plays");
 
-    let mut released = release(&second);
-    let released = answered(&mut host, &mut released, 4)
+    let mut released = release(&observer);
+    let refused = answered(&mut host, &mut released, 4)
         .0
-        .expect("the release runs");
-    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
-    drop(second);
+        .expect_err("an observer releases nothing");
+    assert_eq!(refused.code, ErrorCode::NotDriver, "{refused:?}");
+    drop(observer);
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
     }
-    assert_eq!(
-        *seen.borrow(),
-        ["down"],
-        "the first lease's contact stays down"
-    );
+    assert_eq!(*seen.borrow(), ["down"], "the driver's contact stays down");
 }
 
-/// Input asked without a lease, or that asks for another path, is refused before anything
-/// plays; a sequence the window cannot play as asked is refused whole.
+/// Input asked through an observer's lease, or that asks for another path, is refused before
+/// anything plays; a sequence the window cannot play as asked is refused whole.
 #[test]
 fn input_the_window_cannot_play_as_asked_is_refused_whole() {
     let (mut host, _agent, window, seen) = shown();
     let tap = || ActionSequence::new(vec![pointer(vec![to(50.0, 50.0), down(), up()])]);
 
-    let mut unleased = window
+    let mut unleased = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<InputInject>(InputParams::new(window.id(), tap()))
         .expect("the inbox has room");
     let refused = answered(&mut host, &mut unleased, 2)
         .0
-        .expect_err("asked without a lease");
-    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    let mut unleased = window
+        .expect_err("asked through an observer's lease");
+    assert_eq!(refused.code, ErrorCode::NotDriver, "{refused:?}");
+    let mut unleased = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<InputReleaseActions>(WindowParams::new(window.id()))
         .expect("the inbox has room");
     let refused = answered(&mut host, &mut unleased, 2)
         .0
-        .expect_err("asked without a lease");
-    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+        .expect_err("asked through an observer's lease");
+    assert_eq!(refused.code, ErrorCode::NotDriver, "{refused:?}");
 
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let mut native = InputParams::new(window.id(), tap());
     native.via = Some(InputPolicy::require(InputPath::Os));
     let mut native = lease
@@ -510,7 +653,7 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
 #[test]
 fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
     let (mut host, _agent, window, _seen) = shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let lone_pinch = |ahead: Vec<TrackpadAction>| {
         let mut actions = ahead;
         actions.push(TrackpadAction::Pinch { scale: 2.0 });
@@ -622,7 +765,7 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
 #[test]
 fn an_input_that_is_refused_does_not_keep_the_name_of_its_source() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let trackpad = |id: &str, actions: Vec<TrackpadAction>| InputSource::Trackpad {
         id: id.to_owned(),
         actions,
@@ -677,7 +820,7 @@ fn an_input_that_is_refused_does_not_keep_the_name_of_its_source() {
 #[test]
 fn a_trackpad_source_named_as_a_held_contact_is_refused() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let mut press = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down()])]);
     answered(&mut host, &mut press, 10)
         .0
@@ -718,7 +861,7 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
 #[test]
 fn a_contact_named_again_as_another_kind_of_pointer_is_refused() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let mut press = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down()])]);
     answered(&mut host, &mut press, 10)
         .0
@@ -782,7 +925,7 @@ fn an_input_that_is_refused_takes_no_pointer_id() {
             )
             .child(SizedBox::new(200.0, 200.0)),
     );
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let touch = |id: &str, actions: Vec<PointerAction>| InputSource::Pointer {
         id: id.to_owned(),
         device: PointerDevice::Touch,
@@ -840,7 +983,7 @@ fn a_second_button_changes_the_buttons_of_a_pressed_pointer_and_keeps_its_place(
             .child(SizedBox::new(100.0, 200.0))
     };
     let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let mouse = |id: &str, actions: Vec<PointerAction>| InputSource::Pointer {
         id: id.to_owned(),
@@ -928,7 +1071,7 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
             .child(SizedBox::new(100.0, 200.0))
     };
     let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let finger = |id: &str, x: f64, then: Vec<PointerAction>| {
         let mut actions = vec![to(x, 100.0)];
@@ -1122,26 +1265,24 @@ fn assert_one_gesture_at_a_time(refused: &ErrorObject, sent: u32, total: u32, ca
     );
 }
 
-/// The agent's device is one for a window, whichever lease plays it. While a scroll gesture one
-/// lease opened is under way, another source's scroll fails at its tick with the device's
-/// reason, through the same lease and through a second one, and the gesture goes on. A lease
-/// that presses nothing lets go of nothing the window withdraws, so its release leaves the
-/// gesture under way. A contact the second lease lets go is cancelled, which withdraws the
-/// device's scroll in the window, so the gesture is taken back ahead of that cancel though the
-/// first lease began it, and the pointer that lease only moved does not stop that; the second
-/// lease's release counts no gesture, and the first's then finds none.
+/// The agent's device is one for a window, across the sources of its one driver lease and across
+/// two driver leases in turn. While a scroll gesture one source opened is under way, another
+/// source's scroll fails at its tick with the device's reason and the gesture goes on; a pointer
+/// that only moves lets go of nothing the window withdraws, so it leaves the gesture under way.
+/// The lease's end takes the gesture back, cancelled in the window, and the next driver lease
+/// finds the device free: a source of its own, named as the first lease's was, opens a gesture
+/// of its own, and its release counts that gesture.
 ///
-/// Fails if each lease keeps the rule for its own sources: a second lease's scroll would
-/// replace the first's latch in the window with nothing said, and its cancel would leave the
-/// first lease counting a gesture the window withdrew. Fails too if any release takes the
-/// gesture back, or only one whose every pointer is pressed.
+/// Fails if each source keeps the rule for itself: the second source's scroll would replace the
+/// first's latch in the window with nothing said. Fails too if a lease's end leaves its gesture
+/// with the device, which would refuse the next driver's scroll, or if a pointer that only moves
+/// takes the gesture back.
 #[test]
 fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
     use flui_protocol::input::{ScrollPhase, WheelAction};
 
     let (mut host, _agent, window, seen) = scrolls_shown();
-    let first = window.input_lease().expect("leased");
-    let second = window.input_lease().expect("leased");
+    let first = host.lease(&window, ClientRole::Driver).expect("leased");
     let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let still = || WheelAction::Pause { duration_ms: 0 };
 
@@ -1163,33 +1304,27 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
         ["scroll Some(Began) by 0", "scroll Some(Changed) by 8"]
     );
 
-    let mut same_lease = inject(
+    let mut other_source = inject(
         &first,
         vec![wheel("other", vec![still(), scroll(4.0, None)])],
     );
-    let refused = answered(&mut host, &mut same_lease, 10)
+    let refused = answered(&mut host, &mut other_source, 10)
         .0
         .expect_err("another source of the lease that holds the gesture");
     assert_one_gesture_at_a_time(&refused, 1, 2, "another source, the same lease");
+    assert_eq!(take(), [] as [&str; 0], "the refused scroll did not go out");
 
-    let mut other_lease = inject(
-        &second,
-        vec![
-            pointer(vec![to(50.0, 50.0), down(), pause(0)]),
-            wheel("wheel", vec![still(), still(), scroll(4.0, None)]),
-            InputSource::Pointer {
-                id: "hover".to_owned(),
-                device: PointerDevice::Mouse,
-                actions: vec![to(150.0, 150.0)],
-            },
-        ],
+    let mut hovered = inject(
+        &first,
+        vec![InputSource::Pointer {
+            id: "hover".to_owned(),
+            device: PointerDevice::Mouse,
+            actions: vec![to(120.0, 120.0)],
+        }],
     );
-    let refused = answered(&mut host, &mut other_lease, 10)
+    answered(&mut host, &mut hovered, 10)
         .0
-        .expect_err("a source of a second lease, named as the first lease's is");
-    assert_one_gesture_at_a_time(&refused, 2, 3, "a second lease");
-    assert_eq!(take(), [] as [&str; 0], "neither refused scroll went out");
-
+        .expect("a pointer that only moves");
     let mut more = inject(
         &first,
         vec![wheel(
@@ -1200,52 +1335,41 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
     answered(&mut host, &mut more, 10)
         .0
         .expect("the source that began the gesture goes on with it");
-    assert_eq!(take(), ["scroll Some(Changed) by 2"]);
-
-    let idle = window.input_lease().expect("leased");
-    let mut hovered = inject(
-        &idle,
-        vec![InputSource::Pointer {
-            id: "idle".to_owned(),
-            device: PointerDevice::Mouse,
-            actions: vec![to(120.0, 120.0)],
-        }],
-    );
-    answered(&mut host, &mut hovered, 10)
-        .0
-        .expect("a pointer that only moves");
-    let mut released = release(&idle);
-    let released = answered(&mut host, &mut released, 4)
-        .0
-        .expect("a lease that pressed nothing releases");
-    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
     assert_eq!(
         take(),
-        [] as [&str; 0],
-        "a lease that presses nothing leaves the device's gesture under way"
+        ["scroll Some(Changed) by 2"],
+        "a pointer that presses nothing leaves the device's gesture under way"
     );
 
+    first.end();
+    let _ = host.pump(Duration::from_millis(16));
+    assert_eq!(
+        take(),
+        ["scroll Some(Cancelled) by 0"],
+        "the lease's end takes its gesture back"
+    );
+
+    let second = host
+        .lease(&window, ClientRole::Driver)
+        .expect("the seat the first lease left");
+    let mut reopened = inject(
+        &second,
+        vec![wheel("wheel", vec![scroll(0.0, Some(ScrollPhase::Began))])],
+    );
+    answered(&mut host, &mut reopened, 10)
+        .0
+        .expect("the device the first lease left is free");
+    assert_eq!(take(), ["scroll Some(Began) by 0"]);
     let mut released = release(&second);
     let released = answered(&mut host, &mut released, 4)
         .0
-        .expect("the second lease lets go of its contact");
-    assert_eq!(
-        counts(&released),
-        (1, 0, 0),
-        "its contact, and no gesture it did not begin: {released:?}"
-    );
+        .expect("the second lease releases");
+    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
     assert_eq!(
         take(),
-        ["scroll Some(Cancelled) by 0", "cancel"],
-        "the device's gesture is taken back ahead of the cancel that withdraws it"
+        ["scroll Some(Cancelled) by 0"],
+        "its own gesture, cancelled once"
     );
-
-    let mut released = release(&first);
-    let released = answered(&mut host, &mut released, 4)
-        .0
-        .expect("the first lease releases");
-    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
-    assert_eq!(take(), [] as [&str; 0], "nothing is cancelled twice");
 }
 
 /// A scroll with no phase from the source whose gesture is under way moves where that gesture
@@ -1257,7 +1381,7 @@ fn a_gesture_taken_back_is_cancelled_where_its_pointer_last_scrolled() {
     use flui_protocol::input::{ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction};
 
     let (mut host, _agent, window, _seen) = scrolls_shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let at = |x: f64, y: f64, delta_y: f64, phase: Option<ScrollPhase>| WheelAction::Scroll {
         at: LogicalPoint::new(x, y),
         delta_x: 0.0,
@@ -1316,7 +1440,7 @@ fn a_gesture_under_way_outlasts_the_windows_idle_latch() {
     use flui_protocol::input::ScrollPhase;
 
     let (mut host, _agent, window, seen) = scrolls_shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let take = || -> Vec<String> { seen.borrow_mut().drain(..).collect() };
     let mut opened = inject(
         &lease,
@@ -1363,7 +1487,7 @@ fn a_gesture_under_way_outlasts_the_windows_idle_latch() {
 #[test]
 fn a_closing_window_answers_its_queued_input_gone() {
     let (mut host, _agent, window, _seen) = shown();
-    let lease = window.input_lease().expect("leased");
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
     let mut press = inject(
         &lease,
         vec![pointer(vec![to(50.0, 50.0), down(), pause(5_000)])],
@@ -1386,7 +1510,9 @@ fn read_journal(
     let mut params = JournalParams::new(window.id());
     params.since = since;
     params.max_entries = max_entries;
-    let mut read = window
+    let mut read = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::InputJournal>(params)
         .expect("the inbox has room");
     answered(host, &mut read, 2).0.expect("the journal is read")
@@ -1418,8 +1544,8 @@ fn the_journal_lists_what_the_window_was_delivered_and_an_injection_names_its_en
     host.dispatch(PlatformInput::Keyboard(
         KeyEventBuilder::new(Code::KeyA).build(),
     ));
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut tap = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down(), up()])]);
     let outcome = answered(&mut host, &mut tap, 10).0.expect("the tap plays");
@@ -1460,8 +1586,8 @@ fn the_journal_lists_what_the_window_was_delivered_and_an_injection_names_its_en
 #[test]
 fn a_virtual_pointer_is_delivered_as_no_physical_device() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let virtual_pointer = InputSource::Pointer {
         id: "v".to_owned(),
@@ -1489,14 +1615,20 @@ fn a_virtual_pointer_is_delivered_as_no_physical_device() {
 #[test]
 fn each_journal_entry_goes_out_as_an_input_event() {
     let (mut host, _agent, window, _seen) = shown();
-    let mut subscribed = window
-        .subscribe(vec![EventFilter::new(EventName::InputEntryAdded)])
+    let subscriber = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease");
+    let mut subscribed = subscriber
+        .call::<method::EventsSubscribe>(flui_protocol::events::SubscribeParams::new(vec![
+            EventFilter::new(EventName::InputEntryAdded),
+        ]))
         .expect("the inbox has room");
-    let mut events = answered(&mut host, &mut subscribed, 2)
+    answered(&mut host, &mut subscribed, 2)
         .0
         .expect("subscribed");
-    let lease = window
-        .input_lease()
+    let events = subscriber.stream();
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut tap = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down(), up()])]);
     answered(&mut host, &mut tap, 10).0.expect("the tap plays");
@@ -1611,8 +1743,8 @@ fn each_pointer_action_plays_as_planned_one_boundary_at_a_time() {
     ];
     for (case, actions, expected, expected_frames) in cases {
         let (mut host, _agent, window, seen) = shown();
-        let lease = window
-            .input_lease()
+        let lease = host
+            .lease(&window, ClientRole::Driver)
             .expect("an open window leases its input");
         let mut played = inject(&lease, vec![pointer(actions)]);
         let (outcome, frames) = answered(&mut host, &mut played, 20);
@@ -1639,8 +1771,8 @@ fn owes_a_frame(host: &mut HeadlessHost) -> bool {
 #[test]
 fn a_tick_that_delivers_at_its_last_boundary_keeps_it() {
     let (mut host, _agent, window, seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let mut played = inject(
         &lease,
@@ -1674,8 +1806,8 @@ fn a_tick_that_delivers_at_its_last_boundary_keeps_it() {
 #[test]
 fn a_full_input_queue_refuses_an_injection_and_a_release() {
     let (mut host, _agent, window, _seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     let _queued: Vec<AgentAnswer<ActOutcome>> = (0..64)
         .map(|_| inject(&lease, vec![pointer(vec![pause(60_000)])]))
@@ -1701,8 +1833,8 @@ fn a_full_input_queue_refuses_an_injection_and_a_release() {
 #[test]
 fn a_window_refuses_input_past_the_inputs_its_queue_holds() {
     let (mut host, _agent, window, _seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     // 32 moves of 1024 steps on each of two sources: `MAX_INPUTS` inputs, within the span.
     let full = || {
@@ -1741,8 +1873,8 @@ fn a_window_refuses_input_past_the_inputs_its_queue_holds() {
 #[test]
 fn queued_input_asks_for_the_frames_it_needs() {
     let (mut host, _agent, window, _seen) = shown();
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
@@ -1797,4 +1929,40 @@ fn a_queued_release_asks_for_the_frame_that_plays_it() {
         .try_take()
         .expect("played at the frame it asked for")
         .expect("the release runs");
+}
+
+/// A key the driver's lease holds down goes up when the lease ends: the window's journal reads
+/// the key's down, then its up.
+///
+/// Fails if the end lets go of the lease's contacts and leaves its keys down.
+#[test]
+fn a_held_key_goes_up_at_its_leases_end() {
+    let (mut host, _agent, window, _seen) = shown();
+    let from = read_journal(&mut host, &window, None, None)
+        .span
+        .map(|span| span.to);
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
+    let mut press = inject(
+        &lease,
+        vec![InputSource::Keys {
+            id: "keyboard".to_owned(),
+            actions: vec![KeyAction::Down {
+                key: "Shift".to_owned(),
+            }],
+        }],
+    );
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("the key goes down");
+    lease.end();
+    for _ in 0..3 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
+    let kinds: Vec<InputKind> = read_journal(&mut host, &window, from, None)
+        .entries
+        .iter()
+        .map(|entry| entry.kind)
+        .filter(|kind| matches!(kind, InputKind::KeyDown | InputKind::KeyUp))
+        .collect();
+    assert_eq!(kinds, [InputKind::KeyDown, InputKind::KeyUp]);
 }

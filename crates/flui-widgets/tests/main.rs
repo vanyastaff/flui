@@ -69,6 +69,8 @@ mod animated_rest;
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+#[path = "back_root.rs"]
+mod back_root;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -193,6 +195,8 @@ mod listener;
 mod localizations;
 #[path = "media_query_fields.rs"]
 mod media_query_fields;
+#[path = "menu_anchor.rs"]
+mod menu_anchor;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]

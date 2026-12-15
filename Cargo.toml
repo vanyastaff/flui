@@ -850,6 +850,13 @@ flui-cupertino = { workspace = true, optional = true }
 # the feature of its name under `flui::services`.
 flui-system = { workspace = true, optional = true }
 
+# The product renderer a golden draws with, and the executor that waits for it
+# (feature `golden`). Not on wasm32: the browser's one thread cannot block on
+# the adapter request, so `flui::testing::golden` is absent there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flui-engine = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+
 [dev-dependencies]
 tempfile.workspace = true
 toml.workspace = true
@@ -886,6 +893,16 @@ tracing.workspace = true
 
 [features]
 testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"]
+# Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
+# the kit's `golden` feature drawn by flui-engine's headless renderer, which its
+# `testing` feature makes the kit's `Rasterize`.
+golden = [
+    "testing",
+    "flui-testing?/golden",
+    "dep:flui-engine",
+    "flui-engine?/testing",
+    "dep:pollster",
+]
 animation-diagnostics = ["flui-animation/diagnostics"]
 # No catalog, tool or capability is on by default: an application names what it
 # uses (ADR-0088 §6). The base widget surface (`flui::widgets`, `flui::prelude`
@@ -1016,6 +1033,13 @@ serde = [
 [[test]]
 name = "facade_it"
 path = "tests/main.rs"
+
+# The frames a tester holds, held against `tests/goldens/` on the adapter its
+# `goldens.toml` names (ADR-0400 §6): one test at a time, in CI's goldens step.
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+required-features = ["golden"]
 
 # UI-runtime-bound handles refuse `std::thread::spawn` (compile-fail fixtures under
 # `tests/ui/thread_boundary/`), and the facade hides the unstable input vocabulary

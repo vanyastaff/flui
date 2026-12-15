@@ -51,11 +51,15 @@ pub enum PresentOutcome { Presented, NoDamage, NotShown }
 - `NotShown` — content *was* owed and was not shown. The caller owes this
   frame a retry.
 
-`classify_frame(had_damage, acquired_surface)` holds the mapping
-(`(false, _) => NoDamage`, `(true, true) => Presented`, `(true, false) =>
-NotShown`) as a free function, so the table is testable without a window: the
-arm that feeds it `acquired_surface = false` needs a windowed surface with an
-occluded drawable, which no test in `flui-engine` can construct.
+The engine answers each where it is known. `NotShown` is a window slot that
+holds no configured surface, which `GpuContext::draw_window` answers before it
+takes a painter for the frame (`WindowSlot::target_format`), or an acquisition
+that hands out no texture with nothing wrong (`Acquired::Occluded` of
+`surface::present`), which `WindowSlot::present` answers. `NoDamage` is the
+frame plan finding nothing to repaint, before the surface is asked.
+`Presented` is the frame on the surface. Scripted acquisitions reach both
+`NotShown` answers without a window:
+`a_window_frame_without_a_texture_answers_its_acquisition`.
 
 ### 2. The enum is exhaustive, not `#[non_exhaustive]`
 
@@ -151,11 +155,12 @@ The cold-start measurements bound the transient but do not exercise the
 unbounded loop (the demo only repaints while pointer events arrive), so the cap
 is justified by the mechanism and carries its own tests.
 
-**Residual.** The consumer half is covered; the producer is not. What is
-executed end to end is the consumer half — a backend reporting `NotShown` is
-classified at the lane and retained and bounded by the UI runtime — plus the
-engine's own classification table. The wgpu arm that supplies
-`acquired_surface = false` from a real surface-acquisition failure is
-read-reviewed, not executed, for want of a constructible occluded drawable.
-The runtime contract registry tracked this as
+**Residual.** The consumer half is executed end to end: a backend reporting
+`NotShown` is classified at the lane and retained and bounded by the UI
+runtime. The producer is executed up to the surface: a slot that holds no
+surface and an acquisition scripted `Occluded` both answer `NotShown` in
+`a_window_frame_without_a_texture_answers_its_acquisition`. A real surface
+that answers `Occluded` is read, not executed: no test of `flui-engine`
+constructs an occluded drawable, and wgpu's no-op surface answers every
+acquisition `Timeout`. The runtime contract registry tracked this as
 `frame-disposition-distinguishes-withheld-from-idle`, state `partial`.

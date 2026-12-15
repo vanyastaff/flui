@@ -1315,8 +1315,10 @@ fn navigator_and_overlay() {
             ("navigator::navigator_pop_removes_top_route_and_completes_result", crate::navigator::navigator_pop_removes_top_route_and_completes_result),
             ("navigator::navigator_push_builds_new_route_and_rearranges_overlay", crate::navigator::navigator_push_builds_new_route_and_rearranges_overlay),
             ("navigator::pop_scope_vetoes_maybe_pop_but_not_programmatic_pop", crate::navigator::pop_scope_vetoes_maybe_pop_but_not_programmatic_pop),
+            ("overlay::overlay_mounted_beside_a_leaving_one_takes_its_handle_over", crate::overlay::overlay_mounted_beside_a_leaving_one_takes_its_handle_over),
             ("overlay::overlay_opaque_top_entry_drops_lower_entries_entirely", crate::overlay::overlay_opaque_top_entry_drops_lower_entries_entirely),
             ("overlay::overlay_rearrange_reorders_and_preserves_entry_state", crate::overlay::overlay_rearrange_reorders_and_preserves_entry_state),
+            ("overlay::overlay_waiters_take_the_handle_over_and_withdraw_on_leaving", crate::overlay::overlay_waiters_take_the_handle_over_and_withdraw_on_leaving),
         ],
     );
 }

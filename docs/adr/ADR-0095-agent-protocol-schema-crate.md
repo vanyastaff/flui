@@ -42,8 +42,8 @@ The accepted part added `crates/flui-protocol` (tier C, order 2, `stable`), move
 action need (`ElementId`, `WindowId`, `Node`, `Tree`, `ReadQuery`, `ActionRequest`,
 `ErrorCode`, `Retry`, `outline`, `PROTOCOL_VERSION`), the semantics-to-wire projection in
 `flui-semantics` (`SemanticsOwner::read_wire` and `resolve_wire_action`), and
-a per-window agent handle (`UiRuntime::dev_agent_window`, whose `AgentWindow::call` takes any
-window method of the protocol's table). `flui-app` now vends it through the development-agent hook
+a per-window agent handle (`UiRuntime::dev_agent_window`, whose `WindowLease::call` takes any
+window method of the protocol's table through the lease `AgentWindow::lease` opens, ADR-0421). `flui-app` now vends it through the development-agent hook
 (`flui_view::dev_agent::DevAgentHook`), and `flui-devtools`' `agent` feature serves it over a
 local endpoint. Line citations in Context are to `d7007f547`, before those changes.
 

@@ -998,6 +998,12 @@ impl RasterBackend for GpuContext {
     fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
         self.adopt(device)
     }
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        if let Some(ContextSlot::Window(window)) = self.slots.get(slot).map(|record| &record.target)
+        {
+            window.surface_target().frames_settled_notify();
+        }
+    }
 
     fn can_request_devices(&self) -> bool {
         cfg!(not(target_arch = "wasm32"))

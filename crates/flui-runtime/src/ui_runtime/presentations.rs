@@ -722,8 +722,8 @@ impl UiRuntime {
     /// skips the presentation's segment with its demand retained, and its tree
     /// work wakes no host (`has_pending_tree_work`); the one frame it draws is
     /// the one it owes a kept surface while covered (`PresentationState::follow_sight`,
-    /// ADR-0357). Shown again, it wakes the runtime when its clock's demand or
-    /// its tree's work waits, unconditionally rather than through
+    /// ADR-0357). Shown again, it wakes the runtime when its clock's demand or any frame
+    /// work waits (tree work, a kept `schedule_frame`), unconditionally rather than through
     /// [`FrameClock::try_arm_redraw_request`](flui_scheduler::FrameClock::try_arm_redraw_request),
     /// whose latch may still be armed from a poke the loop delivered and
     /// wasted while the presentation was hidden.
@@ -745,11 +745,12 @@ impl UiRuntime {
             presentation.clear_not_shown_streak();
         }
         presentation.sync_haptics_visibility();
-        // An unseen presentation asks for no frame, so the tree work it gathered meanwhile may
-        // never have reached its clock's demand: either is what the shown window draws now.
+        // An unseen presentation asks for no frame, so the tree work and the post-frame
+        // callbacks it gathered meanwhile may never have reached its clock's demand: any of
+        // them is what the shown window draws now.
         if !hidden
             && (!presentation.clock().demand_mask().is_empty()
-                || (shown_again && presentation.has_retained_frame_work()))
+                || (shown_again && presentation.has_frame_work()))
         {
             self.wake_frame();
         }
@@ -888,10 +889,6 @@ impl UiRuntime {
         // The removed presentation is destroyed under containment, after a
         // failure too; the first failure stays the one resumed (ADR-0281 §3).
         first_panic.contain(|| drop(removed));
-        // The agents' recordings started on it end with their `end` rows.
-        if let Some(agent) = self.agent_side.get() {
-            first_panic.absorb(agent.end_recordings_of(self, id));
-        }
         first_panic.contain(|| self.synchronize_window_lifecycle());
         first_panic.resume();
         true

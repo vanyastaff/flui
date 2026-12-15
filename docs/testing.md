@@ -22,7 +22,7 @@ scenario over another connection does not compile with; `Tester::perform` plays 
 `scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
 that names each scroll's precision and phase, a `Trackpad`'s pinch, rotation and pan;
 `gesture::tap_at` is a tap at a point no element names) on the window's own input path,
-through the agent, whose input lease keeps what the gesture leaves held for the next step, and a
+through the agent, whose driver lease keeps what the gesture leaves held for the next step, and a
 `scenario::HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
 `release`, `cancel`) for an assertion between a press and its release; and
 `Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
@@ -76,7 +76,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | Gesture replay | A scripted gesture replayed with its timing | `flui_testing::replay::PointerScript` | dev-dependency |
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
 | GPU readback | Real pixels off a local device (adapter required) | `flui-engine`'s readback suite | `flui-engine/testing` |
-| Golden | A frame of each render domain held exactly against its reference on the one adapter `goldens.toml` names ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::GoldenStore`; `flui-engine`'s `golden` target | `flui-painting/pixels`, `flui-engine/testing` |
+| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the one adapter `goldens.toml` names ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
 
 Two structural rules hold across the stack:
 
@@ -1528,7 +1528,7 @@ Material in place of its `RawButton`.
 | 5. Assert | The shown count advanced | `Tester::expect(&find::text("1"), exists())`, and the text each `RenderParagraph` lays out through `Frame::read` |
 
 Steps 1, 3 and 4 are the driver's own path: `Tester` asks the window's development agent
-(`element.locate`, `element.actionability`, `input.inject` through the input lease), so a
+(`element.locate`, `element.actionability`, `input.inject` through the driver lease), so a
 scenario written against it runs unchanged where the driver supplies the target. The tree carries
 no explicit `Semantics` node: `RenderParagraph` publishes its text as a label, and every button
 `ButtonStyleButtonCore` composes is one container node of the button role, enabled when it has
@@ -1594,15 +1594,31 @@ shadows and a translucent cube composited by weighted blended order-independent 
 at 4x MSAA (`scene3d_pbr_wboit`). A paint claim is an assertion over the draw list or a
 readback oracle first; a golden catches a change of any pixel those leave unread.
 
+An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
+a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
+`HeadlessRenderer`, at the window's size in device pixels, and holds it against
+`tests/goldens/<name>.png` of the crate under test. `flui::testing::golden::goldens!()` (the
+facade's `golden` feature) opens that directory with the engine's renderer, or with none on a
+host without a usable GPU. The kit cannot name the engine, so the renderer reaches it through
+`flui_layer::testing::Rasterize`, which `flui-engine`'s `testing` feature implements; a crate
+below the facade passes its dev-dependency's `HeadlessRenderer` to `Goldens::new`.
+`Settled::screenshot` draws the same frame for a page or a document and compares nothing, with
+the renderer `Goldens::renderer` gives. A golden's name and the held frame are checked before the
+renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
+step's `TestError::Golden` with its capture, as every verb of the tester raises. The
+facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
+
 `goldens.toml` names the canonical adapter: lavapipe's adapter name (its LLVM version and
 vector width), its driver info (the Mesa and LLVM versions), the backend and the rasteriser
 thread count, with the per-channel tolerance measured for it. The store and the metric are
-`flui_painting::pixels` (`GoldenStore`, `compare_rgba8`, feature `pixels`). A frame drawn on any
-other adapter is `CannotVerify`: the test skips, and fails when `FLUI_REQUIRE_GOLDENS` is set.
+`flui_painting::pixels` (`GoldenStore`, `compare_rgba8`, feature `pixels`), and `GoldenRun`
+reads the run's variables below for every holder. A frame drawn on any other adapter is
+`CannotVerify`: the test skips and prints why, and fails when `FLUI_REQUIRE_GOLDENS` is set.
 
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's gpu part does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only
+LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
 ```
 
 A frame that differs writes `<name>.actual.png`, `<name>.expected.png` and `<name>.diff.png`
@@ -1615,7 +1631,8 @@ reached its hold, and leaves a reference equal to the frame byte for byte untouc
 
 A rendering change that moves a golden blesses it in the same pull request, and the body says
 which image moved and why. When the CI image moves the rasteriser, every pull request fails as
-`CannotVerify` until one pull request that changes nothing else replaces `[adapter]` with the
+`CannotVerify` until one pull request that changes nothing else replaces `[adapter]` in every
+`goldens.toml` (the engine's and the facade's name one adapter) with the
 lines the failed run printed and takes the artifact's `<name>.actual.png` candidates as the
 references, renamed `<name>.png`.
 
@@ -1733,7 +1750,7 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above (the job is four parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, `native`, `gpu`; a pull request also leaves out the driver's `x11_desktop::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above (the job is four parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, `native`, `gpu`; a pull request also leaves out the driver's `x11_desktop::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |

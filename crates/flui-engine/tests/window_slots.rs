@@ -204,10 +204,14 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     assert!(release < restore, "in the order sent: {calls:?}");
     assert_eq!(
         calls[restore + 1..],
-        [SlotCall::Render(
-            slot,
-            DamageRegion::Full(FullReason::Resync(flui_layer::ResyncReason::RasterReset))
-        )],
+        [
+            // The frame stamped before the restore settles stale, unshown.
+            SlotCall::NotPresented(slot),
+            SlotCall::Render(
+                slot,
+                DamageRegion::Full(FullReason::Resync(flui_layer::ResyncReason::RasterReset))
+            )
+        ],
         "the restored surface repaints in full what the release lost"
     );
 
@@ -486,6 +490,10 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
 
     fn can_request_devices(&self) -> bool {
         self.inner.can_request_devices()
+    }
+
+    fn frame_not_presented(&mut self, slot: flui_engine::executor::SlotId) {
+        self.inner.frame_not_presented(slot);
     }
 
     fn take_gpu_time(

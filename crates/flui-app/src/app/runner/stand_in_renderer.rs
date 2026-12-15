@@ -426,6 +426,9 @@ impl RasterBackend for StandInBackend {
         true
     }
 
+    /// The headless window waits on no frame: nothing to tell.
+    fn frame_not_presented(&mut self, _slot: SlotId) {}
+
     fn take_gpu_time(&mut self, _slot: SlotId) -> Option<flui_foundation::GpuFrameTime> {
         None
     }

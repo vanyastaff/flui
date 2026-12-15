@@ -13,10 +13,10 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::{EventTime, PlatformInput, RefreshPeriod};
 use flui_protocol::method::{PerfStart, PerfStop};
 use flui_protocol::perf::{Latency, PerfReport, PerfStartParams};
-use flui_protocol::session::WindowParams;
+use flui_protocol::session::{ClientRole, WindowParams};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_testing::widgets::SharedSignal;
-use flui_view::dev_agent::{AgentWindow, DevAgentHook, InputLease};
+use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{Listener, SizedBox};
 
@@ -68,7 +68,7 @@ impl ViewState<Pressed> for PressedState {
 }
 
 /// A host on `window` showing [`Pressed`], its agent and the agent's lease on the window.
-fn served(window: HeadlessWindow) -> (HeadlessHost, HeadlessDevAgent, InputLease) {
+fn served(window: HeadlessWindow) -> (HeadlessHost, HeadlessDevAgent, WindowLease) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
@@ -77,12 +77,15 @@ fn served(window: HeadlessWindow) -> (HeadlessHost, HeadlessDevAgent, InputLease
     })
     .expect("a fresh host has no root");
     let _ = host.pump(REFRESH);
-    let lease = windows
+    let window = windows
         .lock()
         .last()
-        .expect("the host handed the agent its window")
-        .input_lease()
-        .expect("a lease");
+        .cloned()
+        .expect("the host handed the agent its window");
+    // An observer's lease: perf only reads.
+    let lease = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an open window admits an observer");
     (host, agent, lease)
 }
 
@@ -104,7 +107,7 @@ fn touch(host: &HeadlessHost, down: bool) {
 }
 
 /// `perf.start` through `lease`, answered at the next pump.
-fn start(host: &mut HeadlessHost, lease: &InputLease) {
+fn start(host: &mut HeadlessHost, lease: &WindowLease) {
     let mut answer = lease
         .call::<PerfStart>(PerfStartParams::new(lease.window()))
         .expect("the inbox has room");
@@ -116,7 +119,7 @@ fn start(host: &mut HeadlessHost, lease: &InputLease) {
 }
 
 /// `perf.stop` through `lease`, answered at the next pump.
-fn stop(host: &mut HeadlessHost, lease: &InputLease) -> PerfReport {
+fn stop(host: &mut HeadlessHost, lease: &WindowLease) -> PerfReport {
     let mut answer = lease
         .call::<PerfStop>(WindowParams::new(lease.window()))
         .expect("the inbox has room");

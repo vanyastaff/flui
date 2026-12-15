@@ -15,7 +15,7 @@ use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext
 use crate::record::instancing::GlyphInstance;
 
 /// "Glyph" shaped at `size` logical pixels.
-fn paragraph(size: f64) -> Arc<ShapedParagraph> {
+pub(super) fn paragraph(size: f64) -> Arc<ShapedParagraph> {
     let fonts = FontCollection::new();
     let mut text = TextPainter::new()
         .with_text(TextSpan::styled(

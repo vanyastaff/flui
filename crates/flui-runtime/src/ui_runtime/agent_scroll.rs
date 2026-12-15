@@ -36,7 +36,7 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReadingOwed, ReplySender, record_issued_outcome,
 };
 use super::agent_gesture::{
-    Aimed, Checks, Forms, Readiness, answer, deadline_of, readiness, takes_semantic_path, unleased,
+    Aimed, Checks, Forms, Readiness, answer, deadline_of, readiness, takes_semantic_path,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting, InjectionId, widen};
@@ -183,9 +183,7 @@ impl ScrollSearch {
             Ok(script) => script,
             Err(error) => return answer(reply, Err(error)),
         };
-        let Some(lease) = ctx.lease else {
-            return answer(reply, Err(unleased()));
-        };
+        let lease = ctx.lease;
         let (step_reply, stepping) = flui_view::__runtime::reply_pair::<ActOutcome>();
         // A step's answer reports no element handle: the search's own answer does.
         let step_reply = ReplySender::new(
@@ -277,6 +275,7 @@ impl ScrollSearch {
         ctx.runtime.park_act_read(
             ctx.state,
             owed,
+            ctx.lease,
             Some(ctx.deadline),
             reply.clone(),
             ctx.caught,
@@ -332,9 +331,7 @@ impl Serve for method::ElementScrollUntilVisible {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
             return Answer::Now(Err(error));
         }
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
+        let lease = ctx.lease;
         let scrollable = match Aimed::try_new(&params.target, ctx.window) {
             Ok(scrollable) => scrollable,
             Err(error) => return Answer::Now(Err(error)),
@@ -357,7 +354,7 @@ impl Serve for method::ElementScrollUntilVisible {
             observed: None,
         };
         let deadline = deadline_of(ctx.state.clock().now(), &params.options);
-        let held = HeldAct::new(deadline, Some(lease), Holding::Scroll(search), ctx.park());
+        let held = HeldAct::new(deadline, lease, Holding::Scroll(search), ctx.park());
         ctx.runtime
             .hold_act(ctx.state, held, &ctx.if_panics, &mut ctx.caught);
         Answer::Later

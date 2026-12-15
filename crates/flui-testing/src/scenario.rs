@@ -39,6 +39,8 @@ mod clock;
 mod error;
 pub mod find;
 pub mod gesture;
+#[cfg(feature = "golden")]
+mod golden;
 mod headless;
 mod held_pointer;
 mod in_process;

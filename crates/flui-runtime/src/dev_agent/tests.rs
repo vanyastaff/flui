@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_protocol::{method, tree::ReadParams};
 
 use super::*;
 use crate::testing::ScriptedSink;
@@ -349,9 +348,9 @@ fn a_published_window_is_read_until_the_host_detaches() {
     );
     assert!(
         window
-            .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
+            .lease(flui_protocol::session::ClientRole::Driver)
             .is_ok(),
-        "the window reads while open"
+        "the window admits a lease while open"
     );
     drop(window);
     assert!(

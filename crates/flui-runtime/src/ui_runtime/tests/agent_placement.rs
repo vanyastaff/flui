@@ -39,7 +39,7 @@ fn a_placement_names_the_platform_the_presentation_follows() {
     for (platform, named) in table {
         let ui_runtime = following(platform);
         let window = ui_runtime
-            .dev_agent_window(ui_runtime.presentation_id())
+            .leased_window(ui_runtime.presentation_id())
             .expect("the ui_runtime hosts its primary presentation");
         let reply = window
             .call::<method::WindowPlacement>(WindowParams::new(window.id()))

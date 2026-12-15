@@ -174,7 +174,10 @@ value, a signal); a `build` reading something else no longer refreshes when an a
 rebuilds. The identity check runs ahead of `should_skip_rebuild`, which compares
 equal-but-distinct views: the view derives write it from the type's `PartialEq` when it has one
 ([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md),
-`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`) unless the type is
+`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`) and else field by field through
+`ViewValue`
+([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md),
+`a_derived_view_without_partial_eq_compares_field_by_field`) unless the type is
 marked `#[view(always_rebuild)]`, and an element that skips takes the equal view it was offered
 (`a_skipped_row_builds_next_from_the_view_it_was_last_offered`); a hand-written
 `View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by
@@ -893,21 +896,34 @@ which is why this crate depends on that contract crate. An `AgentWindow` is buil
 the hidden `__runtime::agent_window`, over a `Weak<dyn __runtime::AgentPort>` the runtime
 implements, so a package can hold and use one but cannot forge one, and a handle never keeps a
 closed window alive. Flutter has no counterpart. Pinned by
-`a_window_answers_through_its_port_until_the_port_is_gone` and the runtime's
+`a_window_is_asked_through_the_lease_its_owner_delivered` and the runtime's
 `dev_agent_host_contains_its_hook`.
 
-A window takes every method one way: `AgentWindow::call::<M>` for any `M: WindowMethod`, the
+A window takes every method one way: through a `WindowLease` (ADR-0421 §1), which
+`AgentWindow::lease(role)` asks the owner for and the owner admits by delivering it, one driver
+and up to seven observers a window. `WindowLease::call::<M>` takes any `M: WindowMethod`, the
 protocol's own type for a row of its method table marked `Agent(window)`, so the seam has no
 method list of its own to fall behind the table. The call crosses to the owner as a
-`__runtime::WindowCall`, which erases the method's types behind its `TypeId` and is opened only
-as the method it was made for, and is answered on a `__runtime::Reply` the owner may clone and
-answer once. Params that address another window are refused `invalid_argument` before they
-are sent. Every failure is the protocol's `ErrorObject`, so a host relays it as it came.
+`__runtime::WindowCall`, which carries no lease (the id travels beside it, in `AgentPort::call(lease, call)` and `UiCommand::Agent`), erases the method's types behind its
+`TypeId` and is opened only as the method it was made for, and is answered on a
+`__runtime::Reply` the owner may clone and answer once. `WindowLease::holds` sends the one call
+that is no window method, the ask of `session.holds` through the lease (ADR-0421 §6):
+`WindowCall::holds` makes it with `SessionHolds`' `TypeId` and a `Reply<WindowHolds>`, and the
+owner opens it with `WindowCall::open_holds` before it tries the table's methods, so it is
+still opened only as what it was made for. Params that address another window are
+refused `invalid_argument` before they are sent. Every failure is the protocol's `ErrorObject`, so
+a host relays it as it came. A lease owns one stream (`LeaseStream`, over
+`__runtime::LeaseLines`, 1024 lines), where its subscriptions' events and its recordings' rows go,
+with an `events.gap` counted for what had no room. `WindowLease::end`, and its drop, send the
+lease's end through a `__runtime::LeaseEnd` the runtime made, with a place kept outside the inbox's
+bound, so an end never fails for room, follows every call the lease sent and never unwinds.
+Pinned by `a_window_is_asked_through_the_lease_its_owner_delivered` and
+`a_lease_stream_counts_a_gap_before_the_next_line_that_fits`.
 
-Nothing on the seam blocks to be read. `AgentAnswer::register` and `AgentEvents::register` keep
+Nothing on the seam blocks to be read. `AgentAnswer::register` and `LeaseStream::register` keep
 one `std::task::Waker` each, the last registered, woken once: a reply wakes it after its answer is
-in the channel and when its last clone drops unsent, and an event queue after the event is
-queued and the hub's borrow released (`__runtime::WakeSlot`). A waker is cloned, woken and
+in the channel and when its last clone drops unsent, and a stream after its line is queued and
+the owner's borrow released (`__runtime::WakeSlot`). A waker is cloned, woken and
 dropped with no lock held, and its panic is contained and traced, so the owner that sends goes
 on. There is no `impl Future`: an `.await` on the owner thread would wait for a drain that never
 comes (ADR-0288 §3). Pinned by the runtime's
@@ -978,6 +994,17 @@ scope so that it adds no provider layer above every root. The slot holds owners 
 Router alive, and a registration removes only its own entry when it drops. Its
 `navigate` takes the first live owner out of the slot's borrow before calling
 it, so the owner may register, leave or navigate again.
+
+The slot also holds the presentation's one Back root (ADR-0443 §3), registered
+by `register_back_root`: in `flui-widgets`, the navigator built under no page,
+such as the URL-owning Router's or the home navigator of `WidgetsApp`. It
+answers `handles_back` and `pop_back` through the
+oldest live root only; a second root is warned about and waits until the first
+leaves. The slot holds the root weakly and the returned `BackRootRegistration`
+owns it, so the root lives exactly as long as its registration. Which nested
+navigator takes a Back is the root's descent, in `flui-widgets`, not the slot's;
+the Back key and `NavigationOp::Pop` reach it through the slot as well, and
+descend on their own only where `has_back_root` answers `false`.
 
 ### Not adopted
 

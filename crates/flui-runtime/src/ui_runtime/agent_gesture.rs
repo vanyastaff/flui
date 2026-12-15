@@ -13,7 +13,7 @@
 //!   that is no longer attached answers `gone`. A point the call names is ready at once.
 //! - **Path.** The call's `via`, synthetic when it names none. Synthetic input is composed by
 //!   [`gestures`] from where the act lands and injected through
-//!   the call's input lease, as `input.inject` is. The semantic path performs the semantics action
+//!   the call's driver lease, as `input.inject` is. The semantic path performs the semantics action
 //!   that does the same where the gesture has one (a primary tap invokes, a focus before typing
 //!   focuses), and otherwise falls back to synthetic input unless the call requires the semantic
 //!   path; `scroll_into_view`, which has only the semantics action, takes it unless the call
@@ -450,9 +450,7 @@ fn inject(
     script: Script,
     snapshot: Snapshot,
 ) -> Attempt {
-    let Some(lease) = ctx.lease else {
-        return answer(reply, Err(unleased()));
-    };
+    let lease = ctx.lease;
     let before = match agent::tree_before(ctx.state, ctx.window, snapshot) {
         Ok(before) => before,
         Err(error) => return answer(reply, Err(error)),
@@ -500,6 +498,7 @@ fn semantic_act(
             ctx.runtime.park_act_read(
                 ctx.state,
                 owed,
+                ctx.lease,
                 Some(ctx.deadline),
                 reply.clone(),
                 ctx.caught,
@@ -525,13 +524,6 @@ fn focus(ctx: &AttemptContext<'_>, element: ElementRef) -> Result<(), AgentError
         ctx.if_panics,
     )
     .map(|_| ())
-}
-
-/// Why a gesture that injects was asked without an input lease to inject through.
-pub(super) fn unleased() -> AgentError {
-    AgentError::InvalidArgument {
-        reason: "a gesture's synthetic input is asked through an input lease",
-    }
 }
 
 /// The paths in the application a gesture has a form on.
@@ -619,13 +611,6 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         Ok(to) => to,
         Err(error) => return Answer::Now(Err(error)),
     };
-    let injects = match &perform {
-        Perform::Semantic(_) => false,
-        Perform::Input(_) | Perform::FocusThen(_) => true,
-    };
-    if injects && ctx.lease.is_none() {
-        return Answer::Now(Err(unleased()));
-    }
     let checks = if options.force {
         Checks::Attached
     } else {
@@ -640,7 +625,7 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         snapshot: options.snapshot,
     };
     let deadline = deadline_of(ctx.state.clock().now(), options);
-    let lease = if injects { ctx.lease } else { None };
+    let lease = ctx.lease;
     let held = HeldAct::new(deadline, lease, Holding::Gesture(act), ctx.park());
     ctx.runtime
         .hold_act(ctx.state, held, &ctx.if_panics, &mut ctx.caught);
@@ -890,9 +875,7 @@ impl Serve for method::ElementPressKeys {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
             return Answer::Now(Err(error));
         }
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(unleased()));
-        };
+        let lease = ctx.lease;
         let before = match agent::tree_before(ctx.state, ctx.window, params.options.snapshot) {
             Ok(before) => before,
             Err(error) => return Answer::Now(Err(error)),

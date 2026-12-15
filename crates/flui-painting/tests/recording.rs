@@ -1449,7 +1449,7 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
         )
     };
     let emboldened = Synthesis {
-        embolden: true,
+        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
         ..Synthesis::default()
     };
     let changed = [
@@ -1683,7 +1683,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     let plain = text(styled(Synthesis::default()));
     assert!(same(&plain, &text(shaped.clone())));
     let emboldened = Synthesis {
-        embolden: true,
+        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
         ..Synthesis::default()
     };
     assert!(!same(&plain, &text(styled(emboldened))));

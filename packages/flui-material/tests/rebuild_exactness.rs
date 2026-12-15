@@ -12,8 +12,9 @@
 //!
 //! FLUI's rebuild dispatch (`should_skip_rebuild`,
 //! `crates/flui-view/src/view/view.rs`) rebuilds a view whose type does not
-//! say an equal value may stand for the old one. The derives say it only for
-//! a `PartialEq` view type (ADR-0412), which the views of this file are not,
+//! say an equal value may stand for the old one. The derives compare a view
+//! by its `PartialEq` (ADR-0412) or field by field (ADR-0448); the views of
+//! this file hold a shared `Rc<Cell<u32>>` counter, which nothing compares,
 //! so each of them is rebuilt (see that method's
 //! doc comment): a parent that re-`build()`s produces a fresh child-widget
 //! value, and without an explicit opt-out the framework cannot know that

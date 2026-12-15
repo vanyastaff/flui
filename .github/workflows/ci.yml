@@ -887,16 +887,18 @@ jobs:
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
-      # The engine's goldens on the canonical adapter of ADR-0400 §6: lavapipe
+      # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
-      # exactly against `crates/flui-engine/tests/goldens/`. A frame that
+      # exactly against `crates/flui-engine/tests/goldens/` (the engine's render
+      # domains) and `tests/goldens/` (frames a `Tester` holds through the
+      # facade's `golden` feature). A frame that
       # differs writes its actual, expected and diff images, and a frame drawn
       # on an adapter other than the one `goldens.toml` names fails
       # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
       # re-bless commits when the image moves the rasteriser (docs/testing.md,
       # "Engine goldens"). It runs after a failed readback step too. CI never
       # sets `FLUI_BLESS`.
-      - name: Engine goldens on lavapipe
+      - name: Goldens on lavapipe
         if: ${{ !cancelled() && matrix.part == 'gpu' }}
         env:
           FLUI_REQUIRE_GOLDENS: "1"
@@ -907,12 +909,21 @@ jobs:
         run: |
           cargo nextest run -p flui-engine --features testing --test golden \
             --locked --no-fail-fast --test-threads 1
+          cargo nextest run -p flui --features golden --test golden \
+            --locked --no-fail-fast --test-threads 1
 
       - name: GPU readbacks on GL
         if: needs.plan.outputs.lane == 'full' && matrix.part == 'gpu'
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: gl
+          # llvmpipe rasterizes on the calling thread. With its worker
+          # threads, since wgpu 31, the backdrop copy of the "affine cropped
+          # radial" row of `layer_effects_capture_as_specified` reads the pixels
+          # of a texture drawn after the copy's source (#3991): 0 of 5 local runs
+          # pass with 2 workers, 5 of 5 with none. Vulkan on lavapipe draws the
+          # row right with workers.
+          LP_NUM_THREADS: "0"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \

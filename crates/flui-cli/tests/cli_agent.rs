@@ -17,7 +17,8 @@ use flui_protocol::version::PROTOCOL_VERSION;
 use tempfile::TempDir;
 
 /// The fixture app. It prints whether its facade was built with the
-/// `driver` feature, and with `FIXTURE_EXIT` set exits right after.
+/// `driver` feature, and with `FIXTURE_EXIT` set exits right after; with
+/// `FIXTURE_ABORT` set it panics, catches the panic and aborts.
 const FIXTURE_MAIN: &str = r##"
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -37,6 +38,11 @@ fn main() {
     println!("FIXTURE_LIBRARY_PATH {}", std::env::var("LD_LIBRARY_PATH").unwrap_or_default());
     if std::env::var_os("FIXTURE_EXIT").is_some() {
         return;
+    }
+    if std::env::var_os("FIXTURE_ABORT").is_some() {
+        // The default hook writes the panic's text and location to standard error.
+        let _ = std::panic::catch_unwind(|| panic!("fixture panicked on purpose"));
+        std::process::abort();
     }
     let endpoint = std::env::var("FLUI_AGENT_ENDPOINT").expect("endpoint");
     let token = std::env::var("FLUI_AGENT_TOKEN").expect("token");
@@ -472,6 +478,132 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     mcp.wait().unwrap();
     run.kill().unwrap();
     run.wait().unwrap();
+}
+
+/// An app that aborts leaves its exit and its standard error with the `flui run --agent` that
+/// started it: `app_process` answers the signal and the panic's text after the process and its
+/// endpoint are gone. The run still forwards that standard error: as `run.app.log` with
+/// `--json`, and otherwise written on to its own standard error.
+#[cfg(unix)]
+#[test]
+fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    let tmp = TempDir::new().unwrap();
+    let app = fixture(tmp.path(), "flui");
+    let target = tmp.path().join("target");
+    for json in [true, false] {
+        let mut run = flui();
+        run.current_dir(&app)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("FIXTURE_ABORT", "1");
+        if json {
+            run.arg("--json");
+        }
+        let mut run = run
+            .args(["run", "--agent", "--no-build-overlay"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = run.stdout.take().unwrap();
+        let mut stderr = run.stderr.take().unwrap();
+        let printed = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            text
+        });
+        let written = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+
+        let mut mcp = flui()
+            .current_dir(&app)
+            .env("CARGO_TARGET_DIR", &target)
+            .env_remove("FLUI_AGENT_ENDPOINT")
+            .env_remove("FLUI_AGENT_TOKEN")
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = mcp.stdin.take().unwrap();
+        let mut replies = BufReader::new(mcp.stdout.take().unwrap()).lines();
+        // Asked until the run has started the app and seen it end: before that the session
+        // file, the run endpoint or the process is not there yet.
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let state = (1_u64..)
+            .find_map(|id| {
+                let call = serde_json::json!({ "jsonrpc": "2.0", "id": id,
+                    "method": "tools/call", "params": { "name": "app_process", "arguments": {} } });
+                writeln!(stdin, "{call}").unwrap();
+                let reply: serde_json::Value =
+                    serde_json::from_str(&replies.next().expect("a reply").unwrap()).unwrap();
+                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+                let state = serde_json::from_str::<serde_json::Value>(text).ok();
+                let ended = reply["result"]["isError"] == false
+                    && state
+                        .as_ref()
+                        .is_some_and(|state| state["running"] == false);
+                assert!(
+                    Instant::now() < deadline,
+                    "the app's end never reached `app_process`: {reply}"
+                );
+                if !ended {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                state.filter(|_| ended)
+            })
+            .expect("an ended process");
+        assert_eq!(state["signal"], 6, "SIGABRT ended the app: {state}");
+        assert!(state["code"].is_null(), "{state}");
+        let tail = state["stderr"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the tail of its standard error: {state}"));
+        assert!(
+            tail.iter().any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("panicked at"))),
+            "the panic's location: {state}"
+        );
+        assert!(
+            tail.contains(&serde_json::json!("fixture panicked on purpose")),
+            "the panic's text: {state}"
+        );
+
+        drop(stdin);
+        mcp.wait().unwrap();
+        run.kill().unwrap();
+        run.wait().unwrap();
+        let (printed, written) = (printed.join().unwrap(), written.join().unwrap());
+        if json {
+            let forwarded = printed.lines().any(|line| {
+                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+                    event["event"] == "run.app.log"
+                        && event["stream"] == "stderr"
+                        && event["line"] == "fixture panicked on purpose"
+                })
+            });
+            assert!(
+                forwarded,
+                "the run forwards the app's standard error: {printed}"
+            );
+            assert!(
+                !written.contains("fixture panicked on purpose"),
+                "with `--json` the app's standard error is only in events: {written}"
+            );
+        } else {
+            assert!(
+                written.contains("fixture panicked on purpose\n"),
+                "the run writes the app's standard error on: {written}"
+            );
+        }
+    }
 }
 
 #[test]

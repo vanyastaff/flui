@@ -12,13 +12,14 @@ use flui_interaction::gesture::{GestureProfiles, GestureSettings};
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::{GesturePreferences, SystemPreferences, TargetPlatform};
 use flui_protocol::method::{self, Method, WindowMethod};
+use flui_protocol::session::ClientRole;
 use flui_protocol::{
     act::ActOutcome, error::ErrorCode, error::ErrorObject, input::JournalParams,
     input::LongPressParams, input::PinchParams, input::SwipeParams, input::TapParams,
     locator::Locator, locator::Target,
 };
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{ColoredBox, Column, DragSlot, GestureDetector, Row, Semantics, SizedBox};
 use serde_json::json;
@@ -40,7 +41,7 @@ impl DevAgentHook for Windows {
 fn shown(
     window: HeadlessWindow,
     view: &(impl View + Clone + 'static),
-) -> (HeadlessHost, HeadlessDevAgent, AgentWindow, InputLease) {
+) -> (HeadlessHost, HeadlessDevAgent, AgentWindow, WindowLease) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
     let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
@@ -51,8 +52,8 @@ fn shown(
         .pop()
         .expect("the host handed the agent its window");
     let _ = host.pump(Duration::from_millis(16));
-    let lease = window
-        .input_lease()
+    let lease = host
+        .lease(&window, ClientRole::Driver)
         .expect("an open window leases its input");
     (host, agent, window, lease)
 }
@@ -77,7 +78,7 @@ fn named(name: &str) -> Target {
 }
 
 fn ask<M: Method<Output = ActOutcome> + WindowMethod>(
-    lease: &InputLease,
+    lease: &WindowLease,
     params: M::Params,
 ) -> AgentAnswer<ActOutcome> {
     lease.call::<M>(params).expect("the inbox has room")
@@ -229,7 +230,7 @@ fn swipe_params() -> SwipeParams {
 }
 
 /// The gesture `default` asks of the pad, as its call names nothing but the target.
-fn ask_default(lease: &InputLease, default: Unnamed) -> AgentAnswer<ActOutcome> {
+fn ask_default(lease: &WindowLease, default: Unnamed) -> AgentAnswer<ActOutcome> {
     match default {
         Unnamed::LongPress => {
             let params: LongPressParams = serde_json::from_value(json!({
@@ -405,7 +406,7 @@ impl StatelessView for Clipped {
 /// element's whole bounds.
 #[test]
 fn a_gesture_on_a_clipped_element_stays_inside_the_part_shown() {
-    type Ask = fn(&InputLease) -> AgentAnswer<ActOutcome>;
+    type Ask = fn(&WindowLease) -> AgentAnswer<ActOutcome>;
     let rows: [(&str, Ask); 2] = [
         ("a swipe right naming no distance", |lease| {
             let params: SwipeParams = serde_json::from_value(json!({
@@ -431,7 +432,9 @@ fn a_gesture_on_a_clipped_element_stays_inside_the_part_shown() {
             .0
             .unwrap_or_else(|error| panic!("{case}: {error:?}"));
         let span = outcome.observed.expect("its input went out");
-        let mut read = window
+        let mut read = host
+            .lease(&window, ClientRole::Observer)
+            .expect("an observer's lease")
             .call::<method::InputJournal>(JournalParams::new(window.id()))
             .expect("the inbox has room");
         let journal = answered(&mut host, &mut read, 2)
@@ -522,7 +525,9 @@ fn entries_made(
     outcome: &ActOutcome,
 ) -> Vec<flui_protocol::input::JournalEntry> {
     let span = outcome.observed.expect("its input went out");
-    let mut read = window
+    let mut read = host
+        .lease(window, ClientRole::Observer)
+        .expect("an observer's lease")
         .call::<method::InputJournal>(JournalParams::new(window.id()))
         .expect("the inbox has room");
     answered(host, &mut read, 2)

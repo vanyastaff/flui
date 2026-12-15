@@ -1729,17 +1729,20 @@ pub(in crate::app::runner) fn owe_a_surface(
         .expect("the host is idle")
 }
 
-/// Attach `at`'s window to `shared`, as the loop does when it opens one.
+/// Attach `at`'s window to `shared`, as the loop does when it opens one; the
+/// window answers what its host was told.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(in crate::app::runner) fn attach_a_window(
     shared: &SharedRasterHost,
     at: PresentationAddress,
     window: std::ffi::c_ulong,
-) {
+) -> Arc<FakeWindow> {
+    let window = Arc::new(FakeWindow::new(window));
+    let target: Arc<dyn flui_platform::SurfaceTarget> = Arc::clone(&window) as _;
     shared
         .try_with(|host| {
             host.attach_target(
-                Arc::new(FakeWindow::new(window)),
+                target,
                 None,
                 at,
                 &crate::app::AppConfig::default(),
@@ -1749,6 +1752,7 @@ pub(in crate::app::runner) fn attach_a_window(
         })
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
+    window
 }
 
 /// What the loop would wake for if every window's frames ran.
