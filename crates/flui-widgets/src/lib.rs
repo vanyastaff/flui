@@ -113,6 +113,7 @@ mod interaction;
 mod layout;
 mod localization;
 mod magnifier;
+mod menu_anchor;
 mod motion;
 // The route stack beneath `Navigator` (ADR-0019, ADR-0330 §4): the pages,
 // routes and heroes an application names are re-exported below, and the stack,
@@ -241,6 +242,7 @@ pub use form::{
     FormFieldSetter, FormFieldState, FormFieldValidator, FormHandle, FormHandleAlreadyAttached,
     FormState, RawTextFormField, RawTextFormFieldState,
 };
+pub use menu_anchor::{MenuAnchor, MenuAnchorState, MenuHandle};
 pub use motion::particles;
 pub use navigator::{
     FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, PageError, PageHandle,
@@ -250,7 +252,7 @@ pub use navigator::{
     RouteTransitionsBuilder,
 };
 pub use observe::{GeometryObserver, GeometryObserverState, ObservedGeometry};
-pub use popup_menu::PlainSelectionMenu;
+pub use popup_menu::{MenuStyle, PlainSelectionMenu};
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
