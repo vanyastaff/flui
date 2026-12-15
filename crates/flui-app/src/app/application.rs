@@ -16,15 +16,22 @@ pub(crate) enum StartupWindow {
     None,
 }
 
-pub(crate) type ReadyObserver = Box<dyn FnOnce(&AppHandle)>;
+pub(crate) type ReadyObserver = Box<dyn FnOnce(&AppHandle, Option<flui_view::Windows>)>;
 pub(crate) type WindowErrorObserver = Box<dyn FnMut(&AppWindowError)>;
 
 impl Application {
     /// Called once on the owner thread before the first main window is
     /// built, with the [`AppHandle`] that shows the main window or quits from
-    /// any thread. A quit requested here suppresses the startup window.
-    /// Desktop only.
-    pub fn on_ready(mut self, callback: impl FnOnce(&AppHandle) + 'static) -> Self {
+    /// any thread, and the loop's [`Windows`](flui_view::Windows), which
+    /// opens a window beyond the first (ADR-0446): an
+    /// [`OpenWindow`](flui_view::OpenWindow) the callback does not keep asks
+    /// its window to close when it drops, so one meant to stay is
+    /// [`detach`](flui_view::OpenWindow::detach)ed. A quit requested here
+    /// suppresses the startup window. Desktop only.
+    pub fn on_ready(
+        mut self,
+        callback: impl FnOnce(&AppHandle, Option<flui_view::Windows>) + 'static,
+    ) -> Self {
         self.ready = Some(Box::new(callback));
         self
     }
@@ -124,7 +131,10 @@ where
         self
     }
 
-    pub(crate) fn on_ready(mut self, callback: impl FnOnce(&AppHandle) + 'static) -> Self {
+    pub(crate) fn on_ready(
+        mut self,
+        callback: impl FnOnce(&AppHandle, Option<flui_view::Windows>) + 'static,
+    ) -> Self {
         self.ready = Some(Box::new(callback));
         self
     }

@@ -1886,7 +1886,8 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// again; forget the configuration in `WindowSlot::release` and keep the
 /// lease, and the lost row's slot still holds its surface; answer
 /// `Acquired::Occluded` as `Ok(NoDamage)` and the occluded row's frame
-/// reports nothing owed.
+/// reports nothing owed; skip `frames_settled_notify` in
+/// `GpuContext::frame_not_presented` and no row's notice reaches its window.
 #[cfg(feature = "testing")]
 #[test]
 fn a_window_frame_without_a_texture_answers_its_acquisition() {
@@ -1917,8 +1918,9 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
         ),
     ] {
         let (mut context, factory) = noop_context();
+        let target = Arc::new(crate::testing::FakeWindow::new(7));
         let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
+            .create(Arc::clone(&target) as _)
             .expect("the no-op backend makes a surface for any window");
         let window = WindowSlot::configured_without_capabilities(surface, (32, 16), acquire);
         let slot = crate::executor::SlotMint::default()
@@ -1968,6 +1970,17 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             frame(),
             (next, keeps_surface),
             "{acquire:?}: the second frame"
+        );
+        assert_eq!(
+            target.frames_settled(),
+            0,
+            "{acquire:?}: a render tells nothing"
+        );
+        crate::executor::RasterBackend::frame_not_presented(&mut context, slot);
+        assert_eq!(
+            target.frames_settled(),
+            1,
+            "{acquire:?}: the executor's notice reaches the window's target"
         );
     }
 }

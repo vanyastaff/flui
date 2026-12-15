@@ -143,10 +143,11 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_protocol::error::ErrorObject;
+    use flui_protocol::session::ClientRole;
     use flui_protocol::tree::WindowId;
-    use flui_protocol::{error::ErrorObject, events::EventFilter, record::RecordParams};
-    use flui_view::__runtime::{AgentPort, LeaseId, WindowCall};
-    use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording};
+    use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
+    use flui_view::dev_agent::WindowLease;
 
     use flui_view::dev_agent::AgentWindow;
 
@@ -168,21 +169,11 @@ mod tests {
             false
         }
 
-        fn call(&self, _: WindowCall) -> Result<(), ErrorObject> {
-            unreachable!("the registry makes no call")
+        fn open_lease(&self, _: ClientRole, _: Reply<WindowLease>) -> Result<(), ErrorObject> {
+            unreachable!("the registry opens no lease")
         }
 
-        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn lease(&self) -> Result<LeaseId, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn release(&self, _: LeaseId) {}
-
-        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
+        fn call(&self, _: LeaseId, _: WindowCall) -> Result<(), ErrorObject> {
             unreachable!("the registry makes no call")
         }
     }
@@ -239,21 +230,11 @@ mod tests {
             self.open
         }
 
-        fn call(&self, _: WindowCall) -> Result<(), ErrorObject> {
-            unreachable!("the registry makes no call")
+        fn open_lease(&self, _: ClientRole, _: Reply<WindowLease>) -> Result<(), ErrorObject> {
+            unreachable!("the registry opens no lease")
         }
 
-        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn lease(&self) -> Result<LeaseId, ErrorObject> {
-            unreachable!("the registry makes no call")
-        }
-
-        fn release(&self, _: LeaseId) {}
-
-        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
+        fn call(&self, _: LeaseId, _: WindowCall) -> Result<(), ErrorObject> {
             unreachable!("the registry makes no call")
         }
     }

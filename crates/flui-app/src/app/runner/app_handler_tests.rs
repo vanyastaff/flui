@@ -159,7 +159,7 @@ fn launch_refused_by(
     let files = Rc::clone(&heard);
     let settings = crate::app::runner::OpenSettings {
         declarations: Some(flui_view::navigation::OpenDeclarations::new().url_schemes(&["myapp"])),
-        on_open_files: Some(Rc::new(move |opened: &[OpenedFile]| {
+        on_open_files: Some(Rc::new(move |opened: &[OpenedFile], _| {
             files.set(files.get() + opened.len());
         })),
         ..crate::app::runner::OpenSettings::default()

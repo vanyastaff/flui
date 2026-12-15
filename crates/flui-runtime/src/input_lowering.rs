@@ -4,7 +4,7 @@
 //! pointers' positions and buttons and the keys pressed.
 //!
 //! Two players play what it lowers. The development agent's injection plays a script at a
-//! window's frame boundaries, and what it leaves held belongs to the input lease it went
+//! window's frame boundaries, and what it leaves held belongs to the driver lease it went
 //! through. [`host_input`] plays a sequence whole into the [`HostInput`] rows that a host with
 //! no agent delivers on its own clock, and the rows a conformance table replays.
 //!
@@ -83,11 +83,11 @@ pub enum LoweringError {
     },
     /// The sequence ends holding input: a pointer with a button pressed or its contact down, a
     /// scroll or trackpad gesture under way, or a key pressed. Only [`host_input`] refuses it,
-    /// since only an input lease keeps held input between two sequences.
+    /// since only a driver lease keeps held input between two sequences.
     #[error(
         "the sequence ends holding {pointers} pointer(s), {gestures} scroll or trackpad \
          gesture(s) under way and {keys} key(s), and a host with no \
-         input lease keeps nothing that lets them go"
+         driver lease keeps nothing that lets them go"
     )]
     LeftHeld {
         /// The pointers with a button pressed or their contact down.
@@ -133,7 +133,7 @@ pub struct TimedHostInput {
 /// from `1 << 62` in the order the sequence first uses them, on the agent's device
 /// ([`DeviceId::AGENT`]), so the rows and an injection of one sequence route the same events.
 ///
-/// Held input has one owner on each path (ADR-0400 §2): on the agent's, the input lease keeps
+/// Held input has one owner on each path (ADR-0400 §2): on the agent's, the driver lease keeps
 /// what a sequence leaves held for the next one. A host with no agent has no lease, so a sequence
 /// that ends holding a pointer's button, a contact, a key or a scroll or trackpad gesture under
 /// way is refused here rather than played
@@ -605,6 +605,18 @@ fn key_named(name: &str) -> Result<Key, LoweringError> {
     Ok(Key::character(name))
 }
 
+/// The name the protocol gives `key`, the inverse of [`key_named`]: its W3C name, the text it
+/// types, or `Dead`.
+pub(crate) fn key_name(key: &Key) -> String {
+    match key {
+        Key::Character(text) => text.as_str().to_owned(),
+        Key::Named(named) => named.as_str().to_owned(),
+        Key::Dead(_) => "Dead".to_owned(),
+        // A key a later platform release adds, which no sequence can name.
+        _ => NamedKey::Unidentified.as_str().to_owned(),
+    }
+}
+
 fn ime_event(action: &ImeAction) -> Result<ImeEvent, LoweringError> {
     match action {
         ImeAction::SetComposition {
@@ -649,7 +661,7 @@ fn ime_event(action: &ImeAction) -> Result<ImeEvent, LoweringError> {
 }
 
 /// What lowered input holds: its sources' pointers, as the platform's own would be, and the
-/// keys it pressed. The agent keeps one for each input lease; [`host_input`] one for the
+/// keys it pressed. The agent keeps one for each driver lease; [`host_input`] one for the
 /// sequence it plays.
 #[derive(Default)]
 pub(crate) struct Held {
@@ -684,7 +696,7 @@ impl Contact {
 /// the pointer ids it has handed out, and the scroll or trackpad gesture it has under way.
 ///
 /// A window keeps one scroll latch and one pan-zoom session for a device, so the device carries
-/// one such gesture at a time, whichever source began it and through whichever input lease, and
+/// one such gesture at a time, whichever source began it and through whichever driver lease, and
 /// a cancel of any of its pointers, which withdraws both in the window, takes the gesture back
 /// ahead of itself (ADR-0410). The agent keeps one for each window, which its leases share;
 /// [`host_input`] one for the sequence it plays.
@@ -1279,5 +1291,23 @@ impl Held {
         };
         out.push(made);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::input::keyboard::NamedKey;
+
+    use super::{key_name, key_named};
+
+    /// `key_name` gives back the name `key_named` read, for every W3C key name, a dead key and
+    /// the text a key types: `session.holds` lists a key as the sequence named it.
+    #[test]
+    fn key_name_is_the_inverse_of_key_named() {
+        let names = NamedKey::ALL.iter().map(|named| named.as_str());
+        for name in names.chain(["a", "A", "é", "1", " ", "Dead"]) {
+            let key = key_named(name).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(key_name(&key), name, "{key:?}");
+        }
     }
 }

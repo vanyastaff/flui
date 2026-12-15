@@ -159,6 +159,8 @@ pub enum SlotCall {
     /// `render_immediate`, with its font reset policy; answered from the same script
     /// as `render`.
     Immediate(SlotId, FontReset),
+    /// `frame_not_presented`: a frame of the slot settled without a present.
+    NotPresented(SlotId),
     /// `detach`.
     Detach(SlotId),
     /// `reclaim`.
@@ -559,7 +561,10 @@ impl ScriptedSlots {
             SlotCall::Textures(_) => script.texture_answers.pop_front(),
             SlotCall::Resize(..) => script.resizes.pop_front(),
             SlotCall::Restore(_) => script.restores.pop_front(),
-            SlotCall::Release(_) | SlotCall::DisplayColor(..) | SlotCall::FrameLatency(..) => None,
+            SlotCall::Release(_)
+            | SlotCall::DisplayColor(..)
+            | SlotCall::FrameLatency(..)
+            | SlotCall::NotPresented(_) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
             SlotCall::RebuildDevice | SlotCall::AdoptDevice => script.rebuilds.pop_front(),
@@ -819,6 +824,10 @@ impl RasterBackend for ScriptedSlots {
         std::mem::take(&mut script.rebuild_refusals)
     }
 
+    fn frame_not_presented(&mut self, slot: SlotId) {
+        let _none = self.answer(SlotCall::NotPresented(slot));
+    }
+
     fn can_request_devices(&self) -> bool {
         !self.script.lock().no_device_requests
     }
@@ -1021,14 +1030,17 @@ impl flui_platform::DisplayConnection for FakeDisplay {}
 
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
-/// presents to. It records whether the host asked to keep it past its close
 /// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
-/// and the frame each pass named when it told the window a present follows
-/// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)).
+/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)), the frame each
+/// pass named when it told the window a present follows
+/// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)), and how
+/// often it was told no frame is on its way to a present
+/// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
+    frames_settled: std::sync::atomic::AtomicUsize,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
 }
 
@@ -1039,8 +1051,17 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
+            frames_settled: std::sync::atomic::AtomicUsize::new(0),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
         }
+    }
+
+    /// How many times the window was told no frame of it is on its way to a
+    /// present.
+    #[must_use]
+    pub fn frames_settled(&self) -> usize {
+        self.frames_settled
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many times the host asked to keep this window past its close.
@@ -1093,6 +1114,11 @@ impl flui_platform::SurfaceTarget for FakeWindow {
 
     fn keep_past_close(&self) {
         self.kept_past_close
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn frames_settled_notify(&self) {
+        self.frames_settled
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

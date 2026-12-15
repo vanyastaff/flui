@@ -237,7 +237,7 @@ fn a_restart_closes_the_windows_the_application_opened_without_asking() {
     let counted = Arc::clone(&asked);
     let application = Application::new()
         .config(development(&hook))
-        .on_ready(move |_| {
+        .on_ready(move |_, _| {
             let counted = Arc::clone(&counted);
             let refuses = CloseRequestHandler::new(move |_| {
                 counted.fetch_add(1, Ordering::SeqCst);
@@ -263,6 +263,125 @@ fn a_restart_closes_the_windows_the_application_opened_without_asking() {
         asked.load(Ordering::SeqCst),
         0,
         "no close request was asked"
+    );
+    run.join().expect("the run ends");
+}
+
+/// A window the earlier application keeps through `Windows`.
+type KeptWindow = Rc<RefCell<Option<flui_view::OpenWindow>>>;
+
+/// A root whose `dispose` opens a window through the capability its state
+/// was born with, as the restart retires it.
+#[derive(Clone)]
+struct OpensAsItGoes {
+    kept: KeptWindow,
+}
+
+struct OpensAsItGoesState {
+    windows: Option<flui_view::Windows>,
+    kept: KeptWindow,
+}
+
+impl flui_view::StatefulView for OpensAsItGoes {
+    type State = OpensAsItGoesState;
+
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+        OpensAsItGoesState {
+            windows: ctx.windows(),
+            kept: Rc::clone(&self.kept),
+        }
+    }
+}
+
+impl flui_view::View for OpensAsItGoes {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+impl flui_view::ViewState<OpensAsItGoes> for OpensAsItGoesState {
+    fn build(
+        &self,
+        _view: &OpensAsItGoes,
+        _ctx: &dyn flui_view::BuildContext,
+    ) -> impl flui_view::IntoView {
+        flui_widgets::SizedBox::square(10.0)
+    }
+
+    fn dispose(&mut self) {
+        let windows = self
+            .windows
+            .as_ref()
+            .expect("the runner gives the capability");
+        let window = windows
+            .open(
+                flui_view::NewWindow::new(),
+                flui_widgets::SizedBox::square(10.0),
+            )
+            .expect("the retiring application's open is admitted");
+        self.kept.replace(Some(window));
+    }
+}
+
+/// §4 step 1, for the windows opened through `Windows` (ADR-0446): a window
+/// the earlier application kept open closes with the restart and its record
+/// reads `Closed`, and an open it asked for as it was retired fails as
+/// `Quitting`, since the application that asked is gone.
+fn a_restart_ends_the_opens_of_the_earlier_application() {
+    let hook = ScriptedReload::new();
+    hook.entry(runs(note(&Lives::new())));
+    let (open, asked) = (KeptWindow::default(), KeptWindow::default());
+    let ready = Rc::clone(&open);
+    let application = Application::new()
+        .config(development(&hook))
+        .on_ready(move |_, windows| {
+            let windows = windows.expect("the desktop runner hands on_ready the capability");
+            let window = windows
+                .open(
+                    flui_view::NewWindow::new(),
+                    flui_widgets::SizedBox::square(10.0),
+                )
+                .expect("the runner admits the open");
+            ready.replace(Some(window));
+        });
+    let run = running_with(
+        &hook,
+        application,
+        OpensAsItGoes {
+            kept: Rc::clone(&asked),
+        },
+    );
+    let state = |kept: &KeptWindow| {
+        kept.borrow()
+            .as_ref()
+            .map(flui_view::OpenWindow::state)
+            .expect("the window was opened")
+    };
+    assert!(
+        state(&open).is_open(),
+        "the earlier application's window opened"
+    );
+
+    hook.load(version(2, 2));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
+    assert!(
+        matches!(state(&open), flui_view::OpenState::Closed),
+        "the kept window closed with the restart: {:?}",
+        state(&open)
+    );
+    assert!(
+        matches!(
+            state(&asked),
+            flui_view::OpenState::Failed(flui_view::OpenError::Quitting)
+        ),
+        "the open the retired application asked for fails: {:?}",
+        state(&asked)
+    );
+    assert_eq!(
+        window_ids(&run).len(),
+        1,
+        "only the kept main window is open"
     );
     run.join().expect("the run ends");
 }
@@ -396,7 +515,7 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
     let kept = Rc::clone(&earlier);
     let application = Application::new()
         .config(development(&hook))
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             kept.borrow_mut().replace(handle.clone());
         });
     let run = running_with(&hook, application, note(&Lives::new()));
@@ -512,7 +631,7 @@ fn a_failed_composition_retires_what_it_built() {
         let later = note(&later);
         hook.entry(move || {
             Application::new()
-                .on_ready(|_| panic!("the later application's ready fails"))
+                .on_ready(|_, _| panic!("the later application's ready fails"))
                 .run(later.clone())
                 .expect("the run hands its application over");
         });
@@ -581,10 +700,12 @@ fn a_resident_application_is_asked_to_exit_by_its_new_policy() {
             })
             .expect("the run hands its application over");
     });
-    let application = Application::new().config(development(&hook)).on_ready(|_| {
-        open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
-            .expect("an isolated window opens on the headless platform");
-    });
+    let application = Application::new()
+        .config(development(&hook))
+        .on_ready(|_, _| {
+            open_secondary_window(AppConfig::new(), WindowPolicy::Isolated)
+                .expect("an isolated window opens on the headless platform");
+        });
     let run = HeadlessRun::start_resident(application, |_: &AppHandle| -> flui_widgets::Text {
         panic!("the earlier application opens no main window")
     });
@@ -677,7 +798,7 @@ fn a_loop_without_a_ui_runtime_polls_on_the_wake() {
             let later_ready = Arc::clone(&later_ready);
             Application::new()
                 .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
-                .on_ready(move |_| later_ready.store(true, Ordering::SeqCst))
+                .on_ready(move |_, _| later_ready.store(true, Ordering::SeqCst))
                 .run_resident(|_: &AppHandle| -> flui_widgets::Text {
                     panic!("the later application opens no main window")
                 })
@@ -784,9 +905,11 @@ const PROBE_FONT: &[u8] = include_bytes!("../../flui-painting/assets/fonts/probe
 /// §4 step 3: the window stays, and the font registrations, which are the
 /// application's, are made again by the later application.
 fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
-    fn registers(seen: &Arc<CrossThreadMutex<Vec<String>>>) -> impl FnOnce(&AppHandle) + 'static {
+    fn registers(
+        seen: &Arc<CrossThreadMutex<Vec<String>>>,
+    ) -> impl FnOnce(&AppHandle, Option<flui_view::Windows>) + 'static {
         let seen = Arc::clone(seen);
-        move |_| {
+        move |_, _| {
             let outcome = flui_app::register_font(PROBE_FONT);
             seen.lock().push(format!("{outcome:?}"));
         }
@@ -831,9 +954,11 @@ fn a_face_only_the_earlier_application_registered_is_gone() {
 
     let hook = ScriptedReload::new();
     hook.entry(runs(note(&Lives::new())));
-    let application = Application::new().config(development(&hook)).on_ready(|_| {
-        flui_app::register_font(PROBE_MONO).expect("the probe face is accepted");
-    });
+    let application = Application::new()
+        .config(development(&hook))
+        .on_ready(|_, _| {
+            flui_app::register_font(PROBE_MONO).expect("the probe face is accepted");
+        });
     let run = running_with(&hook, application, note(&Lives::new()));
     let earlier = run.font_collection();
     assert!(collection_holds(&earlier, "FLUI Probe Mono"));
@@ -857,9 +982,9 @@ fn opened_files_after_a_restart_reach_the_later_application() {
     fn hears(
         heard: &Arc<CrossThreadMutex<Vec<&'static str>>>,
         who: &'static str,
-    ) -> impl Fn(&[flui_platform::OpenedFile]) + 'static {
+    ) -> impl Fn(&[flui_platform::OpenedFile], Option<flui_view::Windows>) + 'static {
         let heard = Arc::clone(heard);
-        move |files| {
+        move |files, _| {
             heard.lock().extend(files.iter().map(|_| who));
         }
     }
@@ -1217,6 +1342,10 @@ fn runner_restart() {
             (
                 "a_restart_closes_the_windows_the_application_opened_without_asking",
                 a_restart_closes_the_windows_the_application_opened_without_asking,
+            ),
+            (
+                "a_restart_ends_the_opens_of_the_earlier_application",
+                a_restart_ends_the_opens_of_the_earlier_application,
             ),
             (
                 "a_restart_drops_the_earlier_scope",

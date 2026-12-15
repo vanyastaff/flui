@@ -287,9 +287,11 @@ fn observed_app(
         }));
     config = configure(config);
     let root = ObservedRoot { observed };
-    let application = Application::new().config(config).on_ready(move |handle| {
-        ready.replace(Some(handle.clone()));
-    });
+    let application = Application::new()
+        .config(config)
+        .on_ready(move |handle, _| {
+            ready.replace(Some(handle.clone()));
+        });
     (application, root)
 }
 
@@ -1124,7 +1126,7 @@ pub(crate) fn two_windows_draw_on_one_device() {
     let ready_slot = Rc::clone(&ready);
     let opened = secondary.clone();
     let (application, root) = observed_app(main.clone(), Rc::clone(&ready), |config| config);
-    let application = application.on_ready(move |handle| {
+    let application = application.on_ready(move |handle, _| {
         ready_slot.replace(Some(handle.clone()));
         drop(
             open_window(

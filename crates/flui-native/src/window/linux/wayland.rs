@@ -1271,10 +1271,11 @@ mod toplevel {
                     && self.record.redraw.load(Ordering::Acquire)
                     && !self.applied.borrow().sizing.states().suspended;
                 if draws {
-                    self.record
-                        .configure_commit
-                        .lock()
-                        .hold(configure.serial, Instant::now());
+                    self.record.configure_commit.lock().hold(
+                        configure.serial,
+                        Instant::now(),
+                        self.viewported,
+                    );
                 } else {
                     self.record.configure_commit.lock().settle();
                     self.acknowledge(configure.serial);
@@ -1479,8 +1480,9 @@ mod toplevel {
         }
 
         /// Commit a configure that waited its grace for a frame without one
-        /// ([`ConfigureCommit::take_overdue`]). Without a viewport the last
-        /// buffer gives the surface its old size, so only a frame commits it.
+        /// ([`ConfigureCommit::take_overdue`]). Only a window with a viewport
+        /// has one: without it the last buffer would give the surface its old
+        /// size, so only a frame commits the configure.
         fn commit_overdue_configure(&self, now: Instant) {
             let overdue = self.record.configure_commit.lock().take_overdue(now);
             match overdue {
@@ -1488,9 +1490,7 @@ mod toplevel {
                 Some(Overdue::Acknowledged) => {}
                 None => return,
             }
-            if self.viewported {
-                self.surface.0.commit();
-            }
+            self.surface.0.commit();
         }
 
         /// Send the window's size limits, which a commit applies.
@@ -1867,6 +1867,16 @@ mod toplevel {
         /// nothing. The keep is recorded all the same.
         fn keep_past_close(&self) {
             let _first = self.retirement.keep_past_close();
+        }
+
+        /// A configure that waits for the frame under way to present waits
+        /// no more: that frame will not present, so the frame drawn at the
+        /// configure's size starts at the window's next turn.
+        fn frames_settled_notify(&self) {
+            if self.retirement.is_retired() {
+                return;
+            }
+            self.record.configure_commit.lock().frames_settled();
         }
     }
 

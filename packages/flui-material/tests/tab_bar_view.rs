@@ -2,7 +2,7 @@
 //! and back, and the attached pager drives the controller's position — a drag
 //! moves it (and the indicator) without committing, a settled release commits.
 //!
-//! A drag is one touch contact the window's input lease holds between steps,
+//! A drag is one touch contact the window's driver lease holds between steps,
 //! so the test reads the tree mid-drag and lifts the contact later. A pager is
 //! counted by the viewport it lays out (`RenderViewport`): a view refused the
 //! controller builds an error view instead, with no viewport.

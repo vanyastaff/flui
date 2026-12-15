@@ -78,6 +78,18 @@ impl PendingFrame {
         self.layer_reads.len()
     }
 
+    /// The layer reads the frame holds that were asked through `lease`, taken out of it.
+    pub(crate) fn take_layer_reads_of(
+        &mut self,
+        lease: flui_view::__runtime::LeaseId,
+    ) -> Vec<StagedLayerRead> {
+        let (taken, kept) = std::mem::take(&mut self.layer_reads)
+            .into_iter()
+            .partition(|staged: &StagedLayerRead| staged.lease() == lease);
+        self.layer_reads = kept;
+        taken
+    }
+
     /// The layer reads the frame holds, which still owe a reply.
     pub(crate) fn into_layer_reads(self) -> Vec<StagedLayerRead> {
         self.layer_reads

@@ -865,6 +865,8 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "id",
         "identifier",
         "persistent_key",
+        // The names an action sequence gave its pointer sources, which `session.holds` lists.
+        "pointers",
         "root",
         "token_file",
         "tree",
@@ -1216,6 +1218,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
                 Reply::ResultThenLines {
                     result: json!({
                         "recording": 1,
+                        "window": "w1",
                         "header": { "flui_recording": 6, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 2.0 }] },
                     }),
                     lines: vec![
