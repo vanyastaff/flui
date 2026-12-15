@@ -1,0 +1,5 @@
+error: `Nested<_>` holds the child route of a `#[nest("/prefix")]` variant; `Settings` is a `#[route]` variant
+ --> tests/routable_ui/fail/nested_field_in_a_route_variant.rs:8:23
+  |
+8 |     Settings { route: Nested<SettingsRoute> },
+  |                       ^^^^^^^^^^^^^^^^^^^^^

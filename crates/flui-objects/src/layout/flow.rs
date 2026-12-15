@@ -175,10 +175,10 @@ impl RenderFlow {
             | flui_rendering::RenderUpdateImpact::SEMANTICS;
         RenderSubscription::subscribe_callback(
             || self.delegate.repaint(),
-            Rc::new(move || {
+            move || {
                 epoch.set(epoch.get().wrapping_add(1));
                 let _ = mark.request_update(impact);
-            }),
+            },
             failure,
         )
     }

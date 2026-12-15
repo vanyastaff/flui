@@ -202,8 +202,8 @@ impl HeadlessHost {
     }
 
     /// Carry out the close a widget of window `id` asked for, as a runner's
-    /// window queue does: asked as for the program's close
-    /// ([`CloseRequestRouter::consult`]), whose refusal is recorded on the
+    /// window queue does: asked as for its owner's close ([`CloseReason::Owner`],
+    /// [`CloseRequestRouter::consult`]), whose refusal is recorded on the
     /// window's guard; otherwise the window commits its composition and
     /// closes. A window already gone closes nothing.
     fn close_asked(&mut self, id: PresentationId) {
@@ -211,7 +211,7 @@ impl HeadlessHost {
             return;
         }
         let router = Rc::clone(&self.close_requests);
-        if router.consult(self.address(id), CloseReason::Program) != CloseResponse::Close {
+        if router.consult(self.address(id), CloseReason::Owner) != CloseResponse::Close {
             return;
         }
         self.ui_runtime().commit_composition_for_close(id);

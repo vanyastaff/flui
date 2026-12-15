@@ -139,6 +139,9 @@ pub use lifecycle::{
     HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
 };
 pub use window_handle::{WindowClosed, WindowHandle, WindowSubscription};
+// Opening windows beyond the first, owned by the code that opens them
+mod windows;
+pub use windows::{NewWindow, OpenChanged, OpenError, OpenState, OpenWindow, Windows};
 // Holding a presentation's close while work finishes
 mod close_guard;
 pub use close_guard::{CloseChanged, CloseGuard, CloseHold, CloseReason, PendingClose, StaleClose};

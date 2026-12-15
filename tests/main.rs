@@ -45,6 +45,9 @@ mod composited_layer_update_readback;
 
 mod facade_consumer;
 
+// The GPU readback of the focus ring a control paints; `#[ignore]`d without an adapter.
+mod focus_ring_readback;
+
 // The GPU readback of an image's colour, blend mode and opacity; `#[ignore]`d without an
 // adapter.
 mod image_paint_readback;

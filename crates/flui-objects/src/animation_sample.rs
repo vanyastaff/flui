@@ -104,11 +104,11 @@ impl<T: Clone + PartialEq + std::fmt::Debug + 'static> AnimationSample<T> {
         let listener_handle = handle.clone();
         self.listener = RenderSubscription::subscribe_callback(
             || Some(self.proxy.clone()),
-            Rc::new(move || {
+            move || {
                 if let Some(proxy) = weak.upgrade() {
                     refresh(&proxy, &cell, admit, &listener_handle, impact);
                 }
-            }),
+            },
             &mut failure,
         );
         failure.resume();

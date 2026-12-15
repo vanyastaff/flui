@@ -18,6 +18,7 @@
 //! navigator, and the app builds on it.
 
 mod handle;
+mod nested;
 mod routable;
 #[expect(
     clippy::module_inception,
@@ -25,14 +26,17 @@ mod routable;
 )]
 mod router;
 
-/// The helpers `#[derive(Routable)]` generates calls to: no semver
-/// guarantee, and no other caller.
+/// What `#[derive(Routable)]` generates calls to, and the types the hidden
+/// `Routable` methods name: no semver guarantee, and no caller outside the
+/// generated code but this module.
 #[doc(hidden)]
 pub mod __derive;
 
 /// `#[derive(Routable)]`: `to_path` and `from_path` from one
-/// `#[route("…")]` pattern per variant (ADR-0330 §1).
+/// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
+/// (ADR-0330 §1, ADR-0443 §1).
 pub use flui_macros::Routable;
 pub use handle::{RouterError, RouterHandle};
+pub use nested::Nested;
 pub use routable::Routable;
 pub use router::{Router, RouterState};
