@@ -146,6 +146,17 @@ pub(crate) struct OverlayShared {
     /// `rebuild` so floating placements can map window coordinates into the
     /// overlay's space during build.
     pipeline: RefCell<Option<flui_rendering::pipeline::PipelineCell>>,
+
+    /// A second `Overlay` mounted over this handle while another holds the
+    /// slot, with its pipeline cell: the slot passes to it when the holder
+    /// releases. A navigator whose old element, kept by a global key, is
+    /// disposed after its new one mounted hands its overlay over this way.
+    waiting: RefCell<
+        Option<(
+            RebuildHandle,
+            Option<flui_rendering::pipeline::PipelineCell>,
+        )>,
+    >,
 }
 
 impl Drop for OverlayShared {
@@ -188,16 +199,15 @@ impl OverlayShared {
     /// Take the rebuild slot for the mounted `Overlay` element `handle` names.
     ///
     /// One handle serves one mounted `Overlay`: if another live element already
-    /// holds the slot, the claim is refused (logged, never a panic, per
-    /// PANIC-POLICY) and the caller builds nothing. Re-claiming by the element
-    /// that holds it is a no-op success.
+    /// holds the slot, the caller builds nothing and waits, and the slot
+    /// passes to it when the holder releases (the last waiter wins). Re-claiming
+    /// by the element that holds it is a no-op success.
     fn claim_rebuild(
         &self,
         handle: &RebuildHandle,
         pipeline: Option<&flui_rendering::pipeline::PipelineCell>,
     ) -> bool {
-        // Decided under the borrow; the refusal is logged and the replaced
-        // handle dropped after it ends.
+        // Decided under the borrow; replaced handles drop after it ends.
         let claim = {
             let mut slot = self.rebuild.borrow_mut();
             match slot.as_ref().filter(|held| held.is_active()) {
@@ -214,39 +224,66 @@ impl OverlayShared {
                 true
             }
             Err(holder) => {
-                tracing::error!(
+                tracing::debug!(
                     holder = ?holder,
-                    refused = ?handle.element_id(),
-                    "an OverlayHandle is already mounted by another Overlay; one handle \
-                     serves one mounted Overlay, so this one builds nothing"
+                    waiting = ?handle.element_id(),
+                    "an OverlayHandle is mounted by another Overlay; this one builds nothing \
+                     until that one leaves"
                 );
+                let replaced = self
+                    .waiting
+                    .borrow_mut()
+                    .replace((handle.clone(), pipeline.cloned()));
+                drop(replaced);
                 false
             }
         }
     }
 
-    /// Give the rebuild slot back, but only if `element` holds it: a refused
-    /// second mount disposing must not unmount the first.
+    /// Whether the `Overlay` element `element` holds the rebuild slot.
+    fn is_served_by(&self, element: Option<flui_foundation::ElementId>) -> bool {
+        self.rebuild
+            .borrow()
+            .as_ref()
+            .is_some_and(|held| held.element_id() == element)
+    }
+
+    /// Give the rebuild slot back, but only if `element` holds it, and pass it
+    /// to a waiting `Overlay` that is still mounted, which then rebuilds. A
+    /// waiting element that leaves withdraws its wait.
     fn release_rebuild(&self, element: Option<flui_foundation::ElementId>) {
-        let released = {
-            let mut slot = self.rebuild.borrow_mut();
-            if slot
+        let withdrawn = {
+            let mut waiting = self.waiting.borrow_mut();
+            if waiting
                 .as_ref()
-                .is_some_and(|held| held.element_id() == element)
+                .is_some_and(|(handle, _)| handle.element_id() == element)
             {
-                slot.take()
+                waiting.take()
             } else {
                 None
             }
         };
-        let released_pipeline = if released.is_some() {
-            self.pipeline.borrow_mut().take()
-        } else {
-            None
+        drop(withdrawn);
+        if !self.is_served_by(element) {
+            return;
+        }
+        let successor = self
+            .waiting
+            .borrow_mut()
+            .take()
+            .filter(|(handle, _)| handle.is_active());
+        let (next, next_pipeline) = match successor {
+            Some((handle, pipeline)) => (Some(handle), pipeline),
+            None => (None, None),
         };
-        // Dropped once the borrow has ended.
+        let released = std::mem::replace(&mut *self.rebuild.borrow_mut(), next.clone());
+        let released_pipeline = std::mem::replace(&mut *self.pipeline.borrow_mut(), next_pipeline);
+        // Dropped and scheduled once every borrow has ended.
         drop(released_pipeline);
         drop(released);
+        if let Some(next) = next {
+            next.schedule(flui_view::RebuildReason::StateChange);
+        }
     }
 
     /// The entries of `candidates` this overlay may take: not owned by another
@@ -356,6 +393,7 @@ impl OverlayHandle {
                 rebuild: RefCell::new(None),
                 anchor: SubtreeAnchor::new(),
                 pipeline: RefCell::new(None),
+                waiting: RefCell::new(None),
             }),
         }
     }
@@ -703,7 +741,6 @@ impl StatefulView for Overlay {
             shared: crate::support::retirement::Terminal::new(Rc::clone(&self.handle.shared)),
             rebuild: ctx.rebuild_handle(),
             pipeline: ctx.pipeline_owner(),
-            serving: false,
         }
     }
 }
@@ -725,9 +762,6 @@ pub struct OverlayState {
     rebuild: RebuildHandle,
     /// The pipeline cell this overlay is mounted under.
     pipeline: Option<flui_rendering::pipeline::PipelineCell>,
-    /// Whether this state holds `shared`'s rebuild slot. `false` for a second
-    /// concurrent mount of one handle, which builds nothing.
-    serving: bool,
 }
 
 impl Drop for OverlayState {
@@ -750,27 +784,26 @@ impl fmt::Debug for OverlayState {
 
 impl ViewState<Overlay> for OverlayState {
     /// Publish the rebuild capability so [`OverlayHandle`] mutations, which run
-    /// outside any frame phase, can schedule this element.
+    /// outside any frame phase, can schedule this element. A claim refused
+    /// because another element still serves the handle waits: that element's
+    /// release hands the slot over (see `release_rebuild`).
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
-        self.serving = self
-            .shared
+        self.shared
             .claim_rebuild(&self.rebuild, self.pipeline.as_ref());
     }
 
     /// A rebuild that hands this element a *different* handle moves the
     /// mounted overlay onto it: the old handle's slot is released (it reports
-    /// unmounted from now on) and the new one is claimed, so `build` reads the
-    /// new list and the new handle's mutations reach this element.
+    /// unmounted from now on, or passes to a waiting element) and the new one
+    /// is claimed, so `build` reads the new list and the new handle's
+    /// mutations reach this element.
     fn did_update_view(&mut self, _old: &Overlay, new: &Overlay) {
         if Rc::ptr_eq(&self.shared, &new.handle.shared) {
             return;
         }
-        if self.serving {
-            self.shared.release_rebuild(self.rebuild.element_id());
-        }
+        self.shared.release_rebuild(self.rebuild.element_id());
         let previous = std::mem::replace(&mut *self.shared, Rc::clone(&new.handle.shared));
-        self.serving = self
-            .shared
+        self.shared
             .claim_rebuild(&self.rebuild, self.pipeline.as_ref());
         // The old handle's state may be released here, its entries with it,
         // once this state is consistent again.
@@ -784,8 +817,8 @@ impl ViewState<Overlay> for OverlayState {
     /// out top→bottom and is reversed once at the end; `skip_count` therefore
     /// counts the covered `maintain_state` entries, which are the leading ones.
     fn build(&self, _view: &Overlay, _ctx: &dyn BuildContext) -> impl IntoView {
-        if !self.serving {
-            // A second concurrent mount of one handle: see `claim_rebuild`.
+        if !self.shared.is_served_by(self.rebuild.element_id()) {
+            // A second concurrent mount of one handle waits for the slot: see `claim_rebuild`.
             return Theater::new(Vec::new(), 0).boxed();
         }
         // Select only the entries `onstage_plan` includes and release the borrow
@@ -817,12 +850,11 @@ impl ViewState<Overlay> for OverlayState {
         .boxed()
     }
 
-    /// Drop the rebuild capability, making every surviving [`OverlayHandle`]
-    /// inert.
+    /// Drop the rebuild capability: a waiting element takes it over, else
+    /// every surviving [`OverlayHandle`] is inert. A wait this element left
+    /// open is withdrawn.
     fn dispose(&mut self) {
-        if self.serving {
-            self.shared.release_rebuild(self.rebuild.element_id());
-        }
+        self.shared.release_rebuild(self.rebuild.element_id());
     }
 }
 

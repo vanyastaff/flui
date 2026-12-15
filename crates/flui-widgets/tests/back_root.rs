@@ -521,3 +521,66 @@ fn a_second_back_root_waits_until_the_first_leaves() {
     settle(&mut host);
     assert_eq!(stack(&second), [AppRoute::Home]);
 }
+
+#[test]
+fn a_home_navigator_outliving_a_global_keyed_layout_keeps_its_pages_and_back() {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let inner = Captured::<SideRoute>::default();
+    let wide = Rc::new(Cell::new(false));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let app = {
+        let (wide, toggle) = (Rc::clone(&wide), Rc::clone(&toggle));
+        let key = flui_view::GlobalKey::<()>::new();
+        WidgetsApp::new(side(&inner, false)).builder(move |_ctx, child| {
+            let child = child.expect("the home page");
+            let (wide, key) = (Rc::clone(&wide), key.clone());
+            AnimatedBuilder::new(
+                Rc::clone(&toggle) as Rc<dyn flui_foundation::Listenable>,
+                move || {
+                    // The narrow layout sits under a global key, so when it
+                    // leaves, its elements wait in the inactive list and are
+                    // disposed at the end of the frame, after the home
+                    // navigator's new element has mounted over the same
+                    // handle.
+                    if wide.get() {
+                        child.clone()
+                    } else {
+                        Kept {
+                            key: key.clone(),
+                            child: Row::new(vec![child.clone()]).boxed(),
+                        }
+                        .boxed()
+                    }
+                },
+            )
+            .boxed()
+        })
+    };
+    host.attach(&app).expect("a fresh window");
+    settle(&mut host);
+
+    wide.set(true);
+    toggle.notify_listeners();
+    settle(&mut host);
+    push(&inner, SideRoute::Second);
+    settle(&mut host);
+    assert!(host.window().system_navigation_state().handles_back);
+    assert!(host.simulate_system_back(window));
+    settle(&mut host);
+    assert_eq!(stack(&inner), [SideRoute::First]);
+}
+
+/// Its child, under a global key.
+#[derive(Clone, StatelessView)]
+struct Kept {
+    #[view(key)]
+    key: flui_view::GlobalKey<()>,
+    child: BoxedView,
+}
+
+impl StatelessView for Kept {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}
