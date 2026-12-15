@@ -520,3 +520,54 @@ fn a_window_installed_covered_is_asked_for_its_owed_frame_by_the_install() {
         "the installed covered window is asked for its owed frame"
     );
 }
+
+/// A window shown again with nothing changed while it was unseen draws no frame: the window
+/// system still shows the last one, and the retained scene (ADR-0304) is what it shows. The
+/// return asks the host for no redraw and a pump of the window's next frame submits none, on
+/// either surface a host names. Fails when restoring a presentation re-dirties its root, which
+/// relays out and repaints the whole tree and hands the window an unchanged frame.
+#[test]
+fn a_window_shown_again_with_nothing_changed_draws_no_frame() {
+    for surface in [OccludedSurface::Discarded, OccludedSurface::Kept] {
+        let mut sink = Queues::holding(2);
+        let mut covering = Covering::open(surface, &mut sink);
+        covering.settle(sink.last(), SubmitVerdict::Presented);
+        covering.cover();
+        covering.uncover();
+        assert!(
+            !covering.runtime.needs_redraw(),
+            "{surface:?}: a window shown again with nothing changed asks for no redraw"
+        );
+        covering.serve_after(Duration::from_millis(16), &mut sink);
+        assert_eq!(
+            sink.epochs.len(),
+            1,
+            "{surface:?}: the window's next frame draws nothing"
+        );
+    }
+}
+
+/// A window shown again draws what changed while it was unseen, at once: its return asks for
+/// a frame, and the frame is submitted. Fails when the return waits for unrelated input to
+/// draw work gathered while the window could not be seen.
+#[test]
+fn a_window_shown_again_draws_what_changed_while_unseen() {
+    for surface in [OccludedSurface::Discarded, OccludedSurface::Kept] {
+        let mut sink = Queues::holding(2);
+        let mut covering = Covering::open(surface, &mut sink);
+        covering.settle(sink.last(), SubmitVerdict::Presented);
+        covering.cover();
+        covering.change();
+        covering.uncover();
+        assert!(
+            covering.runtime.needs_redraw(),
+            "{surface:?}: the return asks for a frame"
+        );
+        covering.serve_after(Duration::from_millis(16), &mut sink);
+        assert_eq!(
+            sink.epochs.len(),
+            2,
+            "{surface:?}: the frame draws what changed"
+        );
+    }
+}
