@@ -20,6 +20,7 @@ use crate::{
     blit::SurfaceBlitter,
     error::{Error, Result},
     executor::PresentOutcome,
+    frame::present_damage::PresentDamage,
     frame::protocol::{FontSource, FrameProtocol},
     painter::FramePainter,
     surface::color::{ColorRequest, OutputEncoding, ResolvedSurfaceColor, SurfaceColor},
@@ -106,6 +107,9 @@ pub(crate) struct WindowSlot {
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
     acquire_answers: Option<AcquireScript>,
+    /// The damage each present was handed, in order, kept for a test.
+    #[cfg(all(test, feature = "testing"))]
+    presented_damage: Vec<PresentDamage>,
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
     #[cfg(all(test, feature = "testing"))]
@@ -144,6 +148,8 @@ impl WindowSlot {
             shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: None,
+            #[cfg(all(test, feature = "testing"))]
+            presented_damage: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
@@ -208,6 +214,8 @@ impl WindowSlot {
             shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
+            #[cfg(all(test, feature = "testing"))]
+            presented_damage: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
@@ -538,7 +546,7 @@ impl WindowSlot {
             output: configured.color.output(),
             scene,
         };
-        self.frame.run(
+        let damage = self.frame.run(
             plan,
             &domain,
             crate::frame::protocol::FrameTarget {
@@ -564,7 +572,9 @@ impl WindowSlot {
             event = "pre_present_notified",
             "platform notified before present"
         );
-        output.present(gpu.queue);
+        #[cfg(all(test, feature = "testing"))]
+        self.presented_damage.push(damage);
+        output.present(gpu.queue, &damage);
         tracing::trace!(
             target: "flui.gpu",
             event = "present_submitted",
@@ -810,10 +820,13 @@ impl SwapchainTexture {
         }
     }
 
-    /// Hand the drawn texture back to its surface, which shows it.
-    fn present(self, queue: &wgpu::Queue) {
+    /// Hand the drawn texture back to its surface, which shows it, telling the
+    /// compositor what changed since the surface's last present. The texture
+    /// holds the whole frame, as wgpu asks: the frame drew all of it or
+    /// blitted the retained target over all of it.
+    fn present(self, queue: &wgpu::Queue, damage: &PresentDamage) {
         match self {
-            Self::Surface(output) => queue.present(output),
+            Self::Surface(output) => queue.present_with_damage(output, damage.rects()),
             // No surface shows a scripted texture.
             #[cfg(all(test, feature = "testing"))]
             Self::Scripted(_) => {}
@@ -874,6 +887,11 @@ impl WindowSlot {
         self.configured
             .as_ref()
             .is_some_and(Configured::needs_intermediate)
+    }
+
+    /// The damage each present since the last call was handed, in order.
+    pub(crate) fn take_presented_damage(&mut self) -> Vec<PresentDamage> {
+        std::mem::take(&mut self.presented_damage)
     }
 
     /// Pay the damage owed, as a presented frame does.

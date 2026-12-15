@@ -168,9 +168,10 @@ it. A full frame rendered directly leaves it invalid, so the first partial frame
 in full into the target (the warm-up) and only later ones are scissored. A surface without
 `COPY_SRC` renders every frame through the target, where a full frame costs nothing extra. The
 target is invalid from the start of a frame until that frame is submitted, and on a resize, a
-reconfigure, a surface recreation, a device recovery or a surface release. No native
-present-damage hint (`VK_KHR_incremental_present`, DXGI dirty rects) is used yet: wgpu 31 takes
-one through `Queue::present_with_damage`, which the engine does not call
+reconfigure, a surface recreation, a device recovery or a surface release. A partial frame
+hands its present the rects it redrew through wgpu's `Queue::present_with_damage`, and a full
+frame the whole image; wgpu 31 passes them to `VK_KHR_incremental_present` and EGL's damage
+extension and drops them on DX12 and Metal
 ([gaps](../gaps.md#no-present-mode-queue-depth-vrr-or-tearing-control)).
 Measured on one desktop adapter at 1920×1080: the retained target is 8.3 MB per window and the
 blit alone 144 µs; see `flui-engine`'s `ARCHITECTURE.md`, "Damage and the retained target".

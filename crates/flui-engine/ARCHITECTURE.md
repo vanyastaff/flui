@@ -835,6 +835,13 @@ and a glyph run is a primitive family of the segment.
   invalidates the content; a release, a hidden window and a device rebuild drop the targets
   (`WindowSlot::release`, `WindowSlot::set_shown`; `an_invalid_target_promotes_to_full`,
   `bounded_reused_targets_preserve_pixels`).
+- **A present names what the frame redrew.** `FrameProtocol::run` answers the plan's rects in
+  device pixels, clamped to the surface, or none for a full frame
+  (`frame::present_damage::PresentDamage`), and the window slot hands them to
+  `Queue::present_with_damage`. They are measured against the last present, not against what
+  the acquired swapchain image held: every frame writes its whole swapchain image, so the image's
+  age plays no part, and the damage tracker resets only when a frame presents
+  (`a_window_frame_presents_the_damage_its_plan_redrew`).
 - **Presentation copies when it can.** The blit copies bytes when the surface supports
   `COPY_DST` and matches format and extent, and otherwise draws through the shader blit
   (`retained_presentation_preserves_bytes_and_fallbacks`).

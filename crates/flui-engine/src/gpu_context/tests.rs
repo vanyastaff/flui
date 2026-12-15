@@ -2609,6 +2609,230 @@ fn a_window_frame_whose_acquisition_configured_its_surface_paints_in_full() {
     }
 }
 
+/// Each present of a window frame hands its surface the damage the frame's
+/// plan redrew: a partial frame its region's rects in device pixels, clamped
+/// to the surface, or their bounding box where the frame redrew that; a full
+/// frame, the first after a resize and one whose
+/// acquisition configured the surface again (an outdated or lost answer), no
+/// rect, which wgpu reads as the whole image; and so does a partial frame
+/// none of whose rects falls on the surface.
+///
+/// Red-check: hand every present `PresentDamage::FULL` and every partial row
+/// presents no rect; answer the plan's rects unclamped and the rows past the
+/// edge present them whole; drop `self.frame.surface_changed()` from
+/// `WindowSlot::resize` or `Acquire::reconfigure` and those rows present the
+/// corner alone.
+#[cfg(feature = "testing")]
+#[test]
+fn a_window_frame_presents_the_damage_its_plan_redrew() {
+    use crate::{
+        executor::{PresentOutcome, RasterBackend},
+        testing::{AcquireScript, ScriptedAcquire},
+    };
+
+    /// One step of a row: a frame owing the damage, or a resize.
+    enum Step {
+        Frame(DamageRegion),
+        Resize(i32, i32),
+    }
+
+    /// The region of `rects`, each the whole pixels its rect touches on a
+    /// surface of `surface`.
+    fn region(surface: (u32, u32), rects: &[(f64, f64, f64, f64)]) -> DamageRegion {
+        let mut rects = rects.iter().map(|&(l, t, r, b)| {
+            flui_layer::DamageRect::try_enclosing(Rect::from_ltrb(l, t, r, b), surface)
+                .expect("a finite rect")
+                .expect("a rect on its surface")
+        });
+        let mut region = flui_layer::Region::new(rects.next().expect("a region has a rect"));
+        for rect in rects {
+            region.insert(rect);
+        }
+        DamageRegion::Region(region)
+    }
+
+    /// The rect wgpu takes for `x, y, w, h`.
+    fn rect(x: u32, y: u32, w: u32, h: u32) -> wgpu::Rect<u32> {
+        wgpu::Rect { x, y, w, h }
+    }
+
+    const SURFACE: (u32, u32) = (32, 16);
+    let first = || Step::Frame(DamageRegion::Full(flui_layer::FullReason::FirstFrame));
+    let corner = || Step::Frame(region(SURFACE, &[(0.0, 0.0, 4.0, 4.0)]));
+    // A producer's damage under a device pixel ratio of 1.5: a logical rect
+    // from (3, 2) to (9, 7) covers (4.5, 3) to (13.5, 10.5) device pixels,
+    // which grow by the anti-aliasing margin to whole pixels from (3, 2) to
+    // (15, 12).
+    let scaled = || {
+        let ratio = 1.5;
+        let logical = Rect::from_ltrb(3.0, 2.0, 9.0, 7.0);
+        Step::Frame(DamageRegion::Region(flui_layer::Region::new(
+            flui_layer::DamageRect::try_covering(
+                Rect::from_ltrb(
+                    logical.left() * ratio,
+                    logical.top() * ratio,
+                    logical.right() * ratio,
+                    logical.bottom() * ratio,
+                ),
+                SURFACE,
+            )
+            .expect("a finite rect")
+            .expect("a rect on the surface"),
+        )))
+    };
+    let full = Vec::<wgpu::Rect<u32>>::new;
+    let success = || AcquireScript::from(ScriptedAcquire::Success);
+    let second_answers =
+        |answer| AcquireScript::new([ScriptedAcquire::Success, answer], ScriptedAcquire::Success);
+
+    // A surface wide enough that two rects in opposite corners redraw
+    // cheaper than their bounding box (`region_cost::shape`).
+    const WIDE: (u32, u32) = (1024, 1024);
+
+    // (row, surface, acquisitions, steps, the damage of each present)
+    type Row = (
+        &'static str,
+        (u32, u32),
+        AcquireScript,
+        Vec<Step>,
+        Vec<Vec<wgpu::Rect<u32>>>,
+    );
+    let rows: [Row; 10] = [
+        (
+            "a partial frame",
+            SURFACE,
+            success(),
+            vec![first(), corner()],
+            vec![full(), vec![rect(0, 0, 4, 4)]],
+        ),
+        (
+            "a partial frame under a ratio of 1.5",
+            SURFACE,
+            success(),
+            vec![first(), scaled()],
+            vec![full(), vec![rect(3, 2, 12, 10)]],
+        ),
+        (
+            "two distant rects",
+            WIDE,
+            success(),
+            vec![
+                first(),
+                Step::Frame(region(
+                    WIDE,
+                    &[(0.0, 0.0, 4.0, 4.0), (1020.0, 1020.0, 1024.0, 1024.0)],
+                )),
+            ],
+            vec![full(), vec![rect(0, 0, 4, 4), rect(1020, 1020, 4, 4)]],
+        ),
+        (
+            "two rects redrawn under their bounding box",
+            SURFACE,
+            success(),
+            vec![
+                first(),
+                Step::Frame(region(
+                    SURFACE,
+                    &[(0.0, 0.0, 4.0, 4.0), (28.0, 12.0, 32.0, 16.0)],
+                )),
+            ],
+            vec![full(), vec![rect(0, 0, 32, 16)]],
+        ),
+        (
+            "a rect past the surface's edge",
+            SURFACE,
+            success(),
+            vec![
+                first(),
+                Step::Frame(region((64, 64), &[(24.0, 8.0, 40.0, 24.0)])),
+            ],
+            vec![full(), vec![rect(24, 8, 8, 8)]],
+        ),
+        (
+            "a rect off the surface",
+            SURFACE,
+            success(),
+            vec![
+                first(),
+                Step::Frame(region((64, 64), &[(40.0, 20.0, 48.0, 28.0)])),
+            ],
+            vec![full(), full()],
+        ),
+        (
+            "a full frame",
+            SURFACE,
+            success(),
+            vec![
+                first(),
+                Step::Frame(DamageRegion::Full(flui_layer::FullReason::AboveThreshold)),
+            ],
+            vec![full(), full()],
+        ),
+        (
+            "the frames after a resize",
+            SURFACE,
+            success(),
+            vec![first(), Step::Resize(24, 12), corner(), corner()],
+            vec![full(), full(), vec![rect(0, 0, 4, 4)]],
+        ),
+        (
+            "an outdated acquisition",
+            SURFACE,
+            second_answers(ScriptedAcquire::Outdated),
+            vec![first(), corner(), corner()],
+            vec![full(), full(), vec![rect(0, 0, 4, 4)]],
+        ),
+        (
+            "a lost acquisition",
+            SURFACE,
+            second_answers(ScriptedAcquire::Lost),
+            vec![first(), corner(), corner()],
+            vec![full(), full(), vec![rect(0, 0, 4, 4)]],
+        ),
+    ];
+    let scene = square_and_glyph();
+    for (row, size, answers, steps, expected) in rows {
+        let (mut context, slot, _shown, refused) = noop_context_with_a_window(|surface| {
+            crate::surface::slot::WindowSlot::configured_without_capabilities(
+                surface, size, answers,
+            )
+        });
+        let mut frame = drawn_frame();
+        for step in steps {
+            match step {
+                Step::Frame(damage) => {
+                    let (answered, _counters) =
+                        window_frame(&mut context, slot, frame, &scene, damage);
+                    assert!(
+                        matches!(answered, Ok(PresentOutcome::Presented)),
+                        "{row}: a frame answered {answered:?}"
+                    );
+                    frame = frame_after(frame);
+                }
+                Step::Resize(width, height) => {
+                    RasterBackend::resize(&mut context, slot, DeviceSize::new(width, height))
+                        .expect("the size fits the device");
+                }
+            }
+        }
+        let presented = match context.slots.get_mut(slot).map(|record| &mut record.target) {
+            Some(super::ContextSlot::Window(window)) => window.take_presented_damage(),
+            Some(super::ContextSlot::Offscreen(_)) | None => panic!("{row}: no window in its slot"),
+        };
+        assert_eq!(
+            presented
+                .iter()
+                .map(|damage| damage.rects().to_vec())
+                .collect::<Vec<Vec<wgpu::Rect<u32>>>>(),
+            expected,
+            "{row}: the damage each present was handed"
+        );
+        // Only the configures each row asks for: no pass or binding of a
+        // frame is refused.
+        let _configures = configures_refused(&refused);
+    }
+}
+
 /// A device the owner probed for a retry is on another instance than
 /// every window surface, so the context drops each window's surface when
 /// it adopts the device, refusing none: the window's next frame finds it

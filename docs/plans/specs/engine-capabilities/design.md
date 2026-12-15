@@ -127,10 +127,10 @@ DXGI shared handle (проверяется на этой машине), `IOSurfa
 
 ## EC9. Частичный показ
 
-**Сейчас.** Повреждение ограничивает перерисовку в удержанную цель (`frame/damage.rs`), но
-компоновщику уходит кадр целиком; `present_with_damage` в движке не вызывается (запись «No
-present-mode, queue-depth, VRR or tearing control»). Решения не требует: wgpu 31 даёт вызов,
-повреждение у кадра уже есть.
+**Сейчас.** Частичный кадр отдаёт `Queue::present_with_damage` перерисованные прямоугольники
+(`frame/present_damage.rs`), полный кадр отдаёт весь кадр. wgpu 31 передаёт их только Vulkan
+(`VK_KHR_incremental_present`) и EGL; на DX12 и Metal компоновщику по-прежнему уходит кадр
+целиком (запись «No present-mode, queue-depth, VRR or tearing control»). Решения не требует.
 
 ## EC10. Снимок слоя и сцены
 
