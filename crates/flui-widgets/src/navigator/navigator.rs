@@ -2148,33 +2148,49 @@ impl ViewState<Navigator> for NavigatorState {
         //   This is the auto-default that removes the `add_observer`
         //   boilerplate; `Navigator::build` re-wraps its subtree in `.none`, so a
         //   nested navigator sees a scope and never auto-defaults.
-        match ctx.get::<HeroControllerScope, _>(HeroControllerScope::controller) {
-            Some(Some(controller)) => {
-                // An element mounted earlier over this handle already added it.
-                let mut observers = self.shared.observers.borrow_mut();
-                if !observers
-                    .iter()
-                    .any(|o| std::ptr::addr_eq(Rc::as_ptr(o), Rc::as_ptr(&controller)))
-                {
-                    observers.push(controller);
+        // The controller this element adds, if any: an element mounted earlier
+        // over this handle may have added the same one, or attached the rest.
+        let added: Option<Rc<dyn NavigatorObserver>> =
+            match ctx.get::<HeroControllerScope, _>(HeroControllerScope::controller) {
+                Some(Some(controller)) => {
+                    let mut observers = self.shared.observers.borrow_mut();
+                    if observers
+                        .iter()
+                        .any(|o| std::ptr::addr_eq(Rc::as_ptr(o), Rc::as_ptr(&controller)))
+                    {
+                        None
+                    } else {
+                        let controller: Rc<dyn NavigatorObserver> = controller;
+                        observers.push(Rc::clone(&controller));
+                        Some(controller)
+                    }
                 }
-            }
-            Some(None) => {}
-            None => {
-                let mut auto = self.shared.auto_hero_observer.borrow_mut();
-                let mut observers = self.shared.observers.borrow_mut();
-                let already_manual = observers.iter().any(|o| o.observes_hero_flights());
-                if !already_manual {
-                    let controller: Rc<dyn NavigatorObserver> = HeroController::new();
-                    *auto = Some(Rc::clone(&controller));
-                    observers.push(controller);
+                Some(None) => None,
+                None => {
+                    let mut auto = self.shared.auto_hero_observer.borrow_mut();
+                    let mut observers = self.shared.observers.borrow_mut();
+                    let already_manual = observers.iter().any(|o| o.observes_hero_flights());
+                    if already_manual {
+                        None
+                    } else {
+                        let controller: Rc<dyn NavigatorObserver> = HeroController::new();
+                        *auto = Some(Rc::clone(&controller));
+                        observers.push(Rc::clone(&controller));
+                        Some(controller)
+                    }
                 }
-            }
-        }
+            };
 
         // Before the seeded flush, so the first `did_push` an observer sees is
-        // already one it can act on.
-        self.shared.attach_observers(&self.handle());
+        // already one it can act on. While another element over this handle
+        // keeps the rest attached, only the one added here is told.
+        if self.shared.observers_attached.get() {
+            if let Some(added) = added {
+                added.did_attach(self.handle());
+            }
+        } else {
+            self.shared.attach_observers(&self.handle());
+        }
 
         // Reading the durations runs user code that may push. With the
         // observers attached and the hooks unresolved (suspended here, since an

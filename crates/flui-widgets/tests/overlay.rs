@@ -262,7 +262,7 @@ impl StatelessView for Kept {
 /// Of three overlays mounted over one handle, the first serves it and the
 /// other two wait. When the third and then the first leave, the second
 /// serves the handle; when it leaves too, the handle reports unmounted.
-pub(crate) fn overlay_waiters_take_the_handle_over_newest_first_and_withdraw_on_leaving() {
+pub(crate) fn overlay_waiters_take_the_handle_over_and_withdraw_on_leaving() {
     let calls = Calls::default();
     let entry = counting_entry(&calls);
     let (handle, overlay) = overlay_with(std::slice::from_ref(&entry));
