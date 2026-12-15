@@ -66,11 +66,24 @@ pub(in crate::app) mod placement;
     not(target_arch = "wasm32")
 ))]
 mod raster_idle_tests;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod window_host_tests;
 mod window_install;
 pub(in crate::app) mod window_routes;
 
 mod owner_dispatch;
 pub(super) mod raster_host;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
 mod secondary_window;
 #[cfg(any(
     target_os = "ios",
@@ -89,6 +102,30 @@ mod terminal;
 pub(crate) use terminal::RunRaising;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod window_host;
+
+/// The loop's capability to open windows beyond the first (ADR-0446), while a
+/// desktop loop runs on this thread; `None` on the hosts that have one window
+/// (Android, iOS, the Web).
+fn loop_windows() -> Option<flui_view::Windows> {
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    {
+        window_host::loop_windows()
+    }
+    #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
+    {
+        None
+    }
+}
 
 #[cfg(target_os = "android")]
 use android::run_android;
@@ -118,20 +155,6 @@ pub(in crate::app) use secondary_window::SecondaryWindowQueue;
     not(target_arch = "wasm32")
 ))]
 pub(in crate::app) use dev_agents::{end as end_dev_agents, start as start_dev_agents};
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg(feature = "unstable-windows")]
-pub use secondary_window::open_secondary_window;
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-#[cfg(feature = "unstable-windows")]
-pub use secondary_window::open_window;
 #[cfg(target_arch = "wasm32")]
 use web::run_web;
 

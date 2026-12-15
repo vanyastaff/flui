@@ -614,8 +614,8 @@ run with nothing borrowed.
   window waits at most `RECALL_BOUND`, measured on the run's clock
   (the system's, or the `ManualClock` a headless run starts on), and then opens from its
   configuration. The main window waits in `MainController::recalling`; a
-  content window opened with `open_window` waits in `PlacementShared::awaiting`,
-  its failures then reaching its `WindowRequest`.
+  window opened through `Windows` waits in `PlacementShared::awaiting`,
+  its failures then reaching its `OpenWindow`.
 - **A late answer is never applied.** The read belongs to the window that
   started it and is dropped when the window opens, so an answer after the bound
   has nothing to arrive at.
@@ -780,6 +780,54 @@ here is where the code keeps it.
 - Every refusal is one `tracing` warning with the count and `Refusal::reason`, never the URL.
 
 Pinned by `runner_open`'s rows and the failed-bootstrap rows of `app_handler_routes`.
+
+### A window opened through `Windows` is a content window the loop's table answers for
+
+The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md);
+`flui-view`'s `WindowTable` keeps every record and rule, and `runner/window_host.rs` only maps its
+`WindowHost` calls onto the secondary-window machinery.
+
+- One table per desktop loop (`DesktopLoop::windows`, a `LoopWindows`), kept across a development
+  restart. `build_lending_ui_runtime` hands every UI runtime of the loop its capability, the main
+  window's included, and `compose` and `OpenRouting` hand it to `on_ready` and `on_open_files`.
+  Android, iOS and the web build no table (`loop_windows` answers `None`).
+- An open is admitted at once (refused as `Quitting` while a quit is notified, `LoopGone` with no
+  loop or with the loop's state busy) and holds a window reservation from its admission, so
+  `ExitPolicy::OnLastWindowClosed` does not end the loop while it waits. It waits in
+  `RunnerWindowHost::waiting`: a widget opens from a lifecycle hook inside a frame, where the
+  owner platform is not reachable (ADR-0039 §6). The next healthy owner turn starts it
+  (`serve_opens`, from `drain_pending_secondary_window_completions`, which asks for that turn
+  again when it returns early) as an isolated content window of the configuration the loop
+  started with, and its installation answers through `TableOpen::answer`; `TableOpen::open_error`
+  maps each `AppWindowError` onto an `OpenError`, and a panic in the start answers
+  `OpenError::Panicked` with its text.
+- An installed window is answered at the owner turn after its first frame (`Mounting`): the
+  frame-failure handler beside the configuration's (`install_frame_failure_handler_beside`)
+  keeps a panic its tree recovered from before that frame (`FirstMount`), which fails the open
+  as `OpenError::Panicked` and closes the window; otherwise the table hears `installed`, and
+  `installed` then `closed` when the window closed first. That frame is the first wake of
+  `DesktopFrameDriver::turn` that pumps the window's UI runtime, whether the pump returns or
+  panics; a wake whose frames are off (`WakeAction::PumpBackground`), whose gate skips or whose
+  gate panics answers nothing, as the headless host answers only after a pump that built the
+  root. A scene plugin that draws the window (ADR-0391) answers the open at its first scene,
+  since no widget frame runs while it draws.
+- A cancel takes the root out of the open's slot and lets the reservation go: a waiting open is
+  never started, and an installation that finds the slot empty discards its window.
+- An ask is the window handle's `request_close` (`CloseReason::Owner`); a close without asking
+  is the queued `DueClose` a guard lets through. Every close of a runner window reaches
+  `WindowTable::closed` from `close_this_window`.
+- A quit, and a development restart that retires the application, fail the opens still waiting,
+  installing or mounting as `Quitting`, both through `cancel_queued_windows`: the waiting and
+  mounting opens in `cancel_waiting_opens`, which it runs first, and an installing open (its
+  completion still queued) failed through its `TableOpen`; an installed window
+  closes through the quit's own consultation.
+- `runner_windows` (in `tests/main.rs`) opens a window from a widget and from `on_ready`, drops
+  one while it opens, mounts a root that panics (whose panic the application's own frame-failure
+  handler still hears), holds one against its owner and passes the hold
+  with `close_now`, closes one on a quit and one as the user; `runner_restart` and `runner_open`
+  pin the restart and `on_open_files`, and `window_host_tests` the reservation, the wait of
+  a window whose frames are off for the frame that builds its root, and a runtime built with no
+  desktop loop, as the web, Android and iOS hosts build theirs, that lends no `Windows`.
 
 ### UIKit process and session ownership
 

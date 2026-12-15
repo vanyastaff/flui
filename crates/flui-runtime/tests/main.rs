@@ -113,6 +113,8 @@ mod agent_gesture_composition;
 mod agent_gesture_unwinding;
 #[path = "contracts/agent_gestures.rs"]
 mod agent_gestures;
+#[path = "contracts/agent_holds.rs"]
+mod agent_holds;
 #[path = "contracts/agent_input.rs"]
 mod agent_input;
 #[path = "contracts/agent_log.rs"]

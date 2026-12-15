@@ -7,8 +7,9 @@
 #
 # A floor is the highest of the Rust target's minimum, the minimum of the GPU backend FLUI enables
 # there and the minimum of each API the backend cannot work without. A newer API is a typed gate,
-# never a reason to raise a floor. A floor rises only when the stack moves: the change edits this
-# file, records the reason in `set-by`, and adds a `changelog.d` entry under `### Changed`.
+# never a reason to raise a floor. A floor rises only when the stack moves or the floor can no
+# longer be run for its proof (ADR-0244 decision 9): the change edits this file, records the
+# reason in `set-by`, and adds a `changelog.d` entry under `### Changed`.
 
 [windows]
 # The `dwBuildNumber` RtlGetVersion reports.
@@ -22,8 +23,13 @@ aarch64 = "11.0"
 set-by = "wgpu's Metal backend on x86_64; 11.0 is the first arm64 release"
 
 [ios]
-version = "13.0"
-set-by = "UIScene and UIWindowScene, through which the backend gets its window"
+version = "15.0"
+set-by = "Xcode 26: its Simulator and its device support start at iOS 15, so no release below can be run for the proof (ADR-0244 decision 9), and its range for App Store uploads starts there too; UIScene (13.0) is below it"
+# From April 2027 App Store Connect takes an iOS build only from the iOS 27 SDK with a target of
+# iOS 15 or later (https://developer.apple.com/app-store/submissions/). Xcode 27 lists iOS 15 as
+# its first deployment target and iOS 17 as the first release its Simulator and its device
+# support reach (https://developer.apple.com/support/xcode/): the change that moves FLUI's builds
+# to it says which of the two the floor follows.
 
 [android]
 # The API level, which the APK declares as `minSdk`.

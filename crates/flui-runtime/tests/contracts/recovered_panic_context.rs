@@ -205,3 +205,71 @@ fn a_handler_factory_gives_each_runtime_its_own_handler() {
         "each runtime's report reaches its own handler, whose count starts from zero"
     );
 }
+
+/// A factory installed beside a watch hands each report to the watch and then to the handler it
+/// makes, once each: a host reads a runtime's reports without taking them from the application's
+/// handler.
+///
+/// Fails if the factory's handler is left out of `install_beside` (the application hears
+/// nothing), if the watch is (the host hears nothing), or if the two run in the other order.
+#[test]
+fn a_handler_installed_beside_a_watch_hears_each_report_after_it() {
+    let clock = ManualClock::new();
+    let heard: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    // The factory crosses threads, so the application's handler records through what it shares.
+    let application: Arc<CrossThreadMutex<usize>> = Arc::default();
+    let factory = flui_runtime::frame_failure::FrameFailureHandlerFactory::new({
+        let application = Arc::clone(&application);
+        move || {
+            let application = Arc::clone(&application);
+            FrameFailureHandler::new(move |report| {
+                if matches!(report.kind, FrameFailureKind::RecoveredPanic { .. }) {
+                    *application.lock() += 1;
+                }
+            })
+        }
+    });
+    let mut runtime = UiRuntime::try_new(
+        crate::owner_publication::window(),
+        1.0,
+        RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Manual(clock.clone()),
+        ),
+    )
+    .expect("runtime");
+    let watched = Rc::clone(&heard);
+    let order = Arc::clone(&application);
+    factory.install_beside(&runtime, move |report| {
+        if matches!(report.kind, FrameFailureKind::RecoveredPanic { .. }) {
+            // The application's handler has not heard this report yet.
+            watched.borrow_mut().push(if *order.lock() == 0 {
+                "watch before the handler"
+            } else {
+                "watch after the handler"
+            });
+        }
+    });
+
+    clock.advance(Duration::from_millis(16));
+    runtime
+        .attach_root_widget(&PanicsInBuild::new())
+        .expect("root");
+    let _ = runtime.pump(
+        &mut flui_runtime::pump::SampledClock(clock.now()),
+        &mut DiscardSink,
+    );
+
+    assert_eq!(
+        *heard.borrow(),
+        vec!["watch before the handler"],
+        "the watch hears the one report, before the application's handler"
+    );
+    assert_eq!(
+        *application.lock(),
+        1,
+        "the application's handler hears the report once"
+    );
+}

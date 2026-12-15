@@ -59,22 +59,24 @@ impl flui_platform::WindowControl for HeadlessWindowControl {
 }
 
 /// Attach the host's control of `window` to `presentation`, before its root
-/// widget is attached.
+/// widget is attached, and return the handle its widgets reach.
 pub(super) fn install_window_control(
     ui_runtime: &UiRuntime,
     presentation: PresentationId,
     window: &Rc<HeadlessWindow>,
     close_asks: &CloseAsks,
-) {
+) -> flui_view::WindowHandle {
     let source = flui_view::__runtime::WindowSource::new(HeadlessWindowControl {
         window: Rc::clone(window),
         presentation,
         close_asks: Rc::clone(close_asks),
     });
+    let handle = source.handle();
     assert!(
         ui_runtime.install_window(presentation, source),
         "BUG: the window's presentation was just installed"
     );
+    handle
 }
 
 /// Register `presentation`, drawn in `window`, with `router`: its close guard

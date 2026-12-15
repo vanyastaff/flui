@@ -248,7 +248,7 @@ impl MainController {
                     .recalling
                     .take()
                     .expect("BUG: the window waiting for its placement was just polled");
-                self.open_window(opening);
+                self.open_native(opening);
             }
             return;
         }
@@ -304,7 +304,7 @@ impl MainController {
             self.recalling = Some(opening);
             return;
         }
-        self.open_window(opening);
+        self.open_native(opening);
     }
     /// When the main window stops waiting for its placement read, for the
     /// loop's wake; `None` when no window waits.
@@ -313,7 +313,7 @@ impl MainController {
             .as_ref()
             .and_then(OpeningWindow::recall_deadline)
     }
-    fn open_window(&mut self, opening: OpeningWindow) {
+    fn open_native(&mut self, opening: OpeningWindow) {
         // Deferred reveal: this window is installed through
         // `install_desktop_window`, which performs the reveal.
         let opened = with_owner_platform(|owner| opening.open(&self.config, owner));
@@ -1173,6 +1173,7 @@ where
                 // A restart a frame finds due runs in the owner turn this asks
                 // for. The hook's wake asks for one too, in which a loop with
                 // no UI runtime polls it.
+                let windows_proxy = proxy.clone();
                 let turn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                     let _ = proxy.wake();
                 });
@@ -1191,6 +1192,10 @@ where
                         kept: None,
                         restart_turn_asked: false,
                         restarting: None,
+                        windows: super::window_host::LoopWindows::new(
+                            &application.config,
+                            windows_proxy,
+                        ),
                     });
                 });
                 match compose(application, registry) {
@@ -1262,6 +1267,10 @@ pub(in crate::app) struct DesktopLoop {
     /// install into the kept window still commits: the restart is reported
     /// once that install settles, and the next one waits for it.
     pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, Unapplied)>,
+    /// The loop's window table (ADR-0446): every UI runtime's widgets and the
+    /// launch callbacks open windows through it. Kept across a development
+    /// restart and dropped with the loop, which ends every record.
+    pub(super) windows: super::window_host::LoopWindows,
 }
 
 /// The main window a development restart keeps open (ADR-0393 §4): the
@@ -1380,7 +1389,7 @@ where
             window,
             host,
             carried,
-            true, // the run's main window
+            super::desktop::InstalledWindow::Main,
         )
     });
     APP_RUNTIME.with(|slot| {
@@ -1411,7 +1420,7 @@ where
         })?;
     }
     if let Some(ready) = ready
-        && let Err(payload) = catch(|| ready(&handle))
+        && let Err(payload) = catch(|| ready(&handle, super::window_host::loop_windows()))
     {
         drop(payload);
         return Err(LaunchError::OnReadyPanicked);
@@ -2282,7 +2291,7 @@ mod tests {
                 .exit_policy(ExitPolicy::ExplicitQuit)
                 .dev_reload(Counting(Arc::clone(&counts))),
         )
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             assert_eq!(observed.get(), (1, 0), "attached when the loop starts");
             assert!(
                 APP_RUNTIME.with(|slot| slot
@@ -2363,7 +2372,7 @@ mod tests {
                 .exit_policy(ExitPolicy::ExplicitQuit)
                 .dev_agent(Counting(Arc::clone(&counts))),
         )
-        .on_ready(move |handle| {
+        .on_ready(move |handle, _| {
             assert_eq!(observed.get(), (1, 0, 0), "attached when the loop starts");
             assert!(
                 super::super::dev_agents::is_serving(),
@@ -2401,9 +2410,9 @@ mod tests {
     /// `StorageCapability`. The directory is the configured one, else the
     /// application's identifier; a desktop application with neither has no
     /// storage. Driven through `run_with_platform` itself, so the host's
-    /// storage comes from the runner; the UI runtime is an `Isolated` window
-    /// opened from `on_ready`, which reaches `host::build_lending_ui_runtime` as every
-    /// runner site does, without a GPU.
+    /// storage comes from the runner; the UI runtime is built in `on_ready`
+    /// through `host::build_lending_ui_runtime`, as every runner site builds
+    /// one, without a GPU.
     #[test]
     fn the_run_storage_dir_reaches_lifecycle_context() {
         let dir = || {
@@ -2457,36 +2466,26 @@ mod tests {
         })
         .startup_window(StartupWindow::None)
         .config(config.exit_policy(ExitPolicy::ExplicitQuit))
-        .on_ready(move |_| {
-            let (dispatcher, _window) = super::super::secondary_window::open_secondary_window_impl(
-                AppConfig::default(),
-                crate::app::runtime::WindowPolicy::Isolated,
+        .on_ready(move |_, _| {
+            let ui_runtime = super::super::host::build_ui_runtime(
+                crate::app::window_test_support::headless_test_window(),
+                1.0,
             )
-            .expect("WindowPolicy::Isolated installs a ui_runtime")
-            .expect("headless window publishes synchronously");
-            let observed = Rc::clone(&seen);
-            super::super::owner_dispatch::dispatch_platform_ui_runtime(
-                dispatcher,
-                super::super::owner_dispatch::RuntimeTask::TestCallback(Box::new(
-                    move |ui_runtime| {
-                        observed.set(Some(ui_runtime.widgets().with_build_owner(|owner| {
-                            owner
-                                .capabilities()
-                                .capabilities
-                                .as_ref()
-                                .is_some_and(|source| {
-                                    source
-                                        .acquire(
-                                            std::any::TypeId::of::<StorageCapability>(),
-                                            StorageCapability::NAME,
-                                        )
-                                        .is_ok()
-                                })
-                        })));
-                    },
-                )),
-            )
-            .expect("observe storage through the installed owner");
+            .expect("the host builds a ui_runtime");
+            seen.set(Some(ui_runtime.widgets().with_build_owner(|owner| {
+                owner
+                    .capabilities()
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|source| {
+                        source
+                            .acquire(
+                                std::any::TypeId::of::<StorageCapability>(),
+                                StorageCapability::NAME,
+                            )
+                            .is_ok()
+                    })
+            })));
         });
         run_with_platform(app, Box::new(HeadlessPlatform::new())).expect("ordinary owner teardown");
         reached.get()

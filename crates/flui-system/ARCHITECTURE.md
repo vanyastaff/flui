@@ -390,9 +390,8 @@ caller out of its block when it runs, so that is dropped inside the panic bounda
 UIKit disposes of the block.
 
 An open is `UIDocumentPickerViewController` opening documents in place, filtered by content type
-as on macOS from iOS 14 (`UTType`, looked up at run time; a type the application's bundle declares
-is found by its extension, ADR-0361); below it an open without filters shows every document and
-one with filters answers `NotOnThisDevice`. A filter of every file, or one that names a file
+as on macOS (`UTType`, looked up at run time; a type the application's bundle declares
+is found by its extension, ADR-0361). A filter of every file, or one that names a file
 exactly, which no type expresses, shows every document (ADR-0374 §4). The picker shows no title,
 no accept label and has no option for hidden files. Nothing
 is read, and nothing downloaded, for an answer the request will not get: under the picks'

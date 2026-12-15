@@ -99,6 +99,18 @@ mod cases {
                 a_configure_storm_settles_on_the_last_configure,
             ),
             (
+                "a_configure_takes_effect_with_the_frame_drawn_at_its_size",
+                a_configure_takes_effect_with_the_frame_drawn_at_its_size,
+            ),
+            (
+                "a_configure_no_frame_takes_up_is_committed_without_one",
+                a_configure_no_frame_takes_up_is_committed_without_one,
+            ),
+            (
+                "a_frame_that_presents_nothing_holds_no_configure_back",
+                a_frame_that_presents_nothing_holds_no_configure_back,
+            ),
+            (
                 "a_mode_the_compositor_reaches_in_two_configures_is_published_once",
                 a_mode_the_compositor_reaches_in_two_configures_is_published_once,
             ),
@@ -1614,6 +1626,136 @@ mod cases {
         );
     }
 
+    /// A window that draws takes each configure up with the frame it lays
+    /// out at the configured size: the acknowledgement takes effect with a
+    /// commit that attaches that frame's buffer, never with a commit of its
+    /// own over the buffer drawn before it, which the viewport would stretch.
+    fn a_configure_takes_effect_with_the_frame_drawn_at_its_size() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("a resize"));
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let before = session.compositor.heard().configures_without_frame;
+        for step in 1..=5 {
+            let size = (400 + 10 * step, 300 + 10 * step);
+            session.configure(
+                Configure::default()
+                    .size(size.0, size.1)
+                    .state(ToplevelState::Activated),
+            );
+            session.turn_until("the frame at the configured size", |session| {
+                session.compositor.heard().buffer == Some(size)
+            });
+        }
+        let heard = session.compositor.heard();
+        assert_eq!(
+            heard.configures_without_frame, before,
+            "every configure took effect with its frame: {heard:?}"
+        );
+    }
+
+    /// A configure whose frame never comes still takes effect: the window
+    /// that asked for the frame and presents nothing commits it without one
+    /// once its grace is over, and the compositor's resize goes on.
+    fn a_configure_no_frame_takes_up_is_committed_without_one() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("no frame"));
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let before = session.compositor.heard();
+        let played = Instant::now();
+        session.compositor.play(Step::Configure(
+            Configure::default()
+                .size(500, 400)
+                .state(ToplevelState::Activated),
+        ));
+        let heard = session.heard_until("the configure committed without a frame", |heard| {
+            heard.configures_without_frame > before.configures_without_frame
+        });
+        // The window waits `frame::CONFIGURE_COMMIT_GRACE` for a frame first.
+        assert!(
+            played.elapsed() >= Duration::from_millis(100),
+            "committed without a frame before its grace: {:?}",
+            played.elapsed()
+        );
+        assert_eq!(
+            heard.acknowledged.last(),
+            heard.configures.last(),
+            "the configure is acknowledged"
+        );
+    }
+
+    /// A frame that presents nothing holds back no configure that follows it:
+    /// once the app runner says no frame is on its way to a present
+    /// (`SurfaceTarget::frames_settled_notify`), the frame drawn at the
+    /// configure's size starts at once and its present commits the configure,
+    /// where the window would otherwise wait out the empty frame's grace.
+    fn a_frame_that_presents_nothing_holds_no_configure_back() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default().title("empty frame"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let before = session.compositor.heard().configures_without_frame;
+        let frames = |session: &Session| {
+            session
+                .handler
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, HandlerCall::FrameRequested(_)))
+                .count()
+        };
+        // Every frame from here settles without a present, as the runner
+        // reports a frame with no work; the test presents by hand.
+        let window = Rc::downgrade(&session.window);
+        session.handler.react_to_frame(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.surface_target().frames_settled_notify();
+            }
+        });
+        let delivered = frames(&session);
+        let empty_at = Instant::now();
+        session.window.request_redraw();
+        while frames(&session) == delivered {
+            assert!(empty_at.elapsed() < PATIENCE, "the empty frame never came");
+            run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
+        }
+        // The resize asks for the next frame, then its configure comes.
+        session.window.request_redraw();
+        let sent = session.compositor.heard().configures.len();
+        session.compositor.play(Step::Configure(
+            Configure::default()
+                .size(520, 380)
+                .state(ToplevelState::Activated),
+        ));
+        let heard =
+            session.heard_until("the configure sent", |heard| heard.configures.len() > sent);
+        let serial = heard.configures[sent];
+        while !session.compositor.heard().acknowledged.contains(&serial) {
+            assert!(
+                empty_at.elapsed() < PATIENCE,
+                "the configure was never acknowledged"
+            );
+            run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
+        }
+        // The empty frame held the next for `frame::CONFIGURE_COMMIT_GRACE`
+        // before the fix.
+        assert!(
+            empty_at.elapsed() < Duration::from_millis(100),
+            "the empty frame held the configure back for {:?}",
+            empty_at.elapsed()
+        );
+        session.draw();
+        let heard = session.heard_until("the frame at the configured size", |heard| {
+            heard.buffer == Some((520, 380))
+        });
+        assert_eq!(
+            heard.configures_without_frame, before,
+            "the configure took effect with its frame: {heard:?}"
+        );
+    }
     /// A compositor that closes the connection when the host asks for its
     /// window's toplevel, answering nothing, fails the open with an error,
     /// and the loop reports the lost connection: nothing waits on it.

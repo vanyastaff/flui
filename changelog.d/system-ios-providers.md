@@ -8,7 +8,7 @@
   application that claims its scheme, the user's folders are the application's own (its home and
   Documents), and the system reports its name (iOS or iPadOS) and version. A dialog swiped away
   answers a cancel, and a dialog, an alert or a share sheet goes with its window.
-- On iOS a folder dialog and the launcher entry answer `NotYetOnThisHost`, a save without
-  contents `NotOnThisPlatform`, and an open with filters on iOS 13 `NotOnThisDevice`. Opening,
+- On iOS a folder dialog and the launcher entry answer `NotYetOnThisHost` and a save without
+  contents `NotOnThisPlatform`. Opening,
   revealing and trashing a path, autostart, global shortcuts and the jump list answer
   `NotOnThisPlatform` there.

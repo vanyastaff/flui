@@ -81,7 +81,6 @@ mod uikit {
                 FileDialogs::try_new(
                     super::dialogs::IOSDialogs::new(
                         mtm,
-                        ctx.runtime_local::<RunningVersion<OnIOS>>().0,
                         OffOwner::of(ctx),
                         ctx.completions().clone(),
                     ),

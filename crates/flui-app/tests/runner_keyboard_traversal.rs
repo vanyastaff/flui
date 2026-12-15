@@ -7,13 +7,13 @@
 use std::rc::Rc;
 
 use flui_app::testing::HeadlessRun;
-use flui_app::{AppConfig, Application, ExitPolicy, WindowPolicy};
+use flui_app::{AppConfig, Application, ExitPolicy};
 use flui_interaction::focus::FocusNode;
 use flui_platform::input::keyboard::{
     Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 use flui_platform::{EventTime, PlatformInput};
-use flui_view::ViewExt as _;
+use flui_view::{NewWindow, ViewExt as _};
 use flui_widgets::{Column, Focus, SizedBox};
 
 /// One window's two fields, the first focused when it mounts.
@@ -79,13 +79,15 @@ pub(crate) fn tab_moves_focus_in_every_window_a_runner_installs() {
     let secondary_root = secondary.root();
     let application = Application::new()
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
-        .on_ready(move |_| {
-            drop(
-                flui_app::open_window(AppConfig::new(), WindowPolicy::Isolated, secondary_root)
-                    .expect("an isolated window opens on the headless platform"),
-            );
+        .on_ready(move |_, windows| {
+            windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), secondary_root)
+                .expect("the runner admits the open")
+                .detach();
         });
     let run = HeadlessRun::start(application, main_root);
+    run.run_owner_turn();
     run.run_owner_turn();
     let windows = run.open_windows();
     assert_eq!(windows.len(), 2, "both windows are open");

@@ -811,28 +811,6 @@ impl GlyphInstance {
     }
 }
 
-/// Reduces the 12-slot rounded-superellipse clip (`(rx, ry)` per corner) to
-/// the 8-slot form stored by [`crate::record::state_stack::ResolvedClip`] and
-/// [`crate::record::clip_table::GpuClipEntry`], averaging each `(rx, ry)` pair.
-///
-/// Returns the all-zero "no clip" sentinel unchanged.
-pub(crate) fn reduce_superellipse_clip(c: [f32; 12]) -> [f32; 8] {
-    let is_empty = c == [0.0; 12];
-    if is_empty {
-        return [0.0; 8];
-    }
-    [
-        c[0],
-        c[1],
-        c[2],
-        c[3],
-        f32::midpoint(c[4], c[5]),
-        f32::midpoint(c[6], c[7]),
-        f32::midpoint(c[8], c[9]),
-        f32::midpoint(c[10], c[11]),
-    ]
-}
-
 // =============================================================================
 // Gradient instances (defined in `record/effects/`, re-exported here)
 // =============================================================================

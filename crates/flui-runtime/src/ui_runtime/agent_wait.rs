@@ -21,6 +21,8 @@ use flui_protocol::{
 use flui_semantics::{EventSet, Placement, WaitFacts, counts_frames};
 use web_time::Instant;
 
+use flui_view::__runtime::LeaseId;
+
 use super::UiRuntime;
 use super::agent::{AgentError, ReplySender, send_reply};
 use super::agent_serve::PanicAnswer;
@@ -47,6 +49,8 @@ pub(crate) struct PendingWait {
     /// instant.
     turns: Option<(Instant, u32)>,
     reply: ReplySender<WaitOutcome>,
+    /// The lease it was asked through: its end answers the wait `gone`.
+    lease: LeaseId,
 }
 
 impl PendingWait {
@@ -63,6 +67,11 @@ impl PendingWait {
     /// The window closed before the wait ended.
     pub(crate) fn abandon(self) {
         send_reply(&self.reply, None, Err(AgentError::PresentationGone));
+    }
+
+    /// The lease it was asked through ended before the wait did.
+    pub(crate) fn lease_ended(self) {
+        send_reply(&self.reply, None, Err(AgentError::LeaseEnded));
     }
 
     /// When the wait gives up, on the presentation's clock.
@@ -111,6 +120,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         params: WaitParams,
+        lease: LeaseId,
         reply: ReplySender<WaitOutcome>,
         if_panics: &PanicAnswer,
     ) {
@@ -125,6 +135,7 @@ impl UiRuntime {
             deadline: now.checked_add(timeout).unwrap_or(now),
             turns: None,
             reply,
+            lease,
         };
         // A condition that holds already, or a tree that cannot be read, answers here.
         let Some(pending) = self.settle_wait(state, pending, now, Answering::Holds) else {
@@ -333,6 +344,16 @@ impl UiRuntime {
             })
             .min()
     }
+}
+
+/// The waits asked through `lease`, taken off `state`'s list, to be answered `gone`.
+pub(super) fn take_waits_of(state: &PresentationState, lease: LeaseId) -> Vec<PendingWait> {
+    let mut waits = state.agent_waits.borrow_mut();
+    let (taken, kept) = std::mem::take(&mut *waits)
+        .into_iter()
+        .partition(|wait: &PendingWait| wait.lease == lease);
+    *waits = kept;
+    taken
 }
 
 /// Whether `condition` reads settledness anywhere in it.

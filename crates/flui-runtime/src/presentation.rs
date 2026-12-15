@@ -494,7 +494,8 @@ pub struct PresentationState {
     /// reliably says "closed". The pipeline's own allocation does not —
     /// `LifecycleContext::pipeline_owner()` hands out a strong `PipelineCell`, so
     /// a widget that stores one keeps the tree alive past the close — and
-    /// under `WindowPolicy::Shared` the UI runtime outlives any single presentation too.
+    /// in a UI runtime that hosts several presentations the runtime outlives any
+    /// single presentation too.
     alive: RefCell<Option<Rc<()>>>,
     window: std::rc::Weak<dyn PlatformWindow>,
     /// The window's identity, read once at assembly: recordings address input
@@ -552,7 +553,7 @@ pub struct PresentationState {
     /// passed. Answered by `UiRuntime::complete_agent_reads` after a frame,
     /// and as failed when the presentation closes first. Owner thread only.
     pub(crate) agent_reads: RefCell<Vec<crate::ui_runtime::PendingActRead>>,
-    /// The synthetic input an agent injects: what each input lease holds, and the injections
+    /// The synthetic input an agent injects: what each driver lease holds, and the injections
     /// and releases queued. Advanced at each frame boundary; its queued work is answered `gone`
     /// when the presentation closes. Owner thread only.
     pub(crate) agent_input: RefCell<crate::ui_runtime::AgentInput>,
@@ -999,7 +1000,7 @@ impl PresentationState {
             || self.has_pending_layout_builder_work()
             || self.renderer.root_pipeline_owner().with_mut(|owner| {
                 // Cross-thread dirty requests (`RenderInvalidationHandle` producers —
-                // background asset loaders, the frames-reenable redirty) sit in a channel
+                // background asset loaders, a deferred first frame lifted) sit in a channel
                 // until drained; `run_frame` itself always drains before its
                 // first phase, so an UNGATED call here would eventually see
                 // them regardless. This gate runs BEFORE `run_frame` now, so

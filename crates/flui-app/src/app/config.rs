@@ -279,6 +279,26 @@ impl AppConfig {
         }
     }
 
+    /// [`Self::install_frame_failure_handler`], with each report handed to
+    /// `watch` before the application's handler hears it.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn install_frame_failure_handler_beside(
+        &self,
+        runtime: &flui_runtime::ui_runtime::UiRuntime,
+        watch: impl Fn(&flui_runtime::frame_failure::FrameFailureReport) + 'static,
+    ) {
+        match &self.frame_failure_handler {
+            Some(factory) => factory.install_beside(runtime, watch),
+            None => runtime.set_frame_failure_handler(Some(
+                flui_runtime::frame_failure::FrameFailureHandler::new(watch),
+            )),
+        }
+    }
+
     /// Install a tap from [`Self::input_tap`] on a runtime just built, before
     /// its first input.
     pub(crate) fn install_input_tap(&self, runtime: &flui_runtime::ui_runtime::UiRuntime) {
@@ -586,14 +606,13 @@ impl AppConfig {
     /// before.
     ///
     /// For every UI runtime a runner builds for a window (the desktop, iOS,
-    /// Android and web runners, and a secondary window's isolated runtime),
+    /// Android and web runners, and each window opened through `Windows`),
     /// the runner calls `factory` once with the runtime's id on its owner
     /// thread, before its first root is mounted, and installs the observer it
     /// returns through the seeded install, which replays what is already
     /// mounted. The observer sees the tree of the runtime's primary
-    /// presentation; a presentation opened into an existing runtime with
-    /// `WindowPolicy::Shared`, which holds no content, gets none. When the
-    /// runtime retires, the observer's stream ends with `detached()`.
+    /// presentation. When the runtime retires, the observer's stream ends
+    /// with `detached()`.
     ///
     /// `factory` is called with no lock held. One that panics is logged, its
     /// panic is destroyed, and that runtime runs without an observer. The
@@ -757,8 +776,8 @@ impl AppConfig {
     /// has no data root, widgets get no storage.
     ///
     /// The host has one storage, read from the configuration the run starts
-    /// with: every window shares it, and a `storage_dir` in a configuration
-    /// passed to `open_window` is ignored with a warning.
+    /// with: every window shares it, a window opened through `Windows`
+    /// included.
     ///
     /// Outside an app sandbox the desktop roots are shared by every
     /// application of the user, so pick a name only this application uses

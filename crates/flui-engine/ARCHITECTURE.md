@@ -532,6 +532,17 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
+- **A draw carries its rounded clip only where its slot is the shape.** The per-draw slot of the
+  clip table holds one radius a corner, and a draw with no mask bound is clipped by its slot
+  alone. One function lays a shape out as a slot (`clip_geometry::rrect_slot`,
+  `rsuperellipse_slot`): it answers one where every corner is circular and no wider than half
+  the shorter side, and none for any other shape or for a box without area. The state stack
+  installs what it answers and `ClipChain::is_one_rounded_link` asks it, so early-Z admits the
+  runs a slot clips. A draw under any other rounded clip reads the chain's mask, or nothing where
+  the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
+  `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
+  `a_rounded_clip_without_area_leaves_nothing_of_its_draw`,
+  `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
   root-resolution mask.
 - **Shared clip helpers compile under optimised FXC.** They initialise their results, use one
@@ -814,7 +825,8 @@ and a glyph run is a primitive family of the segment.
   image age, so `damage::plan_frame` sends it into `RetainedTarget`, blitted whole to the surface.
   A full frame renders directly and invalidates the target; the next partial frame renders in
   full into it. A surface without `COPY_SRC`, and one whose output encoding is not the identity
-  (wide gamut, HDR), always goes through the target (`WindowSlot::needs_intermediate`).
+  (wide gamut, HDR), always goes through the target (`Configured::needs_intermediate` in
+  `surface/slot.rs`; `a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture`).
 - **The retained target commits only after submission**
   ([ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)). A partial
   candidate copies the committed pixels and repaints the damage; a failed candidate keeps the
@@ -854,7 +866,9 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   (`Acquired::Texture`, `AfterPresent`), an occluded window, or the frame's error, which is
   `Timeout` or, after the reconfigure, `SurfaceLost` for a surface still outdated,
   `SurfaceValidation`, and `SurfaceReplacementNeeded` for one still lost. No step of the seam's
-  backend fails. A texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent`
+  backend returns a failure: `wgpu::Surface::configure` returns nothing and hands a configuration
+  it refuses to the device's error handler, which logs it, so the seam counts a refused configure
+  as made. A texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent`
   borrows the episode its acquisition read (`SuboptimalEpisode`), and its `settle` configures the
   surface right after the present (`acquisition_reconfigures_once_and_reports_what_stays_wrong`).
   `WindowSlot::present` asks only a surface the slot holds configured. It drops a surface that
@@ -863,11 +877,20 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   never `NoDamage`
   ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1;
   `a_window_frame_without_a_texture_answers_its_acquisition`). With a texture it plans again,
-  since the acquisition may have configured the surface, and after a configure `settle` made it
-  presents the same scene again. The episode is a field of the slot's configuration, so a
-  configuration derived again from the surface's capabilities starts a new one and a released
-  surface leaves none. No engine test runs a window frame past its acquisition
-  ([gaps](../../docs/gaps.md#no-engine-test-presents-a-window-frame)).
+  since the acquisition may have configured the surface
+  (`a_window_frame_whose_acquisition_configured_its_surface_paints_in_full`), and after a
+  configure `settle` made it runs a second pass of the same frame over the same scene, in full,
+  whose answer is the frame's: a second present, or what that pass's acquisition came to, the
+  repaint staying owed (`a_suboptimal_window_frame_presents_configures_and_presents_once_more`,
+  `a_second_pass_without_a_texture_answers_for_its_frame`). The episode is a field of the slot's
+  configuration, so a configuration derived again from the surface's capabilities starts a new one
+  and a released surface leaves none. The slot's frame tests run on wgpu's no-op backend, whose
+  surface hands out no texture and whose adapter refuses every surface configure. A scripted
+  acquisition (`testing::AcquireScript`) hands the slot an offscreen texture of its
+  configuration's size, format and usage in place of the surface's; a test that reads what wgpu
+  refused (`testing::RefusedCalls`) counts by the refused configures the ones the slot made, and
+  fails on any other refused call. What only a surface's own texture reaches is a
+  [gap](../../docs/gaps.md#no-engine-test-presents-to-a-surface).
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass
   through to wgpu and are unified per target by `Cargo.toml`, whose per-target entries must stay
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in

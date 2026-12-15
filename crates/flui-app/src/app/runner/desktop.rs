@@ -89,10 +89,8 @@ impl OpeningWindow {
     /// The deferral is a promise to call
     /// `PlatformWindow::reveal_after_first_frame`, and
     /// [`install_desktop_window`] is what keeps it (the [`FirstReveal`]
-    /// policy wired into its frame closure), so only the windows it installs
-    /// open this way. The bare `open_secondary_window` takes
-    /// the same options and reveals at open, because nothing in it would ever
-    /// perform the reveal.
+    /// policy wired into its frame closure), and every window the runner
+    /// opens is one it installs.
     pub(super) fn open(
         &self,
         config: &AppConfig,
@@ -123,9 +121,18 @@ impl OpeningWindow {
     }
 }
 
-/// Install `root` in `host_window`, the window `opening` opened, as the run's main
-/// window or another (`is_main_window`: whether its runtime takes the opened URL for the
-/// application).
+/// Which window an installation makes.
+pub(super) enum InstalledWindow {
+    /// The run's main window, whose runtime takes the opened URL for the
+    /// application.
+    Main,
+    /// A window opened through `Windows`, with the first frame its open is
+    /// answered at, which reads the panics its tree recovers from until then.
+    Opened(Rc<super::window_host::FirstMount>),
+}
+
+/// Install `root` in `host_window`, the window `opening` opened, as the
+/// `installed` window.
 pub(super) fn install_desktop_window<V>(
     root: V,
     config: &AppConfig,
@@ -133,13 +140,17 @@ pub(super) fn install_desktop_window<V>(
     host_window: Rc<dyn HostWindow>,
     host_lifecycle: AppLifecycleState,
     opening: OpeningWindow,
-    is_main_window: bool,
+    installed: InstalledWindow,
 ) -> Result<RenderedMain, crate::app::AppWindowError>
 where
     V: View + Clone + 'static,
 {
     let presentation_window = super::presentation_window(Rc::clone(&host_window))
         .with_pointer_resampling(config.pointer_resampling);
+    let (is_main_window, first_mount) = match installed {
+        InstalledWindow::Main => (true, None),
+        InstalledWindow::Opened(first_mount) => (false, Some(first_mount)),
+    };
     let window = Rc::clone(presentation_window.window());
     let mut rollback = std::mem::DropGuard::new(
         (Rc::clone(&window), None::<PresentationDispatcher>),
@@ -198,7 +209,15 @@ where
     // Typed frame-failure route: failures are contained
     // per presentation either way; this only adds the embedder's
     // delivery.
-    config.install_frame_failure_handler(&ui_runtime);
+    match &first_mount {
+        Some(mount) => {
+            let mount = Rc::clone(mount);
+            config.install_frame_failure_handler_beside(&ui_runtime, move |report| {
+                mount.witness(report);
+            });
+        }
+        None => config.install_frame_failure_handler(&ui_runtime),
+    }
     ui_runtime.set_frame_failure_detail(config.frame_failure_detail);
     config.install_input_tap(&ui_runtime);
     config.install_dev_tree_observer(&ui_runtime);
@@ -248,9 +267,7 @@ where
 
     // 3c1. Wire this presentation into the close-request seam: the
     // application's own answer to "may this window close?", plus the entry
-    // that makes the window closable programmatically afterwards. One shared
-    // implementation with `open_secondary_window`'s window — see that
-    // function's own doc.
+    // that makes the window closable programmatically afterwards.
     installation.close_requests(config.close_request_handler.clone());
 
     // 3c2. The frame-pacing fallback (ADR-0353): a non-blocking bound on
@@ -326,6 +343,7 @@ where
                 deadlines,
                 reveal_window: Rc::downgrade(&window),
                 device_retry,
+                first_mount,
             },
         ))
         .map_err(|error| crate::app::AppWindowError::Mount {
@@ -358,12 +376,10 @@ where
     // ever removes it — and the exit-policy hook would report "don't
     // exit" on every subsequent window close, including the very last
     // one, silently hanging the app open with no window left at all.
-    // `close_this_window` (not `request_ui_runtime_uninstall` directly): the
-    // primary window closing while a `WindowPolicy::Shared` sibling
-    // survives must remove only THIS presentation, never the whole
-    // ui_runtime out from under that sibling; `close_this_window` reduces to
-    // the same full-ui_runtime-uninstall effect exactly when this is the
-    // ui_runtime's sole presentation (today's single-window desktop shape).
+    // `close_this_window` (not `request_ui_runtime_uninstall` directly) closes
+    // this presentation, which reduces to the full uninstall of its
+    // ui_runtime because every runner window is its ui_runtime's sole
+    // presentation.
     // The tail `teardown_platform_ui_runtime()` call still runs once
     // `Platform::run` actually returns, for the clipboard/redraw-window
     // cleanup no per-window close performs.
@@ -385,7 +401,7 @@ where
         // callback clear existed, the GPU surface teardown chained
         // behind it) to after the loop was gone: the Wayland post-quit
         // SIGSEGV. Keyed by id, not unconditional, so
-        // closing a `WindowPolicy::Shared` sibling never unpins the primary.
+        // closing another window never unpins this one.
         // Dropped outside the TLS borrow: the native window's own drop
         // may re-enter platform code.
         let released =
@@ -449,6 +465,10 @@ pub(super) struct DesktopFrameDriver {
     pub(super) scene_plugin: ScenePlugin,
     pub(super) reveal_window: std::rc::Weak<dyn PlatformWindow>,
     pub(super) device_retry: Option<crate::app::application_control::DeviceRetryWatch>,
+    /// The first frame of a window opened through `Windows`, which answers
+    /// its open; taken by the first frame whose pump ran or that the scene
+    /// plugin drew (`first_frame_ran`).
+    pub(super) first_mount: Option<Rc<super::window_host::FirstMount>>,
 }
 
 /// Presentation-owned pacing sources, retained even while its driver is leased.
@@ -570,6 +590,12 @@ impl DesktopFrameDriver {
             let _reported = caught
                 .contain(|| ui_runtime.enter(|ui_runtime| code_reload.report_owed(ui_runtime)));
         }
+        // A wake that leaves no frame on a raster thread (none ran, none
+        // presented, or the thread settled the last one) tells the host, which
+        // may hold the next frame for the one it delivered (Wayland's
+        // configure). The host's code is contained like the reveal's.
+        let raster = &self.raster;
+        let _told = caught.contain(|| raster.notify_if_settled());
         caught.resume();
     }
 
@@ -690,6 +716,10 @@ impl DesktopFrameDriver {
             let mut caught = FirstPanic::new();
             let _paced = caught.contain(|| self.after_presented(crate::app::runner::run_now()));
             let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
+            // No widget frame runs while the plugin draws, which may be for
+            // as long as the window lives: a window opened through
+            // `Windows` is answered at the plugin's first scene on it.
+            caught.contain(|| first_frame_ran(&mut self.first_mount));
             caught.resume();
             return false;
         }
@@ -728,6 +758,12 @@ impl DesktopFrameDriver {
         // frame, even when the frame unwinds.
         let mut caught = FirstPanic::new();
         let presented = caught.contain(|| self.raster.pump(ui_runtime, now, display_color));
+        // The pump ran the widget frame that builds the root, to its end or
+        // a panic, and the frame failures it reported reached the window's
+        // first mount: an open through `Windows` is answered. Only this frame
+        // and the scene plugin's answer it; a wake whose frames are off,
+        // whose gate skips or whose gate panics builds nothing.
+        caught.contain(|| first_frame_ran(&mut self.first_mount));
         caught.contain(|| {
             let window_seen = self
                 .reveal_window
@@ -782,5 +818,15 @@ impl DesktopFrameDriver {
             }
         }
         false
+    }
+}
+
+/// The window's first frame that shows its content ran: its widget frame
+/// through the pump, or the scene plugin's in its place. A window opened
+/// through `Windows` has its open answered at the next owner turn; later
+/// frames find `first_mount` empty.
+fn first_frame_ran(first_mount: &mut Option<Rc<super::window_host::FirstMount>>) {
+    if let Some(mount) = first_mount.take() {
+        mount.frame_ran();
     }
 }

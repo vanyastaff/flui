@@ -1457,7 +1457,7 @@ trait depends on `flui-platform` instead.
   `eventfd` every other producer writes: the owner signal and a redraw asked
   for on another thread. A turn dispatches what the compositor sent (the
   dispatch of a window's objects only records), then lets each window settle
-  with no lock of the loop held (acknowledge a configure and commit it, publish
+  with no lock of the loop held (take up a configure, publish
   the snapshot, ask about a close, deliver a frame that is due), then drives
   the owner turn and asks the exit policy when the last window closed. A wake
   deadline that came due is offered to the windows as frame requests once and
@@ -1496,11 +1496,20 @@ trait depends on `flui-platform` instead.
   list and the display source's snapshot
   (`wayland_scripted::an_output_removed_under_a_window_leaves_it_on_the_others`).
   The window (`window::linux::wayland`) sizes its surface
-  through `wp_viewport`, so a buffer of any size is valid during a resize and
-  each configure takes effect with a commit; each time the window carries out
-  what it read, it acknowledges only the newest configure, whose size it
-  takes, so a burst costs one acknowledgement per read of the socket, not one
-  per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
+  through `wp_viewport`, so a buffer of any size is valid during a resize. A
+  configure that only sizes the window is acknowledged when the frame laid out
+  at its size starts, and that frame's present commits it; the first, one that
+  changes the states and one of a window that draws nothing are acknowledged
+  and committed at once. While one waits, no frame starts until the frame
+  under way presented or the renderer or the app runner said no frame is on
+  its way to a present (`SurfaceTarget::frames_settled_notify`), for 100 ms
+  at most. With a viewport, one no frame takes up within 100 ms is committed
+  without one; without a viewport it waits for its frame (`frame::ConfigureCommit`,
+  `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`,
+  `wayland_scripted::a_frame_that_presents_nothing_holds_no_configure_back`).
+  Of a burst the window takes up only the newest configure, whose size it
+  takes, so a burst costs one acknowledgement per read of the socket or per
+  frame, not one per configure (`wayland_scripted::a_configure_storm_settles_on_the_last_configure`:
   200 sent before the loop turns, at most four acknowledged, in order); its
   capabilities follow the
   compositor's `wm_capabilities` where it sends them (version 5); one that
@@ -1608,9 +1617,8 @@ trait depends on `flui-platform` instead.
   is a base: it names no feature, in its tests too. Each
   module that declares markers checks them, at the version before `SINCE`, at
   `SINCE` and at an unknown version: `os_version_gate_table` the markers of
-  `version::gate`, `ndk_gate_table` the NDK functions' (`owner::android::ndk`)
-  and `frame_rate_range_gate_table` the display link's
-  (`display::apple::link_rate`), through `version::gate::testing::row`, and
+  `version::gate` and `ndk_gate_table` the NDK functions'
+  (`owner::android::ndk`), through `version::gate::testing::row`, and
   `virtual_mode_gate_table` the display query's (`display::windows::sample`).
 - **Every collection the peer fills is bounded.** A Wayland compositor and an
   X server are peers, not trusted parts of the process: what one of their
@@ -2025,15 +2033,16 @@ invalidated takes its period back.
 
 **ProMotion.** An iPhone caps the link at 60 Hz unless the bundle sets
 `CADisableMinimumFrameDurationOnPhone`, which `flui build` writes into the
-`Info.plist`. On iOS 15 and later the link is asked for
-`preferredFrameRateRange` 60 to `maximumFramesPerSecond` (a maximum under 60
-lowers the minimum with it); before iOS 15 the property does not exist and the
-link gets `preferredFramesPerSecond` instead. The platform reads
-`NSProcessInfo.operatingSystemVersion` once into a value it owns (no `static`),
-and the range call takes a `Since<FrameRateRangeProperty>` proof that only the
-version check makes, so it cannot be written without the check. The 60 Hz
-floor and the 5% band are choices to confirm on a device; no Apple code runs in CI.
-macOS has no version-gated call here, so it reads no version.
+`Info.plist`. The link is asked for `preferredFrameRateRange` 60 to
+`maximumFramesPerSecond` (a maximum under 60 lowers the minimum with it); the
+property came with iOS 15, the floor, so the call takes no version proof. The
+platform reads `NSProcessInfo.operatingSystemVersion` once into a value it owns
+(no `static`) for the gates above the floor. The 60 Hz floor of the range and
+the 5% band are choices to confirm on a device; no Apple code runs in CI.
+macOS reads it when the platform starts, for the refusal, and again into its displays for the
+gates above the floor (the power state, the screen's safe area, the display link and, on x86_64,
+the potential headroom); a reported 10.16, which version-compatibility mode gives, reads as
+unknown (`MacOSVersion::from_reported`).
 
 The rules (UUID keying, screen ledger, version proof, frame-rate request, band)
 are pure modules of `display::apple` and `version::gate` built for tests on
@@ -4219,13 +4228,11 @@ performs the reveal.
 Opt-in rather than the backend's default, because the reveal report is a
 promise only a frame-loop owner can keep, and the promise is selected at the
 one place that keeps it: `flui-app`'s desktop runner asks for
-`AfterFirstFrame` at its two open sites (the main window and a content-bearing
-secondary window, through `runner::desktop::OpeningWindow::open`), whose
+`AfterFirstFrame` at its two open sites (the main window and a window opened
+through `Windows`, both through `runner::desktop::OpeningWindow::open`), whose
 frame closure performs the reveal. The options every open site builds
-(`AppConfig::window_options`) stay at `AtOpen` on purpose — the bare
-`open_secondary_window` uses them and has no frame loop that would
-reveal.
-A direct consumer of this crate — the platform probes — likewise has no first frame to report, and a window
+(`AppConfig::window_options`) stay at `AtOpen` on purpose.
+A direct consumer of this crate, such as the platform probes, has no first frame to report, and a window
 whose reveal waits for a call that never comes is a window nobody sees. The
 default `WindowReveal::AtOpen` therefore leaves alpha untouched and those
 windows appear at open, as they always did. A backend that cannot defer treats

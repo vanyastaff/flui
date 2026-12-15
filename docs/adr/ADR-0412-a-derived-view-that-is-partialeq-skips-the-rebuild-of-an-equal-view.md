@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-02)
 - **Date:** 2026-12-02
+- **Superseded-by:** [ADR-0448](ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md) for §1 only (a view without `PartialEq` compares field by field)
 - **Related:** [ADR-0245](ADR-0245-a-view-handed-back-unchanged-is-not-built-again.md) (the
   same view handed back is not built again; this record covers an equal view that is another
   value), [ADR-0074](ADR-0074-realm-scoped-signals.md) (§5.7: `build` is a function of the
@@ -198,7 +199,7 @@ writes `should_skip_rebuild` itself.
 
 ### Confirmation
 
-`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq` in `flui-view`
+`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq` in `flui-view`
 (the stateless and stateful derives, a type without `PartialEq`, a bounded and an unbounded
 parameter), `a_view_marked_always_rebuild_is_taken_though_it_compares_equal` beside it,
 `a_pair_compares_by_partial_eq_only_where_the_type_has_it` beside the lookup, and

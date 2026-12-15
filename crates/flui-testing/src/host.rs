@@ -82,6 +82,7 @@ mod turn;
 mod window;
 mod window_control;
 mod window_lifecycle;
+mod windows;
 mod work_totals;
 
 pub(crate) use work_totals::WorkTotals;
@@ -179,6 +180,9 @@ pub struct HeadlessHost {
     /// ([`Self::script_text_sizing`]), which takes the runtime's frontiers
     /// after each pump.
     text_sizing: Option<Rc<std::cell::RefCell<text_sizing::ScriptedTextSizingState>>>,
+    /// The window table every window's widgets open windows through, and
+    /// what it asked of the host for the next turn (ADR-0446).
+    windows: windows::HostWindows,
 }
 
 impl std::fmt::Debug for HeadlessHost {
@@ -441,15 +445,23 @@ impl HeadlessHost {
             &ui_runtime,
             ui_runtime.presentation_id(),
             &window,
-            close_handler,
+            close_handler.clone(),
         );
+        // A window the widgets open answers its closes as the primary one does,
+        // with the application's handler, and every window's widgets reach the
+        // one table.
+        let windows =
+            windows::HostWindows::new(ui_runtime.id(), Rc::clone(&close_asks), close_handler);
+        ui_runtime.widgets().set_windows(windows.windows());
         let failures = Rc::new(RefCell::new(Vec::new()));
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
         let recorded = Rc::clone(&failures);
+        let mounts = windows.mount_watch();
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             if let Some(text) = dropped_frame_text(report) {
                 recorded.borrow_mut().push(text);
             }
+            mounts.witness(report);
         })));
         let primary = HostWindow {
             id: ui_runtime.presentation_id(),
@@ -480,6 +492,7 @@ impl HeadlessHost {
             background_hold: false,
             session_end_releases: Rc::default(),
             text_sizing: None,
+            windows,
         }
     }
 
@@ -699,6 +712,13 @@ impl HeadlessHost {
         // lineage names.
         self.track_textures();
         self.sink.claim_textures();
+        // A window whose root the turn attached is answered once its first
+        // frame has built it.
+        first_panic.contain(|| {
+            let mut answers = FirstPanic::new();
+            self.answer_mounted(&mut answers);
+            answers.resume();
+        });
         // As a raster host hands on its executor's report of a scene come to rest: the frame
         // presented last shows every track settled once the clock's tick reaches it
         // (ADR-0439 §6). Its hooks' first panic follows the pump's own.

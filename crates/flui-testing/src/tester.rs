@@ -7,7 +7,7 @@
 //! through the window's development agent ([`AgentWindow`]): it finds
 //! elements with `element.locate`, checks them with
 //! `element.actionability`, and delivers input with `input.inject` through
-//! the window's input lease, the synthetic path a driver takes. Nothing here
+//! the window's driver lease, the synthetic path a driver takes. Nothing here
 //! hit-tests, walks a tree or reads a render object itself, so what a test
 //! proves is what assistive technology, the driver and an agent see. The one
 //! exception is [`Tester::draw_commands`], which reads the scene the host
@@ -55,8 +55,9 @@ use flui_protocol::{
     act::Actionability, act::ActionabilityCheck, act::ActionabilityParams, error::ErrorObject,
     input::ActionSequence, input::ImeAction, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerButton, input::PointerDevice,
-    input::PressKeysParams, inspect::InspectParams, locator::LocateParams, session::WindowParams,
-    tree::ElementId, tree::ReadParams, tree::TreeDiagnostic, tree::outline, wire::Checked,
+    input::PressKeysParams, inspect::InspectParams, locator::LocateParams, session::ClientRole,
+    session::WindowParams, tree::ElementId, tree::ReadParams, tree::TreeDiagnostic, tree::outline,
+    wire::Checked,
 };
 // The agent protocol's types that `Tester` takes and returns (see the module docs).
 pub use flui_protocol::{
@@ -65,7 +66,7 @@ pub use flui_protocol::{
     locator::Pick, locator::StateFilter, locator::TextMatch, tree::Node, tree::Tree, wire::Role,
 };
 
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, InputLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 use flui_view::{CloseReason, View};
 
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
@@ -285,7 +286,8 @@ impl From<ErrorObject> for TestError {
 pub struct Tester {
     host: HeadlessHost,
     window: AgentWindow,
-    lease: InputLease,
+    /// The driver lease every call is asked through: what the run holds in the window is its.
+    lease: WindowLease,
     /// Kept alive so the window keeps its agent: dropping it detaches.
     _agent: HeadlessDevAgent,
     /// The window this run mounted in, its storage the one the run keeps.
@@ -364,9 +366,15 @@ impl Tester {
         let window = windows
             .try_recv()
             .expect("BUG: a host with an attached agent hands it its window");
-        let lease = window
-            .input_lease()
-            .expect("BUG: a fresh window has an input lease to hand out");
+        let mut asked = window
+            .lease(ClientRole::Driver)
+            .expect("BUG: a fresh window admits a driver lease");
+        // The owner delivers the lease at its next drain.
+        let _ = host.pump(Duration::ZERO);
+        let lease = asked
+            .try_take()
+            .expect("BUG: the owner's drain delivers a lease it admits")
+            .expect("BUG: a fresh window admits a driver lease");
         let mut tester = Self {
             host,
             window,
@@ -456,7 +464,7 @@ impl Tester {
     pub fn try_find_all(&mut self, locator: &Locator) -> Result<Vec<Match>, TestError> {
         self.run_due_now();
         let call = self
-            .window
+            .lease
             .call::<ElementLocate>(LocateParams::new(locator.clone()))?;
         Ok(self.answered(call)?.matches)
     }
@@ -588,7 +596,7 @@ impl Tester {
     fn try_snapshot(&mut self) -> Result<Tree, TestError> {
         self.run_due_now();
         let call = self
-            .window
+            .lease
             .call::<WindowSnapshot>(ReadParams::new(self.window.id()))?;
         self.answered(call)
     }
@@ -603,7 +611,7 @@ impl Tester {
     pub fn inspect_widget_tree(&mut self) -> InspectReading {
         self.run_due_now();
         let call = self
-            .window
+            .lease
             .call::<InspectWidgetTree>(InspectParams::new(self.window.id()))
             .unwrap_or_else(|error| panic!("{}", TestError::from(error)));
         self.answered(call)
@@ -620,7 +628,7 @@ impl Tester {
     pub fn inspect_render_tree(&mut self) -> InspectReading {
         self.run_due_now();
         let call = self
-            .window
+            .lease
             .call::<InspectRenderTree>(InspectParams::new(self.window.id()))
             .unwrap_or_else(|error| panic!("{}", TestError::from(error)));
         self.answered(call)
@@ -764,7 +772,7 @@ impl Tester {
         let mut params = InspectParams::new(self.window.id());
         params.root = Some(flui_foundation::inspect::Link::Render(root).to_string());
         params.max_depth = max_depth;
-        let call = self.window.call::<InspectRenderTree>(params)?;
+        let call = self.lease.call::<InspectRenderTree>(params)?;
         let reading = self.answered(call)?;
         let [node] = <[flui_protocol::inspect::InspectNode; 1]>::try_from(reading.roots)
             .expect("BUG: an inspection from one root reads one root");
@@ -1517,7 +1525,7 @@ impl Tester {
     fn actionability(&mut self, found: &Match) -> Result<Actionability, TestError> {
         self.run_due_now();
         let call = self
-            .window
+            .lease
             .call::<ElementActionability>(ActionabilityParams::new(found.element))?;
         self.answered(call)
     }
@@ -1552,7 +1560,7 @@ impl Tester {
         }])
     }
 
-    /// Deliver `sources` through the window's input lease and run the frame
+    /// Deliver `sources` through the window's driver lease and run the frame
     /// after the last tick.
     fn inject(&mut self, sources: Vec<InputSource>) -> Result<(), TestError> {
         let sequence = ActionSequence::new(sources);

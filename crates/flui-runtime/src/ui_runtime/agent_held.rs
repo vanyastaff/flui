@@ -19,8 +19,8 @@
 //!
 //! Every exit answers once and leaves nothing held: performed (the act hands its reply to what
 //! answers it: the injection, or the reading a semantics action owes), refused, timed out, the
-//! presentation closing (`gone`), the lease it injects through let go (`gone`), and a panic in app
-//! code an attempt reached (the reply is sent before the panic continues). An act nobody awaits
+//! presentation closing (`gone`), the lease it was asked through let go (`gone`), and a panic in
+//! app code an attempt reached (the reply is sent before the panic continues). An act nobody awaits
 //! any more is dropped unanswered, as a wait is. A presentation holds at most [`MAX_HELD_ACTS`].
 
 use flui_foundation::panic::FirstPanic;
@@ -49,8 +49,9 @@ pub(crate) struct HeldActs {
 pub(crate) struct HeldAct {
     /// On the presentation's clock.
     deadline: Instant,
-    /// The input lease its input goes through: letting it go drops the act.
-    lease: Option<LeaseId>,
+    /// The driver lease it was asked through, which its input goes through: the lease's end
+    /// answers it `gone`, whether or not it injects.
+    lease: LeaseId,
     reply: ReplySender<ActOutcome>,
     holding: Holding,
 }
@@ -83,8 +84,8 @@ pub(super) struct AttemptContext<'a> {
     pub(super) deadline: Instant,
     /// The deadline has passed: the attempt is the last.
     pub(super) last: bool,
-    /// The input lease the act injects through.
-    pub(super) lease: Option<LeaseId>,
+    /// The driver lease the act was asked through, which its input goes through.
+    pub(super) lease: LeaseId,
     /// What a panic answers, as far as the attempt has got.
     pub(super) if_panics: &'a PanicAnswer,
     /// A panic a step caught and handed back instead of unwinding (the hit-test's): resumed once
@@ -93,11 +94,11 @@ pub(super) struct AttemptContext<'a> {
 }
 
 impl HeldAct {
-    /// An act holding out for `holding` until `deadline`, injecting through `lease`, answered at
+    /// An act holding out for `holding` until `deadline`, asked through `lease`, answered at
     /// `reply`.
     pub(super) fn new(
         deadline: Instant,
-        lease: Option<LeaseId>,
+        lease: LeaseId,
         holding: Holding,
         reply: ReplySender<ActOutcome>,
     ) -> Self {
@@ -119,14 +120,13 @@ impl HeldAct {
         send_reply(&self.reply, None, Err(AgentError::PresentationGone));
     }
 
-    /// The lease the act injects through was let go before the act ended.
-    pub(crate) fn lease_released(self) {
-        send_reply(&self.reply, None, Err(AgentError::LeaseReleased));
+    /// The lease the act was asked through was let go before the act ended.
+    pub(crate) fn lease_ended(self) {
+        send_reply(&self.reply, None, Err(AgentError::LeaseEnded));
     }
 
     /// One attempt in `ctx`'s window: the act back while it holds on.
     fn attempt(mut self, ctx: &mut AttemptContext<'_>) -> Option<Self> {
-        ctx.lease = self.lease;
         ctx.deadline = self.deadline;
         ctx.last = ctx.now >= self.deadline;
         let attempt = match &mut self.holding {
@@ -146,13 +146,18 @@ impl HeldActs {
         std::mem::take(&mut self.acts)
     }
 
-    /// The acts that inject through one of `leases`, which were let go, to be answered so.
+    /// The acts asked through one of `leases`, which were let go, to be answered so.
     pub(super) fn forget(&mut self, leases: &[LeaseId]) -> Vec<HeldAct> {
         let (dropped, kept) = std::mem::take(&mut self.acts)
             .into_iter()
-            .partition(|act| act.lease.is_some_and(|lease| leases.contains(&lease)));
+            .partition(|act| leases.contains(&act.lease));
         self.acts = kept;
         dropped
+    }
+
+    /// Whether an act asked through `lease` is held, whether or not anyone awaits it.
+    pub(super) fn holds_for(&self, lease: LeaseId) -> bool {
+        self.acts.iter().any(|act| act.lease == lease)
     }
 
     /// The earliest deadline that wakes the owner: every act's, a scroll's whose step is under
@@ -248,7 +253,7 @@ impl UiRuntime {
             now,
             deadline: now,
             last: false,
-            lease: None,
+            lease: act.lease,
             if_panics,
             caught,
         };
@@ -290,7 +295,7 @@ impl UiRuntime {
                         now,
                         deadline: now,
                         last: false,
-                        lease: None,
+                        lease: act.lease,
                         if_panics: &if_panics,
                         caught: &mut caught,
                     };
