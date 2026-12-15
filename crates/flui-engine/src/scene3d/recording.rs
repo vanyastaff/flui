@@ -301,14 +301,18 @@ impl Scene3dRecording {
 impl SideRecording for Scene3dRecording {
     fn record(&mut self, _device: &wgpu::Device, encoder: &mut FrameEncoder) {
         let passes = std::mem::take(&mut self.passes);
-        for pass in &passes {
-            match pass {
-                Scene3dPass::Shadow(shadow) => self.record_shadow(shadow, encoder),
-                Scene3dPass::Pbr(pbr) => self.record_pbr(pbr, encoder),
-                Scene3dPass::WboitAccum(accum) => self.record_wboit_accum(accum, encoder),
-                Scene3dPass::WboitResolve(resolve) => Self::record_wboit_resolve(resolve, encoder),
+        encoder.with_debug_group("FLUI 3D Scene Passes", |encoder| {
+            for pass in &passes {
+                match pass {
+                    Scene3dPass::Shadow(shadow) => self.record_shadow(shadow, encoder),
+                    Scene3dPass::Pbr(pbr) => self.record_pbr(pbr, encoder),
+                    Scene3dPass::WboitAccum(accum) => self.record_wboit_accum(accum, encoder),
+                    Scene3dPass::WboitResolve(resolve) => {
+                        Self::record_wboit_resolve(resolve, encoder);
+                    }
+                }
             }
-        }
+        });
         self.passes = passes;
         self.clear();
     }

@@ -6,6 +6,8 @@
 //! item takes) holds for the frame and for every layer alike. Items replay in
 //! the order they were recorded; that order is the compositing order.
 
+use flui_painting::paint::BlendMode;
+
 use crate::{
     error::Result,
     frame::RenderTarget,
@@ -71,22 +73,37 @@ impl GpuReplay {
         }
         if let Some(tail) = tail {
             let load = std::mem::replace(&mut run.first_load, wgpu::LoadOp::Load);
-            self.flush_segment(
-                tail,
-                ctx.viewport_size,
-                ctx.device,
-                ctx.queue,
-                ctx.pipelines,
-                ctx.resources,
-                ctx.encoder,
-                run.target,
-                load,
-            )?;
+            ctx.in_debug_group(ItemGroup::Segment, |ctx| {
+                self.flush_segment(
+                    tail,
+                    ctx.viewport_size,
+                    ctx.device,
+                    ctx.queue,
+                    ctx.pipelines,
+                    ctx.resources,
+                    ctx.encoder,
+                    run.target,
+                    load,
+                )
+            })?;
         }
         Ok(())
     }
 
+    /// Replays `item` inside the debug group of its kind ([`ItemGroup`]).
     fn replay_item(
+        &mut self,
+        index: usize,
+        item: DrawItem,
+        ctx: &mut ReplayContext<'_>,
+        run: &mut ItemRun<'_, '_>,
+    ) -> Result<()> {
+        ctx.in_debug_group(ItemGroup::of(&item), |ctx| {
+            self.replay_item_in_group(index, item, ctx, run)
+        })
+    }
+
+    fn replay_item_in_group(
         &mut self,
         index: usize,
         item: DrawItem,
@@ -228,6 +245,53 @@ impl GpuReplay {
             )?,
         }
         Ok(())
+    }
+}
+
+/// The debug group an item replays under, named for the pass kind it encodes
+/// and, for a layer or an advanced shape, the blend it composites with.
+#[derive(Clone, Copy, Debug)]
+enum ItemGroup {
+    Segment,
+    Backdrop,
+    Layer(BlendMode),
+    AdvancedBlend(BlendMode),
+    SsaaPath,
+    PathShadow,
+    ShaderFill,
+    Scene3d,
+    Filter,
+}
+
+impl ItemGroup {
+    fn of(item: &DrawItem) -> Self {
+        match item {
+            DrawItem::Segment(_) => Self::Segment,
+            DrawItem::Backdrop(_) => Self::Backdrop,
+            DrawItem::OpacityLayer(layer) => Self::Layer(layer.blend),
+            DrawItem::AdvancedShape(op) => Self::AdvancedBlend(op.mode),
+            DrawItem::SsaaPath(_) => Self::SsaaPath,
+            DrawItem::PathShadow(_) => Self::PathShadow,
+            DrawItem::ShaderFill(_) => Self::ShaderFill,
+            DrawItem::Spatial(_) => Self::Scene3d,
+            DrawItem::Filter(_) => Self::Filter,
+        }
+    }
+}
+
+impl std::fmt::Display for ItemGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Segment => f.write_str("FLUI Segment"),
+            Self::Backdrop => f.write_str("FLUI Backdrop"),
+            Self::Layer(blend) => write!(f, "FLUI Layer {blend:?}"),
+            Self::AdvancedBlend(blend) => write!(f, "FLUI Advanced Blend {blend:?}"),
+            Self::SsaaPath => f.write_str("FLUI SSAA Path"),
+            Self::PathShadow => f.write_str("FLUI Path Shadow"),
+            Self::ShaderFill => f.write_str("FLUI Shader Fill"),
+            Self::Scene3d => f.write_str("FLUI 3D Scene"),
+            Self::Filter => f.write_str("FLUI Filter"),
+        }
     }
 }
 

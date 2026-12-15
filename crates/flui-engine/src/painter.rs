@@ -668,20 +668,22 @@ impl FramePainter {
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         self.resources.uniform_pool_mut().begin_batch();
-        let result = self.replay.submit(
-            &mut items,
-            &mut self.segment_pool,
-            self.size,
-            self.surface_format,
-            &self.device,
-            &self.queue,
-            self.pipelines.current_mut(),
-            &mut self.resources,
-            &self.glyph_atlas,
-            encoder,
-            target,
-            initial_load,
-        );
+        let result = encoder.with_debug_group("FLUI Frame", |encoder| {
+            self.replay.submit(
+                &mut items,
+                &mut self.segment_pool,
+                self.size,
+                self.surface_format,
+                &self.device,
+                &self.queue,
+                self.pipelines.current_mut(),
+                &mut self.resources,
+                &self.glyph_atlas,
+                encoder,
+                target,
+                initial_load,
+            )
+        });
         // Flush staged uniform writes and unmap active StagingBelt chunks
         // before returning control to the submitter.
         self.resources.uniform_pool_mut().end_batch();

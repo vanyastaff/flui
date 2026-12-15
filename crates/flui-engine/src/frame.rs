@@ -6,6 +6,7 @@
 //! painter's context-wide work.
 
 pub(crate) mod damage;
+pub(crate) mod debug_group;
 pub(crate) mod encode_worker;
 pub(crate) mod encoder;
 pub(crate) mod painter_reports;

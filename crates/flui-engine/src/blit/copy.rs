@@ -31,8 +31,21 @@ impl SurfaceBlitter {
     }
 
     /// Writes `retained` to the surface, converting its colours when `output`
-    /// asks for it.
+    /// asks for it, inside the frame's presentation debug group.
     pub(crate) fn encode_presentation(
+        &mut self,
+        retained: &wgpu::Texture,
+        surface: &wgpu::Texture,
+        view: &wgpu::TextureView,
+        output: OutputEncoding,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
+        encoder.with_debug_group("FLUI Present", |encoder| {
+            self.encode_presentation_in_group(retained, surface, view, output, encoder)
+        })
+    }
+
+    fn encode_presentation_in_group(
         &mut self,
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
