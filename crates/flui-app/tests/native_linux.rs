@@ -244,7 +244,7 @@ pub(crate) fn child() {
     let (result, log) = flui_testing::log_capture::capture(|| {
         let application = Application::new()
             .config(AppConfig::new().title("native linux"))
-            .on_ready(move |handle| {
+            .on_ready(move |handle, _| {
                 drop(
                     handle
                         .request_show_main_window()

@@ -66,6 +66,14 @@ pub(in crate::app) mod placement;
     not(target_arch = "wasm32")
 ))]
 mod raster_idle_tests;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod window_host_tests;
 mod window_install;
 pub(in crate::app) mod window_routes;
 
@@ -89,6 +97,30 @@ mod terminal;
 pub(crate) use terminal::RunRaising;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod window_host;
+
+/// The loop's capability to open windows beyond the first (ADR-0446), while a
+/// desktop loop runs on this thread; `None` on the hosts that have one window
+/// (Android, iOS, the Web).
+fn loop_windows() -> Option<flui_view::Windows> {
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    {
+        window_host::loop_windows()
+    }
+    #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
+    {
+        None
+    }
+}
 
 #[cfg(target_os = "android")]
 use android::run_android;

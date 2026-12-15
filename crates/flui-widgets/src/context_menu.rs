@@ -26,6 +26,7 @@ use crate::interaction::{
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
 use crate::popup_menu::{MenuSession, Presenter};
+use flui_foundation::geometry::Offset;
 
 /// A region whose commands are reached through a context menu.
 ///
@@ -171,6 +172,9 @@ impl ViewState<ContextMenuArea> for ContextMenuAreaState {
             anchor: self.anchor.clone(),
             owner: self.owner.clone(),
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
+            style: None,
+            offset: Offset::ZERO,
+            name: "ContextMenuArea",
         };
         let content = view
             .child
