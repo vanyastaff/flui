@@ -889,6 +889,40 @@ fn a_held_act_is_answered_when_its_window_closes_or_its_lease_goes() {
     assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
 }
 
+/// A tap held until its target turns enabled is input its lease still has to play:
+/// `session.holds` asked through the lease while it is held says so, and lists no contact; once
+/// the target turns enabled and the tap has played, it says nothing is queued.
+#[test]
+fn a_held_act_is_input_its_lease_still_has_to_play() {
+    let (mut host, _agent, _window, lease, presses) = shown();
+    let mut tap = TapParams::new(named("Gated"));
+    tap.options = timeout(tap.options, 60_000);
+    let mut tap = ask::<method::ElementTap>(&lease, tap);
+    let _ = host.pump(Duration::from_millis(16));
+    assert!(tap.try_take().is_none(), "held while disabled");
+    let mut holds = lease.holds().expect("the inbox has room");
+    let held = answered(&mut host, &mut holds, 1)
+        .0
+        .expect("what the lease holds");
+    assert!(held.input_queued, "{held:?}");
+    assert!(held.pointers.is_empty(), "{held:?}");
+
+    let mut enable = ask::<method::ElementPerformAction>(
+        &lease,
+        ActParams::new(named("Enable"), ActionName::Invoke),
+    );
+    let _ = answered(&mut host, &mut enable, 2).0.expect("enabled");
+    let _ = answered(&mut host, &mut tap, 20)
+        .0
+        .expect("tapped once enabled");
+    assert_eq!(presses.gated.load(Ordering::SeqCst), 1);
+    let mut holds = lease.holds().expect("the inbox has room");
+    let played = answered(&mut host, &mut holds, 1)
+        .0
+        .expect("what the lease holds");
+    assert!(!played.input_queued, "{played:?}");
+}
+
 /// `scroll_until_visible` scrolls a viewport at a time until the element shows under the scrollable;
 /// ends `not_found` once the content stops moving, at the scroll extent's end and on a scrollable
 /// that does not scroll, well before its timeout.

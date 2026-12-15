@@ -50,10 +50,12 @@ impl flui_platform::WindowControl for HeadlessWindowControl {
     /// Counted as the window's observation, and queued for the host's next
     /// turn, which asks the window's guard and closes it (a window already
     /// gone has nothing left to close), as a runner's window queue does.
-    fn request_close(&self) {
+    fn request_close(&self, asker: flui_platform::CloseAsker) {
         self.window.chrome.borrow_mut().close_requests += 1;
         if !self.window.is_closed() {
-            self.close_asks.borrow_mut().push(self.presentation);
+            self.close_asks
+                .borrow_mut()
+                .push((self.presentation, asker));
         }
     }
 }

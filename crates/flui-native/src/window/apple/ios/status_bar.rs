@@ -18,7 +18,7 @@ use flui_platform::WindowId;
 
 use super::PointerLocks;
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::NSObjectProtocol;
 use objc2_ui_kit::{UIRectEdge, UIStatusBarStyle, UIViewController};
 
@@ -42,7 +42,7 @@ fn encode(style: SystemUiOverlayStyle) -> u8 {
 fn status_bar_style(code: u8) -> UIStatusBarStyle {
     match code {
         LIGHT_ICONS => UIStatusBarStyle::LightContent,
-        // `DarkContent` arrived in iOS 13, the floor.
+        // `DarkContent` arrived in iOS 13, below the floor.
         DARK_ICONS => UIStatusBarStyle::DarkContent,
         // The unset state: what a plain `UIViewController` reports, so an
         // unannotated window keeps the system's style.
@@ -161,12 +161,10 @@ impl FluiViewController {
         }
     }
 
-    /// Ask UIKit to read `prefersPointerLocked` again (iPadOS 14); below
-    /// 14 UIKit has no lock to ask for, and nothing is sent.
+    /// Ask UIKit to read `prefersPointerLocked` again (iPadOS 14, below the
+    /// floor).
     fn refresh_pointer_lock(&self) {
-        if self.respondsToSelector(sel!(setNeedsUpdateOfPrefersPointerLocked)) {
-            self.setNeedsUpdateOfPrefersPointerLocked();
-        }
+        self.setNeedsUpdateOfPrefersPointerLocked();
     }
 }
 

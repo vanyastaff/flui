@@ -25,12 +25,14 @@ checks the original owner generation and current admission before publishing the
 service. Refused futures retire outside the app borrow. The completion channel
 is registered before the executor can synchronously run accepted work.
 
-`WindowRequest` observes installation of either a shown main window or a
-content-bearing secondary window. The immediate `Result` from `open_window`
-describes admission and native creation; the receipt settles after publication
-and initialization, including renderer, mount and installer failure. Dropping the
-observer does not cancel accepted installation. Success identifies an installed
-presentation; it promises neither compositor presentation nor native focus.
+`WindowRequest` observes installation of a shown main window. A window beyond
+the first is opened through `Windows` (ADR-0446): `Windows::open` answers
+admission, and the returned `OpenWindow`'s state settles after native creation,
+publication, initialization and the first frame that builds its root, including
+renderer, mount, installer and root failure. Dropping the `OpenWindow` before
+the installation began cancels the open; once it began, the open finishes and
+its window is asked to close. Success identifies an installed presentation; it
+promises neither compositor presentation nor native focus.
 
 The runtime owner's callback containment boundary emits a typed failure report
 for the affected address before returning its runtime lease. This report does not
@@ -63,7 +65,7 @@ unsupported storage admission. `installed_frame_driver_contract` checks deadline
 folding while an installed native driver is leased, eligibility changes and
 sibling retirement.
 `secondary_installation_contract` observes successful initialization, early close
-and initialization panic through the receipt. It also checks typed renderer and
+and initialization panic through the open's state. It also checks typed renderer and
 installer failure, cancellation after owner replacement, and shutdown of multiple
 pending windows when a receiver's waker panics. `owner_delivery_contract` observes
 typed failure delivery and preserved cross-runtime work after containment.

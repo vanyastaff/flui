@@ -287,3 +287,66 @@ fn validate_radii(radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
         Err(GeometryError::InvalidRadius)
     }
 }
+
+/// The rounded box a draw's clip slot carries for a shape of these fitted
+/// `bounds` and `corners` (clockwise from the top left): local bounds and one
+/// radius a corner, `[x, y, w, h, tl, tr, br, bl]`.
+///
+/// The slot's distance function reads one radius a corner and picks the
+/// corner by the quadrant of the box, so a slot is the shape only where every
+/// corner is circular and no wider than half the shorter side, at the slot's
+/// precision. `None` for any other shape, whose draws read the clip chain's
+/// mask, and for a box without area, whose slot the shader reads as no clip
+/// (`clipAlpha` in `shaders/include/clip.wgsl`).
+fn slot_layout(bounds: Rect<f64>, corners: [Radius<f64>; 4]) -> Option<[f32; 8]> {
+    let (width, height) = (bounds.width() as f32, bounds.height() as f32);
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let half = 0.5 * width.min(height);
+    let [top_left, top_right, bottom_right, bottom_left] = corners.map(|corner| {
+        let radius = corner.x as f32;
+        (radius == corner.y as f32 && radius <= half).then_some(radius)
+    });
+    Some([
+        bounds.left() as f32,
+        bounds.top() as f32,
+        width,
+        height,
+        top_left?,
+        top_right?,
+        bottom_right?,
+        bottom_left?,
+    ])
+}
+
+/// The slot of a rounded rectangle, fitted as hit testing and the mask fit
+/// it ([`RRect::normalized`]), where a slot is that shape ([`slot_layout`]).
+pub(crate) fn rrect_slot(rrect: RRect) -> Option<[f32; 8]> {
+    let rrect = rrect.normalized();
+    slot_layout(
+        rrect.rect,
+        [
+            rrect.top_left,
+            rrect.top_right,
+            rrect.bottom_right,
+            rrect.bottom_left,
+        ],
+    )
+}
+
+/// The slot of a rounded superellipse, fitted as the mask fits it
+/// ([`RSuperellipse::normalized`]), where a slot is that shape
+/// ([`slot_layout`]).
+pub(crate) fn rsuperellipse_slot(rse: RSuperellipse) -> Option<[f32; 8]> {
+    let rse = rse.normalized();
+    slot_layout(
+        rse.outer_rect(),
+        [
+            rse.tl_radius(),
+            rse.tr_radius(),
+            rse.br_radius(),
+            rse.bl_radius(),
+        ],
+    )
+}

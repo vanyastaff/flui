@@ -155,6 +155,11 @@ impl HeldActs {
         dropped
     }
 
+    /// Whether an act asked through `lease` is held, whether or not anyone awaits it.
+    pub(super) fn holds_for(&self, lease: LeaseId) -> bool {
+        self.acts.iter().any(|act| act.lease == lease)
+    }
+
     /// The earliest deadline that wakes the owner: every act's, a scroll's whose step is under
     /// way included, since the pass at the deadline answers it whether or not a frame comes.
     fn next_deadline(&self) -> Option<Instant> {

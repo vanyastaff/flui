@@ -120,7 +120,8 @@ Chosen option: 2, because it is the only one that holds every driver.
   to the loop to stay until the user closes it, which a launch callback does with a window it does
   not keep. `Windows::open` is `#[must_use]`. `WindowHandle::request_close` asks with
   `CloseReason::Owner` too (`crates/flui-app/src/app/window_control.rs`), so its refusal is
-  recorded as the window's close and never settles as a quit's consent.
+  recorded as the window's close and never settles as a quit's consent. `WindowHandle::request_user_close`
+  asks as `CloseReason::User` for a control the user pressed (the drawn caption close button).
 - **Removed.** `WindowPolicy`, `open_window`, `open_secondary_window` and the open variants of
   `AppWindowError` (`NoOwnerLoop`, `UnsupportedPolicy` and the causes `OpenError` now carries) go.
   `Shared` refuses content and has no caller: state shared by windows is ADR-0266 §5's app-scope
@@ -184,13 +185,15 @@ Held now:
   a quit and a user's close read `Closed`; a development restart fails the earlier application's
   pending open as `Failed(Quitting)`. An admitted open holds a window reservation until it is
   cancelled or installed (`window_host_tests`).
-
-Still owed ([gaps](../gaps.md#unstable-windows-stays-beside-windows)):
-
-- trybuild: `BuildContext` has no `windows`;
-- `LifecycleContext::windows` returns `None` on the web host;
-- `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
-  outside `docs/plans`, its trybuild cases and `compile_fail` doctest included.
+- `crates/flui-view/tests/ui/build_context_has_no_windows.rs` (trybuild): `BuildContext` has no
+  `windows`.
+- `a_runtime_built_without_a_desktop_loop_lends_no_windows` (`window_host_tests`): a UI runtime
+  built where no desktop loop runs, as the web, Android and iOS hosts build theirs, lends its
+  widgets no `Windows`; on those targets `loop_windows` is `None` alone.
+- `git grep -w` finds no `unstable-windows` or `open_secondary_window` outside `docs/plans`, this
+  record and the changelog; `WindowPolicy` only in the sentences this record supersedes (ADR-0211
+  §4, ADR-0266 §5) and in ADR-0266's context and options; and `open_window` only as
+  `flui-native`'s platform call and `flui-testing`'s headless host and capture site.
 
 ## Pros and cons of the options
 

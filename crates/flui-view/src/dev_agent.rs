@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use flui_protocol::events::Event;
 use flui_protocol::method::{Addressed, WindowMethod};
-use flui_protocol::session::ClientRole;
+use flui_protocol::session::{ClientRole, WindowHolds};
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, tree::WindowId,
 };
@@ -396,14 +396,36 @@ impl WindowLease {
                 ),
             ));
         }
+        let (call, answer) = WindowCall::new::<M>(params);
+        self.send(call)?;
+        Ok(answer)
+    }
+
+    /// Ask the window what this lease holds in it (`session.holds`, ADR-0421 §6): the owner
+    /// answers at its next drain, after every call the lease sent before this one, from the
+    /// lease's record and the input it holds then; `input_queued` says input those calls queued
+    /// is still to play.
+    ///
+    /// # Errors
+    ///
+    /// `gone` (kind `window`) once the window has closed and ended the lease; `busy` when the
+    /// owner's inbox is full; `shutting_down` when the owner has gone. The answer is `gone` when
+    /// the window closes or the lease ends before the owner reads the record, `platform` when
+    /// reading it panicked, and `shutting_down` when the owner goes first.
+    pub fn holds(&self) -> Result<AgentAnswer<WindowHolds>, ErrorObject> {
+        let (call, answer) = WindowCall::holds();
+        self.send(call)?;
+        Ok(answer)
+    }
+
+    /// Enqueue `call` on the window's owner, while the window is open and the lease not ended.
+    fn send(&self, call: WindowCall) -> Result<(), ErrorObject> {
         let port = self
             .port
             .upgrade()
             .filter(|port| port.is_open() && !self.is_ended())
             .ok_or_else(|| window_gone(self.window))?;
-        let (call, answer) = WindowCall::new::<M>(params);
-        port.call(self.id, call)?;
-        Ok(answer)
+        port.call(self.id, call)
     }
 
     /// The lease's one stream: its subscriptions' events and its recordings' rows, bounded, with

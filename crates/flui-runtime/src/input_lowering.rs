@@ -605,6 +605,18 @@ fn key_named(name: &str) -> Result<Key, LoweringError> {
     Ok(Key::character(name))
 }
 
+/// The name the protocol gives `key`, the inverse of [`key_named`]: its W3C name, the text it
+/// types, or `Dead`.
+pub(crate) fn key_name(key: &Key) -> String {
+    match key {
+        Key::Character(text) => text.as_str().to_owned(),
+        Key::Named(named) => named.as_str().to_owned(),
+        Key::Dead(_) => "Dead".to_owned(),
+        // A key a later platform release adds, which no sequence can name.
+        _ => NamedKey::Unidentified.as_str().to_owned(),
+    }
+}
+
 fn ime_event(action: &ImeAction) -> Result<ImeEvent, LoweringError> {
     match action {
         ImeAction::SetComposition {
@@ -1279,5 +1291,23 @@ impl Held {
         };
         out.push(made);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::input::keyboard::NamedKey;
+
+    use super::{key_name, key_named};
+
+    /// `key_name` gives back the name `key_named` read, for every W3C key name, a dead key and
+    /// the text a key types: `session.holds` lists a key as the sequence named it.
+    #[test]
+    fn key_name_is_the_inverse_of_key_named() {
+        let names = NamedKey::ALL.iter().map(|named| named.as_str());
+        for name in names.chain(["a", "A", "é", "1", " ", "Dead"]) {
+            let key = key_named(name).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(key_name(&key), name, "{key:?}");
+        }
     }
 }

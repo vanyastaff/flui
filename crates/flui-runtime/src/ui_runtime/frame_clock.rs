@@ -353,8 +353,8 @@ impl UiRuntime {
     /// owns the lost device.
     ///
     /// The primary is the right address because a UI runtime has content in its
-    /// primary presentation only: `flui-app` admits content in a secondary
-    /// window only under `WindowPolicy::Isolated`, which gives the window its
+    /// primary presentation only: `flui-app` opens a window beyond the first
+    /// through `Windows`, which gives the window its
     /// own UI runtime, so a device is never shared with a content-bearing
     /// non-primary presentation. A shared UI runtime that admits content in
     /// several presentations would have to address the presentation that owns
@@ -606,10 +606,11 @@ impl UiRuntime {
     /// its [tree work](Self::has_pending_tree_work), its
     /// [input work](Self::has_pending_input_work) or its
     /// [due work](Self::has_pending_due_work).
-    /// The runner's frame gate keeps itself open on it. Production may host
-    /// multiple presentations, although secondary windows are contentless
-    /// today, so the union must remain presentation-wide rather than assuming
-    /// the primary is the UI runtime's only source of pending work.
+    /// The runner's frame gate keeps itself open on it. A UI runtime can host
+    /// several presentations (`assemble_presentation`), though the runners
+    /// give each window a runtime of its own, so the union stays
+    /// presentation-wide rather than assuming the primary is the UI runtime's
+    /// only source of pending work.
     /// This observation applies no invalidation, queries no deadline extension
     /// and invokes no observer or diagnostics. Queued requests, including ones
     /// whose attachment later retired, contribute until the next owner turn.

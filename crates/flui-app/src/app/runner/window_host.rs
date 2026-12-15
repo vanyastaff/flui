@@ -32,9 +32,9 @@
 //!   frame (ADR-0391) answers the open at its first scene, since no widget
 //!   frame runs while the plugin draws: `installed`, unless a panic
 //!   the tree recovered from was reported before it;
-//! - an ask is the close a window's own `WindowHandle::request_close` makes,
-//!   put to its close guard and the close-request handler for
-//!   [`CloseReason::Owner`](flui_view::CloseReason::Owner);
+//! - an ask is the close a window's own `WindowHandle::request_close` or `request_user_close` makes,
+//!   put to its close guard and the close-request handler for the asker's reason,
+//!   [`CloseReason::Owner`](flui_view::CloseReason::Owner) or [`CloseReason::User`](flui_view::CloseReason::User);
 //! - a close without asking is queued as the close a guard let through;
 //! - each window that closes reaches [`WindowTable::closed`] from
 //!   `close_this_window`, the close every runner window goes through;
@@ -42,8 +42,8 @@
 //!   or mounting with [`OpenError::Quitting`], through
 //!   `cancel_queued_windows`: the waiting and mounting ones in
 //!   `cancel_waiting_opens`, which it runs first, and an installing one (its
-//!   completion still queued) through that completion's `Answer::cancel`; a
-//!   quit refuses a later open with it.
+//!   completion still queued) by failing that completion's open; a quit
+//!   refuses a later open with it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -466,13 +466,16 @@ impl TableOpen {
         let Some(config) = self.config.borrow_mut().take() else {
             return;
         };
-        let reservation = self.reservation.borrow_mut().take();
+        // Taken only here or by a cancel, which answered the open first.
+        let Some(reservation) = self.reservation.borrow_mut().take() else {
+            return;
+        };
         let started = catch(|| {
             super::secondary_window::open_table_window(
                 config,
                 Rc::clone(&self.root),
                 reservation,
-                super::secondary_window::Answer::Table(Rc::clone(self)),
+                Rc::clone(self),
             )
         });
         match started {
@@ -559,9 +562,7 @@ impl TableOpen {
             | AppWindowError::InstallerPanicked { message } => {
                 OpenError::Panicked(message.to_string())
             }
-            AppWindowError::Cancelled | AppWindowError::AdmissionClosed => self.stopped(),
-            AppWindowError::NoOwnerLoop => OpenError::LoopGone,
-            error @ AppWindowError::UnsupportedPolicy { .. } => OpenError::Native(Rc::new(error)),
+            AppWindowError::Cancelled => self.stopped(),
         }
     }
 
@@ -588,6 +589,25 @@ impl TableOpen {
                 }
             })
             .unwrap_or(OpenError::LoopGone)
+    }
+}
+
+#[cfg(test)]
+impl TableOpen {
+    /// The record of the open of `ticket` in `table`, admitted on the loop
+    /// this thread runs, for a test that queues the window's installation by
+    /// hand; its outcome is answered to `table` as the runner answers it.
+    pub(super) fn for_test(table: &Rc<WindowTable>, ticket: OpenTicket) -> Rc<Self> {
+        Rc::new(Self {
+            table: Rc::downgrade(table),
+            ticket,
+            root: Rc::default(),
+            config: RefCell::new(None),
+            reservation: RefCell::new(None),
+            loop_identity: APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity)),
+            first_mount: Rc::default(),
+            answered: Cell::new(false),
+        })
     }
 }
 

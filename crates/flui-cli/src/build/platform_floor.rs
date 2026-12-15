@@ -14,7 +14,7 @@ pub(crate) const MACOS_AARCH64: (u32, u32, u32) = (11, 0, 0);
 pub(crate) const MACOS_X86_64: (u32, u32, u32) = (10, 13, 0);
 
 /// The lowest iOS release FLUI supports, as (major, minor, patch).
-pub(crate) const IOS: (u32, u32, u32) = (13, 0, 0);
+pub(crate) const IOS: (u32, u32, u32) = (15, 0, 0);
 
 /// The Android `minSdk`: the lowest API level FLUI supports.
 pub(crate) const ANDROID_MIN_SDK: u32 = 23;

@@ -13,9 +13,10 @@
 //! said; the controller answers `prefersPointerLocked` from it.
 //!
 //! UIKit's and GameController's notification names are read from the loaded
-//! frameworks at run time ([`exported_string`]): their symbols exist from
-//! iPadOS 14, and a linked reference would keep the app from loading on the
-//! iOS 13 floor. Where UIKit has no lock notification, no window locks.
+//! frameworks at run time ([`exported_string`]). Their symbols exist from
+//! iPadOS 14, below the floor, so a linked reference would serve as well
+//! (`docs/gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices`).
+//! Where UIKit has no lock notification, no window locks.
 
 use std::cell::RefCell;
 use std::ffi::CStr;

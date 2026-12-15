@@ -148,8 +148,8 @@ pub(crate) mod ios {
     }
 
     /// Decide the [`IosPointerStyle`] for `cursor` given the device's
-    /// `pointer_absence` gate (`None` on iPad >= 13.4, `Some(NotOnThisDevice)`
-    /// on iPhone or iOS < 13.4).
+    /// `pointer_absence` answer (`None` on an iPad, `Some(NotOnThisDevice)`
+    /// on an iPhone).
     pub(crate) fn decide(
         absence: Option<CapabilityAbsence>,
         cursor: &Cursor,
@@ -269,7 +269,7 @@ pub(crate) mod ios {
         }
 
         impl PointerCursor {
-            /// Install a `UIPointerInteraction` on `view` for iPadOS 13.4+.
+            /// Install a `UIPointerInteraction` on `view`.
             pub(crate) fn install(view: &UIView, mtm: MainThreadMarker) -> Self {
                 let delegate = FluiPointerDelegate::new(mtm);
                 let interaction = UIPointerInteraction::initWithDelegate(
@@ -300,7 +300,6 @@ mod tests {
     use flui_platform::{Cursor, CursorError, CursorImage, UnsupportedReason};
 
     use crate::version::gate::android::AndroidApi;
-    use crate::version::gate::apple::AppleVersion;
     use crate::window::capabilities::pointer_absence;
 
     fn sample_image() -> Cursor {
@@ -364,42 +363,41 @@ mod tests {
     }
 
     #[test]
-    fn ios_cursor_maps_styles_and_gates_ipad_13_4() {
+    fn ios_cursor_maps_styles_and_refuses_an_iphone() {
         use super::ios::IosPointerStyle;
 
-        let ipad_13_4 = pointer_absence(AppleVersion::new(13, 4, 0), true);
-        let ipad_13_3 = pointer_absence(AppleVersion::new(13, 3, 0), true);
-        let iphone_17 = pointer_absence(AppleVersion::new(17, 0, 0), false);
+        let ipad = pointer_absence(true);
+        let iphone = pointer_absence(false);
 
-        assert!(ipad_13_4.is_none());
+        assert!(ipad.is_none());
         assert!(matches!(
-            super::ios::decide(ipad_13_3, &Cursor::Icon(CursorIcon::Text)),
+            super::ios::decide(iphone, &Cursor::Icon(CursorIcon::Text)),
             Err(CursorError::Unsupported(u)) if u.reason == UnsupportedReason::NotOnThisDevice
         ));
         assert!(matches!(
-            super::ios::decide(iphone_17, &Cursor::Icon(CursorIcon::Default)),
+            super::ios::decide(iphone, &Cursor::Icon(CursorIcon::Default)),
             Err(CursorError::Unsupported(u)) if u.reason == UnsupportedReason::NotOnThisDevice
         ));
         assert!(matches!(
-            super::ios::decide(ipad_13_4, &sample_image()),
+            super::ios::decide(ipad, &sample_image()),
             Err(CursorError::Unsupported(u)) if u.reason == UnsupportedReason::NotOnThisPlatform
         ));
 
         assert_eq!(
-            super::ios::decide(ipad_13_4, &Cursor::Hidden).expect("hidden"),
+            super::ios::decide(ipad, &Cursor::Hidden).expect("hidden"),
             IosPointerStyle::Hidden
         );
         assert_eq!(
-            super::ios::decide(ipad_13_4, &Cursor::Icon(CursorIcon::Text)).expect("text"),
+            super::ios::decide(ipad, &Cursor::Icon(CursorIcon::Text)).expect("text"),
             IosPointerStyle::VerticalBeam
         );
         assert_eq!(
-            super::ios::decide(ipad_13_4, &Cursor::Icon(CursorIcon::VerticalText))
+            super::ios::decide(ipad, &Cursor::Icon(CursorIcon::VerticalText))
                 .expect("vertical text"),
             IosPointerStyle::HorizontalBeam
         );
         assert_eq!(
-            super::ios::decide(ipad_13_4, &Cursor::Icon(CursorIcon::Pointer)).expect("pointer"),
+            super::ios::decide(ipad, &Cursor::Icon(CursorIcon::Pointer)).expect("pointer"),
             IosPointerStyle::SystemDefault
         );
     }

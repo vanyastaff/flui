@@ -58,7 +58,7 @@ impl WindowControl for StubControl {
         self.submitted.borrow_mut().push(admitted.command().clone());
         Ok(())
     }
-    fn request_close(&self) {
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {
         self.closes.set(self.closes.get() + 1);
     }
 }
@@ -260,7 +260,7 @@ impl WindowControl for Overtaken {
     fn submit(&self, _: WindowCommand) -> Result<(), SubmitError> {
         Ok(())
     }
-    fn request_close(&self) {}
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {}
 }
 
 #[test]

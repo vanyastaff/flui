@@ -37,8 +37,8 @@ use flui_protocol::{
     inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
     locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
     session::ClientRole, session::Empty, session::Placement, session::Platform,
-    session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition,
-    wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
+    wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -359,6 +359,11 @@ impl UiRuntime {
         call: WindowCall,
         report: &mut DrainReport,
     ) {
+        // The ask of what the lease holds is the one call that is no window method.
+        let call = match call.open_holds() {
+            Ok(reply) => return self.serve_holds(presentation, lease, &reply, report),
+            Err(call) => call,
+        };
         let window = super::agent::window_of(presentation);
         let state = self.presentations.get(presentation);
         let role = state
@@ -390,10 +395,61 @@ impl UiRuntime {
         }
         flui_protocol::for_each_window_method!(dispatch)
     }
+
+    /// Answers the ask of what `lease` holds in `presentation` (`session.holds`, ADR-0421 §6) in
+    /// the drain that takes it: the lease's record and the input it holds now, with
+    /// `input_queued` set while input its earlier calls queued is still to play. A lease no
+    /// longer in the table is answered `gone`. A panic while the record is read answers the ask
+    /// `platform` (`AgentError::Panicked`) before it continues, so the asker never finds the reply
+    /// dropped unsent while the owner lives.
+    fn serve_holds(
+        &self,
+        presentation: PresentationId,
+        lease: LeaseId,
+        reply: &Reply<WindowHolds>,
+        report: &mut DrainReport,
+    ) {
+        let window = super::agent::window_of(presentation);
+        let read = catch(|| {
+            if self.presentations.get(presentation).is_none() {
+                return Err(AgentError::PresentationGone);
+            }
+            self.lease_holds(presentation, lease)
+                .ok_or(AgentError::LeaseEnded)
+        });
+        match read {
+            Ok(answer) => {
+                if answer.is_ok() {
+                    report.invoked += 1;
+                } else {
+                    report.dropped_stale += 1;
+                }
+                // The asker's waker runs contained inside the send.
+                reply.send(answer.map_err(|error| error.into_error(window)));
+            }
+            Err(payload) => {
+                report.invoked += 1;
+                let mut first = FirstPanic::from(payload);
+                first.contain(|| reply.send(Err(AgentError::Panicked.into_error(window))));
+                if self.has_queued_work() {
+                    // The owner wake runs contained before the panic continues.
+                    first.contain(|| self.sender_prototype.wake_owner());
+                }
+                first.resume();
+            }
+        }
+    }
 }
 
-/// Answers `call` with `error`, whichever window method it is.
+/// Answers `call` with `error`, whichever window method it is, or the ask of a lease's holds.
 fn refuse_call(call: WindowCall, error: &ErrorObject) {
+    let call = match call.open_holds() {
+        Ok(reply) => {
+            reply.send(Err(error.clone()));
+            return;
+        }
+        Err(call) => call,
+    };
     macro_rules! refuse {
         ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
             $(

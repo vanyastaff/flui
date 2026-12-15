@@ -1097,6 +1097,19 @@ impl SubmitError {
     }
 }
 
+/// Who asked a window to close through [`WindowControl::request_close`], which
+/// the host's close consultation reports to the window's close guard and the
+/// application's close-request handler as the reason for the close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CloseAsker {
+    /// The user, through a control of the application's own drawing (a caption
+    /// close button): the close is the user's, as the title bar's button is.
+    User,
+    /// The application's code, with no user gesture behind it.
+    Owner,
+}
+
 /// The control surface the framework gives app code over one window
 /// (ADR-0237 decision 4). The host implements it over its window; a handle in
 /// the view layer calls it.
@@ -1113,8 +1126,8 @@ pub trait WindowControl {
     /// or [`SubmitError::Closed`] after the window closed.
     fn submit(&self, command: WindowCommand) -> Result<(), SubmitError>;
 
-    /// Ask the window to close through the vetoed close path.
-    fn request_close(&self);
+    /// Ask the window to close through the vetoed close path, as `asker`.
+    fn request_close(&self, asker: CloseAsker);
 }
 
 /// The fields of a [`WindowState`] other than its revision, public: the

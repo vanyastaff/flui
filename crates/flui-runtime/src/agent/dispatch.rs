@@ -31,13 +31,14 @@ use std::task::Waker;
 use std::time::Duration;
 
 use flui_protocol::method::{
-    Addressed, EventsSubscribe, EventsUnsubscribe, Method, WindowList, WindowMethod,
+    Addressed, EventsSubscribe, EventsUnsubscribe, Method, SessionHolds, WindowList, WindowMethod,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
     error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
     events::Subscription, method::METHODS, method::MethodRow, method::ServedBy,
-    session::ClientRole, session::Empty, tree::WindowId, window::Windows,
+    session::ClientRole, session::Empty, session::Holds, session::WindowHolds, tree::WindowId,
+    window::Windows,
 };
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 use serde::Serialize;
@@ -49,8 +50,9 @@ use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
-/// The method the app answers itself, not one of its windows.
-const APPS_OWN: &[&str] = &[WindowList::NAME];
+/// The methods the conversation answers itself, not through one window's lease: the app's
+/// windows, and what its leases hold, which it asks of each.
+const APPS_OWN: &[&str] = &[SessionHolds::NAME, WindowList::NAME];
 
 /// Whether the agent answers `method`: the app's own, or a window method this build's windows
 /// answer.
@@ -127,6 +129,8 @@ enum Work {
     /// A window method, waiting for the conversation's lease on the window and then for the
     /// window's answer.
     Window(Box<dyn WindowAnswer>),
+    /// `session.holds`, waiting for each window's answer through the conversation's lease on it.
+    Holds(HoldsAsked),
 }
 
 impl Running {
@@ -141,13 +145,16 @@ impl Running {
         let answered = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
             Work::Window(answer) => answer.poll(leases, waker),
+            Work::Holds(asked) => asked.poll(leases, waker),
         };
         if answered.is_some() {
             return answered;
         }
         if self.deadline.is_some_and(|deadline| now >= deadline) {
             let sent = match &self.work {
-                Work::Done(_) => true,
+                // A read: the asks it sent are let go with it, and a lease it waited on stays
+                // the conversation's.
+                Work::Done(_) | Work::Holds(_) => true,
                 Work::Window(answer) => answer.is_sent(),
             };
             if !sent && let Some(window) = self.window {
@@ -206,6 +213,14 @@ pub(super) fn start(
         WindowList::NAME => Routed::done(serve::<WindowList>(params, |_| {
             Ok(Windows::new(shared.registry.list()))
         })),
+        SessionHolds::NAME => match parse::<SessionHolds>(params) {
+            Ok(Empty {}) => Routed {
+                work: Work::Holds(HoldsAsked::new(app, leases)),
+                holds_for: Duration::ZERO,
+                window: None,
+            },
+            Err(error) => Routed::done(Err(error)),
+        },
         EventsSubscribe::NAME => match parse::<EventsSubscribe>(params.clone()) {
             Ok(asked) => match app_events(&asked.events) {
                 Ok(true) => Routed::done(app.subscribe(shared)),
@@ -389,6 +404,98 @@ where
     }
 }
 
+/// `session.holds` asked of each window the conversation holds a lease on (ADR-0421 §6): each
+/// window is asked through its lease once the lease is open, and its owner answers in the drain
+/// that takes the ask, after every call the lease sent before it; `input_queued` names the input
+/// those calls still have to play. A window that closed, or whose owner went, before the ask or
+/// while it was asked, is left out: its lease holds nothing. Any other failure, `busy` and a
+/// panic while the owner read the record among them, fails the whole answer.
+struct HoldsAsked {
+    /// The windows whose lease is not open yet, or is open and not asked yet.
+    unasked: Vec<WindowId>,
+    /// The asks sent, by window.
+    asked: BTreeMap<WindowId, AgentAnswer<WindowHolds>>,
+    /// The answers taken, by window.
+    answered: BTreeMap<WindowId, WindowHolds>,
+    /// The conversation's subscriptions to the app's events, read as the request started.
+    app_subscriptions: Vec<u64>,
+}
+
+impl HoldsAsked {
+    /// The ask of every lease the conversation holds; the leases spent are let go first.
+    fn new(app: &AppSubscriptions, leases: &mut Leases) -> Self {
+        Self {
+            unasked: leases.live_windows(),
+            asked: BTreeMap::new(),
+            answered: BTreeMap::new(),
+            app_subscriptions: app.numbers(),
+        }
+    }
+
+    /// The answer once every window asked has answered, registering `waker` while one has not.
+    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>> {
+        let mut waiting = Vec::new();
+        for window in std::mem::take(&mut self.unasked) {
+            let lease = match leases.ready(window, waker) {
+                None => {
+                    waiting.push(window);
+                    continue;
+                }
+                Some(Ok(lease)) => lease,
+                // A lease the window refused, or whose window closed, holds nothing.
+                Some(Err(_)) => continue,
+            };
+            if lease.is_ended() {
+                continue;
+            }
+            match lease.holds() {
+                Ok(answer) => {
+                    self.asked.insert(window, answer);
+                }
+                Err(error) if holds_nothing(&error) => {}
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        self.unasked = waiting;
+        let mut failed = None;
+        self.asked.retain(|window, answer| {
+            // Registered before the answer is looked at, so one sent in between still wakes.
+            answer.register(waker);
+            match answer.try_take() {
+                None => true,
+                Some(Ok(holds)) => {
+                    self.answered.insert(*window, holds);
+                    false
+                }
+                // The window closed, or its owner went, while it was asked: its lease ended,
+                // holding nothing.
+                Some(Err(error)) if holds_nothing(&error) => false,
+                Some(Err(error)) => {
+                    failed.get_or_insert(error);
+                    false
+                }
+            }
+        });
+        if let Some(error) = failed {
+            return Some(Err(error));
+        }
+        if !self.unasked.is_empty() || !self.asked.is_empty() {
+            return None;
+        }
+        let windows: Vec<WindowHolds> = std::mem::take(&mut self.answered).into_values().collect();
+        let holds = Holds::new(windows, std::mem::take(&mut self.app_subscriptions));
+        Some(encode::<SessionHolds>(holds))
+    }
+}
+
+/// Whether `error`, from a window asked what its lease holds, says the lease holds nothing: the
+/// window closed (`gone`), or its owner went without answering (`shutting_down`), which ended
+/// every lease of it. The owner answers a panic while it reads the record (`platform`), so a
+/// reply dropped unsent means only that the owner went with the ask in its inbox.
+fn holds_nothing(error: &ErrorObject) -> bool {
+    matches!(error.code, ErrorCode::Gone | ErrorCode::ShuttingDown)
+}
+
 /// `M`'s parameters, from the request's.
 fn parse<M: Method>(params: Value) -> Result<M::Params, ErrorObject>
 where
@@ -480,6 +587,11 @@ pub(super) struct AppSubscriptions {
 }
 
 impl AppSubscriptions {
+    /// The numbers of the conversation's subscriptions to the app's events, in order.
+    fn numbers(&self) -> Vec<u64> {
+        self.live.keys().copied().collect()
+    }
+
     /// A subscription reading the app's events from now on, within the conversation's bound.
     fn subscribe(&mut self, shared: &Shared) -> Result<Value, ErrorObject> {
         if self.live.len() >= shared.limits.subscriptions {
@@ -560,6 +672,17 @@ impl Slot {
 pub(super) struct Leases(BTreeMap<WindowId, Slot>);
 
 impl Leases {
+    /// The windows whose lease is asked for, or delivered and not ended, in window order; the
+    /// leases spent are let go first.
+    fn live_windows(&mut self) -> Vec<WindowId> {
+        self.0.retain(|_, slot| !slot.is_spent());
+        self.0
+            .iter()
+            .filter(|(_, slot)| !matches!(slot, Slot::Open(lease) if lease.is_ended()))
+            .map(|(window, _)| *window)
+            .collect()
+    }
+
     /// Ask `window` for a lease in `role`, unless the conversation holds one on it; the leases
     /// of windows that closed are let go first.
     fn open(&mut self, window: &AgentWindow, role: ClientRole) -> Result<(), ErrorObject> {

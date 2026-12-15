@@ -66,14 +66,14 @@ Around them:
 | A conversation frees the driver's seat before its leases are dropped: `Drop for Session` runs, then its fields go | `agent/session.rs:555` |
 | A call whose answer timed out stays queued and runs at the owner's next drain; only a wait and a held act whose asker went are let go | `crates/flui-runtime/src/agent/mod.rs:37`; `ui_runtime/agent_wait.rs:137`; `ui_runtime/agent_held.rs:234` |
 | No request can be withdrawn, and a wait holds out up to 24 hours while the conversation serves one request at a time | `crates/flui-protocol/src/wait.rs:106` |
-| `flui mcp` dials again inside a call and tells its caller nothing: a broken connection is replaced, and a call that does not change the app is sent again | `crates/flui-cli/src/agent/mcp.rs:482`, `:541` |
+| `flui mcp` dials again inside a call and tells its caller nothing: a broken connection is replaced, and a call that does not change the app is sent again | `crates/flui-cli/src/agent/mcp.rs:496`, `:555` |
 | The CLI's client queues incoming lines without a bound, and `flui mcp` reads them only while a request waits | `crates/flui-cli/src/agent/client.rs:111`, `:170` |
 | A recording's and a subscription's number is counted from 1 on each connection, so a number names another recording on the next | `crates/flui-protocol/src/record.rs:88`; `events.rs:89` |
 | A window's handle is its presentation's number and an element's is its node's generational id: both start again in the process that replaces the app | `ui_runtime/agent.rs:424`; `crates/flui-protocol/src/tree.rs:131` |
-| `recording.start` (`record.start` in the code), `perf.start` and `events.subscribe` are `read_only` rows that leave state: a start that timed out is answered retry `soon`, and the retry starts a second | `crates/flui-protocol/src/method.rs:77` (`changes_app`), `:514`, `:547`, `:553` |
+| `recording.start` (`record.start` in the code), `perf.start` and `events.subscribe` are `read_only` rows that leave state: a start that timed out is answered retry `soon`, and the retry starts a second | `crates/flui-protocol/src/method.rs:77` (`changes_app`), `:676`, `:669`, `:635` |
 | A recording's and a subscription's window are kept by the conversation in a map from its number, beside the summary it counts as rows pass | `agent/dispatch.rs:550`, `:766` |
-| The shipped server speaks the handshake revisions only, declares tools only, and writes one or two of the four hints | `mcp.rs:52`, `:146`, `:166`, `:212` |
-| `app.launch` (`session.launch` in the code) is a core row and takes any executable with arguments | `method.rs:585`; `crates/flui-protocol/src/session.rs:283` |
+| The shipped server speaks the handshake revisions only, declares tools only, and writes one or two of the four hints | `mcp.rs:54`, `:149`, `:169`, `:215` |
+| `app.launch` (`session.launch` in the code) is a core row and takes any executable with arguments | `method.rs:571`; `crates/flui-protocol/src/session.rs:283` |
 | Four shipped tools hold state as observers: `flui record` a recording, `flui perf record` a span, `flui run` the build status and a subscription to its reloads | `crates/flui-cli/src/commands/record.rs:62`; `commands/perf/record.rs:65`; `agent/build_report.rs:71`; `agent/reload_outcome.rs:173` |
 | MCP 2026-07-28 has no session: the tool set "MUST NOT vary per-connection", a server "cannot rely on implicit per-connection state" and names a tool's state by an explicit handle, a cancelled request should stop and get no response, and an omitted hint reads as destructive and open-world | `server/tools`, "Capabilities" and "Stateful Tools"; `basic/utilities/cancellation`; `schema`, `ToolAnnotations` |
 
@@ -109,7 +109,7 @@ The targets, each held by a test of "Confirmation":
 | Inbox places a lease takes; places its end can find taken; leases a runtime admits | 0; 0; 256, the 257th refused `busy` | `a_runtime_admits_as_many_leases_as_it_keeps_end_places_for`; `a_lease_end_is_admitted_into_a_full_inbox`; `a_steady_stream_of_commands_allocates_nothing_in_the_inbox` |
 | What a command's place costs its sender | one atomic compare-and-swap, no allocation | `sending_a_command_allocates_nothing_for_its_place` (`CountingAllocator`) |
 | Lines a front end holds between its socket and its sink | 1, the line in the sink's hands: a sink that blocks stops the reading, and the app closes the conversation at its bound of 1024 | `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound` |
-| Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` | `a_conversation_drops_the_lease_of_a_closed_window` |
+| Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` once the closed window's stream is read out; until then its lease is kept for those lines and asked nothing | `a_conversation_drops_the_lease_of_a_closed_window` |
 | A recording's or a subscription's number | below 2^32, so exact in a JSON reader that holds a double | `a_hold_number_is_minted_below_two_to_the_thirty_two` |
 | Characters a qualifier adds to every handle a front end prints, an outline's included | at most 4, the run's tag of 1 to 3 and a `/`; the run's epoch once, in the outline's or snapshot's first line | `a_qualified_handle_is_at_most_four_characters_longer` |
 | Runs one `flui run` session tells apart by tag | 46 655 (`1` to `zzz`), the next refused | `a_run_tag_counts_from_one_to_zzz_and_is_refused_past_it` |
@@ -260,9 +260,12 @@ lease, so they have one holder, and the release names them beside the fields of 
   conversation passes one that names a window to that window's lease: it keeps no record of a
   recording or a subscription, and a row reaches the lease's stream whether or not its start's
   answer reached the client. A conversation holds one lease for each window it has called,
-  opened with its hello's role on first use, and drops each lease that `is_ended` before it
-  opens another and before it answers `session.holds`, so a window that closed leaves no entry
-  past the next of either. An in-process connection (ADR-0400) holds its leases the same way.
+  opened with its hello's role on first use. Before it opens another and before it asks what its
+  leases hold for `session.holds`, it drops each lease that is spent: ended and its stream read out,
+  so the lines a closed window sent are not lost. A lease that ended with lines still unread stays
+  until the conversation has passed them on, and `session.holds` asks only the leases not ended, so
+  a window that closed leaves no entry past the next open or `session.holds` after its stream is
+  read out. An in-process connection (ADR-0400) holds its leases the same way.
 - **An observer cannot hold input or a clock rate.** The type has no field for either. The
   method table states the same from the other side: a row whose hold is `Input` or `Clock` has
   an effect that changes the app, by a `const` assertion in the table's macro, and
@@ -668,7 +671,7 @@ pub struct ServiceConfig { /* … */ pub epoch: ServiceEpoch, pub run_tag: RunTa
   service whose run cannot be told from another would let a handle name the wrong node.
 - **The tag is the supervisor's count.** `flui run` counts the app processes it starts for one
   session from `RunTag::FIRST` and hands each the next tag under `RUN_TAG_ENV`, beside the
-  endpoint and the token it already sets (`crates/flui-cli/src/agent/mod.rs:354`), or as the
+  endpoint and the token it already sets (`crates/flui-cli/src/agent/mod.rs:374`), or as the
   extra or page property `RUN_TAG_EXTRA` where the platform's launch reads those. Past `zzz`
   the next start is refused with `RunTagExhausted`, and `flui run` says that a new session
   counts again from `1`; `flui-protocol` does not link `flui-foundation`, whose `MintedId` is
@@ -754,6 +757,8 @@ pub struct WindowHolds {
     pub window: WindowId,
     /// The sequence's names of the pointer sources with a contact down, and the keys pressed.
     pub pointers: Vec<String>, pub keys: Vec<String>, pub gesture: bool,
+    /// Input of the lease still queued, playing or held for its target in the window.
+    pub input_queued: bool,
     pub clock_rate: Option<f64>,
     pub span: bool,
     pub recordings: Vec<RecordingNumber>, pub subscriptions: Vec<SubscriptionNumber>,
@@ -762,10 +767,21 @@ pub struct WindowHolds {
 }
 ```
 
-The conversation drops each lease that `is_ended`, then asks each window it still has a lease
-on, through the lease, so the answer follows every call sent before it. A lease the close ends
-while it is asked answers `gone` and is left out of the answer, which a window that closed
-never fails. `WindowHolds` is built from the lease's record with every field named. It is the
+The conversation drops each lease that is spent (ended and its stream read out, §1), then asks
+each window whose lease has not ended, through the lease. The window's owner answers in the drain
+that takes the ask, after every call the lease sent before it, and waits for nothing: a window
+that draws no frame (a hidden one) answers as soon as one that does. `pointers`, `keys` and
+`gesture` are what the window holds at that drain, and `input_queued` names the work still to
+play: an `input.inject`, an act's input or an `input.release_actions` queued or playing, or an act
+held for its target, whose request may have timed out. A client that needs what that work will
+hold asks again once it has played; a lease that ends lets that work go unplayed with the
+rest of what it holds (§2). A window that closes, or whose owner goes,
+while it is asked answers `gone` or `shutting_down` and is left out of the answer, which a window
+that closed never fails. A panic while the owner reads the record answers the ask `platform`, so
+a reply dropped unsent means the owner went; any other failure, `busy` among them, fails the
+request. `WindowHolds` is filled from the lease's record and the input it holds, each read by a
+destructuring that names every field, so a kind of hold added to the record does not compile
+until the answer says what it holds. It is the
 instrument for five claims: what a call that timed out made, set or released (§4), what a test
 left at its end (ADR-0400 §7), what a command or a model holds now, what `change` reads of the
 lease (§3), and what a row leaves (Confirmation). A front end answers the question by calling
@@ -799,7 +815,8 @@ last epoch and tag of each connection, and the record of the epoch each tag stan
   from another conversation is `unknown_handle`, a reference of another run is `stale`, and
   `session_holds`, listed whenever a tool that can leave a hold is (§9), says what is held.
 - **Idle.** A connection that has had no call for `--idle-timeout` (5 minutes by default,
-  `never` to keep it) is asked `session.holds`, and closed when nothing is held. One that holds
+  `never` to keep it) is asked `session.holds`, and closed when nothing is held and no input is
+  queued (`input_queued`). One that holds
   something stays, since a model that paused the clock meant it to stay paused between its own
   calls. The timer stops while a call is outstanding on any connection and starts again at its
   answer; a call that arrives while the check or the close is under way waits for it and then
@@ -980,7 +997,7 @@ keeps is in §7.
 | 7 | Hints | Each from the row's effect, `leaves` and `needs`; all four always written (§10) |
 | 8 | Revisions | Both eras on stdio; another version is answered with the supported ones (§10) |
 | 9 | Observers' recordings, and who counts | At most 6 of a runtime's 8, counted by the runtime from its lease tables, since a lease states its role; observers hold at most 7 of a window's 8 leases (§1) |
-| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45): `HelloReply.epoch` and `HelloReply.run_tag` are required fields, a request line may carry `epoch`, the launch contract gains `FLUI_AGENT_RUN_TAG` and its extra `flui.agent.run_tag` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
+| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry): `HelloReply.epoch` and `HelloReply.run_tag` are required fields, a request line may carry `epoch`, the launch contract gains `FLUI_AGENT_RUN_TAG` and its extra `flui.agent.run_tag` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
 
 ### §12. What this record replaces
 
@@ -1067,8 +1084,8 @@ tab_bar_view}.rs` are rewritten, and `flui-sdk`'s `tests/surface.rs` gains `Wind
 (`src/connection/mod.rs:204`) becomes `a_timed_out_call_is_resent_only_when_it_repeats`: it
 pins `changes_app` alone, which retries a start into a second hold and a stop into a lost
 report. `flui-cli`'s `a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was`
-and `a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was` (`src/agent/mcp.rs:628`,
-`:647`) go with their file, and `flui-driver`'s `a_broken_call_goes_again_only_when_it_repeats`
+and `a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was` (`src/agent/mcp.rs:642`,
+`:664`) go with their file, and `flui-driver`'s `a_broken_call_goes_again_only_when_it_repeats`
 holds the rule in the adapter. `flui-protocol`'s
 `the_core_set_is_the_thirteen_tools_mcp_lists_by_default` lists `window.log` for `app.launch`.
 `flui-cli`'s `tests/cli_agent.rs` (`an_agent_reloads_the_app_through_the_run_that_started_it`,
@@ -1078,23 +1095,23 @@ holds the rule in the adapter. `flui-protocol`'s
 the adapter's tools by their method names: `flui_windows` is `window_list`, `flui_read`
 `window_snapshot`, `flui_locate` `element_locate`, `flui_act` `element_perform_action`,
 `flui_wait` `wait_until`, `flui_motion` `clock_set` and `flui_reload` `app_reload` under
-`--caps control`.
+`--caps control`; `app_process` is already the adapter's name for `app.process`.
 
 **`crates/flui-cli/src/agent/client.rs` is deleted** (§8), and each user moves:
 
 | User | What replaces the client |
 |---|---|
-| `agent/mcp.rs`, the shipped server | deleted, with its seven `flui_*` tools and `window_log`; `flui mcp` (`commands/mcp.rs`) serves `flui-driver`'s `mcp` adapter (§7–§10) |
+| `agent/mcp.rs`, the shipped server | deleted, with its seven `flui_*` tools, `window_log` and `app_process`; `flui mcp` (`commands/mcp.rs`) serves `flui-driver`'s `mcp` adapter (§7–§10) |
 | `agent/build_report.rs`, `agent/reload_outcome.rs` | `flui-driver`'s connection as an observer; the reload events reach `reload_outcome`'s sink |
 | `agent/record.rs`, `commands/record.rs`, `commands/perf/record.rs` | `flui-driver`'s connection as an observer, whose sink writes each row to the command's output |
-| `agent/listener.rs`, the tests of `agent/supervisor.rs` (`:487`) and `agent/browser/tests.rs:384` | `client::name` gives way to `flui-driver`'s `local_name` (`src/connection/socket.rs:552`), made public, so one function spells an endpoint for the side that binds it and the side that dials |
-| `agent/mod.rs:15`, `:27` | the module's doc and declaration |
+| `agent/listener.rs`, the tests of `agent/supervisor.rs` (`:569`) and `agent/browser/tests.rs:384` | `client::name` gives way to `flui-driver`'s `local_name` (`src/connection/socket.rs:552`), made public, so one function spells an endpoint for the side that binds it and the side that dials |
+| `agent/mod.rs:15`, `:28` | the module's doc and declaration |
 
 The shipped server's tool names are rewritten to the adapter's wherever they are taught:
-`crates/flui-cli/README.md:208`, `:290–311`; `src/main.rs:257–259`, `:278`, `:542`;
-`src/commands/run.rs:2381`, `:2800`; the `flui-drive` skill a new project gets
+`crates/flui-cli/README.md:209`, `:290–336`; `src/main.rs:258–260`, `:279`, `:565`;
+`src/commands/run.rs:2453`, `:2972`; the `flui-drive` skill a new project gets
 (`crates/flui-cli/src/templates/skills/flui-drive/SKILL.md`); the `flui mcp` section of
-`crates/flui-cli/ARCHITECTURE.md:485`; `.github/workflows/nightly-platforms.yml:51`;
+`crates/flui-cli/ARCHITECTURE.md:674`; `.github/workflows/nightly-platforms.yml:51`;
 `docs/plans/specs/release/tasks.md:45`, `:96`; `docs/gaps.md:697–698`, whose entry closes;
 and TP18 of `docs/plans/specs/testing-platform/tasks.md`.
 

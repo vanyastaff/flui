@@ -389,15 +389,11 @@ fn window_routes_contract() {
 ))]
 mod runner_paths {
     use flui_platform::PlatformWindow;
+    use flui_view::NewWindow;
     use flui_widgets::SizedBox;
 
     use super::WindowRoutes;
-    use crate::app::runner::owner_dispatch::{RuntimeTask, dispatch_platform_ui_runtime};
-    use crate::app::runner::secondary_window::{
-        open_secondary_window_impl, open_window_with_content_impl,
-    };
-    use crate::app::runtime::WindowPolicy;
-    use crate::app::{AppConfig, Application};
+    use crate::app::Application;
     use crate::testing::{HeadlessRun, HeadlessRunHandle};
 
     fn started() -> HeadlessRunHandle {
@@ -425,59 +421,29 @@ mod runner_paths {
         run.join().expect("the run ends");
     }
 
-    fn a_bare_secondary_window() {
-        let run = started();
-        let (dispatcher, window) =
-            open_secondary_window_impl(AppConfig::new(), WindowPolicy::Isolated)
-                .expect("the open is admitted")
-                .expect("outside an owner turn the window opens at once");
-        assert_eq!(
-            waiting(&*window),
-            None,
-            "a bare secondary window is installed by the call that opens it"
-        );
-
-        // Asked for from inside an owner turn, the window is published when
-        // that turn ends.
-        dispatch_platform_ui_runtime(
-            dispatcher,
-            RuntimeTask::TestCallback(Box::new(|_| {
-                let opened = open_secondary_window_impl(AppConfig::new(), WindowPolicy::Isolated)
-                    .expect("the open is admitted");
-                assert!(opened.is_none(), "a turn is running: the window waits");
-            })),
-        )
-        .expect("the turn that asks for the window");
-        let windows = run.open_windows();
-        assert_eq!(windows.len(), 3, "main, and both secondary windows");
-        assert_eq!(
-            waiting(&windows[2]),
-            None,
-            "a window asked for inside an owner turn is installed by the end of it"
-        );
-        run.join().expect("the run ends");
-    }
-
-    fn a_secondary_window_with_content() {
-        let run = started();
-        let _installed = open_window_with_content_impl(
-            AppConfig::new(),
-            WindowPolicy::Isolated,
+    fn a_window_opened_through_windows() {
+        let run = HeadlessRun::start(
+            Application::new().on_ready(|_, windows| {
+                windows
+                    .expect("the desktop runner hands on_ready the capability")
+                    .open(NewWindow::new(), SizedBox::shrink())
+                    .expect("the open is admitted")
+                    .detach();
+            }),
             SizedBox::shrink(),
-        )
-        .expect("the open is admitted");
-        let windows = run.open_windows();
-        assert_eq!(windows.len(), 2, "the window is open before its content");
-        assert_eq!(
-            waiting(&windows[1]),
-            Some(1),
-            "until the owner's next turn the window holds its capability snapshot"
         );
-        run.run_owner_turn();
+        for _ in 0..4 {
+            if run.open_windows().len() == 2 {
+                break;
+            }
+            run.run_owner_turn();
+        }
+        let windows = run.open_windows();
+        assert_eq!(windows.len(), 2, "the main window and the opened one");
         assert_eq!(
             waiting(&windows[1]),
             None,
-            "the owner's next turn installs the content and the input route"
+            "the owner turn that opens the window installs its content and its input route"
         );
         run.join().expect("the run ends");
     }
@@ -488,10 +454,9 @@ mod runner_paths {
             "every_runner_path_routes_input_by_the_end_of_its_installing_turn",
             &[
                 ("the main window", the_main_window as fn()),
-                ("a bare secondary window", a_bare_secondary_window as fn()),
                 (
-                    "a secondary window with content",
-                    a_secondary_window_with_content as fn(),
+                    "a window opened through Windows",
+                    a_window_opened_through_windows as fn(),
                 ),
             ],
         );

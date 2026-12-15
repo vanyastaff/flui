@@ -42,8 +42,9 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::sync::{CrossThreadCondvar, WaitEnd};
 use flui_protocol::events::{Event, GapEvent};
-use flui_protocol::method::WindowMethod;
+use flui_protocol::method::{Method, SessionHolds, WindowMethod};
 use flui_protocol::session::ClientRole;
+use flui_protocol::session::WindowHolds;
 use flui_protocol::{error::ErrorObject, tree::WindowId};
 
 // The owners a composition root builds and drives: the binding, the build
@@ -146,6 +147,9 @@ impl LeaseId {
 ///
 /// Only [`WindowLease::call`] makes one for `M`, and the owner opens it as
 /// the method it is ([`Self::open`]), so the types inside always are `M`'s.
+/// [`WindowLease::holds`] makes the one call that is no window method, the
+/// ask of `session.holds` through a lease, which the owner opens with
+/// [`Self::open_holds`].
 pub struct WindowCall {
     method: TypeId,
     name: &'static str,
@@ -164,6 +168,37 @@ impl WindowCall {
             reply: Box::new(reply),
         };
         (call, answer)
+    }
+
+    /// The ask of `session.holds` through a lease: what the lease holds in its window, and the
+    /// answer its reply fills (ADR-0421 §6). It travels as a call, so it follows every call the
+    /// lease sent before it.
+    pub(crate) fn holds() -> (Self, AgentAnswer<WindowHolds>) {
+        let (reply, answer) = reply_pair::<WindowHolds>();
+        let call = Self {
+            method: TypeId::of::<SessionHolds>(),
+            name: SessionHolds::NAME,
+            params: Box::new(()),
+            reply: Box::new(reply),
+        };
+        (call, answer)
+    }
+
+    /// The reply of an ask of what the lease holds ([`WindowLease::holds`]), or the call back
+    /// when it is a window method's.
+    ///
+    /// # Errors
+    ///
+    /// The call itself, untouched, when it is a window method's.
+    pub fn open_holds(self) -> Result<Reply<WindowHolds>, Self> {
+        if self.method != TypeId::of::<SessionHolds>() {
+            return Err(self);
+        }
+        let reply = self
+            .reply
+            .downcast::<Reply<WindowHolds>>()
+            .expect("BUG: an ask of a lease's holds carries a reply of them");
+        Ok(*reply)
     }
 
     /// The method's wire name, for traces.
