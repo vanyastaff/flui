@@ -4,18 +4,23 @@
 //! its thresholds. The clip and transform its leader watch reads are pinned by
 //! `flui-rendering`'s `leader_watch` tests.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{EdgeInsets, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Matrix4, Rect};
+use flui_foundation::panic::catch;
+use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Align, ClipRect, Column, CustomScrollView, ObservedVisibility, Offstage, PinnedHeaderSliver,
-    Row, ScrollController, ScrollView, SingleChildScrollView, SizedBox, SliverToBoxAdapter,
-    Transform, VisibilityObserver, VisibilityThresholds, VisibilityThresholdsError,
+    Align, ClipRect, Column, CustomScrollView, ListView, ObservedVisibility, Offstage, Padding,
+    PinnedHeaderSliver, Row, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
+    SliverToBoxAdapter, Transform, VisibilityObserver, VisibilityThresholds,
+    VisibilityThresholdsError,
 };
 
 /// What one observer reported, in order.
@@ -326,7 +331,8 @@ fn a_visibility_observer_under_a_pinned_header_counts_what_the_header_paints_ove
 }
 
 /// A list of thresholds is refused when it is empty, too long, or holds a
-/// value outside `0.0 ..= 1.0`; a valid one is kept ascending, each once.
+/// value outside `0.0 ..= 1.0`; a valid one, `MAX_LEN` long at most, is kept
+/// ascending, each once.
 #[test]
 fn visibility_thresholds_refuse_an_invalid_list() {
     assert_eq!(
@@ -351,8 +357,678 @@ fn visibility_thresholds_refuse_an_invalid_list() {
         Err(VisibilityThresholdsError::OutOfRange { threshold }) if threshold.is_nan()
     ));
     assert_eq!(
-        thresholds(&[1.0, 0.0, 0.5, 1.0]).as_slice(),
-        [0.0, 0.5, 1.0]
+        thresholds(&[1.0, 0.0, 0.5, 1.0]),
+        thresholds(&[0.0, 0.5, 1.0]),
+        "kept ascending, each once"
     );
-    assert_eq!(VisibilityThresholds::default().as_slice(), [0.0]);
+    assert_eq!(VisibilityThresholds::default(), thresholds(&[0.0]));
+    let full: Vec<f64> = (0..VisibilityThresholds::MAX_LEN)
+        .map(|index| f64::from(u32::try_from(index).expect("a short list")) / 64.0)
+        .collect();
+    assert!(
+        VisibilityThresholds::try_new(&full).is_ok(),
+        "a list of exactly MAX_LEN is taken"
+    );
+}
+
+/// Boxes flush with the clip around each, at offsets and sizes whose device
+/// pixels at a ratio of 1.1 or 1.3 do not divide back exactly: each reports
+/// itself whole, its threshold of one passed.
+///
+/// Red-check: take the fraction from the edges as computed (a box reads
+/// 0.9999999999999999 and its threshold of one is not passed).
+#[test]
+fn a_visibility_observer_flush_with_its_clip_is_whole_at_any_ratio() {
+    let boxes = [
+        (7.0, 0.0, 7.0, 3.0),
+        (13.7, 3.3, 10.3, 7.7),
+        (33.3, 1.1, 33.3, 11.1),
+        (0.7, 2.9, 101.9, 13.7),
+        (51.1, 0.3, 17.3, 9.9),
+        (3.3, 5.5, 77.7, 21.1),
+    ];
+    for ratio in [1.1, 1.3] {
+        let all: Vec<Reports> = boxes.iter().map(|_| Reports::default()).collect();
+        let rows: Vec<BoxedView> = boxes
+            .iter()
+            .zip(&all)
+            .map(|(&(left, top, width, height), reports)| {
+                Padding::only(left, top, 0.0, 0.0)
+                    .child(
+                        ClipRect::new().child(
+                            VisibilityObserver::new(
+                                recording(reports),
+                                SizedBox::new(width, height),
+                            )
+                            .thresholds(thresholds(&[1.0])),
+                        ),
+                    )
+                    .boxed()
+            })
+            .collect();
+        let t = Tester::mount_in(
+            Align::new(Alignment::TOP_LEFT)
+                .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start)),
+            TestWindow::new(
+                WindowSpec::new(400, 300)
+                    .scale(DevicePixelRatio::try_new(ratio).expect("a valid ratio")),
+            ),
+        );
+        for (reports, row) in all.iter().zip(&boxes) {
+            assert_eq!(
+                fractions(reports),
+                [1.0],
+                "at {ratio}: the box {row:?} flush with its clip is whole"
+            );
+        }
+        t.finish();
+    }
+}
+
+/// A box 100 on a side at (250, 150) in a window 300 by 200 with no clip
+/// above it: the window leaves a quarter of it. The window grows to 400 by
+/// 300 and the box, which did not move, is reported whole.
+///
+/// Red-check: leave the window out of the clip, or swap its width and
+/// height (the box reads nothing shown).
+#[test]
+fn a_visibility_observer_is_cut_by_the_window_and_hears_a_resize() {
+    let reports = Reports::default();
+    let mut t = Tester::mount_in(
+        Align::new(Alignment::TOP_LEFT).child(
+            Transform::translate(250.0, 150.0).child(
+                VisibilityObserver::new(recording(&reports), SizedBox::new(100.0, 100.0))
+                    .thresholds(thresholds(&[0.0, 0.25, 0.5, 1.0])),
+            ),
+        ),
+        TestWindow::new(WindowSpec::new(300, 200)),
+    );
+    assert_eq!(fractions(&reports), [0.25], "the window's corner");
+    assert!(
+        close(
+            reports.borrow()[0].visible_rect,
+            Rect::from_ltrb(250.0, 150.0, 300.0, 200.0)
+        ),
+        "{:?}",
+        reports.borrow()[0].visible_rect
+    );
+    t.resize(400, 300, NonZeroU32::new(1).expect("one frame"));
+    assert_eq!(
+        fractions(&reports),
+        [0.25, 1.0],
+        "the window grew around it"
+    );
+    t.finish();
+}
+
+/// The fraction a box 40 on a side at `at` inside a clip `side` on a side at
+/// `inset` from the window's corner reports in its first frame, observed
+/// with `margin`.
+fn first_fraction(inset: f64, side: f64, at: (f64, f64), margin: EdgeInsets) -> f64 {
+    let reports = Reports::default();
+    let t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(
+            Padding::all(inset).child(
+                ClipRect::new().child(
+                    SizedBox::new(side, side).child(
+                        Align::new(Alignment::TOP_LEFT).child(
+                            Transform::translate(at.0, at.1).child(
+                                VisibilityObserver::new(
+                                    recording(&reports),
+                                    SizedBox::new(40.0, 40.0),
+                                )
+                                .margin(margin),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    let first = fractions(&reports);
+    t.finish();
+    assert_eq!(first.len(), 1, "one report in the first frame: {first:?}");
+    first[0]
+}
+
+/// A margin grows the clip on the edge it names: a box past each edge by 10
+/// to 50 is half reached by a margin of 30 on that edge. A negative margin
+/// shrinks the clip, past nothing to nothing; an inset that is not finite
+/// counts as zero.
+///
+/// Red-check: flip the sign of any one edge's inset, or take an infinite
+/// inset as it is.
+#[test]
+fn a_visibility_observer_margin_grows_each_edge() {
+    let cases: [(&str, (f64, f64), EdgeInsets, f64); 8] = [
+        ("right", (110.0, 30.0), EdgeInsets::only_right(30.0), 0.5),
+        ("left", (-50.0, 30.0), EdgeInsets::only_left(30.0), 0.5),
+        ("top", (30.0, -50.0), EdgeInsets::only_top(30.0), 0.5),
+        ("bottom", (30.0, 110.0), EdgeInsets::only_bottom(30.0), 0.5),
+        ("shrinks", (30.0, 30.0), EdgeInsets::all(-40.0), 0.25),
+        (
+            "shrinks past nothing",
+            (30.0, 30.0),
+            EdgeInsets::all(-60.0),
+            0.0,
+        ),
+        (
+            "infinite",
+            (110.0, 30.0),
+            EdgeInsets::only_right(f64::INFINITY),
+            0.0,
+        ),
+        ("NaN", (110.0, 30.0), EdgeInsets::only_right(f64::NAN), 0.0),
+    ];
+    for (case, at, margin, expected) in cases {
+        let fraction = first_fraction(100.0, 100.0, at, margin);
+        assert!(
+            (fraction - expected).abs() < 1e-9,
+            "{case}: {expected}, read {fraction}"
+        );
+    }
+}
+
+/// Clips that leave nothing are not grown: a box at (10, 10) under a clip of
+/// no area at (30, 30) reports nothing shown with a margin of 50, which
+/// grown from the window's corner would reach all of it.
+///
+/// Red-check: grow a clip that leaves nothing.
+#[test]
+fn a_visibility_observer_margin_never_grows_a_clip_that_leaves_nothing() {
+    let reports = Reports::default();
+    let t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(
+            ClipRect::new()
+                .clipper(Rect::from_ltrb(30.0, 30.0, 30.0, 30.0))
+                .child(
+                    SizedBox::new(100.0, 100.0).child(
+                        Align::new(Alignment::TOP_LEFT).child(
+                            Transform::translate(10.0, 10.0).child(
+                                VisibilityObserver::new(
+                                    recording(&reports),
+                                    SizedBox::new(40.0, 40.0),
+                                )
+                                .margin(EdgeInsets::all(50.0)),
+                            ),
+                        ),
+                    ),
+                ),
+        ),
+    );
+    assert_eq!(fractions(&reports), [0.0]);
+    t.finish();
+}
+
+/// A box of no area reports nothing shown in its first frame.
+#[test]
+fn a_visibility_observer_of_a_box_of_no_area_reports_zero() {
+    let reports = Reports::default();
+    let t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(VisibilityObserver::new(
+            recording(&reports),
+            SizedBox::new(0.0, 40.0),
+        )),
+    );
+    assert_eq!(fractions(&reports), [0.0]);
+    t.finish();
+}
+
+/// A box under a clip a perspective puts partly behind the eye reports
+/// nothing shown, never whole as if unclipped.
+///
+/// Red-check: read an unmappable clip as no clip (the box reports whole).
+#[test]
+fn a_visibility_observer_under_a_clip_behind_the_eye_reports_zero() {
+    let reports = Reports::default();
+    // w = 1 + x / 100: at or behind the eye left of x = -100.
+    let mut perspective = Matrix4::IDENTITY;
+    perspective.m[3] = 0.01;
+    let t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(
+            Transform::new(perspective).child(
+                ClipRect::new()
+                    .clipper(Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0))
+                    .child(VisibilityObserver::new(
+                        recording(&reports),
+                        SizedBox::new(40.0, 40.0),
+                    )),
+            ),
+        ),
+    );
+    assert_eq!(fractions(&reports), [0.0]);
+    t.finish();
+}
+
+/// A box 60 by 20 turned by 0.3 about its own top-left corner at (100, 100)
+/// under a clip 150 by 120: the fraction is that of the rect over its turned
+/// corners, which a turn the other way, or the box's sides swapped, would
+/// place elsewhere.
+#[test]
+fn a_visibility_observer_under_an_asymmetric_rotation_reports_its_bounding_fraction() {
+    let reports = Reports::default();
+    let t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(
+            ClipRect::new()
+                .clipper(Rect::from_ltrb(0.0, 0.0, 150.0, 120.0))
+                .child(
+                    SizedBox::new(300.0, 300.0).child(Align::new(Alignment::TOP_LEFT).child(
+                        Padding::only(100.0, 100.0, 0.0, 0.0).child(
+                            Transform::new(Matrix4::rotation_z(0.3)).child(
+                                VisibilityObserver::new(
+                                    recording(&reports),
+                                    SizedBox::new(60.0, 20.0),
+                                ),
+                            ),
+                        ),
+                    )),
+                ),
+        ),
+    );
+    let (sin, cos) = 0.3_f64.sin_cos();
+    let bounds = Rect::from_ltrb(
+        100.0 - 20.0 * sin,
+        100.0,
+        100.0 + 60.0 * cos,
+        100.0 + 60.0 * sin + 20.0 * cos,
+    );
+    let visible = Rect::from_ltrb(bounds.left(), 100.0, 150.0, 120.0);
+    let expected = (visible.width() / bounds.width()) * (visible.height() / bounds.height());
+    let reported = *reports.borrow().first().expect("the first frame reports");
+    assert!(
+        (reported.fraction - expected).abs() < 1e-9,
+        "the covering rectangle's fraction {expected}, reported {}",
+        reported.fraction
+    );
+    assert!(
+        close(reported.visible_rect, visible),
+        "{:?}",
+        reported.visible_rect
+    );
+    t.finish();
+}
+
+/// The observed box in `first_fraction`'s scene, 40 on a side at (30, 110)
+/// under a clip 100 on a side, with `margin`, `thresholds` and `child`.
+fn below_the_clip(
+    reports: &Reports,
+    margin: EdgeInsets,
+    thresholds: VisibilityThresholds,
+    child: SizedBox,
+) -> BoxedView {
+    Align::new(Alignment::TOP_LEFT)
+        .child(
+            Padding::all(100.0).child(
+                ClipRect::new().child(
+                    SizedBox::new(100.0, 100.0).child(
+                        Align::new(Alignment::TOP_LEFT).child(
+                            Transform::translate(30.0, 90.0).child(
+                                VisibilityObserver::new(recording(reports), child)
+                                    .margin(margin)
+                                    .thresholds(thresholds),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        .boxed()
+}
+
+/// A rebuild that grows the margin of an observer whose box stays put is
+/// read after that frame: the box, a quarter shown, is reported half
+/// reached once the margin reaches 10 past the clip.
+///
+/// Red-check: keep the margin without reading the box again (no report
+/// until the box moves, which it never does).
+#[test]
+fn a_rebuilt_margin_is_read_for_a_box_that_stays() {
+    let reports = Reports::default();
+    let quarters = thresholds(&[0.0, 0.25, 0.5, 0.75, 1.0]);
+    let mut t = Tester::mount(below_the_clip(
+        &reports,
+        EdgeInsets::ZERO,
+        quarters.clone(),
+        SizedBox::new(40.0, 40.0),
+    ));
+    assert_eq!(fractions(&reports), [0.25]);
+    t.replace_root(below_the_clip(
+        &reports,
+        EdgeInsets::only_bottom(10.0),
+        quarters,
+        SizedBox::new(40.0, 40.0),
+    ));
+    t.pump();
+    assert_eq!(fractions(&reports), [0.25, 0.5], "the margin reaches half");
+    t.pump();
+    assert_eq!(reports.borrow().len(), 2, "a steady frame reports nothing");
+    t.finish();
+}
+
+/// A box scrolled from half shown to nine tenths shown crosses none of the
+/// observer's thresholds and reports nothing; a rebuild whose thresholds
+/// put the two on different sides reports nine tenths after that frame. A
+/// rebuild with another callback reports to it, and the first hears no more.
+///
+/// Red-check: keep the old thresholds' side, or call the first callback.
+#[test]
+fn a_rebuilt_observer_reports_its_latest_thresholds_to_its_latest_callback() {
+    let first = Reports::default();
+    let latest = Reports::default();
+    let controller = ScrollController::new();
+    let view = |reports: &Reports, levels: &[f64]| {
+        list(
+            &controller,
+            vec![
+                SizedBox::new(200.0, 80.0).boxed(),
+                VisibilityObserver::new(recording(reports), SizedBox::new(200.0, 40.0))
+                    .thresholds(thresholds(levels))
+                    .boxed(),
+                SizedBox::new(200.0, 2000.0).boxed(),
+            ],
+        )
+    };
+    let mut t = Tester::mount(view(&first, &[0.0]));
+    assert_eq!(fractions(&first), [0.5]);
+    controller.jump_to(16.0).expect("not during a build");
+    t.pump();
+    assert_eq!(fractions(&first), [0.5], "no threshold crossed");
+
+    t.replace_root(view(&first, &[0.0, 0.75]));
+    t.pump();
+    let reported = fractions(&first);
+    assert_eq!(
+        reported.len(),
+        2,
+        "the new thresholds are crossed: {reported:?}"
+    );
+    assert!((reported[1] - 0.9).abs() < 1e-9, "{reported:?}");
+
+    t.replace_root(view(&latest, &[0.0, 0.75]));
+    t.pump();
+    controller.jump_to(200.0).expect("not during a build");
+    t.pump();
+    assert_eq!(fractions(&latest), [0.0], "the latest callback hears it");
+    assert_eq!(first.borrow().len(), 2, "the first hears no more");
+    t.finish();
+}
+
+/// A rebuild with another child observes it: a box a quarter shown replaced
+/// by one a fourth as tall is reported whole.
+///
+/// Red-check: keep the first child.
+#[test]
+fn a_rebuilt_observer_observes_its_new_child() {
+    let reports = Reports::default();
+    let ends = thresholds(&[0.0, 1.0]);
+    let mut t = Tester::mount(below_the_clip(
+        &reports,
+        EdgeInsets::ZERO,
+        ends.clone(),
+        SizedBox::new(40.0, 40.0),
+    ));
+    assert_eq!(fractions(&reports), [0.25]);
+    t.replace_root(below_the_clip(
+        &reports,
+        EdgeInsets::ZERO,
+        ends,
+        SizedBox::new(40.0, 10.0),
+    ));
+    t.pump();
+    assert_eq!(fractions(&reports), [0.25, 1.0]);
+    t.finish();
+}
+
+/// Counts its drops: held by a callback, it shows when the callback's
+/// captures are released.
+struct Dropped(Rc<Cell<u32>>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+/// An observer removed in the frame that would have shown its box runs no
+/// callback then or later, and its callback's captures are released.
+#[test]
+fn a_disposed_visibility_observer_runs_no_callback() {
+    let reports = Reports::default();
+    let drops = Rc::new(Cell::new(0));
+    let view = |shown: bool, top: f64| {
+        let observer = shown.then(|| {
+            let held = Dropped(Rc::clone(&drops));
+            let reports = Rc::clone(&reports);
+            VisibilityObserver::new(
+                move |_ctx, visibility| {
+                    let _held = &held;
+                    reports.borrow_mut().push(visibility);
+                },
+                SizedBox::new(20.0, 20.0),
+            )
+            .boxed()
+        });
+        Align::new(Alignment::TOP_LEFT).child(ClipRect::new().child(
+            SizedBox::new(100.0, 100.0).child(Column::new((
+                SizedBox::new(10.0, top).boxed(),
+                observer.unwrap_or_else(|| SizedBox::shrink().boxed()),
+            ))),
+        ))
+    };
+    let mut t = Tester::mount(view(true, 90.0));
+    assert_eq!(fractions(&reports), [0.5]);
+    let held_while_shown = drops.get();
+
+    t.replace_root(view(false, 0.0));
+    t.pump();
+    assert_eq!(
+        reports.borrow().len(),
+        1,
+        "the removed observer reported nothing"
+    );
+    assert!(
+        drops.get() > held_while_shown,
+        "the callback's captures were released with the state"
+    );
+    t.finish();
+}
+
+/// Two observers of rows side by side in a list, the first of which panics
+/// while `panics` is set; the reports of each.
+struct TwoObservers {
+    tester: Tester,
+    controller: ScrollController,
+    panics: Rc<Cell<bool>>,
+    first: Reports,
+    second: Reports,
+}
+
+fn two_observers() -> TwoObservers {
+    let panics = Rc::new(Cell::new(false));
+    let first = Reports::default();
+    let second = Reports::default();
+    let failing = {
+        let first = Rc::clone(&first);
+        let panics = Rc::clone(&panics);
+        move |_ctx: &mut EventContext<'_>, visibility: ObservedVisibility| {
+            first.borrow_mut().push(visibility);
+            assert!(!panics.get(), "observer failure");
+        }
+    };
+    let controller = ScrollController::new();
+    let tester = Tester::mount(list(
+        &controller,
+        vec![
+            SizedBox::new(200.0, 80.0).boxed(),
+            Row::new((
+                VisibilityObserver::new(failing, SizedBox::new(100.0, 40.0))
+                    .thresholds(thresholds(&[0.5])),
+                VisibilityObserver::new(recording(&second), SizedBox::new(100.0, 40.0))
+                    .thresholds(thresholds(&[0.5])),
+            ))
+            .boxed(),
+            SizedBox::new(200.0, 2000.0).boxed(),
+        ],
+    ));
+    TwoObservers {
+        tester,
+        controller,
+        panics,
+        first,
+        second,
+    }
+}
+
+/// The first observer's callback panics in the frame that scrolls both
+/// rows across one half: the frame raises it, the second's report runs in
+/// the next frame, the change the first panicked on is not delivered again,
+/// and the next crossing reaches both.
+#[test]
+fn a_visibility_observer_that_panicked_reports_its_next_crossing() {
+    let mut two = two_observers();
+    assert_eq!(
+        (fractions(&two.first), fractions(&two.second)),
+        (vec![0.5], vec![0.5])
+    );
+    two.panics.set(true);
+    two.controller.jump_to(110.0).expect("not during a build");
+    let raised = catch(|| two.tester.pump()).expect_err("the callback's panic is resumed");
+    assert!(
+        format!("{raised:?}").contains("observer failure"),
+        "the frame raised the callback's panic: {raised:?}"
+    );
+    two.panics.set(false);
+    assert_eq!(
+        fractions(&two.first),
+        [0.5, 0.25],
+        "premise: the first was called"
+    );
+    two.tester.pump();
+    assert_eq!(
+        fractions(&two.second),
+        [0.5, 0.25],
+        "the second's report ran"
+    );
+    two.tester.pump();
+    assert_eq!(
+        fractions(&two.first),
+        [0.5, 0.25],
+        "the change it panicked on is not repeated"
+    );
+
+    two.controller.jump_to(0.0).expect("not during a build");
+    two.tester.pump();
+    assert_eq!(fractions(&two.first), [0.5, 0.25, 0.5]);
+    assert_eq!(fractions(&two.second), [0.5, 0.25, 0.5]);
+    two.tester
+        .finish_unchecked("a frame of the test raised a panic on purpose");
+}
+
+/// An observer whose callback writes the fraction it hears to
+/// a signal its parent reads, and the values each build read.
+#[derive(Clone, StatefulView)]
+struct Writes {
+    shown: SharedSignal<f64>,
+    built: Rc<RefCell<Vec<f64>>>,
+    controller: ScrollController,
+}
+
+struct WritesState {
+    shown: Signal<f64>,
+}
+
+impl StatefulView for Writes {
+    type State = WritesState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        WritesState {
+            shown: self.shown.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Writes> for WritesState {
+    fn build(&self, view: &Writes, ctx: &dyn BuildContext) -> impl IntoView {
+        view.built.borrow_mut().push(self.shown.get(ctx));
+        let shown = self.shown;
+        list(
+            &view.controller,
+            vec![
+                SizedBox::new(200.0, 80.0).boxed(),
+                VisibilityObserver::new(
+                    move |ctx, visibility| {
+                        shown
+                            .set(ctx, visibility.fraction)
+                            .expect("written after the frame");
+                    },
+                    SizedBox::new(200.0, 40.0),
+                )
+                .thresholds(thresholds(&[0.0, 1.0]))
+                .boxed(),
+                SizedBox::new(200.0, 2000.0).boxed(),
+            ],
+        )
+    }
+}
+
+/// A callback writes a signal its parent reads: the write is built in the
+/// next frame.
+#[test]
+fn a_visibility_observer_callback_writes_a_signal() {
+    let shown = SharedSignal::new(0.0_f64);
+    let built = Rc::new(RefCell::new(Vec::new()));
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(Writes {
+        shown: shown.clone(),
+        built: Rc::clone(&built),
+        controller: controller.clone(),
+    });
+    t.settle();
+    assert_eq!(shown.value(), 0.5);
+    assert_eq!(built.borrow().last(), Some(&0.5), "built with the write");
+
+    controller.jump_to(70.0).expect("not during a build");
+    t.settle();
+    assert_eq!(shown.value(), 1.0);
+    assert_eq!(built.borrow().last(), Some(&1.0));
+    t.finish();
+}
+
+/// A row of a lazy list far below its viewport, past what the list builds
+/// ahead, observed with a margin that reaches it, reports nothing while the
+/// list does not paint it, and is reported once it scrolls in.
+#[test]
+fn a_lazy_row_reports_nothing_until_painted() {
+    let reports = Reports::default();
+    let controller = ScrollController::new();
+    let row = {
+        let reports = Rc::clone(&reports);
+        move |index: usize| {
+            (index < 50).then(|| {
+                if index == 20 {
+                    VisibilityObserver::new(recording(&reports), SizedBox::new(200.0, 40.0))
+                        .margin(EdgeInsets::only_bottom(1000.0))
+                        .boxed()
+                } else {
+                    SizedBox::new(200.0, 40.0).boxed()
+                }
+            })
+        }
+    };
+    let mut t = Tester::mount(
+        Align::new(Alignment::TOP_LEFT).child(
+            SizedBox::new(200.0, 100.0)
+                .child(ListView::builder(50, 40.0, row).controller(controller.clone())),
+        ),
+    );
+    t.pump();
+    assert!(
+        reports.borrow().is_empty(),
+        "the row below the viewport is not painted: {:?}",
+        fractions(&reports)
+    );
+    controller.jump_to(780.0).expect("not during a build");
+    t.pump();
+    assert_eq!(fractions(&reports), [1.0], "painted, the row is reported");
+    t.finish();
 }

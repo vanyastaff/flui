@@ -261,10 +261,11 @@ impl Default for VisibilityThresholds {
 /// of it is seen. Under a rotation or a skew the fraction is that of the
 /// rectangle that covers the child in the window. Only a painted child is in
 /// the scene, whatever the margin: an observer whose child no frame has
-/// painted yet reports nothing, a row of a lazy list outside its viewport
-/// included, which the list may lay out ahead but paints only once it
-/// enters; a child that was painted and then is not (taken offstage, or
-/// scrolled out of a lazy list) reports zero.
+/// painted yet reports nothing, a row of a lazy list past what the list
+/// builds ahead of its viewport among them, and a child that was painted
+/// and then is not (taken offstage, or dropped by a lazy list) reports zero.
+/// A row a lazy list builds ahead is painted under the viewport's clip, so a
+/// margin reaches it.
 ///
 /// A frame in which the fraction stays on the same side of every threshold
 /// runs no callback, so a scroll reports only the frames that cross one,
