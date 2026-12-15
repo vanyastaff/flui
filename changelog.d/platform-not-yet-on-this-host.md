@@ -18,5 +18,5 @@
 - **`flui-native`**: what the OS has and the host does not drive yet answers `NotYetOnThisHost`
   from the version that has it, and `NotOnThisDevice` below it: the window material on iOS, on
   Android (API 31, where the device blurs across windows) and on an AppKit window off the main
-  lane; the macOS frame-rate hint (macOS 14); the pointer's shape on Android (API 24) and on an
-  iPad; a `Win32Window` value newer than the host.
+  lane; the macOS frame-rate hint (macOS 14); the pointer's shape on Android (API 24) and, at every
+  version, on an iPad; a `Win32Window` value newer than the host.

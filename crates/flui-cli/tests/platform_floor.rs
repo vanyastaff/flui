@@ -95,6 +95,7 @@ fn gradle_properties(floors: &Floors) -> [(&'static str, &'static str, u32); 2] 
 #[serde(deny_unknown_fields)]
 struct Floors {
     windows: Windows,
+    apple: Apple,
     macos: MacOs,
     ios: Ios,
     android: Android,
@@ -108,6 +109,14 @@ struct Windows {
     build: u32,
     release: String,
     set_by: String,
+}
+
+/// The toolchain the macOS and iOS floors are read for (ADR-0450).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Apple {
+    /// The major release of the Xcode FLUI's Apple builds run with.
+    xcode: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,7 +159,8 @@ struct Web {
 }
 
 impl Floors {
-    /// Parses and validates the file: every dotted version is numeric, and nothing is empty.
+    /// Parses and validates the file: every dotted version is numeric, nothing is empty, and the
+    /// `set-by` of each Apple floor names the Xcode `[apple]` states.
     fn parse(text: &str) -> Result<Self, String> {
         let floors: Self =
             toml::from_str(text).map_err(|error| format!("parsing {SOURCE}: {error}"))?;
@@ -180,6 +190,21 @@ impl Floors {
         ] {
             if text.trim().is_empty() {
                 return Err(format!("{SOURCE}: {field} is empty"));
+            }
+        }
+        let xcode = format!("Xcode {}", floors.apple.xcode);
+        for (field, set_by) in [
+            ("macos.set-by", &floors.macos.set_by),
+            ("ios.set-by", &floors.ios.set_by),
+        ] {
+            // The release as a whole word: "Xcode 2" is not named by "Xcode 26".
+            let named = set_by.match_indices(&xcode).any(|(at, _)| {
+                !set_by[at + xcode.len()..].starts_with(|next: char| next.is_ascii_digit())
+            });
+            if !named {
+                return Err(format!(
+                    "{SOURCE}: {field} does not name {xcode}, the release apple.xcode states"
+                ));
             }
         }
         if floors.android.target_sdk < floors.android.api {
@@ -305,10 +330,11 @@ fn version_map(floors: &Floors) -> String {
          > [`platform-support.toml`](../platform-support.toml); edit that file, not this page.\n\
          \n\
          The lowest version of each environment FLUI runs on, and what sets it\n\
-         ([ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md)). The backends refuse to start below\n\
-         them, and `flui build` packages them; an application may raise one in `flui.toml`\n\
-         (`[platforms.<environment>] min`), never lower it. The ADR puts an API newer than a floor\n\
-         behind a typed gate rather than raising the floor.\n\
+         ([ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md), and for macOS and iOS\n\
+         [ADR-0450](adr/ADR-0450-an-apple-floor-is-inside-the-deployment-range-of-the-builds-xcode.md)).\n\
+         The backends refuse to start below them, and `flui build` packages them; an application\n\
+         may raise one in `flui.toml` (`[platforms.<environment>] min`), never lower it. ADR-0244\n\
+         puts an API newer than a floor behind a typed gate rather than raising the floor.\n\
          \n\
          | Environment | Floor | Set by |\n\
          |---|---|---|\n",
@@ -639,8 +665,23 @@ mod checker {
                 "android.target-sdk = 22 is below android.api = 23",
             ),
             (
+                root.replace("xcode = 26", "xcode = 27"),
+                "macos.set-by does not name Xcode 27, the release apple.xcode states",
+            ),
+            (
+                root.replace("xcode = 26", "xcode = 2"),
+                "macos.set-by does not name Xcode 2, the release apple.xcode states",
+            ),
+            (
                 root.replace(
-                    "set-by = \"the Rust target, whose linker and SDK are Xcode's: Xcode 26 deploys to iOS 15 and later, and runs a simulator or debugs a device from there; UIScene (13.0) is below it\"",
+                    "Apple lists for Xcode 26, which starts at iOS 15",
+                    "Apple lists, which starts at iOS 15",
+                ),
+                "ios.set-by does not name Xcode 26, the release apple.xcode states",
+            ),
+            (
+                root.replace(
+                    "set-by = \"the deployment range Apple lists for Xcode 26, which starts at iOS 15, as its Simulator and its device support do; the Rust target and UIScene (13.0) are below it\"",
                     "set-by = \" \"",
                 ),
                 "ios.set-by is empty",
