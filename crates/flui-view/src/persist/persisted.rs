@@ -51,8 +51,8 @@ const BUSY_BACKOFF: [Duration; 5] = [
 /// that does the IO.
 ///
 /// While a write is in flight the document holds its presentation's close
-/// (a user's or the program's close waits; a session end goes through and
-/// the framework writes the published bytes), and after a failed write it
+/// (a user's, an owner's or the program's close waits; a session end goes
+/// through and the framework writes the published bytes), and after a failed write it
 /// requires a decision before any close the platform lets it refuse. Where
 /// the platform cannot wait (the web, Android, iOS), what changed after the
 /// last confirmed write is lost if the process is killed before the

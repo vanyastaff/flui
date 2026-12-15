@@ -244,8 +244,12 @@ impl WindowHandle {
     }
 
     /// Ask the window to close through the vetoed close path; the window may
-    /// stay open. Asking is not closing: the application's close-request
-    /// handler decides, on the owner's next turn.
+    /// stay open. Asking is not closing: the window's close guard and then
+    /// the application's close-request handler decide, on the owner's next
+    /// turn, as for a close for [`CloseReason::Owner`](crate::CloseReason::Owner).
+    /// A refusal is recorded as that close (a
+    /// [`PendingClose`](crate::PendingClose) whose `discard_and_close` closes
+    /// the window), never as an answer to a quit.
     ///
     /// # Errors
     /// [`WindowClosed`] once the window has closed.
