@@ -130,10 +130,9 @@ impl Mounted {
             .renderer
             .render_layer_tree(&layers, (side, side))
             .expect("the control readback");
-        let pixels: Vec<Pixel> = pixels
-            .chunks_exact(4)
-            .map(|pixel| <Pixel>::try_from(pixel).expect("an RGBA pixel"))
-            .collect();
+        let (pixels, rest) = pixels.as_chunks::<4>();
+        assert!(rest.is_empty(), "the readback is whole RGBA pixels");
+        let pixels: Vec<Pixel> = pixels.to_vec();
         assert_eq!(pixels.len(), SIDE * SIDE, "one pixel per device pixel");
         Surface(pixels)
     }
