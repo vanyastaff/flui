@@ -108,22 +108,22 @@ impl BuildOwner {
         self.verify_global_key_reservations(tree);
     }
 
-    /// [`Self::finalize_tree`], then build in the same pass what the
-    /// disposals it ran scheduled, and finalize what that build removed.
+    /// [`Self::finalize_tree`], then build in the same pass what waits in the
+    /// external inbox, and finalize what that build removed.
     ///
     /// An element under a global key that leaves the tree is disposed here,
     /// after the elements that replace it mounted; a disposal that hands work
     /// to an element that stays (an `Overlay` passing its handle to the one
     /// mounted beside it) schedules a rebuild then. Building it now keeps the
-    /// frame from showing the gap. The build continues this frame's report and
-    /// re-entry budget, and runs once: work its own disposals schedule waits
-    /// for the next frame, which the schedule requested. Work queued before
-    /// the finalization (the leftovers of a capped drain) is not this pass's
-    /// and is left for the next frame as before.
-    pub(crate) fn finalize_tree_and_build_what_it_scheduled(&mut self, tree: &mut ElementTree) {
-        let queued_before = self.external_inbox.has_pending();
+    /// frame from showing the gap. The inbox cannot tell who queued an entry,
+    /// so the build also takes what a listener or another thread queued after
+    /// the frame's drain, a frame early. It continues this frame's report and
+    /// re-entry budget, so an element capped earlier in the frame is capped
+    /// again, and it runs once: what its own disposals schedule waits for the
+    /// next frame, which the schedule requested.
+    pub(crate) fn finalize_tree_and_build_what_waits(&mut self, tree: &mut ElementTree) {
         self.finalize_tree(tree);
-        if queued_before || !self.external_inbox.has_pending() {
+        if !self.external_inbox.has_pending() {
             return;
         }
         self.build_scope_impl(tree);

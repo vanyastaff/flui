@@ -385,17 +385,20 @@ An element under a global key that leaves the tree waits in the inactive list
 and is disposed when the pass finalizes, after the elements that replace it
 have mounted. A disposal that hands work to an element that stays (an
 `Overlay` passing its handle to the overlay that mounted over the same handle
-beside it) schedules a rebuild then.
-`BuildOwner::finalize_tree_and_build_what_it_scheduled` builds it in the same
-pass and finalizes what that build removed, so the frame never shows the gap.
-It runs only when the finalization itself filled the external inbox, which was
-empty before it: leftovers of a capped drain (Decision 2) and a layout
-builder's scoped queue are not its work. The build continues the frame's
-report and re-entry budget (`build_scope_impl`, not `build_scope`), runs once,
-and what its own disposals schedule waits for the next frame, which the
-schedule requested. It runs inside the runtime's `Finalize` segment phase, so a
-panic it raises is reported in that phase. Flutter unmounts the inactive
-elements under `lockState` and asserts on a `markNeedsBuild` there
+beside it) schedules a rebuild then. `BuildOwner::finalize_tree_and_build_what_waits`
+builds what the external inbox holds after the frame's finalization, once, and
+finalizes what that build removed, so the frame does not show the gap. The
+inbox cannot tell who queued an entry, so the build also takes what a
+listener or another thread queued after the frame's drain, a frame early. It
+continues the frame's report and re-entry budget (`build_scope_impl`, not
+`build_scope`): an element capped earlier in the frame (Decision 2) is capped
+again, and what the build's own disposals schedule waits for the next frame.
+Two cases still wait a frame: a finalization a layout builder or a lazy
+sliver's child service runs during layout (they call `finalize_tree`), and a
+target under a layout builder's scope, which the build moves to the scope's
+queue. The build runs inside the runtime's `Finalize` segment phase, so a panic
+it raises is reported in that phase. Flutter unmounts the inactive elements
+under `lockState` and asserts on a `markNeedsBuild` there
 (`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`
 and `:5392`), so a hand-over at disposal cannot be written at all. Pinned by
 `a_rebuild_a_disposal_schedules_is_built_in_the_same_frame`.

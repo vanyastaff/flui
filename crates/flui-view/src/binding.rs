@@ -957,7 +957,7 @@ impl WidgetsBinding {
                 ref mut element_tree,
                 ..
             } = *inner;
-            build_owner.finalize_tree_and_build_what_it_scheduled(element_tree);
+            build_owner.finalize_tree_and_build_what_waits(element_tree);
         }
 
         // `debug_building_dirty_elements` resets when `_building_guard`
