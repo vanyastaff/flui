@@ -724,3 +724,24 @@ expectation; the one removed name still named is `is_shown_box`, in ADR-0424's c
 "Decision" wording, design.md and this file, each of which records the private gate as it stood
 when the exception was granted. Typos, taplo and lychee are not installed in this session.
 
+
+### RC44
+
+Pull request #4023. Tests: `flui-layer`'s `leader_placement` table; `flui-rendering`'s
+`a_leader_watch_reports_a_change_of_its_clip_and_transform`,
+`a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`,
+`a_stationary_leader_is_not_heard_at_a_new_scale_factor`,
+`a_watch_cuts_its_leaders_clip_by_the_window` and
+`a_clip_behind_the_eye_gives_the_leader_no_place`; `flui-widgets`' `visibility_observer`
+module (21 tests). Lines broken by hand, each then restored: a bit-for-bit comparison of
+readings fails the scale-factor test; the touching clip left unnormalised fails the
+`leader_placement` table; the flush snap removed, the rebuild's queued read dropped and the
+empty-clip refusal removed each fail their widget test.
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, one crate at a time:
+`cargo fmt --all --check` clean; clippy `--all-targets -- -D warnings` clean for `flui-layer`,
+`flui-rendering`, `flui-widgets` and `flui-sdk`; `cargo heli test` passes for `flui-layer` (127),
+`flui-widgets` (651, 30 ignored), `flui-sdk` (15) and flui-gallery's two catalog tests; `flui-rendering` passes 346 with 1
+ignored, its trybuild `box_child_layout_callback_stays_on_its_thread` mismatching only in the
+`std` snippet this session cannot print without `rust-src`. `tools/prose-check.sh` prints
+nothing.
