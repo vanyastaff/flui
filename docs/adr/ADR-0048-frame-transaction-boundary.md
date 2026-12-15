@@ -254,11 +254,9 @@ boundary.
 This guarantee covers FLUI-owned app tracing, not arbitrary custom subscriber
 formatting and not lower-level `flui-view` recovery traces. It is not a global
 sanitizer. Desktop, web, and Android bootstrap apply both handler and detail
-policy to their initial UI runtime. A `WindowPolicy::Isolated` secondary carries its detail
-policy through both the Ready and Pending completion paths; its handler remains
-unset while secondary windows have no production content/render path. A
-`WindowPolicy::Shared` secondary inherits the existing UI runtime's detail policy and handler;
-the supplied secondary config does not override either for existing siblings.
+policy to their initial UI runtime. A window opened through `Windows`
+(ADR-0446) is a UI runtime of its own and takes both from the application's
+configuration, as the first window does.
 
 ### Retry and last-good retention
 
@@ -412,14 +410,14 @@ benchmarks showed no statistically supported regression above 5%.
   last published version stands. Layer-tree/link-registry pair retention is
   narrower than a full candidate/validate/publish semantics transaction.
 - **Production multi-paintable routing:** `render_frame_entered` still owns one
-  constraints set, one sink, and only the last produced scene. Secondary
-  windows remain contentless until #559 adds per-presentation constraints,
-  sinks, and submit routing.
-- **Secondary handler wiring:** a new `WindowPolicy::Isolated` UI runtime receives the
-  secondary config's detail policy through Ready and Pending completion but no
-  failure handler. That handler decision is blocked on the same #559
-  production secondary rendering contract. `WindowPolicy::Shared` already uses the
-  existing UI runtime's handler and intentionally refuses a per-window override.
+  constraints set, one sink, and only the last produced scene. A window
+  beyond the first is a UI runtime of its own (ADR-0446), so a runtime that
+  draws several presentations waits for per-presentation constraints, sinks,
+  and submit routing.
+- **Opened windows' handler wiring:** a window opened through `Windows`
+  (ADR-0446) installs the application's detail policy and failure handler in
+  its own UI runtime, beside the witness that answers its open; no window
+  takes a configuration of its own.
 
 ## Consequences
 

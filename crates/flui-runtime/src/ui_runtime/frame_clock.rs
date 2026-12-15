@@ -353,8 +353,8 @@ impl UiRuntime {
     /// owns the lost device.
     ///
     /// The primary is the right address because a UI runtime has content in its
-    /// primary presentation only: `flui-app` admits content in a secondary
-    /// window only under `WindowPolicy::Isolated`, which gives the window its
+    /// primary presentation only: `flui-app` opens a window beyond the first
+    /// through `Windows`, which gives the window its
     /// own UI runtime, so a device is never shared with a content-bearing
     /// non-primary presentation. A shared UI runtime that admits content in
     /// several presentations would have to address the presentation that owns
