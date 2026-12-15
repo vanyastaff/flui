@@ -36,6 +36,8 @@ pub(crate) fn import_surface(
     match access.memory() {
         #[cfg(target_os = "linux")]
         flui_layer::SurfaceMemory::DmaBuf(buffer) => dma_buf::import(device, access, buffer),
+        #[cfg(windows)]
+        flui_layer::SurfaceMemory::DxgiSharedHandle(shared) => dxgi::import(device, access, shared),
         _ => {
             let _ = device;
             Err(SurfaceRefusal::Unsupported)
@@ -301,5 +303,152 @@ mod dma_buf {
             )
         };
         Ok(texture)
+    }
+}
+
+#[cfg(windows)]
+mod dxgi {
+    use std::os::windows::io::AsRawHandle;
+
+    use flui_layer::{DxgiSharedHandle, SurfaceAccess, SurfaceFormat, SurfaceRefusal};
+
+    use super::SurfacePlanes;
+
+    /// Imports a Windows DXGI shared NT handle on a Direct3D 12 device via
+    /// `ID3D12Device::OpenSharedHandle` and `wgpu::hal::dx12::Device::texture_from_raw`
+    /// (ADR-0444 §7).
+    #[expect(
+        unsafe_code,
+        reason = "DXGI shared handles are opened through D3D12 COM and wrapped via wgpu::hal::dx12"
+    )]
+    pub(super) fn import(
+        device: &wgpu::Device,
+        access: &SurfaceAccess,
+        shared: &DxgiSharedHandle,
+    ) -> Result<SurfacePlanes, SurfaceRefusal> {
+        let (width, height) = access.size();
+        let max_dim = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > max_dim || height > max_dim {
+            return Err(SurfaceRefusal::Size);
+        }
+        let format = match access.format() {
+            SurfaceFormat::Rgba8(_) => wgpu::TextureFormat::Rgba8Unorm,
+            SurfaceFormat::Bgra8(_) => wgpu::TextureFormat::Bgra8Unorm,
+            SurfaceFormat::Nv12(_) => {
+                if !device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_FORMAT_NV12)
+                {
+                    return Err(SurfaceRefusal::Unsupported);
+                }
+                wgpu::TextureFormat::NV12
+            }
+            _ => return Err(SurfaceRefusal::Unsupported),
+        };
+        let raw_handle = shared.as_handle().as_raw_handle();
+        if raw_handle.is_null() {
+            return Err(SurfaceRefusal::Driver);
+        }
+
+        // SAFETY: `as_hal` is read only to call `OpenSharedHandle` on the
+        // underlying `ID3D12Device` and dropped before any `wgpu::Device` call.
+        let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }) else {
+            return Err(SurfaceRefusal::Unsupported);
+        };
+        fn constrain_d3d12_resource<R>(
+            _: Option<&R>,
+            _: unsafe fn(
+                R,
+                wgpu::TextureFormat,
+                wgpu::TextureDimension,
+                wgpu::Extent3d,
+                u32,
+                u32,
+                Option<wgpu::hal::DropCallback>,
+            ) -> wgpu::hal::dx12::Texture,
+        ) {
+        }
+
+        let mut resource = None;
+        constrain_d3d12_resource(resource.as_ref(), wgpu::hal::dx12::Device::texture_from_raw);
+        // SAFETY: `windows::Win32::Foundation::HANDLE` is a `#[repr(transparent)]`
+        // wrapper around `*mut c_void`, inferred from `OpenSharedHandle`'s first
+        // parameter; `raw_handle` is a borrowed valid NT handle for the duration
+        // of this call. D3D12 validates the handle and returns an error for any
+        // handle that does not name a compatible shared D3D12 resource.
+        let opened = unsafe {
+            #[expect(
+                clippy::missing_transmute_annotations,
+                reason = "`HANDLE` is wgpu-hal's `windows` type, which this crate does not name (ADR-0444 §7)"
+            )]
+            let nt_handle = std::mem::transmute(raw_handle);
+            hal_device
+                .raw_device()
+                .OpenSharedHandle(nt_handle, &raw mut resource)
+        };
+        drop(hal_device);
+        if let Err(error) = opened {
+            tracing::debug!(target: "flui.gpu", %error, "D3D12 refused a DXGI shared handle");
+            return Err(SurfaceRefusal::Driver);
+        }
+        let Some(resource) = resource else {
+            return Err(SurfaceRefusal::Driver);
+        };
+
+        // SAFETY: `resource` is a live `ID3D12Resource` returned by `OpenSharedHandle`.
+        let desc = unsafe { resource.GetDesc() };
+        if desc.Width != u64::from(width)
+            || desc.Height != height
+            || desc.DepthOrArraySize != 1
+            || desc.SampleDesc.Count != 1
+        {
+            return Err(SurfaceRefusal::Layout);
+        }
+
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        // SAFETY: `resource` was opened on this D3D12 device with the validated
+        // 2D extent and sample count above, and ownership of this COM reference
+        // transfers into `hal_texture`.
+        let hal_texture = unsafe {
+            wgpu::hal::dx12::Device::texture_from_raw(
+                resource,
+                format,
+                wgpu::TextureDimension::D2,
+                size,
+                1,
+                1,
+                None,
+            )
+        };
+        // SAFETY: `hal_texture` wraps the D3D12 resource opened on this device
+        // with matching size, format, mip count and sample count. Its texels
+        // are the producer's, so `cleared = true` preserves them, and
+        // `UNINITIALIZED` lets wgpu emit the initial barrier from COMMON.
+        let first = unsafe {
+            device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
+                hal_texture,
+                &wgpu::TextureDescriptor {
+                    label: Some("DXGI shared external surface"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+                },
+                wgpu::TextureUses::UNINITIALIZED,
+                true,
+            )
+        };
+        Ok(SurfacePlanes {
+            first,
+            chroma: None,
+        })
     }
 }

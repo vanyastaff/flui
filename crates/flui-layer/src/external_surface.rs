@@ -182,6 +182,30 @@ impl DmaBuf {
     }
 }
 
+/// A Windows DXGI shared NT handle, as `IDXGIResource1::CreateSharedHandle`
+/// exports one (ADR-0444 §7).
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct DxgiSharedHandle {
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+impl DxgiSharedHandle {
+    /// Wraps an owned NT shared handle to a DXGI texture resource.
+    #[must_use]
+    pub const fn new(handle: std::os::windows::io::OwnedHandle) -> Self {
+        Self { handle }
+    }
+
+    /// Borrows the NT handle for the lifetime of this surface.
+    #[must_use]
+    pub fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        use std::os::windows::io::AsHandle;
+        self.handle.as_handle()
+    }
+}
+
 /// The platform memory behind a surface.
 ///
 /// Each variant exists on the targets whose GPU backend can import it, so a
@@ -193,6 +217,9 @@ pub enum SurfaceMemory {
     /// A DMA-BUF, imported by Vulkan (`VK_EXT_external_memory_dma_buf`).
     #[cfg(target_os = "linux")]
     DmaBuf(DmaBuf),
+    /// A DXGI shared NT handle, imported by Direct3D 12 (`ID3D12Device::OpenSharedHandle`).
+    #[cfg(windows)]
+    DxgiSharedHandle(DxgiSharedHandle),
     /// No memory: a backend's test supplies the planes as textures of its
     /// own device, and the platform's import refuses it.
     #[cfg(any(test, feature = "testing"))]

@@ -91,6 +91,8 @@ pub use damage::{
     DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
     ResyncReason,
 };
+#[cfg(windows)]
+pub use external_surface::DxgiSharedHandle;
 #[cfg(target_os = "linux")]
 pub use external_surface::{DmaBuf, DmaBufPlane};
 pub use external_surface::{
