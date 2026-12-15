@@ -849,16 +849,22 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   `Fifo` where the display paces, `Mailbox` or else `Immediate` where the compositor does, read
   once from `SurfaceTarget::frame_pacing`.
 - **Acquisition escalates.** `Outdated`, `Lost` and `Validation` reconfigure and ask once more,
-  and the second answer is the frame's (`surface::present::acquire_surface_texture_with`, whose
-  seam has no step that fails). `WindowSlot::present` asks only a surface the slot holds
-  configured and answers the frame from the one `Acquired` it gets: a surface still `Lost` is
-  dropped and the frame answers `SurfaceReplacementNeeded`, so the owner makes a new one and sends
-  it in a `Restore` (the executor never makes a surface, ADR-0305 §2, §8), and an occluded window
-  is `NotShown`, never `NoDamage`
+  and the second answer is the frame's. `surface::present::acquire_surface_texture_with` decides
+  what that answer is: a texture with what its surface is owed once it is presented
+  (`Acquired::Texture`, `AfterPresent`), an occluded window, or the frame's error, which is
+  `Timeout` or, after the reconfigure, `SurfaceLost` for a surface still outdated,
+  `SurfaceValidation`, and `SurfaceReplacementNeeded` for one still lost. No step of the seam's
+  backend fails. `WindowSlot::present` asks only a surface the slot holds configured. It drops a
+  surface that needs replacing, so the owner makes a new one and sends it in a `Restore` (the
+  executor never makes a surface, ADR-0305 §2, §8), and it answers an occluded window `NotShown`,
+  never `NoDamage`
   ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1). A
-  frame acquired `Suboptimal` configures its surface right after it presents and presents the same
-  scene again, once per episode (`SuboptimalEpisode`). `WindowSlot::present` plans again after
-  acquisition (`acquisition_reconfigures_once_and_reports_what_stays_wrong`,
+  texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent::settle`
+  configures the surface right after the present, and the slot presents the same scene again. The
+  episode (`SuboptimalEpisode`) is a field of the slot's configuration, so a configuration derived
+  again from the surface's capabilities starts a new one and a released surface leaves none.
+  `WindowSlot::present` plans again after acquisition
+  (`acquisition_reconfigures_once_and_reports_what_stays_wrong`,
   `a_lost_window_surface_is_left_for_its_owner_to_replace`,
   `an_occluded_window_answers_not_shown_and_keeps_its_surface`).
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass

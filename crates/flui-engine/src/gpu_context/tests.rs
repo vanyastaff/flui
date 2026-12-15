@@ -1868,8 +1868,9 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// new surface with its factory, and the slot's next frame finds it
 /// released (ADR-0305 §2, §8).
 ///
-/// Red-check: answer `Acquired::Lost` as `Ok(NotShown)` in
-/// `WindowSlot::present` and the owner never hears that it owes a surface.
+/// Red-check: keep the surface in the error arm of `WindowSlot::present`
+/// and the second frame asks the lost surface again and answers the same
+/// error, so the owner is asked for a surface on every frame.
 #[cfg(feature = "testing")]
 #[test]
 fn a_lost_window_surface_is_left_for_its_owner_to_replace() {

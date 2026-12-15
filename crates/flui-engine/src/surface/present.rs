@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::surface::color::OutputEncoding;
 
 /// `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`: the statistics broke off (a mode
@@ -134,24 +134,48 @@ impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTe
 /// path reconfigured where that could help ([`acquire_surface_texture_with`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Acquired<F> {
-    /// A texture to draw into.
-    Frame(F),
-    /// A texture to draw into, from a surface whose suboptimal episode has
-    /// had no configure yet: its holder answers the episode right after this
-    /// frame presents ([`answer_suboptimal_present`]).
-    Suboptimal(F),
+    /// A texture to draw into, and what its surface is owed once the frame
+    /// has presented it.
+    Texture(F, AfterPresent),
     /// No texture, and nothing is wrong: the window is occluded.
     Occluded,
-    /// The surface did not answer in time; the next frame asks again.
-    TimedOut,
-    /// The surface was still outdated after a reconfigure.
-    Outdated,
-    /// The acquisition failed wgpu's validation again after a reconfigure.
-    Invalid,
-    /// The surface stayed lost after a reconfigure: the surface itself is
-    /// gone and no configuration of it returns a texture, so its holder
-    /// drops it and its owner makes another (ADR-0305 §2, §8).
-    Lost,
+}
+
+/// What a surface is owed once the frame that acquired its texture has
+/// presented it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a frame that presents settles what its acquisition left owed"]
+pub(crate) enum AfterPresent {
+    /// Nothing: the surface matches its configuration, or its suboptimal
+    /// episode has had its configure.
+    Nothing,
+    /// A configure: the texture was suboptimal and its episode has had none
+    /// ([`SuboptimalEpisode`]).
+    Configure,
+}
+
+impl AfterPresent {
+    /// The frame presented its texture: configure the surface where that is
+    /// owed and mark its episode answered. Runs after the present, where the
+    /// configure cannot wait on a later frame that may never come.
+    ///
+    /// Returns whether it configured. A configure owes a full repaint that no
+    /// caller knows about (the frame reported itself presented), so the
+    /// caller repaints the same scene at once and does not leave the
+    /// configured surface waiting for unrelated damage.
+    pub(crate) fn settle<B>(self, backend: &mut B, episode: &mut SuboptimalEpisode) -> bool
+    where
+        B: SurfaceAcquireBackend,
+    {
+        match self {
+            Self::Nothing => false,
+            Self::Configure => {
+                backend.reconfigure();
+                episode.answered = true;
+                true
+            }
+        }
+    }
 }
 
 /// Whether a surface's suboptimal episode has had its configure.
@@ -166,22 +190,15 @@ pub(crate) enum Acquired<F> {
 /// they are until a `Success` ends the episode, so a surface the
 /// configuration cannot satisfy never costs a configure per frame.
 ///
-/// The episode outlives the acquisition that began it, so it lives on the
-/// surface's holder (a window slot), which ends it when it releases its
-/// surface or configures one from its capabilities. A suboptimal frame that
-/// fails before it presents leaves the episode unanswered, and the next
-/// suboptimal frame is owed the configure again.
+/// The episode outlives the acquisition that began it and belongs to one
+/// surface as its holder configured it from the surface's capabilities, so
+/// the holder keeps it with that configuration and a new one starts
+/// unanswered. A suboptimal frame that fails before it presents leaves the
+/// episode unanswered, and the next suboptimal frame is owed the configure
+/// again.
 #[derive(Debug, Default)]
 pub(crate) struct SuboptimalEpisode {
     answered: bool,
-}
-
-impl SuboptimalEpisode {
-    /// The surface is gone or configured from its capabilities: what it
-    /// answers next begins another episode.
-    pub(crate) fn end(&mut self) {
-        self.answered = false;
-    }
 }
 
 /// A configured surface the acquire path escalates over: a window slot's
@@ -205,14 +222,22 @@ pub(crate) trait SurfaceAcquireBackend {
 /// Acquire the next surface texture, escalating where the surface refuses:
 /// `Outdated`, `Lost` and `Validation` reconfigure and ask once more.
 ///
-/// The answer after a reconfigure is final for this frame: a surface still
-/// outdated, invalid or lost is reported as such, so a surface no
+/// The answer after a reconfigure is final for this frame, so a surface no
 /// configuration satisfies costs one reconfigure a frame and never a loop
 /// inside one.
+///
+/// # Errors
+/// [`Error::Timeout`] when the surface does not answer in time, which the
+/// next frame asks again. After the reconfigure: [`Error::SurfaceLost`] for a
+/// surface still outdated, [`Error::SurfaceValidation`] for an acquisition
+/// wgpu's validation refuses again, and [`Error::SurfaceReplacementNeeded`]
+/// for a surface still lost: the surface itself is gone and no configuration
+/// of it returns a texture, so its holder drops it and its owner makes
+/// another (ADR-0305 §2, §8).
 pub(crate) fn acquire_surface_texture_with<B>(
     backend: &mut B,
     episode: &mut SuboptimalEpisode,
-) -> Acquired<B::Frame>
+) -> Result<Acquired<B::Frame>>
 where
     B: SurfaceAcquireBackend,
 {
@@ -221,19 +246,19 @@ where
         match backend.acquire() {
             SurfaceAcquireOutcome::Success(frame) => {
                 episode.answered = false;
-                return Acquired::Frame(frame);
+                return Ok(Acquired::Texture(frame, AfterPresent::Nothing));
             }
             SurfaceAcquireOutcome::Suboptimal(frame) => {
                 if episode.answered {
-                    return Acquired::Frame(frame);
+                    return Ok(Acquired::Texture(frame, AfterPresent::Nothing));
                 }
                 tracing::debug!("Surface suboptimal; reconfiguring after this frame presents");
-                return Acquired::Suboptimal(frame);
+                return Ok(Acquired::Texture(frame, AfterPresent::Configure));
             }
-            SurfaceAcquireOutcome::Timeout => return Acquired::TimedOut,
+            SurfaceAcquireOutcome::Timeout => return Err(Error::Timeout),
             SurfaceAcquireOutcome::Occluded => {
                 tracing::trace!("Surface occluded; skipping frame");
-                return Acquired::Occluded;
+                return Ok(Acquired::Occluded);
             }
             SurfaceAcquireOutcome::Outdated | SurfaceAcquireOutcome::Lost if may_reconfigure => {
                 backend.reconfigure();
@@ -250,31 +275,15 @@ where
                     event = "surface_lost_after_reconfigure",
                     "surface still lost after a reconfigure"
                 );
-                return Acquired::Lost;
+                return Err(Error::SurfaceReplacementNeeded);
             }
-            SurfaceAcquireOutcome::Outdated => return Acquired::Outdated,
+            SurfaceAcquireOutcome::Outdated => return Err(Error::SurfaceLost),
             SurfaceAcquireOutcome::Validation => {
                 tracing::error!("Surface texture validation error after reconfigure");
-                return Acquired::Invalid;
+                return Err(Error::SurfaceValidation);
             }
         }
     }
-}
-
-/// Configure a surface whose presented frame was acquired
-/// [`Acquired::Suboptimal`], and mark its episode answered. Runs after the
-/// present, where the configure cannot wait on a later frame that may never
-/// come (see [`SuboptimalEpisode`]).
-///
-/// The configure owes a full repaint that no caller knows about (the frame
-/// reported itself presented), so the caller repaints the same scene at once
-/// and does not leave the configured surface waiting for unrelated damage.
-pub(crate) fn answer_suboptimal_present<B>(backend: &mut B, episode: &mut SuboptimalEpisode)
-where
-    B: SurfaceAcquireBackend,
-{
-    backend.reconfigure();
-    episode.answered = true;
 }
 
 /// The DX12 presentation system every window instance is made with: through
@@ -386,41 +395,65 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 #[cfg(all(test, feature = "testing"))]
 mod surface_acquisition_tests {
     use super::{
-        Acquired, SuboptimalEpisode, SurfaceAcquireOutcome, acquire_surface_texture_with,
-        answer_suboptimal_present,
+        Acquired, AfterPresent, SuboptimalEpisode, SurfaceAcquireOutcome,
+        acquire_surface_texture_with,
     };
+    use crate::error::Error;
     use crate::testing::ScriptedSurface;
 
     use SurfaceAcquireOutcome::{
         Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation,
     };
 
+    /// What a frame's acquisition answered, with each error it may report
+    /// named, since [`Error`] does not compare.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Answer {
+        Texture(u8, AfterPresent),
+        Occluded,
+        Timeout,
+        SurfaceLost,
+        SurfaceValidation,
+        SurfaceReplacementNeeded,
+    }
+
     /// One frame of a case.
     struct Frame {
-        /// What its acquisition came to.
-        acquired: Acquired<u8>,
-        /// The calls the frame made on the surface.
+        /// What its acquisition answered.
+        answer: Answer,
+        /// The calls the frame made on the surface, its settling after the
+        /// present included.
         calls: &'static [&'static str],
         /// Whether the frame failed between its acquisition and its present.
         fails_before_present: bool,
     }
 
     /// A frame that presents whatever texture it acquired.
-    const fn frame(acquired: Acquired<u8>, calls: &'static [&'static str]) -> Frame {
+    const fn frame(answer: Answer, calls: &'static [&'static str]) -> Frame {
         Frame {
-            acquired,
+            answer,
             calls,
             fails_before_present: false,
         }
     }
 
     /// A frame that acquired a texture and failed before presenting it.
-    const fn failed(acquired: Acquired<u8>, calls: &'static [&'static str]) -> Frame {
+    const fn failed(answer: Answer, calls: &'static [&'static str]) -> Frame {
         Frame {
-            acquired,
+            answer,
             calls,
             fails_before_present: true,
         }
+    }
+
+    /// A texture whose surface is owed nothing.
+    const fn texture(texture: u8) -> Answer {
+        Answer::Texture(texture, AfterPresent::Nothing)
+    }
+
+    /// A texture whose surface is owed a configure once it is presented.
+    const fn suboptimal(texture: u8) -> Answer {
+        Answer::Texture(texture, AfterPresent::Configure)
     }
 
     struct Case {
@@ -430,6 +463,8 @@ mod surface_acquisition_tests {
     }
 
     const ASKED_TWICE: &[&str] = &["acquire", "reconfigure", "acquire"];
+    /// A suboptimal texture presented: the configure follows the present.
+    const CONFIGURED_AFTER: &[&str] = &["acquire", "reconfigure"];
 
     fn cases() -> Vec<Case> {
         vec![
@@ -437,69 +472,74 @@ mod surface_acquisition_tests {
                 name: "a timeout asks nothing more of the surface",
                 outcomes: vec![Timeout, Success(1)],
                 frames: vec![
-                    frame(Acquired::TimedOut, &["acquire"]),
-                    frame(Acquired::Frame(1), &["acquire"]),
+                    frame(Answer::Timeout, &["acquire"]),
+                    frame(texture(1), &["acquire"]),
                 ],
             },
             Case {
                 name: "an occluded window is reported and nothing is configured",
                 outcomes: vec![Occluded, Success(1)],
                 frames: vec![
-                    frame(Acquired::Occluded, &["acquire"]),
-                    frame(Acquired::Frame(1), &["acquire"]),
+                    frame(Answer::Occluded, &["acquire"]),
+                    frame(texture(1), &["acquire"]),
                 ],
             },
             Case {
                 name: "outdated once reconfigures and acquires",
                 outcomes: vec![Outdated, Success(1)],
-                frames: vec![frame(Acquired::Frame(1), ASKED_TWICE)],
+                frames: vec![frame(texture(1), ASKED_TWICE)],
             },
             Case {
                 name: "outdated twice reconfigures once",
                 outcomes: vec![Outdated, Outdated],
-                frames: vec![frame(Acquired::Outdated, ASKED_TWICE)],
+                frames: vec![frame(Answer::SurfaceLost, ASKED_TWICE)],
             },
             Case {
                 name: "validation once reconfigures and acquires",
                 outcomes: vec![Validation, Success(1)],
-                frames: vec![frame(Acquired::Frame(1), ASKED_TWICE)],
+                frames: vec![frame(texture(1), ASKED_TWICE)],
             },
             Case {
                 name: "validation twice reconfigures once",
                 outcomes: vec![Validation, Validation],
-                frames: vec![frame(Acquired::Invalid, ASKED_TWICE)],
+                frames: vec![frame(Answer::SurfaceValidation, ASKED_TWICE)],
             },
             Case {
                 name: "lost once reconfigures and acquires",
                 outcomes: vec![Lost, Success(1)],
-                frames: vec![frame(Acquired::Frame(1), ASKED_TWICE)],
+                frames: vec![frame(texture(1), ASKED_TWICE)],
             },
             Case {
-                name: "lost after a reconfigure is reported lost",
+                name: "lost after a reconfigure asks for a replacement",
                 outcomes: vec![Lost, Lost],
-                frames: vec![frame(Acquired::Lost, ASKED_TWICE)],
+                frames: vec![frame(Answer::SurfaceReplacementNeeded, ASKED_TWICE)],
             },
             Case {
-                name: "outdated then lost is reported lost",
+                name: "outdated then lost asks for a replacement",
                 outcomes: vec![Outdated, Lost],
-                frames: vec![frame(Acquired::Lost, ASKED_TWICE)],
+                frames: vec![frame(Answer::SurfaceReplacementNeeded, ASKED_TWICE)],
             },
             Case {
                 name: "lost then outdated is reported outdated",
                 outcomes: vec![Lost, Outdated],
-                frames: vec![frame(Acquired::Outdated, ASKED_TWICE)],
+                frames: vec![frame(Answer::SurfaceLost, ASKED_TWICE)],
             },
             Case {
                 name: "a timeout after the reconfigure asks nothing more",
                 outcomes: vec![Outdated, Timeout],
-                frames: vec![frame(Acquired::TimedOut, ASKED_TWICE)],
+                frames: vec![frame(Answer::Timeout, ASKED_TWICE)],
+            },
+            Case {
+                name: "an occluded window after the reconfigure is reported",
+                outcomes: vec![Outdated, Occluded],
+                frames: vec![frame(Answer::Occluded, ASKED_TWICE)],
             },
             Case {
                 name: "every frame may reconfigure once",
                 outcomes: vec![Outdated, Outdated, Outdated, Success(1)],
                 frames: vec![
-                    frame(Acquired::Outdated, ASKED_TWICE),
-                    frame(Acquired::Frame(1), ASKED_TWICE),
+                    frame(Answer::SurfaceLost, ASKED_TWICE),
+                    frame(texture(1), ASKED_TWICE),
                 ],
             },
             Case {
@@ -513,37 +553,49 @@ mod surface_acquisition_tests {
                     Success(6),
                 ],
                 frames: vec![
-                    frame(Acquired::Suboptimal(1), &["acquire", "reconfigure"]),
-                    frame(Acquired::Frame(2), &["acquire"]),
-                    frame(Acquired::Frame(3), &["acquire"]),
-                    frame(Acquired::Frame(4), &["acquire"]),
-                    frame(Acquired::Suboptimal(5), &["acquire", "reconfigure"]),
-                    frame(Acquired::Frame(6), &["acquire"]),
+                    frame(suboptimal(1), CONFIGURED_AFTER),
+                    frame(texture(2), &["acquire"]),
+                    frame(texture(3), &["acquire"]),
+                    frame(texture(4), &["acquire"]),
+                    frame(suboptimal(5), CONFIGURED_AFTER),
+                    frame(texture(6), &["acquire"]),
                 ],
             },
             Case {
                 name: "a suboptimal frame that fails before its present leaves the configure owed",
                 outcomes: vec![Suboptimal(1), Suboptimal(2), Suboptimal(3)],
                 frames: vec![
-                    failed(Acquired::Suboptimal(1), &["acquire"]),
-                    frame(Acquired::Suboptimal(2), &["acquire", "reconfigure"]),
-                    frame(Acquired::Frame(3), &["acquire"]),
+                    failed(suboptimal(1), &["acquire"]),
+                    frame(suboptimal(2), CONFIGURED_AFTER),
+                    frame(texture(3), &["acquire"]),
                 ],
             },
             Case {
                 name: "a success after an unanswered suboptimal frame is owed no configure",
                 outcomes: vec![Suboptimal(1), Success(2), Suboptimal(3)],
                 frames: vec![
-                    failed(Acquired::Suboptimal(1), &["acquire"]),
-                    frame(Acquired::Frame(2), &["acquire"]),
-                    frame(Acquired::Suboptimal(3), &["acquire", "reconfigure"]),
+                    failed(suboptimal(1), &["acquire"]),
+                    frame(texture(2), &["acquire"]),
+                    frame(suboptimal(3), CONFIGURED_AFTER),
+                ],
+            },
+            Case {
+                name: "a suboptimal texture after the reconfigure is still owed its configure",
+                outcomes: vec![Outdated, Suboptimal(1), Suboptimal(2)],
+                frames: vec![
+                    frame(
+                        suboptimal(1),
+                        &["acquire", "reconfigure", "acquire", "reconfigure"],
+                    ),
+                    frame(texture(2), &["acquire"]),
                 ],
             },
         ]
     }
 
     /// The escalation over every answer a surface gives: what each frame's
-    /// acquisition comes to, and what the frame asks of the surface.
+    /// acquisition answers, and what the frame asks of the surface from its
+    /// acquisition to the settling after its present.
     #[test]
     fn acquisition_reconfigures_once_and_reports_what_stays_wrong() {
         for case in cases() {
@@ -551,13 +603,32 @@ mod surface_acquisition_tests {
             let mut episode = SuboptimalEpisode::default();
             for (index, frame) in case.frames.into_iter().enumerate() {
                 surface.calls.clear();
-                let acquired = acquire_surface_texture_with(&mut surface, &mut episode);
-                // A frame that presents answers a suboptimal acquisition, as
-                // `WindowSlot::present` does.
-                if matches!(acquired, Acquired::Suboptimal(_)) && !frame.fails_before_present {
-                    answer_suboptimal_present(&mut surface, &mut episode);
-                }
-                assert_eq!(acquired, frame.acquired, "{}: frame {index}", case.name);
+                let answer = match acquire_surface_texture_with(&mut surface, &mut episode) {
+                    Ok(Acquired::Texture(texture, after_present)) => {
+                        // A frame that presents settles what its acquisition
+                        // left owed, as `WindowSlot::present` does.
+                        if !frame.fails_before_present {
+                            let configured = after_present.settle(&mut surface, &mut episode);
+                            assert_eq!(
+                                configured,
+                                after_present == AfterPresent::Configure,
+                                "{}: frame {index} repaints exactly when it configured",
+                                case.name
+                            );
+                        }
+                        Answer::Texture(texture, after_present)
+                    }
+                    Ok(Acquired::Occluded) => Answer::Occluded,
+                    Err(Error::Timeout) => Answer::Timeout,
+                    Err(Error::SurfaceLost) => Answer::SurfaceLost,
+                    Err(Error::SurfaceValidation) => Answer::SurfaceValidation,
+                    Err(Error::SurfaceReplacementNeeded) => Answer::SurfaceReplacementNeeded,
+                    Err(other) => panic!(
+                        "{}: frame {index} reported an error no acquisition does: {other}",
+                        case.name
+                    ),
+                };
+                assert_eq!(answer, frame.answer, "{}: frame {index}", case.name);
                 assert_eq!(surface.calls, frame.calls, "{}: frame {index}", case.name);
             }
             assert!(
@@ -566,27 +637,5 @@ mod surface_acquisition_tests {
                 case.name
             );
         }
-    }
-
-    /// A slot that releases its surface, or configures one from its
-    /// capabilities, ends the episode: the next surface's first suboptimal
-    /// frame is owed its own configure.
-    #[test]
-    fn an_ended_episode_owes_the_next_suboptimal_frame_its_configure() {
-        let mut surface = ScriptedSurface::new(vec![Suboptimal(1), Suboptimal(2)]);
-        let mut episode = SuboptimalEpisode::default();
-        assert_eq!(
-            acquire_surface_texture_with(&mut surface, &mut episode),
-            Acquired::Suboptimal(1)
-        );
-        answer_suboptimal_present(&mut surface, &mut episode);
-
-        episode.end();
-
-        assert_eq!(
-            acquire_surface_texture_with(&mut surface, &mut episode),
-            Acquired::Suboptimal(2),
-            "the answered episode was the surface the slot let go of"
-        );
     }
 }

@@ -153,11 +153,14 @@ The cold-start measurements bound the transient but do not exercise the
 unbounded loop (the demo only repaints while pointer events arrive), so the cap
 is justified by the mechanism and carries its own tests.
 
-**Residual.** The consumer half is covered; the producer is not. What is
-executed end to end is the consumer half — a backend reporting `NotShown` is
-classified at the lane and retained and bounded by the UI runtime — plus the
-engine's own classification table. The wgpu arm that supplies
-`acquired_surface = false` from a real surface-acquisition failure is
-read-reviewed, not executed, for want of a constructible occluded drawable.
-The runtime contract registry tracked this as
+**Residual.** The consumer half is executed end to end: a backend reporting
+`NotShown` is classified at the lane and retained and bounded by the UI
+runtime. The producer is executed up to the surface: `WindowSlot::present`
+answers `NotShown` for a slot that holds no surface
+(`a_lost_window_surface_is_left_for_its_owner_to_replace`) and for an
+acquisition scripted `Occluded`
+(`an_occluded_window_answers_not_shown_and_keeps_its_surface`). A real surface
+that answers `Occluded` is read, not executed: no test of `flui-engine`
+constructs an occluded drawable, and wgpu's no-op surface answers every
+acquisition `Timeout`. The runtime contract registry tracked this as
 `frame-disposition-distinguishes-withheld-from-idle`, state `partial`.

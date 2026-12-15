@@ -28,7 +28,7 @@ use crate::{
     surface::pacing::FrameLatency,
     surface::present::{
         Acquired, SuboptimalEpisode, SurfaceAcquireBackend, SurfaceAcquireOutcome, SwapchainFrame,
-        acquire_surface_texture_with, answer_suboptimal_present,
+        acquire_surface_texture_with,
     },
 };
 
@@ -44,6 +44,10 @@ struct Configured {
     config: wgpu::SurfaceConfiguration,
     color: ResolvedSurfaceColor,
     supports_copy_src: bool,
+    /// Whether the surface's suboptimal episode had its configure. It is
+    /// this configuration's: one derived again from the surface's
+    /// capabilities starts unanswered, and a released surface leaves none.
+    suboptimal: SuboptimalEpisode,
 }
 
 impl Configured {
@@ -54,6 +58,12 @@ impl Configured {
             self.color.working_format(),
             (self.config.width, self.config.height),
         )
+    }
+
+    /// Whether a frame renders into the retained target and reaches the
+    /// surface through the presentation blit.
+    fn needs_intermediate(&self) -> bool {
+        !self.supports_copy_src || self.color.output() != OutputEncoding::Identity
     }
 }
 
@@ -91,8 +101,6 @@ pub(crate) struct WindowSlot {
     color: ColorRequest,
     latency: FrameLatency,
     frame: FrameProtocol,
-    /// Whether the held surface's suboptimal episode had its configure.
-    suboptimal: SuboptimalEpisode,
     shown: bool,
     /// What every acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
@@ -133,7 +141,6 @@ impl WindowSlot {
             },
             latency,
             frame: FrameProtocol::new(),
-            suboptimal: SuboptimalEpisode::default(),
             shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: None,
@@ -191,11 +198,11 @@ impl WindowSlot {
                 config,
                 color,
                 supports_copy_src: false,
+                suboptimal: SuboptimalEpisode::default(),
             }),
             color: color.request(),
             latency: FrameLatency::default(),
             frame: FrameProtocol::new(),
-            suboptimal: SuboptimalEpisode::default(),
             shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
@@ -250,7 +257,6 @@ impl WindowSlot {
     /// Drop the surface; the target stays, and frames settle not shown until
     /// a [`Self::restore`].
     pub(crate) fn release(&mut self) {
-        self.suboptimal.end();
         if self.lease.has_surface() {
             self.lease.release();
         }
@@ -298,7 +304,6 @@ impl WindowSlot {
     /// resize fits; a configuration error.
     pub(crate) fn rebuild(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
         self.configured = None;
-        self.suboptimal.end();
         self.frame.release_target();
         self.frame.surface_changed();
         if !self.lease.has_surface() {
@@ -458,20 +463,21 @@ impl WindowSlot {
         // A frame draws only to a surface the slot holds configured. The
         // acquisition below borrows both, so it is never asked of a slot that
         // lacks either.
-        let (Some(surface), Some(configured)) = (self.lease.surface(), self.configured.as_ref())
+        let (Some(surface), Some(configured)) = (self.lease.surface(), self.configured.as_mut())
         else {
             return Ok(PresentOutcome::NotShown);
         };
         let (working_format, size) = configured.target();
+        let needs_intermediate = configured.needs_intermediate();
         if self.frame.can_be_partial() {
             self.frame.include_backdrop_dependencies(scene, size);
         }
-        if self.frame.plan(self.needs_intermediate()) == crate::frame::damage::FramePlan::Skip {
+        if self.frame.plan(needs_intermediate) == crate::frame::damage::FramePlan::Skip {
             return Ok(PresentOutcome::NoDamage);
         }
-        // The frame owes the screen its damage from here on: an acquisition
-        // that hands out no texture is `NotShown`, never `NoDamage`, so the
-        // caller keeps the frame owed (ADR-0068 §1).
+        // The frame owes the screen its damage from here on: an occluded
+        // window's frame is `NotShown`, never `NoDamage`, so the caller keeps
+        // the frame owed (ADR-0068 §1).
         let acquired = acquire_surface_texture_with(
             &mut Acquire {
                 surface,
@@ -481,29 +487,27 @@ impl WindowSlot {
                 #[cfg(all(test, feature = "testing"))]
                 answers: self.acquire_answers,
             },
-            &mut self.suboptimal,
+            &mut configured.suboptimal,
         );
-        let (output, suboptimal) = match acquired {
-            Acquired::Frame(output) => (output, false),
-            Acquired::Suboptimal(output) => (output, true),
-            Acquired::Occluded => return Ok(PresentOutcome::NotShown),
-            Acquired::TimedOut => return Err(Error::Timeout),
-            Acquired::Outdated => return Err(Error::SurfaceLost),
-            Acquired::Invalid => return Err(Error::SurfaceValidation),
-            Acquired::Lost => {
-                // The slot drops the lost surface and makes none: a surface
-                // is made on the thread the window system serves, which the
-                // executor may not be on (Apple and Android hosts answer
-                // `Unavailable` elsewhere), so the owner makes the
-                // replacement with its factory and sends it in a `Restore`
-                // (ADR-0305 §2, §8).
-                self.release();
-                return Err(Error::SurfaceReplacementNeeded);
+        let (output, after_present) = match acquired {
+            Ok(Acquired::Texture(output, after_present)) => (output, after_present),
+            Ok(Acquired::Occluded) => return Ok(PresentOutcome::NotShown),
+            Err(error) => {
+                // A surface still lost after its reconfigure is dropped, and
+                // the slot makes none: a surface is made on the thread the
+                // window system serves, which the executor may not be on
+                // (Apple and Android hosts answer `Unavailable` elsewhere),
+                // so the owner makes the replacement with its factory and
+                // sends it in a `Restore` (ADR-0305 §2, §8).
+                if matches!(error, Error::SurfaceReplacementNeeded) {
+                    self.release();
+                }
+                return Err(error);
             }
         };
         // Acquiring may have configured the surface again, which owes a full
         // repaint: plan again.
-        let plan = self.frame.plan(self.needs_intermediate());
+        let plan = self.frame.plan(needs_intermediate);
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -547,32 +551,25 @@ impl WindowSlot {
             "surface frame submitted and presented"
         );
         self.frame.presented();
-        if suboptimal {
-            answer_suboptimal_present(
-                &mut Acquire {
-                    surface,
-                    config: &configured.config,
-                    frame: &mut self.frame,
-                    gpu,
-                    #[cfg(all(test, feature = "testing"))]
-                    answers: self.acquire_answers,
-                },
-                &mut self.suboptimal,
-            );
-            // The configure owes a repaint nothing else asks for: present the
-            // same scene again, at most once (the episode is answered). The
-            // second pass is the same frame's: its counters add to this one's.
+        // The presented frame settles what its acquisition left owed. A
+        // configure owes a repaint nothing else asks for: present the same
+        // scene again, at most once (the episode is answered). The second
+        // pass is the same frame's: its counters add to this one's.
+        let configured_again = after_present.settle(
+            &mut Acquire {
+                surface,
+                config: &configured.config,
+                frame: &mut self.frame,
+                gpu,
+                #[cfg(all(test, feature = "testing"))]
+                answers: self.acquire_answers,
+            },
+            &mut configured.suboptimal,
+        );
+        if configured_again {
             return self.present(gpu, painter, offscreen, scene, frame, None);
         }
         Ok(PresentOutcome::Presented)
-    }
-
-    /// Whether a frame renders into the retained target and reaches the
-    /// surface through the presentation blit.
-    fn needs_intermediate(&self) -> bool {
-        self.configured.as_ref().is_some_and(|configured| {
-            !configured.supports_copy_src || configured.color.output() != OutputEncoding::Identity
-        })
     }
 
     /// The formats the slot's frames will draw in and present to once it is
@@ -648,8 +645,8 @@ impl WindowSlot {
             config,
             color,
             supports_copy_src,
+            suboptimal: SuboptimalEpisode::default(),
         });
-        self.suboptimal.end();
         self.frame.surface_changed();
         Ok(())
     }
@@ -812,6 +809,14 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
 
 #[cfg(all(test, feature = "testing"))]
 impl WindowSlot {
+    /// Whether the held configuration's frames render into the retained
+    /// target; an unconfigured slot's do not.
+    fn needs_intermediate(&self) -> bool {
+        self.configured
+            .as_ref()
+            .is_some_and(Configured::needs_intermediate)
+    }
+
     /// Pay the damage owed, as a presented frame does.
     pub(crate) fn settle_presented(&mut self) {
         let _plan = self.frame.plan(self.needs_intermediate());
