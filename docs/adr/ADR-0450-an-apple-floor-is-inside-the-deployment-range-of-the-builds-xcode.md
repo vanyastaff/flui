@@ -34,7 +34,7 @@ uploads, simulates and debugs the application. What bears on it:
 | From April 2027 App Store Connect takes an iOS build only from the iOS 27 SDK with a target of iOS 15 or later; the list names no macOS rule | "Upcoming requirements" (Sources) |
 | The nightly jobs build for macOS and iOS on `macos-latest`, whose image, `macos-26-arm64`, has Xcode 26.6 as its default | `.github/workflows/nightly-platforms.yml` |
 | No FLUI build has run on iOS 13 or 14 or on macOS 10.13 to 10.15, so the gates and selector probes written for them never took their lower path on a system | `docs/gaps.md`, "Version floors and the GPU fallback not run on devices" |
-| Every iPhone and iPad that runs iOS 13 or 14 can install iOS 15. The Macs that stop at macOS 10.13 to 10.15 are Intel models older than Big Sur's list, which starts at the MacBook Air of 2013, the MacBook Pro of late 2013 and the iMac and Mac mini of 2014 | Apple Support, "iOS 15 and iPadOS 15 are compatible with these devices" and "macOS Big Sur is compatible with these computers" |
+| Every iPhone and iPad that runs iOS 13 or 14 can install iOS 15. The Macs that stop at macOS 10.13 to 10.15 are Intel models older than the list for macOS 11, which starts at the MacBook Air of 2013, the MacBook Pro of late 2013 and the iMac and Mac mini of 2014 | Apple Support, "iOS 15 and iPadOS 15 are compatible with these devices" and its list of the computers macOS 11 is compatible with |
 | Flutter 3.50 supports iOS 15 to 27 and macOS 12 to 27 | Flutter's page (Sources) |
 
 Which releases may an Apple floor name, when the toolchain that links, uploads, simulates and
