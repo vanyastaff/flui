@@ -267,10 +267,8 @@ impl<K: LazyKey> LazyDemand<K> {
     pub const fn new() -> Self;
     /// The region of the last committed pass; `None` before the first.
     pub fn region(&self) -> Option<K::Region>;
-    /// The wanted keys of a commit the host has not taken, ascending.
-    pub fn wanted(&self) -> &[K];
-    /// Moves the wanted keys of a commit the host has not taken into `wanted` and returns its
-    /// region; `None` when no pass committed since the last call.
+    /// Moves the wanted keys of a commit the host has not taken into `wanted`, ascending, and
+    /// returns its region; `None` when no pass committed since the last call.
     pub fn take(&mut self, wanted: &mut Vec<K>) -> Option<K::Region>;
 }
 
@@ -286,15 +284,19 @@ impl<K: LazyKey> DemandPass<'_, K> {
 pub fn demand_pass<'d, K: LazyKey>(&mut self, demand: &'d mut LazyDemand<K>) -> DemandPass<'d, K>;
 pub fn retain<K: LazyKey>(&mut self, pass: DemandPass<'_, K>, region: K::Region);
 
-pub const MAX_WANTED_PER_PASS: usize = 1_000_000;
+/// The keys one pass may want.
+pub const MAX_WANTED_PER_PASS: usize = 1_000;
+
+impl ChildLayout {
+    /// The child is absent and will come: `Scheduled` or `Deferred`.
+    pub const fn is_owed(self) -> bool;
+}
 ```
 
 `LazyDemand<K>` is a field of the render object. `request_child_build`, `emit_retain_band`, the
-two sinks behind them and `PipelineOwner::take_pending_child_requests` and
-`take_pending_retain_bands` are removed. A test of a render object alone reads `region()` and
-`wanted()` from the object, where the harness of `main` takes the owner's buffers
-(`crates/flui-objects/tests/render_object_harness.rs:10750`); the helper that seeds a request
-with no layout (`pipeline/owner/dirty_marks.rs:225-240`) goes with those buffers.
+two sinks behind them, `PipelineOwner::take_pending_child_requests` and
+`take_pending_retain_bands`, and the helper that seeds a request with no layout
+(`pipeline/owner/dirty_marks.rs:225-240`, which no test calls) are removed.
 
 1. **One statement.** The wanted keys reach the host only through `retain`, which takes the pass
    by value and the region with it. `retain` drops the wanted keys the region does not hold,
@@ -306,31 +308,85 @@ with no layout (`pipeline/owner/dirty_marks.rs:225-240`) goes with those buffers
    was. The pass's buffer is cleared when the next pass opens.
 3. **The later statement wins.** A demand is the whole of what the object asks, not a change to
    it. Two layout passes before one service leave the second pass's demand.
-4. **The pipeline carries a list of hosts.** `retain` calls one entry of the erased layout
-   context, which takes no key and records the object's `RenderId` in the walk's
-   `pending_lazy_hosts`. Every committed pass records it, a pass whose region equals the last
-   one included: a keep-alive lease released since then changes what the same region evicts
-   (§6). The list is a buffer the pipeline owner keeps and lends to the walk, as it lends
-   `laid_out` (`subtree_arena.rs:416`), and a host recorded twice before a service is served once.
+4. **The pipeline carries a set of hosts.** `retain` calls one entry of the erased layout
+   context, which takes no key and records the object's `RenderId` in
+   `PipelineOwner::pending_lazy_hosts`, a `flui_foundation::SlotSet<RenderId>` the owner keeps
+   and lends to the walk as it lends `laid_out` (`subtree_arena.rs:416`).
+   - Every committed pass records its host, a pass whose region equals the last one included: a
+     lease released since then changes what the same region evicts (§6).
+   - An id is in the set once, however many passes commit before a service.
+   - An id leaves the set when the host takes its demand (item 7) or when its render node is
+     removed from the tree. The set is so bounded by the lazy render objects alive, with or
+     without a build owner that serves it.
+   - A walk that unwinds returns the set as a finished walk does: the walk's panic is caught and
+     what it recorded is committed before the panic goes on (`pipeline/owner/layout.rs:676-690`),
+     so an object that committed before the panic keeps its host recorded.
 5. **A context with no host behind it says so.** A dry layout, an intrinsic query and a context
    built without a pipeline open a pass whose `want` answers `ChildLayout::Unwired` and whose
    `retain` commits nothing, as the default erased context answers on `main`
    (`sliver_protocol.rs:866-869`).
-6. **A pass is bounded.** It records at most `MAX_WANTED_PER_PASS` keys. Past that, `want`
-   records nothing and answers the new variant `ChildLayout::Deferred`: the child is absent in
-   this pass and the object asks again in the next, inside the bound of ADR-0308. The number is
-   the one `main` holds for a lazy object's unbounded window (`sliver_grid.rs:92`), which reads this
-   constant. `ChildLayout` is `#[non_exhaustive]` (`sliver_protocol.rs:307-316`).
-7. **The host reads the demand with a short checkout.** A building service calls
+6. **A pass is bounded by a number the frame controls.** A pass records at most
+   `MAX_WANTED_PER_PASS` keys, 1,000.
+   - Past that, `want` records nothing and answers the new variant `ChildLayout::Deferred`: the
+     child is absent, this pass asks no further, and the next pass asks again. Every later
+     `want` of the pass answers `Deferred` too.
+   - The number is the window `main` serves when a window has no end
+     (`UNBOUNDED_SENTINEL_WINDOW`, `sliver_grid.rs:109`), which becomes this constant. It is not
+     the 1,000,000 of `MAX_UNBOUNDED_WINDOW_CHILDREN` (`:92`), which stays in flui-objects as the
+     count above which a count means "none": that file's documentation says a window of that size
+     is a million builds a frame.
+   - A frame serves a band at most `MAX_LAZY_BAND_PASSES` times, six (ADR-0308 §1,
+     `crates/flui-view/src/owner/layout_builder.rs:79`), so a host builds at most 6,000 children
+     in a frame. What is left is built for the next frame by the service that follows the frame,
+     as ADR-0017 §8 leaves what its budget did not reach.
+   - The object's own window stays the object's: a pass whose window lacks fewer children than
+     the cap is served whole, as on `main`.
+   - `ChildLayout` is `#[non_exhaustive]` (`sliver_protocol.rs:307-316`). What each object does
+     with `Deferred` is the table below.
+7. **A demand leaves its object only by `take`, and a host leaves the set only when its demand
+   was taken.** A building service lends the object to itself with
    `PipelineCell::update_render_object::<R>` (`pipeline/owner/cell.rs:281`), `take`s the demand
-   into a buffer it keeps, and releases the render object before the builder runs (ADR-0287).
-   A service that only evicts reads `region()` and leaves the keys and the host's entry in the
-   list, so the building service that follows finds both. On `main` that rule is two drains
-   that differ (`child_requests.rs:151-152`).
+   into a buffer it keeps, releases the object before the builder runs (ADR-0287), and removes
+   the id from the set. The other outcomes:
+   - **The checkout answers `None`.** Of its three causes (`cell.rs:261-264`), a stale id is not
+     in the set, since the removal of a node removes it, and another type under the id is a
+     `BUG:`, because a manager is registered under the id of the render object its own element
+     created. The third is an object already checked out up the stack. The manager answers
+     `Served::Busy` (§3): the keys stay in the object, the id stays in the set, and the service
+     owes a frame through the flag the loop already carries (`child_requests.rs:236-250`), so the
+     next service delivers the demand.
+   - **No manager is registered for the id.** The id stays in the set while its node lives, and
+     no frame is owed, since nothing could serve one. A manager registers when its host mounts,
+     before that host's first layout, so the service that follows finds the entry.
+   - **A service that only evicts** reads `region()`, takes nothing and leaves the id, so the
+     building service that follows finds the keys. On `main` that rule is two drains that differ
+     (`child_requests.rs:151-154`).
+   - **The service panics.** The set is read, not taken: an id is removed after its `take`, so
+     a panic that leaves the loop leaves every host not yet served in the set.
+
+   No exit drops a request: a key is in the object until a host takes it, and the object's id is
+   in the set until then.
 
 The two entries are generic methods that take the demand as an argument, so no context type gains a
 parameter, and the erased contexts and the pipeline name no key. An object that holds a
 `LazyDemand<usize>` cannot commit a `CellRegion`: the two meet in `retain`'s signature.
+
+What each lazy object does with `ChildLayout::Deferred`. The rule is one: the walk stops asking,
+as it does for `Unwired`, and the pass counts as not settled, as it does for `Scheduled`.
+
+| Site on `main` | What it does today | With `Deferred` |
+|---|---|---|
+| The band walk, `virtualized_band.rs:854-872` | `Scheduled` goes on with the estimate, `NoChild` clamps the count and breaks, `Unwired` breaks, the wildcard does nothing | a named arm that breaks and changes no count |
+| The walk over a span, `virtualized_band.rs:977-985` | `NoChild` and `Unwired` stop it, the wildcard does nothing | a named arm that stops it |
+| `sliver_fixed_extent_list.rs:468-480` | `NoChild` clamps and breaks, `Unwired` breaks | a named arm that breaks and leaves `item_count` |
+| `carousel/render.rs:394-401` | the same | the same |
+| `sliver_grid.rs:522-535` | folds `matches!(.., Scheduled)` into `requested` and goes on over the window | folds `is_owed()`, and breaks on `Deferred`, so `placement.place(.., !requested)` at `:611` is not told the roster is settled |
+| `sliver_list.rs:391`, `sliver_varied_extent_list.rs:393` | fold `matches!(outcome, Scheduled)` into `requested`, which decides `settled` at `:410` and `:416` | fold `is_owed()` |
+| The stuck header, `band_parts.rs:118` | discards the answer | discards it still. A `Deferred` there is the pass's key 1,001 or later, so the band walk of the same pass has asked a thousand before it and set `requested` through the row above |
+
+A pass that broke on `Deferred` commits the region of its whole window. The residents past the
+break are kept, are not laid out in that pass, and so are not painted, hit or published by it
+(the placed-generation stamp, ADR-0056). They lie past a thousand absent children of the window.
 
 ### §3 The host owns the one map from key to child
 
@@ -340,9 +396,10 @@ parameter, and the erased contexts and the pipeline name no key. An object that 
 pub(crate) struct LazyChildren<K: LazyKey> {
     /// Ascending by key, one entry for a key and one for a child.
     residents: Vec<Resident<K>>,
-    /// The buffer a reconcile fills and swaps with `residents`.
+    /// The buffer a reconcile or a building service fills and swaps with `residents`.
     spare: Vec<Resident<K>>,
-    /* the reconcile's working buffers, kept between passes */
+    /* the wanted keys taken from the demand, the held and the pinned children resolved for this
+       service, the reconcile's working buffers: kept between services */
 }
 
 struct Resident<K> { key: K, child: ElementId }
@@ -352,51 +409,79 @@ struct Resident<K> { key: K, child: ElementId }
 /// What a host needs of a render object whose children it builds on demand.
 pub trait LazyRender: 'static {
     type Key: LazyKey;
+    fn demand(&self) -> &LazyDemand<Self::Key>;
     fn demand_mut(&mut self) -> &mut LazyDemand<Self::Key>;
     /// The builder answered `None` for `key`.
     fn decline(&mut self, key: Self::Key) -> RenderUpdateImpact;
-    /// The keys a pin holds, ascending (§6).
-    fn set_pinned(&mut self, keys: &[Self::Key]);
+    /// The keys a pin holds outside the region, ascending (§6).
+    fn set_pinned(&mut self, keys: &[Self::Key]) -> RenderUpdateImpact;
 }
 
 pub trait LazyMultiBoxRender:
     LazyRender<Key = usize>
     + RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdaptorParentData>
 {
-    /* `Config`, `KIND`, `create`, `update`, the item count and the semantics setters of `main`;
-       `set_pinned_indices` and `kept_outside_band` are removed */
+    /* unchanged from `main` (`sliver_adaptor.rs:105-180`): `Config`, `KIND`, `create`, `update`,
+       `item_count`, `set_item_count`, `set_semantic_set_size`, `set_collection_label` and
+       `set_placement`. Removed: `set_pinned_indices` and `kept_outside_band` */
 }
 
 // crates/flui-view/src/element/child_manager.rs
 
 pub(crate) trait ChildManager {
-    fn service(&mut self, pass: ServicePass, tree: …, owner: …, pipeline: …) -> bool;
+    fn service(&mut self, pass: ServicePass, tree: …, owner: …, pipeline: …) -> Served;
     fn forget_child(&mut self, child: ElementId);
-    fn holds_resident(&self, child: ElementId) -> bool;
+    /// The position of the resident `child`, or `None` when it is no resident.
+    fn resident_slot(&self, child: ElementId) -> Option<LazySlot>;
     fn replace_resident(&mut self, failed: ElementId, replacement: ElementId);
+    /// The residents, ascending by key.
     fn extend_children(&self, out: &mut Vec<ElementId>);
     fn retire_children(&mut self);
 }
 
 pub(crate) enum ServicePass { Build, EvictOnly }
+
+pub(crate) enum Served {
+    /// A child was built, evicted or moved, or the pinned keys changed: the host lays out again.
+    Worked,
+    /// The demand was read and nothing changed.
+    Settled,
+    /// The render object is checked out up the stack: the demand was not read (§2 item 7).
+    Busy,
+}
 ```
 
 - **One owner.** `LazyChildren<K>` is the only record of which child sits at which key, for a
   built child, a child a lease keeps and a pinned child alike. The render object holds no set
   of children of its own (Flutter's `_keepAliveBucket`): it reads the key of a child from the
   child's parent data (§4).
-- **A sorted buffer.** A lookup is a binary search by `Ord`; a scroll step appends at one end
-  or removes a run at the other. A reconcile writes the next map into `spare` and swaps, so the
-  map of a settled list is never allocated again, where `main` builds a `BTreeMap` and four
-  vectors each time.
-- **Its bound.** The map holds the keys the committed region contains and the builder answered,
-  and the children a lease keeps outside it, which ADR-0056 bounds by the leases an application
-  holds. A resident the region does not contain and no lease keeps leaves in the service that
-  reads the region. No more than `MAX_WANTED_PER_PASS` children are built in one pass.
+- **A sorted buffer nothing is inserted into.** A lookup is a binary search by `Ord`. The three
+  writes are whole passes over the buffer:
+  - the eviction keeps or drops each resident in place, in one pass;
+  - a building service merges `residents` with the wanted keys, both ascending, into `spare`,
+    mounting each new child as the merge reaches its key, and swaps. A table scrolled along its
+    columns gains one cell in the middle of every row, and the merge writes them in the same
+    pass as a list's rows appended at an end;
+  - a reconcile writes the next map into `spare` and swaps. It runs when the delegate changed
+    (`needs_resident_refresh`, `sliver_adaptor.rs:754`), not on a scroll, and there it replaces
+    the `BTreeMap` and the four vectors `main` builds.
+
+  A guard finishes a merge that unwinds: it appends the residents not yet copied and swaps, with
+  no call of the builder, so the map holds every child that mounted on every exit.
+- **Its bound is the application's, not the frame's.** The map holds the keys the committed
+  region contains and the builder answered, at most the object's window, and the children a
+  lease keeps outside it. ADR-0056 states that second set as "unbounded and user-controlled":
+  nothing caps how many children a page holds, and this record adds no cap. A resident the
+  region does not contain and no lease keeps leaves in the service that reads the region (§6
+  says when that service runs). No more than `MAX_WANTED_PER_PASS` children are built in one
+  pass.
 - **The contract with the build owner names no key.** `dyn ChildManager` takes the pass kind
-  and names a resident by its `ElementId`; the manager reads its own demand (§2). The build
-  owner's grouping tables, keyed by `RenderId` with a vector of indices each, go with the
-  argument they filled.
+  and names a resident by its `ElementId`; the manager reads its own demand (§2). A position
+  leaves it only as a `LazySlot`, the one type that holds every key (§4). The build owner's
+  two grouping tables, its set and list of affected ids and its list of managers
+  (`child_requests.rs:179-210`) go: the service copies the pipeline's set of hosts into a buffer
+  it keeps and, for each id, clones the manager's `Rc` out of the registry and drops the
+  registry's borrow before it calls `service`, as `main` does for the whole list at once.
 - **One body per key type.** `LazyChildren<K>` names no render type: the manager of a render
   type `R: LazyRender` takes the demand, calls `LazyChildren<R::Key>`, and applies the declined
   keys and the pinned keys to `R`. `LazyRender` is what a two-axis viewport implements with
@@ -404,6 +489,19 @@ pub(crate) enum ServicePass { Build, EvictOnly }
   of a sliver.
 - **What a declined key means is the object's.** A list ends at it (ADR-0053 item 3). The record
   of the two-axis viewport says what a table does with a cell its builder leaves empty.
+
+One service of one host, in order:
+
+1. Read the demand: `take` for `ServicePass::Build`, `region()` for `EvictOnly`; `Busy` ends the
+   service here.
+2. Resolve the held and the pinned children of the tree into the two buffers the host keeps
+   (`KeepAliveHolds::held_children` and `pinned_children` answer a `SmallVec` of two inline
+   entries on `main`, `keep_alive.rs:62`; they write into a caller's buffer instead).
+3. Reconcile, when the delegate changed (§5).
+4. Evict every resident the region does not contain and no lease holds.
+5. `Build` only: merge the wanted keys in. A key outside the region was dropped by `retain`,
+   and a key that is resident is skipped.
+6. Hand the render object the declined keys and the pinned keys outside the region (§6).
 
 ### §4 A child's key has one source and two mirrors
 
