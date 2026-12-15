@@ -17,8 +17,8 @@
   face cache's lock, §3) and [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md)
   (`FontRasterizer` over `skrifa` and `zeno`, §5). Each of the ten stays in force for its other
   decisions, and its `Supersedes` line still names the ADR-0092 clause it replaced.
-- **Superseded-by:** [ADR-0451](ADR-0451-a-host-face-joins-the-bundled-family-with-a-weight-or-style-it-lacks.md)
-  for §7's host copy of the bundled family
+- **Superseded-by:** [ADR-0451](ADR-0451-a-host-face-joins-the-bundled-family-at-a-heavier-weight-it-lacks.md)
+  for §7's host copy of the bundled family, at SemiBold and heavier
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's
@@ -280,11 +280,11 @@ built, since it reaches `windows`, which tier S forbids).
   fantasy, `system-ui`) are Roboto with `bundled-fonts`, and a feed rebinds none of them; without
   it an unbound one takes the scan's pick of a family that sets Latin text, and `system-ui` names
   sans-serif's. The emoji generic is not among them: the feed writes it (above).
-- **A host face joins only the bundled family, only with what it lacks, and no host icon face.**
-  A feed adds a face of a family the collection holds when it starts only when every face of
-  that family is a text face the build embeds and none has its width, style and weight
-  (ADR-0451); a family the application registered takes none, and no face of the two icon
-  families joins, embedded or not (ADR-0397 §2).
+- **A host face joins only the bundled family, only at a heavier weight it lacks, and no host icon
+  face.** A feed adds a face of a family the collection holds when it starts only when every face
+  of that family is a text face the build embeds, the face is SemiBold or heavier, and none of the
+  family has its width, style and weight (ADR-0451); a family the application registered takes
+  none, and no face of the two icon families joins, embedded or not (ADR-0397 §2).
 
 `FontCollection::with_host_feed` returns the embedded-face collection and a `HostFontFeed`.
 `flui-app` runs the feed on a thread of its own, `flui-host-fonts`. The feed asks the platform

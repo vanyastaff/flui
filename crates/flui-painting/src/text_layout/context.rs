@@ -94,15 +94,17 @@ impl FontCollection {
 
     /// A collection fed from the host: [`FontCollection::new`]'s faces, then
     /// every face `host` found whose families the collection does not
-    /// already hold and that is not of an icon family FLUI embeds ("Material
+    /// already hold, or that adds a SemiBold or heavier weight to the bundled
+    /// Roboto (ADR-0451), and that is not of an icon family FLUI embeds ("Material
     /// Icons", "CupertinoIcons", ADR-0397 §2), every generic family the
     /// collection leaves unbound bound to the family `host` picked for it
     /// (system-ui to sans-serif's), and `host`'s fallback lists past a
     /// style's family.
     ///
     /// With `bundled-fonts` the bundled Roboto keeps every generic and a
-    /// host face joins it only with a weight or style it lacks (ADR-0451), so
-    /// text naming no family at 400 and 500 measures alike on every host; the
+    /// host face joins it only at a SemiBold or heavier weight it lacks
+    /// (ADR-0451), so text naming no family below SemiBold measures alike on
+    /// every host; the
     /// host's faces serve its heavier weights and the families only it
     /// has and the fallback past them (ADR-0416 §7). The app's composition
     /// root builds one per app, before the first frame; it parses each font
@@ -124,7 +126,8 @@ impl FontCollection {
     /// renders before the host is scanned. [`HostFontFeed::run`], on a thread
     /// other than the owner's, scans the host and adds what
     /// [`FontCollection::with_host_fonts`] would: every face whose families
-    /// the collection does not hold when the feed starts, except a face of an
+    /// the collection does not hold when the feed starts or that adds a
+    /// SemiBold or heavier weight to the bundled Roboto, except a face of an
     /// icon family FLUI embeds, the generics it leaves unbound, and the host's
     /// fallback order. If that changed the collection it then raises
     /// [`Self::generation`] by one, so text laid out before measures again at
@@ -793,11 +796,13 @@ enum Registration {
 
 /// Adds `host`'s faces, generics and fallback order to `collection`.
 ///
-/// A source that names a family the collection holds when the feed starts
+/// A source that names a family the collection holds when the feed starts,
+/// and under [`Registration::TrialRead`] every source,
 /// is read on a scratch collection and joins only when each of its faces
-/// does: a face of the embedded Roboto joins with a width, style and weight
-/// the bundle lacks (ADR-0451), and a face of a family the application
-/// registered never joins. A source of an icon family FLUI embeds
+/// does: a face of the embedded Roboto joins at SemiBold or heavier with a
+/// width, style and weight the bundle lacks (ADR-0451), and a face of a
+/// family the application registered never joins. A source of an icon
+/// family FLUI embeds
 /// ([`EMBEDDED_ICON_FAMILIES`]) is left out
 /// whether or not this build holds that face: an icon's glyph comes from the
 /// face FLUI pins or from the application's `register_font`, never from a
@@ -840,33 +845,37 @@ fn feed_host_faces(
     let mut fed = 0_usize;
     let mut bound = false;
     for source in &host.sources {
-        if source
+        let names_held = source
             .families
             .iter()
-            .any(|family| held.contains_key(&family.to_lowercase()))
-        {
-            // A source of a held family is read before it may join, under
-            // either registration.
-            let Some(faces) = read_faces(&source.data) else {
-                continue;
-            };
-            if faces.is_empty() || !faces.iter().all(|face| face.joins(&held)) {
-                continue;
-            }
-            register_source(collection, &source.data);
-            fed += 1;
-            for face in faces {
-                if let Some(HeldFamily::Embedded(attributes)) = held.get_mut(&face.family) {
-                    attributes.push(face.attributes);
+            .any(|family| held.contains_key(&family.to_lowercase()));
+        // A trial read, and the read of a source the scan names under a held
+        // family, gives the faces fontique itself finds: a face that names a
+        // held family only there is judged too.
+        let faces = if names_held || registration == Registration::TrialRead {
+            match read_faces(&source.data) {
+                Some(faces) if !faces.is_empty() => Some(faces),
+                Some(_) => {
+                    tracing::debug!(source = ?source.data, "a host font source holds no family; skipped");
+                    continue;
                 }
+                None => continue,
             }
-            continue;
-        }
-        if registration == Registration::TrialRead && !reads_a_family(&source.data) {
+        } else {
+            None
+        };
+        if let Some(faces) = &faces
+            && !faces.iter().all(|face| face.joins(&held))
+        {
             continue;
         }
         register_source(collection, &source.data);
         fed += 1;
+        for face in faces.into_iter().flatten() {
+            if let Some(HeldFamily::Embedded(attributes)) = held.get_mut(&face.family) {
+                attributes.push(face.attributes);
+            }
+        }
     }
 
     for (generic, name) in [
@@ -912,14 +921,17 @@ fn register_source(collection: &mut parley::fontique::Collection, data: &HostDat
 /// What a family the collection holds when a feed starts already serves, for
 /// a host face of the same family to join it.
 enum HeldFamily {
-    /// Every face is a text face this build embeds (the bundled Roboto,
-    /// static): a host face joins when its width, style and weight (a
-    /// variable face's default instance's) are none of these, so the host
-    /// adds the weights and styles the bundle lacks and replaces none it has
+    /// Every face is a text face this build embeds (the bundled Roboto):
+    /// a host face joins when it is SemiBold (600) or heavier and its width,
+    /// style and weight (a variable face's default instance's) are none of
+    /// these. A weight synthetic bold would otherwise draw takes the host's
+    /// designed face, and text below SemiBold stays the bundle's on every host
     /// (ADR-0451).
     Embedded(Vec<parley::fontique::Attributes>),
     /// A family with a face the application registered, which keeps the
-    /// faces it chose, or an icon family FLUI embeds: no host face joins.
+    /// faces it chose, or an icon family FLUI embeds: no host face joins. A
+    /// family is judged when the feed starts: one the application registers
+    /// after the feed landed joins the faces already fed.
     Closed,
 }
 
@@ -953,7 +965,7 @@ struct HostFace {
 
 impl HostFace {
     /// Whether this face may join `held`: its family is not held, or is a
-    /// [`HeldFamily::Embedded`] it adds a width, style or weight to.
+    /// [`HeldFamily::Embedded`] it adds a SemiBold or heavier face to.
     #[expect(
         clippy::disallowed_types,
         reason = "the feed's table, keyed by family names that come from font files"
@@ -962,22 +974,16 @@ impl HostFace {
         match held.get(&self.family) {
             None => true,
             Some(HeldFamily::Closed) => false,
-            Some(HeldFamily::Embedded(attributes)) => !attributes.contains(&self.attributes),
+            Some(HeldFamily::Embedded(attributes)) => {
+                self.attributes.weight.value() >= crate::glyphs::Synthesis::BOLD_THRESHOLD
+                    && !attributes.contains(&self.attributes)
+            }
         }
     }
 }
 
 fn attributes_of(font: &parley::fontique::FontInfo) -> parley::fontique::Attributes {
     parley::fontique::Attributes::new(font.width(), font.style(), font.weight())
-}
-
-/// Whether `data` holds a family, read as [`read_faces`] reads it.
-fn reads_a_family(data: &HostData) -> bool {
-    let faces = read_faces(data);
-    if faces.as_ref().is_some_and(Vec::is_empty) {
-        tracing::debug!(source = ?data, "a host font source holds no family; skipped");
-    }
-    faces.is_some_and(|faces| !faces.is_empty())
 }
 
 /// The faces `data` holds, read on a scratch collection that shares nothing.
@@ -1789,6 +1795,7 @@ mod tests {
     /// "Roboto" at 400 from other bytes, as an application registers one,
     /// takes none. Fails if a family the application registered opens: the
     /// host's Bold then replaces the application's emboldened Regular.
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     #[expect(
         clippy::disallowed_types,
@@ -1828,32 +1835,30 @@ mod tests {
         );
     }
 
-    /// A host face of a bundled family joins it only with a weight or style
-    /// the bundle lacks: a host whose "Roboto" is another face at 400, at 700
-    /// and as a variable face is fed, and "Roboto", sans-serif and a style
-    /// naming no family measure "ABoo" (the probe's letters) in the bundled
-    /// bytes at 400 and 500 as on a bundled-only collection, while 700 shapes
-    /// on the host's static Bold
-    /// face, not emboldened. Fails if the host's 400 or variable copy joins
-    /// (400 then measures in the host face) or if the 700 face is skipped
-    /// (700 then paints the bundled Regular emboldened).
+    /// A host face joins the bundled Roboto only at SemiBold or heavier with
+    /// a weight the bundle lacks, and only once per weight: a host whose
+    /// "Roboto" is another face at 300, 400, 500, 700 (twice, from two
+    /// files) and as a variable face is fed. "Roboto", sans-serif and a style
+    /// naming no family measure "ABoo" (the probe's letters) at 300, 400 and
+    /// 500 as on a bundled-only collection, and at 700 on the first host Bold,
+    /// not emboldened. Fails if a host face below SemiBold or the variable
+    /// copy joins (the light rows then measure in the host face), if the 700
+    /// face is skipped (700 then paints the bundled Regular emboldened), or if
+    /// the second Bold joins too (it is matched first and 700 measures in it).
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
         use crate::typography::FontWeight;
 
         const PROBE_VARIABLE: &[u8] = include_bytes!("../../assets/fonts/probe-variable-wght.ttf");
-        let host = HostFaces {
-            sources: [
-                renamed(PROBE_SANS, "Roboto", None),
-                renamed(PROBE_SANS, "Roboto", Some(700)),
-                renamed(PROBE_VARIABLE, "Roboto", None),
-            ]
-            .into_iter()
-            .map(|bytes| HostSource {
-                data: HostData::Blob(Arc::new(bytes)),
-                families: vec!["Roboto".to_owned()],
-            })
-            .collect(),
+        let host = |sources: Vec<Vec<u8>>| HostFaces {
+            sources: sources
+                .into_iter()
+                .map(|bytes| HostSource {
+                    data: HostData::Blob(Arc::new(bytes)),
+                    families: vec!["Roboto".to_owned()],
+                })
+                .collect(),
             sans_serif: "Roboto".to_owned(),
             serif: "Roboto".to_owned(),
             monospace: "Roboto".to_owned(),
@@ -1862,6 +1867,15 @@ mod tests {
             chain: FallbackChain::from_lists(&["Roboto"], &[]),
             system: crate::SystemFallback::none("en-US"),
         };
+        let every = host(vec![
+            renamed(PROBE_SANS, "Roboto", Some(300)),
+            renamed(PROBE_SANS, "Roboto", None),
+            renamed(PROBE_SANS, "Roboto", Some(500)),
+            renamed(PROBE_SANS, "Roboto", Some(700)),
+            renamed(PROBE_MONO, "Roboto", Some(700)),
+            renamed(PROBE_VARIABLE, "Roboto", None),
+        ]);
+        let first_bold = host(vec![renamed(PROBE_SANS, "Roboto", Some(700))]);
         let bundled = FontCollection::new();
         // (width, the weight synthetic bold adds to each run)
         let shape = |fonts: &FontCollection, family: Option<&str>, weight: FontWeight| {
@@ -1895,12 +1909,15 @@ mod tests {
         };
         let mut failures = Vec::new();
         for registration in [Registration::Direct, Registration::TrialRead] {
-            let fed = FontCollection(Arc::new(FontCollectionInner::build(
-                Some(&host),
-                registration,
-            )));
+            let build = |faces: &HostFaces| {
+                FontCollection(Arc::new(FontCollectionInner::build(
+                    Some(faces),
+                    registration,
+                )))
+            };
+            let (fed, one_bold) = (build(&every), build(&first_bold));
             for family in [Some("Roboto"), Some("sans-serif"), None] {
-                for weight in [FontWeight::W400, FontWeight::W500] {
+                for weight in [FontWeight::W300, FontWeight::W400, FontWeight::W500] {
                     let (got, want) =
                         (shape(&fed, family, weight), shape(&bundled, family, weight));
                     if (got.0 - want.0).abs() > 1e-6 {
@@ -1910,15 +1927,19 @@ mod tests {
                         ));
                     }
                 }
-                let (host_bold, bundled_bold) = (
+                let (host_bold, first, bundled_bold) = (
                     shape(&fed, family, FontWeight::W700),
+                    shape(&one_bold, family, FontWeight::W700),
                     shape(&bundled, family, FontWeight::W700),
                 );
-                if host_bold.1 != [0] || (host_bold.0 - bundled_bold.0).abs() < 1e-3 {
+                if host_bold.1 != [0]
+                    || (host_bold.0 - first.0).abs() > 1e-6
+                    || (host_bold.0 - bundled_bold.0).abs() < 1e-3
+                {
                     failures.push(format!(
                         "{registration:?} {family:?} at 700: {} wide, emboldened by {:?}; \
-                         the bundled Regular emboldened is {} wide",
-                        host_bold.0, host_bold.1, bundled_bold.0
+                         the first host Bold is {} wide, the bundled Regular emboldened {}",
+                        host_bold.0, host_bold.1, first.0, bundled_bold.0
                     ));
                 }
             }

@@ -911,11 +911,12 @@ painted paragraph's; `an_empty_paragraph_measures_a_line_of_its_style`
 Roboto and binds sans-serif, serif, cursive, fantasy, monospace and system-ui
 to it. A host feed (decision 17) binds only a generic the collection leaves
 unbound, so it rebinds none of these. A host face of "Roboto" joins the
-bundled family only with a width, style and weight the bundle lacks
-(ADR-0451), so a host's Roboto Bold or Italic joins and its Regular does not.
+bundled family only at SemiBold or heavier, with a width, style and weight
+the bundle lacks (ADR-0451), so a host's Roboto Bold joins and its Regular,
+Medium, Light and Italic do not.
 Text whose style names no family, names "Roboto" or names a generic is
 measured, painted and given carets in the bundled Roboto Regular on every host
-at 400 and 500; at SemiBold and heavier it takes the host's heavier Roboto
+below SemiBold; at SemiBold and heavier it takes the host's heavier Roboto
 where one joined, and otherwise paint synthesizes the weight on Regular
 (decisions 10 and 18). Without `bundled-fonts` an unbound generic takes the
 host scan's pick (decision 8).
@@ -946,9 +947,9 @@ Locked by the default-family, monospace and bold rows of
 `parley_metrics_round_to_todays_baseline` (`tests/parley_metrics_oracle.rs`),
 which fail when a row measures in another face than the bundled Roboto
 Regular; by `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`
-(`src/text_layout/context.rs`), which feeds a host "Roboto" at 400, at 700 and
-as a variable face and fails when 400 or 500 measures in a host face or 700
-is not shaped on the host's Bold; by
+(`src/text_layout/context.rs`), which feeds a host "Roboto" at 300, 400, 500,
+700 twice and as a variable face and fails when 300, 400 or 500 measures in a
+host face or 700 is not shaped on the first host Bold; by
 `only_a_family_this_build_embeds_takes_a_host_face` (same file); and by
 `a_missing_path_is_skipped_and_the_feed_completes` (same file), which fails
 when the feed rebinds a bound generic.
@@ -976,7 +977,7 @@ read and the registration is not covered. The scan is fontdb's: the platform's f
 directories, and fontconfig's configuration where there is one. The
 collection holds the bundled faces, then every face the scan found whose
 family it does not already hold, or whose family is the bundled Roboto and
-which adds a width, style and weight Roboto lacks (decision 16), and that is
+which adds a SemiBold or heavier face Roboto lacks (decision 16), and that is
 not "Material Icons" or "CupertinoIcons" (ADR-0397 §2: an icon draws the face
 the build embeds or the app registers, never a host copy), read from the same
 files. A generic it
