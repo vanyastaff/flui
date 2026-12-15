@@ -8,8 +8,10 @@ use flui_painting::AlignmentGeometry;
 use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
+use flui_view::ViewExt;
 use flui_view::ViewSeq;
 
+use crate::interaction::hidden_scope::HiddenScope;
 use crate::localization::{Directionality, resolve_alignment};
 use crate::support::generic_render_view_element;
 
@@ -134,7 +136,8 @@ generic_render_view_element!(Stack);
 /// All children are still laid out, so the stack's size is
 /// resolved exactly like [`Stack`]. Only the selected child participates in
 /// paint, hit testing, semantics, and baseline reporting. `index = None`
-/// displays no child.
+/// displays no child. A Router in a child it does not show takes no Back
+/// (ADR-0443 §3).
 #[derive(Clone)]
 pub struct IndexedStack<C = Vec<BoxedView>> {
     alignment: AlignmentGeometry,
@@ -247,7 +250,13 @@ where
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&flui_view::BoxedView)) {
-        self.children.for_each(|_index, child| visitor(child));
+        // Each child sits in a hidden scope that is lifted only for the shown
+        // one, so a Router in an unselected child takes no Back (ADR-0443 §3),
+        // as Flutter's `IndexedStack` wraps each child in a `_VisibilityScope`.
+        self.children.for_each(|index, child| {
+            let hidden = self.index != Some(index);
+            visitor(&HiddenScope::new(hidden, child.clone()).boxed());
+        });
     }
 }
 
