@@ -514,13 +514,14 @@ impl super::GpuReplay {
         let Some(pass_texels) = scissor_texels(pass_scissor, (vp_w, vp_h), origin) else {
             return Ok(false);
         };
-        // A compact glyph assumes an axis-aligned glyph and the standard
-        // 4-texel MSDF distance range (`atlas[3] == 4.0` when `page == 3`).
+        // A compact glyph assumes an axis-aligned glyph, and an MSDF glyph with
+        // no edge bias (`atlas[3] == 0.0` when `page == 3`): the compact
+        // instance carries its depth in that lane.
         if !segment.glyph_batch.instances.iter().all(|g| {
             g.transform == [1.0, 0.0, 0.0, 1.0]
                 && g.origin[0] == 0.0
                 && g.origin[1] == 0.0
-                && (g.atlas[2] != 3.0 || (g.atlas[3] - 4.0).abs() < 1e-4)
+                && (g.atlas[2] != 3.0 || g.atlas[3] == 0.0)
         }) {
             return Ok(false);
         }

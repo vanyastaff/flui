@@ -18,13 +18,17 @@
 // per-instance SDF clip is the same `clipAlpha` every other instanced primitive
 // evaluates, prepended from `include/clip.wgsl`.
 
+// The distance range, in texels, every MSDF slot is generated with:
+// `GlyphContent::MSDF_PX_RANGE` (`msdf_px_range_matches_the_atlas`).
+const MSDF_PX_RANGE: f32 = 4.0;
+
 struct VertexInput {
     @location(0) position: vec2<f32>,  // Unit quad corner [0, 1]
 }
 
 struct InstanceInput {
     @location(2) dst_rect: vec4<f32>,             // [x, y, width, height] in device or canonical MSDF texels
-    @location(3) atlas: vec4<f32>,                // [u, v, page (0 mask / 1 colour / 2 colour silhouette / 3 msdf), px_range]
+    @location(3) atlas: vec4<f32>,                // [u, v, page (0 mask / 1 colour / 2 colour silhouette / 3 msdf), msdf edge bias in texels]
     @location(4) color: vec4<f32>,                // straight-alpha [r, g, b, a]
     @location(5) transform: vec4<f32>,            // 2x2 linear part [a, b, c, d], column-major
     @location(6) origin: vec3<f32>,               // device translation [tx, ty, z]
@@ -38,7 +42,7 @@ struct VertexOutput {
     @location(2) @interpolate(flat) page: u32,
     @location(3) world_pos: vec2<f32>,
     @location(4) @interpolate(flat) clip_id: u32,
-    @location(5) @interpolate(flat) px_range: f32,
+    @location(5) @interpolate(flat) edge_bias: f32,
 }
 
 struct Viewport {
@@ -88,7 +92,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.world_pos = world_pos;
     out.clip_id = instance.clip_id;
-    out.px_range = instance.atlas.w;
+    out.edge_bias = instance.atlas.w;
 
     return out;
 }
@@ -132,11 +136,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4<f32>(texel.rgb, texel.a * in.color.a);
     } else if (in.page == 3u) {
         let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);
+        // The median is the signed distance in units of the whole range.
         let sd = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
-        let unit_range = vec2<f32>(max(in.px_range, 1.0)) / vec2<f32>(textureDimensions(color_page));
+        let unit_texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(color_page));
         let screen_tex_size = vec2<f32>(1.0) / max(uv_fwidth, vec2<f32>(1e-6));
-        let screen_px_range = max(0.5 * dot(unit_range, screen_tex_size), 1.0);
-        let coverage = clamp(sd * screen_px_range + 0.5, 0.0, 1.0);
+        // Screen pixels per field texel; the antialiasing ramp is kept at
+        // least a pixel wide, but the edge bias moves the edge by its own
+        // texels exactly, so it is not widened with the ramp.
+        let texel_px = 0.5 * dot(unit_texel, screen_tex_size);
+        let screen_px_range = max(MSDF_PX_RANGE * texel_px, 1.0);
+        let coverage = clamp(sd * screen_px_range + in.edge_bias * texel_px + 0.5, 0.0, 1.0);
         color = vec4<f32>(in.color.rgb, in.color.a * coverage);
     } else {
         // A silhouette: the colour glyph's coverage in the instance colour.

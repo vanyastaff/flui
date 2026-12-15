@@ -416,6 +416,52 @@ fn synthetic_bold_inks_more_than_regular(renderer: &crate::headless::HeadlessRen
     );
 }
 
+/// Synthetic bold on the field route inks as much more than Regular as it
+/// does on the grid: a slot rasterized at the canonical 48 px grows by the
+/// 1/32 ratio, and a run drawn at 10 px, where the grid grows by nearer
+/// 1/24, takes the difference as the field's edge bias.
+fn field_bold_inks_as_grid_bold(renderer: &crate::headless::HeadlessRenderer) {
+    use flui_painting::typography::FontWeight;
+
+    let fonts = FontCollection::new();
+    let coverage = |weight: FontWeight, angle: f64| -> u64 {
+        let painter = laid_out(
+            &fonts,
+            "Hamburg Hamburg",
+            black(10.0).with_font_weight(weight),
+            TextDirection::Ltr,
+            f64::INFINITY,
+        );
+        let mut canvas = Canvas::new();
+        canvas.translate(ORIGIN.dx, ORIGIN.dy + 20.0);
+        // Any rotation takes the field route; none, the grid.
+        canvas.rotate(angle);
+        painter.paint(&mut canvas, Offset::ZERO);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        renderer
+            .render_scene(&builder.build(), WIDE)
+            .expect("the headless capture path rasterizes a paragraph")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u64::from(255 - p[0]))
+            .sum()
+    };
+    // The ink bold adds over Regular: the outline's growth along its length,
+    // whatever the two routes' Regular inks (the field's antialiasing ramp
+    // differs from a hinted mask's).
+    let added = |angle: f64| {
+        coverage(FontWeight::W700, angle) as f64 - coverage(FontWeight::W400, angle) as f64
+    };
+    let (grid, field) = (added(0.0), added(0.02));
+    assert!(grid > 0.0, "grid bold inks more than Regular");
+    assert!(
+        (field - grid).abs() <= 0.15 * grid,
+        "ink bold adds over Regular: grid {grid}, field {field}"
+    );
+}
+
 /// CJK over the host's faces breaks at U+2028 as Latin does.
 fn cjk_breaks_at_a_line_separator(renderer: &crate::headless::HeadlessRenderer) {
     let fonts = FontCollection::with_host_fonts(&flui_painting::HostFonts::scan());
@@ -875,7 +921,8 @@ fn parley_runs_read_back() {
         return;
     };
     type Row = (&'static str, fn(&crate::headless::HeadlessRenderer));
-    let rows: [Row; 12] = [
+    let rows: [Row; 13] = [
+        ("field_bold_inks_as_grid_bold", field_bold_inks_as_grid_bold),
         (
             "ordinary_to_plugin_repaints_with_the_new_font",
             ordinary_to_plugin_repaints_with_the_new_font,

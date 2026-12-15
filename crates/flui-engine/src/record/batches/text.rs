@@ -14,7 +14,7 @@ mod route;
 
 use flui_foundation::geometry::Point;
 use flui_painting::ShapedParagraph;
-use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin};
+use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin, Synthesis};
 use flui_painting::styling::Color;
 
 pub(crate) use self::route::field_quad_bounds;
@@ -168,6 +168,7 @@ impl DrawBatcher {
                     let affine_linear = linear.map(|v| v * ratio);
                     let run_color = run.color();
                     let synthesis = run.synthesis();
+                    let edge_bias = field_edge_bias(synthesis, font_size, linear);
                     let baseline = run.baseline();
 
                     for glyph in run.glyphs() {
@@ -199,12 +200,9 @@ impl DrawBatcher {
                         }
                         let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
                         let mut instance = match slot.kind {
-                            GlyphSlotKind::Msdf => GlyphInstance::with_msdf(
-                                dst_rect,
-                                slot.texel,
-                                GlyphContent::MSDF_PX_RANGE,
-                                fill_rgba,
-                            ),
+                            GlyphSlotKind::Msdf => {
+                                GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, fill_rgba)
+                            }
                             GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
                                 dst_rect,
                                 slot.texel,
@@ -264,6 +262,25 @@ pub(crate) enum GlyphCull {
 }
 
 #[inline]
+/// The texels a field glyph's outline grows by on each side, at the field's
+/// canonical size, so that its synthetic bold is the grid's at the run's
+/// device size (painting ARCHITECTURE, mapping decision 10). The slot was
+/// emboldened at the canonical size, where the fake-bold ratio is 1/32; a
+/// run drawn smaller grows by the ratio at its own size, up to 1/24, and the
+/// difference is drawn by the shader. The device size is the font size under
+/// the area scale of `linear` (the CTM's linear part, column-major); `0.0`
+/// for a run with no synthetic bold or a degenerate transform.
+fn field_edge_bias(synthesis: Synthesis, font_size: f32, linear: [f32; 4]) -> f32 {
+    let canonical = GlyphContent::MSDF_CANONICAL_SIZE;
+    let [a, b, c, d] = linear;
+    let device_size = font_size * (a * d - b * c).abs().sqrt();
+    if synthesis.embolden_weight == 0 || !device_size.is_finite() || device_size <= 0.0 {
+        return 0.0;
+    }
+    let at_device = synthesis.embolden_width(device_size) * canonical / device_size;
+    ((at_device - synthesis.embolden_width(canonical)) / 2.0).max(0.0)
+}
+
 fn resolve_fill_rgba(
     ink: GlyphInk,
     glyph_color: Option<Color>,

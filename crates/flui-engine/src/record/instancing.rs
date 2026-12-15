@@ -698,7 +698,9 @@ pub(crate) struct GlyphInstance {
     /// from.
     pub dst_rect: [f32; 4],
     /// Atlas texel origin `[u, v]`, page mode in lane 2 (`0` mask, `1` colour,
-    /// `2` colour silhouette, `3` MSDF), and MSDF `px_range` in lane 3.
+    /// `2` colour silhouette, `3` MSDF), and in lane 3 an MSDF glyph's edge
+    /// bias: the texels its outline grows by on each side in the field's
+    /// canonical size, `0.0` for every other page.
     pub atlas: [f32; 4],
     /// Straight-alpha colour `[r, g, b, a]`, opacity already folded into
     /// `a`. A colour-page glyph uses only `a`.
@@ -738,19 +740,21 @@ impl GlyphInstance {
         }
     }
 
-    /// A glyph quad sampled from an MSDF slot (`page = 3`, `px_range` in texels)
-    /// on the `Rgba8Unorm` atlas page.
+    /// A glyph quad sampled from an MSDF slot (`page = 3`) on the `Rgba8Unorm`
+    /// atlas page, its outline grown by `edge_bias` canonical texels on each
+    /// side: the synthetic bold the glyph's own size adds over what the slot's
+    /// canonical size drew.
     #[must_use]
     #[inline]
     pub(crate) fn with_msdf(
         dst_rect: [f32; 4],
         atlas_texel: [u32; 2],
-        px_range: f32,
+        edge_bias: f32,
         color: [f32; 4],
     ) -> Self {
         Self {
             dst_rect,
-            atlas: [atlas_texel[0] as f32, atlas_texel[1] as f32, 3.0, px_range],
+            atlas: [atlas_texel[0] as f32, atlas_texel[1] as f32, 3.0, edge_bias],
             color,
             transform: [1.0, 0.0, 0.0, 1.0],
             origin: [0.0; 3],

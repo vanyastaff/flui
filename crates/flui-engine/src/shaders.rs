@@ -491,6 +491,38 @@ mod tests {
         }
     }
 
+    /// The glyph shaders read an MSDF slot over the distance range the atlas
+    /// generated it with: their `MSDF_PX_RANGE` is
+    /// `GlyphContent::MSDF_PX_RANGE`.
+    #[test]
+    fn msdf_px_range_matches_the_atlas() {
+        use flui_painting::glyphs::GlyphContent;
+        use wgpu::naga::{Expression, Literal};
+
+        let mut glyph_shaders = Vec::new();
+        for (name, text) in compiled_texts() {
+            let module = wgpu::naga::front::wgsl::parse_str(text).expect("every text parses");
+            for (_, constant) in module.constants.iter() {
+                if constant.name.as_deref() != Some("MSDF_PX_RANGE") {
+                    continue;
+                }
+                let Expression::Literal(Literal::F32(range)) =
+                    module.global_expressions[constant.init]
+                else {
+                    panic!("{name}'s MSDF_PX_RANGE is not an f32 literal");
+                };
+                assert_eq!(range, GlyphContent::MSDF_PX_RANGE, "{name}");
+                glyph_shaders.push(name.clone());
+            }
+        }
+        for shader in ["GLYPH_INSTANCED", "GLYPH_COMPACT_Z"] {
+            assert!(
+                glyph_shaders.iter().any(|name| name.starts_with(shader)),
+                "{shader} declares MSDF_PX_RANGE: {glyph_shaders:?}"
+            );
+        }
+    }
+
     /// No implicit-derivative operation (`textureSample`, `textureSampleBias`,
     /// `dpdx`, `dpdy`, `fwidth`) is evaluated inside a loop, directly or
     /// through a helper. The validation above runs naga's uniformity analysis,
