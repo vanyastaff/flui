@@ -449,7 +449,7 @@ states the renderer's kernel.
   `a_mask_child_is_not_hit_or_published` and `an_empty_mask_hides_its_content`.
 - §5: `a_blur_keeps_its_logical_radius_at_any_pixel_ratio`, a readback at ratios 1 and 2 for a
   subtree filter and a backdrop filter, and
-  `a_filter_about_the_boxs_centre_follows_the_size_and_not_the_offset`.
+  `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
 - §6: `a_repaint_inside_a_mask_damages_the_masks_bounds_alone` in `flui-layer`'s tests, and the
   footprint rows of the fractional-offset readbacks.
 - §7: the blend group's perf scenario, held by `flui_testing::perf::Baselines`.
