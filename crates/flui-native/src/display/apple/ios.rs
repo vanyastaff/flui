@@ -287,10 +287,6 @@ impl Drop for ScreenObserver {
 }
 
 impl crate::owner::apple::ios::HostDisplays for IosDisplays {
-    fn version(&self) -> AppleVersion {
-        self.version
-    }
-
     fn shows_a_pointer(&self) -> bool {
         self.shows_a_pointer
     }
