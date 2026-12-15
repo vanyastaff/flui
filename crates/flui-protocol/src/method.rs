@@ -687,6 +687,10 @@ macro_rules! __method_table {
             /// End the session, and the app it launched.
             SessionClose = "session.close", Driver, Destructive, Core,
                 $crate::session::CloseParams => $crate::session::Closed;
+            /// What the connection's leases hold, window by window, and its subscriptions to
+            /// the app's events (ADR-0421 §6).
+            SessionHolds = "session.holds", Agent, ReadOnly, Control,
+                $crate::session::Empty => $crate::session::Holds;
             /// Hold out until a window presents more frames.
             WaitFrames = "wait.frames", Agent(window), ReadOnly, Control,
                 $crate::wait::FramesParams => $crate::wait::WaitOutcome;
