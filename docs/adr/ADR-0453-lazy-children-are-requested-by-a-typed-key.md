@@ -60,7 +60,7 @@ below are this repository's at `9f2727c09`.
 
 What other frameworks record for the same work:
 
-| Source | What it shows | Answer here |
+| What it shows | Source | Answer here |
 |---|---|---|
 | Flutter keeps one map from index to element and allocates a second one, and a hash map of extents, on every rebuild; the render object keeps its own map of kept-alive children | `packages/flutter/lib/src/widgets/sliver.dart:965`, `:975-976`; `packages/flutter/lib/src/rendering/sliver_multi_box_adaptor.dart:232` | one map with one owner, rebuilt into a buffer it keeps (§3) |
 | Flutter's two-axis viewport keys five maps by `ChildVicinity`, a heap object hashed on every lookup; a layout allocates two of them | `packages/flutter/lib/src/widgets/two_dimensional_viewport.dart:267-272`, `:331-334`, `:785-793`, `:1835`, `:1870` | a `Copy` key compared in a sorted buffer, no hash (§1, §3) |
@@ -83,8 +83,8 @@ piece of state in the exchange has one owner?
 - **One owner for each piece of state.** `main` writes a child's index in five places and drains
   two halves of one statement by different rules ("Recurring defects": state spread over several
   records, a copy that misses its source).
-- **The layout context and the pipeline name no key type.** A type parameter there reaches every
-  render object's layout entry and every erased context, for one feature of two families.
+- **No context type and no pipeline buffer carries a key type.** A type parameter there reaches
+  every render object's layout entry and every erased context, for one feature of two families.
 - **A key's order and equality are framework code.** The request path sorts and searches keys
   while a host is borrowed; user code there would need an unwinding and re-entrancy answer at
   every comparison.
@@ -243,6 +243,8 @@ impl<K: LazyKey> LazyDemand<K> {
     pub const fn new() -> Self;
     /// The region of the last committed pass; `None` before the first.
     pub fn region(&self) -> Option<K::Region>;
+    /// The wanted keys of a commit the host has not taken, ascending.
+    pub fn wanted(&self) -> &[K];
     /// Moves the wanted keys of a commit the host has not taken into `wanted` and returns its
     /// region; `None` when no pass committed since the last call.
     pub fn take(&mut self, wanted: &mut Vec<K>) -> Option<K::Region>;
@@ -265,7 +267,10 @@ pub const MAX_WANTED_PER_PASS: usize = 1_000_000;
 
 `LazyDemand<K>` is a field of the render object. `request_child_build`, `emit_retain_band`, the
 two sinks behind them and `PipelineOwner::take_pending_child_requests` and
-`take_pending_retain_bands` are removed.
+`take_pending_retain_bands` are removed. A test of a render object alone reads `region()` and
+`wanted()` from the object, where the harness of `main` takes the owner's buffers
+(`crates/flui-objects/tests/render_object_harness.rs:10750`); the helper that seeds a request
+with no layout (`pipeline/owner/dirty_marks.rs:225-240`) goes with those buffers.
 
 1. **One statement.** The wanted keys reach the host only through `retain`, which takes the pass
    by value and the region with it. `retain` drops the wanted keys the region does not hold,
@@ -282,7 +287,7 @@ two sinks behind them and `PipelineOwner::take_pending_child_requests` and
    `pending_lazy_hosts`. Every committed pass records it, a pass whose region equals the last
    one included: a keep-alive lease released since then changes what the same region evicts
    (§6). The list is a buffer the pipeline owner keeps and lends to the walk, as it lends
-   `laid_out` (`subtree_arena.rs:416`).
+   `laid_out` (`subtree_arena.rs:416`), and a host recorded twice before a service is served once.
 5. **A context with no host behind it says so.** A dry layout, an intrinsic query and a context
    built without a pipeline open a pass whose `want` answers `ChildLayout::Unwired` and whose
    `retain` commits nothing, as the default erased context answers on `main`
@@ -299,9 +304,9 @@ two sinks behind them and `PipelineOwner::take_pending_child_requests` and
    list, so the building service that follows finds both. On `main` that rule is two drains
    that differ (`child_requests.rs:151-152`).
 
-The entry takes the demand as an argument, so the layout context, the erased contexts and the
-pipeline stay free of a key type. An object that holds a `LazyDemand<usize>` cannot commit a
-`VicinityRegion`: the two meet in `retain`'s signature.
+The two entries are generic methods that take the demand as an argument, so no context type gains a
+parameter, and the erased contexts and the pipeline name no key. An object that holds a
+`LazyDemand<usize>` cannot commit a `VicinityRegion`: the two meet in `retain`'s signature.
 
 ### §3 The host owns the one map from key to child
 
@@ -483,7 +488,8 @@ is found before the pass decides what leaves.
 ordinals along one axis, with no child, no element and no `LazyKey` in
 `flui_rendering::virtualization`.
 
-- A list's ordinal is its key. A grid computes its offsets from its delegate and has no index (`sliver_grid.rs:11`).
+- A list's ordinal is its key. A grid computes its offsets from its delegate and has no index
+  (`sliver_grid.rs:11`).
 - A two-axis viewport projects a `Vicinity` onto one ordinal per axis: `row` on one,
   `column` on the other. Uniform cells need a division and no index; rows or columns of
   varied extents take one `Virtualizer` per axis.
@@ -554,7 +560,8 @@ of this one, and the `Supersedes` and `Superseded-by` pairs are written for the 
    the key-free `ChildManager` in flui-view; the six lazy objects of flui-objects moved to a
    demand pass, `IndexBand`, `KeySlots<usize>` and `PinnedChildren<usize>` in the same change,
    since the two entries they call are removed by it. Its proof is every row of the lazy
-   slivers' harness and every lazy-list widget suite passing unchanged.
+   slivers' harness and every lazy-list widget suite passing with its expectations unchanged; the
+   harness reads the demand where it took the owner's buffers.
 2. **The two-axis viewport.** The `RenderBox` that implements `LazyRender<Key = Vicinity>`, its
    parent data, its element and its widget, which are the first users of `Vicinity`,
    `VicinityRegion` and `LazySlot::Cell`.
@@ -574,7 +581,7 @@ of this one, and the `Supersedes` and `Superseded-by` pairs are written for the 
 - Good, because the body of the service is compiled once per key type and no longer once per
   render type.
 - Bad, because the change that builds §2 edits every lazy render object at once: seven sites
-  that ask for a child and fourteen that state a band, in six files of flui-objects, beside
+  that ask for a child and fourteen that state a band, in seven files of flui-objects, beside
   the files of flui-rendering and flui-view.
 - Bad, because a render object's layout borrows its demand for the length of a pass, so an
   object that passed `&mut self` to its helpers splits its fields or takes the demand out for
@@ -634,7 +641,7 @@ By tests of `flui-view`, which owns the map:
 | §9 | `a_host_without_a_manager_is_skipped`, and the existing `sparse_reconcile_containment_matrix` and `sparse_children_global_key_matrix` |
 | The second target | `a_settled_lazy_pass_allocates_nothing` |
 
-By the suites that must pass unchanged, since a list keeps its behaviour: the rows of
+By the suites whose expectations do not change, since a list keeps its behaviour: the rows of
 `family_sliver_lists`, `harness_lazy_slivers_keep_a_pinned_child_out_of_band`,
 `a_pinned_row_stays_announced_until_its_pin_is_released`,
 `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
