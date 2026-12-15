@@ -1999,7 +1999,7 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-26
             clippy: clippy
-          # `flui build` ships Intel Macs too, and flui-native has arms only
+          # `flui build` ships Intel Macs too, and flui-cli has an arm only
           # `not(target_arch = "aarch64")` reaches.
           - target: x86_64-apple-darwin
             os: macos-26

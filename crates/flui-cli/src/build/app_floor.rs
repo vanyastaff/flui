@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! [platforms.ios]
-//! min = "15.0"
+//! min = "16.4"
 //!
 //! [platforms.android]
 //! min = 26
@@ -446,6 +446,19 @@ mod tests {
             != Ok(target)
         {
             failures.push(format!("a min at the targetSdk {target} must be accepted"));
+        }
+        // A `min` equal to FLUI's floor states the floor, and each table is accepted alone, so
+        // that one refusal names its environment.
+        let floor = AppFloors::default();
+        for at_the_floor in [
+            format!("[windows]\nmin = {}", super::platform_floor::WINDOWS_BUILD),
+            format!("[macos]\nmin = \"{}\"", floor.macos()),
+            format!("[ios]\nmin = \"{}\"", floor.ios()),
+            format!("[android]\nmin = {}", floor.android_api()),
+        ] {
+            if let Err(error) = floors(&at_the_floor) {
+                failures.push(format!("{at_the_floor:?} is FLUI's floor: {error}"));
+            }
         }
 
         let raised = floors(
