@@ -311,7 +311,21 @@ pub(crate) mod apple {
         /// keeps.
         #[cfg(target_os = "macos")]
         pub(crate) fn read() -> Self {
-            Self(AppleVersion::read())
+            Self::from_reported(AppleVersion::read())
+        }
+
+        /// The version the process runs on, from the one Foundation reported.
+        ///
+        /// `10.16` is no release. macOS 11 and later report it to a process in
+        /// version-compatibility mode (`SYSTEM_VERSION_COMPAT=1` in its environment, or a binary
+        /// linked against an SDK older than macOS 11), so the release it runs on was withheld:
+        /// it reads as unknown, which starts the platform and opens no gate.
+        pub(crate) fn from_reported(reported: AppleVersion) -> Self {
+            if reported.major == 10 && reported.minor >= 16 {
+                Self(AppleVersion::UNKNOWN)
+            } else {
+                Self(reported)
+            }
         }
 
         /// The version's position in the order of [`OsVersion::ordinal`], for a
@@ -783,9 +797,8 @@ mod tests {
     };
     use super::testing::row;
 
-    /// The markers declared here; the NDK's, the display link's and the Windows display query's
-    /// are checked beside them (`owner::android::ndk`, `display::apple::link_rate`,
-    /// `display::windows::sample`).
+    /// The markers declared here; the NDK's and the displays' are checked beside them
+    /// (`owner::android::ndk`, `display::apple`, `display::android`, `display::windows::sample`).
     #[test]
     fn os_version_gate_table() {
         let api = AndroidApi::from_level;
@@ -995,6 +1008,26 @@ mod tests {
             "10.15.7",
             "11.0.0",
         ));
+        // macOS 11 and later report 10.16 to a process in version-compatibility mode. It names no
+        // release, so it reads as unknown and starts; a release Foundation did report is kept.
+        for (reported, read) in [
+            (AppleVersion::new(10, 16, 0), MacOSVersion::UNKNOWN),
+            (AppleVersion::new(10, 16, 3), MacOSVersion::UNKNOWN),
+            (AppleVersion::new(10, 15, 7), MacOSVersion::new(10, 15, 7)),
+            (AppleVersion::new(11, 0, 0), MacOSVersion::new(11, 0, 0)),
+            (AppleVersion::new(26, 1, 0), MacOSVersion::new(26, 1, 0)),
+        ] {
+            let version = MacOSVersion::from_reported(reported);
+            if version != read {
+                failures.push(format!("macOS reported {reported:?}: read as {version}"));
+            }
+            let starts = read != MacOSVersion::new(10, 15, 7);
+            if refuse_below_floor(version).is_ok() != starts {
+                failures.push(format!(
+                    "macOS reported {reported:?}: starts must be {starts}"
+                ));
+            }
+        }
         failures.extend(case(
             AndroidApi::from_level(22),
             AndroidApi::UNKNOWN,
