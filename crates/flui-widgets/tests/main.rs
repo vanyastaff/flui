@@ -280,6 +280,8 @@ mod selection_area_menu;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_toolbar_placement.rs"]
+mod selection_toolbar_placement;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
