@@ -1041,3 +1041,376 @@ fn a_clip_behind_the_eye_gives_the_leader_no_place() {
         in_front.clip
     );
 }
+
+/// A leader 80 by 60 under a perspective, a clip and a transform of its own,
+/// each labelled so a test can change it, in a window 400 by 300, with a
+/// watch on it and the count of deliveries it heard.
+struct Watched {
+    cell: PipelineCell,
+    host: SceneHost,
+    _scheduler: UpdateScheduler,
+    frame: OwnerFrame,
+    clip: flui_foundation::RenderId,
+    shift: flui_foundation::RenderId,
+    watch: LeaderWatch,
+    heard: Rc<Cell<usize>>,
+    _listening: flui_foundation::Subscription,
+}
+
+impl Watched {
+    fn new(
+        perspective: flui_foundation::geometry::Matrix4,
+        clip: flui_foundation::geometry::Rect,
+        shift: flui_foundation::geometry::Matrix4,
+    ) -> Self {
+        use flui_objects::{RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
+        use flui_painting::Alignment;
+
+        let link = LayerLink::new();
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+                box_node(RenderTransform::new(perspective)).child(
+                    box_node(RenderClipRect::hard_edge().with_clip_shape(clip))
+                        .label("clip")
+                        .child(
+                            box_node(RenderTransform::new(shift)).label("shift").child(
+                                box_node(RenderLeaderLayer::new(link))
+                                    .child(box_node(RenderColoredBox::red(80.0, 60.0))),
+                            ),
+                        ),
+                ),
+            ),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(400.0, 300.0))));
+        let scheduler = UpdateScheduler::new();
+        let frame = OwnerFrame::try_new(&scheduler).expect("no live owner frame");
+        let cell = PipelineCell::new(owner);
+        let watch = cell.watch_leader(link, frame.post_frame_handle());
+        let (heard, listening) = counted(&watch);
+        let mut watched = Self {
+            cell,
+            host: SceneHost::new(),
+            _scheduler: scheduler,
+            frame,
+            clip: registry.get("clip").expect("labelled"),
+            shift: registry.get("shift").expect("labelled"),
+            watch,
+            heard,
+            _listening: listening,
+        };
+        watched.frame();
+        watched
+    }
+
+    /// Paints what is dirty and completes the frame, which delivers.
+    fn frame(&mut self) {
+        self.host
+            .run_cell_frame(&self.cell)
+            .expect("the frame runs");
+        self.frame
+            .drive_frame(Instant::now(), || {}, || {})
+            .expect("live owner frame");
+    }
+
+    /// Paints the same scene again.
+    fn steady(&mut self) {
+        self.cell
+            .with_mut(|owner| owner.mark_needs_paint(owner.root_id().expect("root")));
+        self.frame();
+    }
+
+    fn set_shift(&mut self, shift: flui_foundation::geometry::Matrix4) {
+        let id = self.shift;
+        self.cell.with_mut(|owner| {
+            update_render_object::<flui_objects::RenderTransform>(owner, id, |transform| {
+                transform.set_transform(shift)
+            });
+        });
+        self.frame();
+    }
+
+    fn set_clip(&mut self, clip: flui_foundation::geometry::Rect) {
+        let id = self.clip;
+        self.cell.with_mut(|owner| {
+            update_render_object::<flui_objects::RenderClipRect>(owner, id, |shape| {
+                shape.set_clip_shape(Some(clip))
+            });
+        });
+        self.frame();
+    }
+
+    fn set_scale(&mut self, dpr: f64) {
+        let ratio = flui_foundation::geometry::DevicePixelRatio::try_new(dpr).expect("a ratio");
+        self.cell
+            .with_mut(|owner| owner.set_device_pixel_ratio(ratio));
+        self.frame();
+    }
+
+    fn geometry(&self) -> flui_rendering::pipeline::LeaderGeometry {
+        self.watch.geometry().expect("the leader is painted")
+    }
+}
+
+/// A clip that covers the window and a leader at its top-left corner.
+fn open_clip() -> flui_foundation::geometry::Rect {
+    flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 400.0, 300.0)
+}
+
+/// A leader moved by at most a billionth of a pixel near the origin, or a
+/// billionth of its place far from it, is not heard; a move past that is,
+/// and so is a drift that passes it in steps under it, since the watch
+/// compares with the value it holds. Each pair of places stands on the
+/// bound a mutation of the tolerance moves: exactly a billionth from zero,
+/// a pixel's worth of tolerance at half a pixel, and a pair a billionth of
+/// the larger place apart but more than a billionth of the smaller.
+///
+/// Red-check: compare with `<`, scale the tolerance by the smaller place or
+/// by none below a pixel, or replace the value held at each reading.
+#[test]
+fn a_watch_hears_a_move_past_rounding_and_not_one_within_it() {
+    use flui_foundation::geometry::Matrix4;
+
+    let mut watched = Watched::new(
+        Matrix4::IDENTITY,
+        open_clip(),
+        Matrix4::translation(0.0, 0.0, 0.0),
+    );
+    assert_eq!(watched.heard.get(), 1, "the first frame");
+    assert_eq!(
+        watched.watch.absence_epoch(),
+        0,
+        "a new watch has seen no absence"
+    );
+    // (x, heard): each place the leader moves to, and whether that frame is
+    // heard against the value held.
+    let steps: [(f64, bool); 9] = [
+        (1e-9, false),
+        (2e-9, true),
+        (2.6e-9, false),
+        (3.2e-9, true),
+        (0.5, true),
+        (0.5 + 1.2e-9, true),
+        (100.025_999_899_974, true),
+        (100.026, false),
+        (100.026, false),
+    ];
+    for (x, heard) in steps {
+        let before = watched.heard.get();
+        let held = watched.geometry();
+        watched.set_shift(Matrix4::translation(x, 0.0, 0.0));
+        assert_eq!(
+            watched.heard.get(),
+            before + usize::from(heard),
+            "a move to {x:e} from {:?}",
+            held.origin
+        );
+        if !heard {
+            assert_eq!(watched.geometry(), held, "at {x:e} the value held stays");
+        }
+    }
+}
+
+/// A clip that moves one edge alone, the leader staying, is heard for each
+/// edge.
+///
+/// Red-check: leave one edge out of the clip's comparison.
+#[test]
+fn a_watch_hears_each_edge_of_its_clip_alone() {
+    use flui_foundation::geometry::{Matrix4, Rect};
+
+    let mut watched = Watched::new(
+        Matrix4::IDENTITY,
+        Rect::from_ltrb(10.0, 10.0, 150.0, 150.0),
+        Matrix4::translation(20.0, 20.0, 0.0),
+    );
+    for (edge, clip) in [
+        ("left", Rect::from_ltrb(15.0, 10.0, 150.0, 150.0)),
+        ("top", Rect::from_ltrb(15.0, 15.0, 150.0, 150.0)),
+        ("right", Rect::from_ltrb(15.0, 15.0, 140.0, 150.0)),
+        ("bottom", Rect::from_ltrb(15.0, 15.0, 140.0, 140.0)),
+    ] {
+        let before = watched.heard.get();
+        let held = watched.geometry();
+        watched.set_clip(clip);
+        let now = watched.geometry();
+        assert_eq!(
+            (now.size, now.origin, now.transform),
+            (held.size, held.origin, held.transform),
+            "premise: the {edge} edge moved alone"
+        );
+        assert_eq!(now.clip, clip, "the clip read");
+        assert_eq!(
+            watched.heard.get(),
+            before + 1,
+            "the {edge} edge alone is heard"
+        );
+    }
+}
+
+/// A stationary leader under a clip whose edges do not divide back exactly
+/// at a ratio that is not a power of two is not heard when only the ratio
+/// changes: the clip read is the one held to rounding.
+///
+/// Red-check: compare the clip bit for bit.
+#[test]
+fn a_stationary_clip_is_not_heard_at_a_new_scale_factor() {
+    use flui_foundation::geometry::{Matrix4, Rect};
+
+    let mut watched = Watched::new(
+        Matrix4::IDENTITY,
+        Rect::from_ltrb(3.3, 7.7, 101.9, 133.7),
+        Matrix4::translation(13.7, 33.3, 0.0),
+    );
+    let held = watched.geometry();
+    for scale in [1.1, 1.3, 2.625, 1.7, 0.3, 1.0] {
+        watched.set_scale(scale);
+        assert_eq!(
+            watched.heard.get(),
+            1,
+            "a ratio of {scale} alone is not a change"
+        );
+        assert_eq!(watched.geometry(), held, "at {scale}: the value held stays");
+    }
+}
+
+/// A clip that leaves a sliver under a pixel is that sliver, along either
+/// axis; one that only touches the window's top edge leaves `Rect::ZERO`.
+///
+/// Red-check: drop a clip under a pixel, or keep one of no height.
+#[test]
+fn a_watch_keeps_a_sliver_of_clip_and_drops_one_of_no_area() {
+    use flui_foundation::geometry::{Matrix4, Rect};
+
+    for (case, clip, expected) in [
+        (
+            "half a pixel wide",
+            Rect::from_ltrb(10.0, 10.0, 10.5, 50.0),
+            Rect::from_ltrb(10.0, 10.0, 10.5, 50.0),
+        ),
+        (
+            "half a pixel tall",
+            Rect::from_ltrb(10.0, 10.0, 50.0, 10.5),
+            Rect::from_ltrb(10.0, 10.0, 50.0, 10.5),
+        ),
+        (
+            "touching the window's top",
+            Rect::from_ltrb(0.0, -300.0, 400.0, 0.0),
+            Rect::ZERO,
+        ),
+    ] {
+        let watched = Watched::new(Matrix4::IDENTITY, clip, Matrix4::IDENTITY);
+        assert_eq!(watched.geometry().clip, expected, "{case}");
+    }
+}
+
+/// A leader whose corner a perspective puts behind the eye has no origin; a
+/// steady frame then is not heard. Under a clip partly behind the eye it has
+/// no transform; a steady frame then is not heard, while a move of its
+/// corner along either axis is, and so is its corner leaving for behind the
+/// eye. A clip that leaves nothing and then has no rect at all is heard,
+/// its corner and clip unchanged.
+///
+/// Red-check: count an absent origin or transform as unlike another absent
+/// one, or leave out the origin or one of its coordinates when there is no
+/// transform.
+#[test]
+fn a_watch_compares_an_absent_origin_or_transform() {
+    use flui_foundation::geometry::{Matrix4, Rect};
+
+    let mut behind = Matrix4::IDENTITY;
+    // w = x / 100 - 1: the corner (0, 0) is behind the eye, the clip right
+    // of x = 100 in front of it.
+    behind.m[3] = 0.01;
+    behind.m[15] = -1.0;
+    let mut watched = Watched::new(
+        behind,
+        Rect::from_ltrb(150.0, 0.0, 300.0, 100.0),
+        Matrix4::IDENTITY,
+    );
+    let geometry = watched.geometry();
+    assert!(
+        geometry.origin.is_none() && geometry.transform.is_some(),
+        "premise: no origin, a transform: {geometry:?}"
+    );
+    watched.steady();
+    assert_eq!(watched.heard.get(), 1, "no origin twice is not a change");
+
+    // w = 1 + x / 100: the clip reaches behind the eye left of x = -100.
+    let mut perspective = Matrix4::IDENTITY;
+    perspective.m[3] = 0.01;
+    let mut watched = Watched::new(
+        perspective,
+        Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0),
+        Matrix4::IDENTITY,
+    );
+    assert_eq!(watched.geometry().transform, None, "premise: no transform");
+    watched.steady();
+    assert_eq!(watched.heard.get(), 1, "no transform twice is not a change");
+    for (case, shift) in [
+        ("along x", Matrix4::translation(10.0, 0.0, 0.0)),
+        ("along y", Matrix4::translation(10.0, 10.0, 0.0)),
+        ("behind the eye", Matrix4::translation(-150.0, 10.0, 0.0)),
+    ] {
+        let before = watched.heard.get();
+        let held = watched.geometry();
+        watched.set_shift(shift);
+        let now = watched.geometry();
+        assert_eq!(
+            (now.size, now.transform, now.clip),
+            (held.size, None, Rect::ZERO),
+            "premise: {case} moves the corner alone"
+        );
+        assert_eq!(
+            watched.heard.get(),
+            before + 1,
+            "a corner moved {case} is heard"
+        );
+    }
+    assert_eq!(watched.geometry().origin, None, "premise: behind the eye");
+
+    let mut watched = Watched::new(
+        perspective,
+        Rect::from_ltrb(0.0, 500.0, 50.0, 600.0),
+        Matrix4::IDENTITY,
+    );
+    let held = watched.geometry();
+    assert!(
+        held.transform.is_some() && held.clip == Rect::ZERO,
+        "premise: a transform and a clip below the window: {held:?}"
+    );
+    watched.set_clip(Rect::from_ltrb(-200.0, 500.0, 50.0, 600.0));
+    let now = watched.geometry();
+    assert_eq!(
+        (now.size, now.origin, now.transform, now.clip),
+        (held.size, held.origin, None, Rect::ZERO),
+        "premise: only the transform went"
+    );
+    assert_eq!(watched.heard.get(), 2, "a transform gone is heard");
+}
+
+/// At a ratio under one a leader whose corner is finite in device pixels can
+/// stand past the largest finite logical value: a transform whose `w` is
+/// 1e-307 puts the corner at 20 / 1e-307 logical pixels, past `f64::MAX`,
+/// and at half that in device pixels at a ratio of one half. Its origin is
+/// absent, along either axis, rather than published infinite.
+///
+/// Red-check: check one coordinate of the origin, or none.
+#[test]
+fn a_corner_past_the_finite_in_logical_pixels_has_no_origin() {
+    use flui_foundation::geometry::Matrix4;
+    use flui_objects::RenderTransform;
+
+    for (axis, entry) in [("x", 12), ("y", 13)] {
+        let mut far = Matrix4::IDENTITY;
+        far.m[15] = 1e-307;
+        far.m[entry] = 20.0;
+        let geometry = geometry_in(Size::new(200.0, 200.0), 0.5, |leader| {
+            box_node(RenderTransform::new(far)).child(leader)
+        })
+        .expect("the leader is painted");
+        assert_eq!(geometry.origin, None, "past the finite along {axis}");
+    }
+}

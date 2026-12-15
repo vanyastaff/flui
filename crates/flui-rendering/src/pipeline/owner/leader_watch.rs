@@ -229,9 +229,12 @@ impl LeaderWatches {
 ///
 /// The scene is in the surface's device pixels. Every logical value is the
 /// device value divided by the ratio, the transform's rows that give a
-/// point's place included, so an edge of the clip and the same edge of the
-/// leader mapped through the transform round alike, and a child flush with
-/// its clip is whole at any ratio.
+/// point's place included. An edge of the clip and the same edge of the
+/// leader mapped through the transform still reach the surface along
+/// different sums, so at a ratio that is not a power of two they can differ
+/// by a unit in the last place: a reader that compares them allows for it,
+/// as `VisibilityObserver` does when it moves an edge within rounding onto
+/// its child's.
 fn leader_geometry(
     version: &SceneVersion,
     link: LayerLink,
