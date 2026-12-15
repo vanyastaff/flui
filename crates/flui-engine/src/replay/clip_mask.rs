@@ -811,7 +811,7 @@ impl ClipMaskPipeline {
             extent.1,
             wgpu::TextureFormat::R8Unorm,
         );
-        {
+        encoder.with_debug_group("FLUI Clip Mask", |encoder| {
             let mut pass = encoder.begin_clip_mask_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Clip Boolean Membership Resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -835,7 +835,7 @@ impl ClipMaskPipeline {
             );
             pass.set_bind_group(0, &binding, &[]);
             pass.draw(0..3, 0..1);
-        }
+        });
         Ok(PreparedClipMask {
             texture,
             origin: origin.into(),

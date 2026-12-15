@@ -25,6 +25,8 @@ use std::ops::Range;
 pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
+use super::debug_group::{DebugGroups, GroupDepth};
+
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
 }
@@ -68,6 +70,8 @@ pub struct FrameEncoder {
     /// `encoder` follows the last of them.
     finished: SmallVec<[wgpu::CommandBuffer; 4]>,
     work: GpuWork,
+    /// The debug groups open on the live encoder (`frame::debug_group`).
+    groups: DebugGroups,
 }
 
 #[cfg_attr(
@@ -86,7 +90,42 @@ impl FrameEncoder {
             encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label }),
             finished: SmallVec::new(),
             work: GpuWork::default(),
+            groups: DebugGroups::default(),
         }
+    }
+
+    /// Runs `encode` inside a debug group named `name`, closed on every exit
+    /// of `encode` that returns. A capture tool shows the passes `encode`
+    /// begins under it; a build without debug groups names nothing
+    /// (`frame::debug_group::ENABLED`).
+    pub(crate) fn with_debug_group<R>(
+        &mut self,
+        name: impl std::fmt::Display,
+        encode: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let depth = self.open_group(name);
+        let result = encode(self);
+        self.close_group(depth);
+        result
+    }
+
+    /// Opens a debug group named `name` inside the open ones, for a caller
+    /// that cannot lend the encoder to [`Self::with_debug_group`]; the same
+    /// caller closes it with [`Self::close_group`] on every exit.
+    pub(crate) fn open_group(&mut self, name: impl std::fmt::Display) -> GroupDepth {
+        self.groups.open(&mut self.encoder, name)
+    }
+
+    /// Closes the group [`Self::open_group`] answered `depth` for and every
+    /// group still open inside it.
+    pub(crate) fn close_group(&mut self, depth: GroupDepth) {
+        self.groups.close(&mut self.encoder, depth);
+    }
+
+    /// Every debug group push and pop encoded so far, in order.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn debug_group_trace(&self) -> &[super::debug_group::GroupEvent] {
+        self.groups.trace()
     }
 
     /// What has been recorded so far, the work of inserted buffers included.
@@ -109,7 +148,10 @@ impl FrameEncoder {
     /// Finishes what has been recorded into the list and continues in a
     /// fresh encoder. Answers the position a buffer inserted now would take:
     /// after everything recorded so far, before everything recorded next.
+    /// A debug group cannot span two buffers, so the open ones close in the
+    /// buffer this finishes and open again in the next.
     pub(crate) fn split(&mut self) -> usize {
+        let open = self.groups.close_all(&mut self.encoder);
         let continued = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -117,6 +159,7 @@ impl FrameEncoder {
             });
         let done = std::mem::replace(&mut self.encoder, continued);
         self.finished.push(done.finish());
+        self.groups.reopen(&mut self.encoder, open);
         self.finished.len()
     }
 
@@ -202,9 +245,11 @@ impl FrameEncoder {
     }
 
     /// Finishes the live encoder after the buffers splits and inserts
-    /// placed, and answers the frame's buffers in submission order.
+    /// placed, and answers the frame's buffers in submission order. A debug
+    /// group still open (a panic its caller caught left it) closes first.
     #[must_use]
-    pub fn finish(self) -> FrameCommands {
+    pub fn finish(mut self) -> FrameCommands {
+        let _open = self.groups.close_all(&mut self.encoder);
         let mut buffers = self.finished;
         buffers.push(self.encoder.finish());
         FrameCommands(buffers)

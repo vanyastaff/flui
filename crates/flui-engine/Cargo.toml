@@ -53,6 +53,11 @@ testing = ["wgpu/noop", "flui-layer/testing"]
 # matching block compression (flui-painting, ADR-0431).
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 
+# Debug groups around a frame's passes in a release build, for a capture in
+# RenderDoc, PIX or Xcode; a build with debug assertions has them without it.
+# Off, a release build encodes none (`frame::debug_group`).
+debug-groups = []
+
 [dependencies]
 flui-painting = { workspace = true }
 flui-foundation = { workspace = true }

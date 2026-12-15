@@ -81,7 +81,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438) |
 | Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
 | GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
-| GPU frame time and work | `device/timer.rs`, `device/pass_profiler.rs`, `frame/encoder.rs`, `frame/encode_worker.rs` | `FrameGpuTimer` (ADR-0388); `GpuPassProfiler`; `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `EncodeWorker` |
+| GPU frame time and work | `device/timer.rs`, `device/pass_profiler.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `FrameGpuTimer` (ADR-0388); `GpuPassProfiler`; `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs`, `frame/painter_reports.rs` | The damage tracker and `plan_frame`; the region's shape by predicted cost; the retained target; `FrameProtocol`, the plan-to-GPU sequence a window and the headless capture share; `PainterReports` |
 | Test support | `testing.rs`, `tests.rs`, `src/tests/`, `tests/` | The `testing` kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` for benches); the GPU readback suites; the integration targets; the `golden` target (`tests/golden/`) and its references (`tests/goldens/`) |
 
@@ -241,6 +241,19 @@ worker records 3D scenes (ADR-0432).
   tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
   `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timer's passes go
   through `FrameEncoder::untallied`.
+- **Debug groups.** A capture in RenderDoc, PIX or Xcode shows a frame as a tree: `FLUI Frame`,
+  inside it a group per replayed item named for its pass kind (`FLUI Segment`, `FLUI Layer
+  <blend>`, `FLUI Filter`, `FLUI Backdrop`, `FLUI Advanced Blend <blend>`, `FLUI Path Shadow`,
+  `FLUI SSAA Path`, `FLUI Shader Fill`, `FLUI 3D Scene`), nested as layers nest, with `FLUI Clip
+  Mask`, `FLUI Mipmaps`, `FLUI Present` and the encode worker's `FLUI 3D Scene Passes` around their
+  passes. Groups open only through `FrameEncoder::with_debug_group` and `open_group`/`close_group`,
+  which close on every exit; a split closes them in the finished buffer and opens them again in
+  the next, and `finish` closes any a caught panic left open
+  (`a_replay_that_fails_inside_its_groups_leaves_none_open`,
+  `a_split_closes_open_groups_and_reopens_them_in_the_next_buffer`). wgpu 31 copies each group's
+  name and emits it on every backend whether or not a tool is attached, so groups are encoded
+  only with `debug_assertions` or the `debug-groups` feature (`frame::debug_group::ENABLED`); a
+  release build without the feature encodes none.
 
 ### Ticks of a moving scene
 

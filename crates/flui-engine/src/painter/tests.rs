@@ -6,6 +6,8 @@ use flui_painting::paint::BlendMode;
 use super::FramePainter;
 
 mod command_transform;
+#[cfg(any(debug_assertions, feature = "debug-groups"))]
+mod debug_groups;
 mod elliptical_corners;
 mod external_surface;
 mod frame_graph;

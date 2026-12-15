@@ -57,6 +57,21 @@ pub(crate) struct ReplayContext<'a> {
     pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
+impl ReplayContext<'_> {
+    /// `FrameEncoder::with_debug_group` for a stage that borrows the rest of
+    /// the context beside the encoder.
+    pub(crate) fn in_debug_group<R>(
+        &mut self,
+        name: impl std::fmt::Display,
+        encode: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let depth = self.encoder.open_group(name);
+        let result = encode(self);
+        self.encoder.close_group(depth);
+        result
+    }
+}
+
 struct CapturedExternalBinding {
     // Strong identity prevents allocation-pointer ABA while the cache lives.
     _lease: crate::resources::external_textures::ExternalAllocationLease,

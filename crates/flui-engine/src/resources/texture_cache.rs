@@ -202,10 +202,12 @@ impl TextureCache {
             return;
         }
         if let Some(generator) = &self.mip_generator {
-            for (texture, mip_count) in self.pending_mipmaps.drain(..) {
-                generator.encode(&self.device, encoder, &texture, mip_count);
-                self.mip_chains_encoded = self.mip_chains_encoded.saturating_add(1);
-            }
+            encoder.with_debug_group("FLUI Mipmaps", |encoder| {
+                for (texture, mip_count) in self.pending_mipmaps.drain(..) {
+                    generator.encode(&self.device, encoder, &texture, mip_count);
+                    self.mip_chains_encoded = self.mip_chains_encoded.saturating_add(1);
+                }
+            });
         } else {
             self.pending_mipmaps.clear();
         }
