@@ -435,23 +435,32 @@ impl FieldHandles {
                     // The handles follow a move by themselves; their look
                     // depends on the leader's size and on the direction
                     // it is built for, and the toolbar's placement
-                    // against the overlay on where it stands too.
+                    // against the overlay on where the leader stands (its
+                    // transform). A change of the clips alone, a window
+                    // resize among them, places nothing again.
+                    let geometry = watch.geometry();
                     let built = Cell::new((
-                        watch.geometry().map(|geometry| geometry.size),
+                        geometry.map(|geometry| geometry.size),
                         self.handle_direction(self.shown_side(side)),
                     ));
+                    let stands = Cell::new(geometry.and_then(|geometry| geometry.transform));
                     let listening = watch.listen(Rc::new(move || {
                         let Some(handles) = handles.upgrade() else {
                             return;
                         };
-                        let size = handles
+                        let geometry = handles
                             .watches
                             .borrow()
                             .get(index)
-                            .and_then(|(watch, _)| watch.geometry())
-                            .map(|geometry| geometry.size);
-                        let now = (size, handles.handle_direction(handles.shown_side(side)));
-                        let placed = built.replace(now) != now || handles.menu.toolbar_shown();
+                            .and_then(|(watch, _)| watch.geometry());
+                        let now = (
+                            geometry.map(|geometry| geometry.size),
+                            handles.handle_direction(handles.shown_side(side)),
+                        );
+                        let rebuilt = built.replace(now) != now;
+                        let at = geometry.and_then(|geometry| geometry.transform);
+                        let moved = stands.replace(at) != at;
+                        let placed = rebuilt || (moved && handles.menu.toolbar_shown());
                         if handles.shown.get().is_some() && placed {
                             let mut failure = FirstPanic::new();
                             handles.refresh(&mut failure);

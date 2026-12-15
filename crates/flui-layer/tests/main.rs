@@ -19,6 +19,8 @@ mod external_surface;
 mod follower;
 #[path = "inspect.rs"]
 mod inspect;
+#[path = "leader_placement.rs"]
+mod leader_placement;
 #[path = "pending_log.rs"]
 mod pending_log;
 #[path = "region.rs"]
@@ -749,4 +751,58 @@ fn sampling_a_track_allocates_nothing() {
 #[test]
 fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
     scene_damage::warm_layer_differ_over_200_boundaries_allocates_zero_heap();
+}
+
+/// A version places a leader on the surface through its chain, a follower's
+/// resolved placement included, cuts it by every clip on the chain, and
+/// gives no placement where the chain or a clip has none on the surface.
+#[test]
+fn leader_placement() {
+    use leader_placement as p;
+    run_rows(
+        "leader_placement",
+        &[
+            ("no_clip_on_the_chain", p::no_clip_on_the_chain),
+            (
+                "a_follower_on_the_chain_places_the_leader_and_its_clip",
+                p::a_follower_on_the_chain_places_the_leader_and_its_clip,
+            ),
+            (
+                "a_hidden_follower_gives_no_placement",
+                p::a_hidden_follower_gives_no_placement,
+            ),
+            (
+                "clips_that_leave_nothing_give_the_zero_rect",
+                p::clips_that_leave_nothing_give_the_zero_rect,
+            ),
+            (
+                "a_chain_or_clip_with_no_place_on_the_surface_gives_no_placement",
+                p::a_chain_or_clip_with_no_place_on_the_surface_gives_no_placement,
+            ),
+            (
+                "a_link_with_no_leader_gives_no_placement",
+                p::a_link_with_no_leader_gives_no_placement,
+            ),
+            (
+                "clips_cut_along_each_axis_alike",
+                p::clips_cut_along_each_axis_alike,
+            ),
+            (
+                "nested_followers_place_the_leader_to_the_depth_its_origin_resolves",
+                p::nested_followers_place_the_leader_to_the_depth_its_origin_resolves,
+            ),
+            (
+                "a_clip_under_a_perspective_covers_its_projected_corners",
+                p::a_clip_under_a_perspective_covers_its_projected_corners,
+            ),
+            (
+                "a_clip_with_a_corner_past_the_finite_gives_no_placement",
+                p::a_clip_with_a_corner_past_the_finite_gives_no_placement,
+            ),
+            (
+                "a_clip_projected_onto_a_line_covers_nothing",
+                p::a_clip_projected_onto_a_line_covers_nothing,
+            ),
+        ],
+    );
 }

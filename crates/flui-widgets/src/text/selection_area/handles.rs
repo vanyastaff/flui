@@ -393,27 +393,36 @@ impl SelectionModel {
             let watch = pipeline.watch_leader(link, post_frame.clone());
             let model = Rc::downgrade(self);
             // The handles follow a move by themselves; only a new line
-            // height or run direction changes how they look.
+            // height or run direction changes how they look. The toolbar is
+            // placed against the overlay, so a move of the end (its
+            // transform) places it again; a change of the clips alone, a
+            // window resize among them, does not.
+            let geometry = watch.geometry();
             let built = Cell::new((
-                watch.geometry().map(|geometry| geometry.size),
+                geometry.map(|geometry| geometry.size),
                 self.end_run_direction(side),
             ));
+            let stands = Cell::new(geometry.and_then(|geometry| geometry.transform));
             let listening = watch.listen(Rc::new(move || {
                 let Some(model) = Weak::upgrade(&model) else {
                     return;
                 };
-                let size = model
+                let geometry = model
                     .handles
                     .watches
                     .borrow()
                     .get(index)
-                    .and_then(|(watch, _)| watch.geometry())
-                    .map(|geometry| geometry.size);
-                let now = (size, model.end_run_direction(side));
-                // The toolbar is placed against the overlay, so a move
-                // places it again.
+                    .and_then(|(watch, _)| watch.geometry());
+                let now = (
+                    geometry.map(|geometry| geometry.size),
+                    model.end_run_direction(side),
+                );
                 let changed = built.replace(now) != now;
-                if model.handles.shown.get() && (changed || model.handles.menu.toolbar_shown()) {
+                let at = geometry.and_then(|geometry| geometry.transform);
+                let moved = stands.replace(at) != at;
+                if model.handles.shown.get()
+                    && (changed || (moved && model.handles.menu.toolbar_shown()))
+                {
                     let mut failure = FirstPanic::new();
                     model.handles.refresh(&mut failure);
                     failure.resume();

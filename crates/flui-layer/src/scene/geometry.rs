@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 
 use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
-use super::version::{Address, NodeRecord, VersionInner};
+use super::version::{Address, LeaderPlacement, NodeRecord, VersionInner};
 use crate::damage::closure::{device_spread, footprint, moved};
 use crate::layer::{Layer, Motion};
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
@@ -1260,6 +1260,49 @@ impl<'v> Geometry<'v> {
         (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
     }
 
+    /// The map from the local space of the leader publishing `link` onto the
+    /// surface, and the part of the surface the clips on its chain leave it,
+    /// read over the chain [`Self::leader_origin`] reads: `None` without an
+    /// attached leader, when the chain is not finite or holds a follower
+    /// that resolves to nothing, and when a clip on it has no rect on the
+    /// surface: one that is not finite, or one a perspective puts partly at
+    /// or behind the eye. That last refusal is conservative: a reader of the
+    /// clip is never told the leader is unclipped where the scene cannot say.
+    pub(crate) fn leader_placement(self, link: LayerLink) -> Option<LeaderPlacement> {
+        let at = self.leader(link)?;
+        let mut steps = self.ancestry(at).ok()?;
+        steps.insert(0, Up::Effect(at));
+        let mut links = Links::new();
+        self.up_links(&steps, &mut links, 1);
+        // Each clip is mapped onto the surface by the steps outside it and
+        // cut from what the clips outside it left, as the renderer applies
+        // them, a clip under a rotation by the rect that covers it.
+        let mut ctm = Matrix4::IDENTITY;
+        let mut clip: Option<Rect<f64>> = None;
+        for link in &links.steps {
+            match *link {
+                Link::Clip(rect) => {
+                    let on_surface = clip_on_surface(&ctm, rect)?;
+                    clip = Some(clip.map_or(on_surface, |outer| {
+                        outer
+                            .intersect(&on_surface)
+                            .filter(|left| left.width() > 0.0 && left.height() > 0.0)
+                            .unwrap_or(Rect::ZERO)
+                    }));
+                }
+                Link::Hidden => return None,
+                Link::Filter(_) | Link::Extent(_) | Link::Everywhere => {}
+                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+                    if let Some(map) = links.map(link) {
+                        map.after(&mut ctm);
+                    }
+                }
+            }
+        }
+        let transform = finite(ctm).ok()?;
+        Some(LeaderPlacement { transform, clip })
+    }
+
     /// Whether every clip above the leader on its chain (`steps`, innermost
     /// first and the leader itself first of all) admits the leader's anchor
     /// point, projected through the chain below that clip, as
@@ -1328,6 +1371,50 @@ impl<'v> Geometry<'v> {
             node = parent;
         }
     }
+}
+
+/// `clip`, in the space `ctm` maps onto the surface, as the rect of the
+/// surface that covers it: `Rect::ZERO` when it covers nothing, and `None`
+/// when the surface has no rect for it: a clip that is not finite, or one a
+/// perspective puts partly at or behind the eye. A perspective with every
+/// corner in front of the eye maps the clip to the convex quad its corners
+/// project to, which the rect over those corners covers.
+fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
+    match mapped(ctm, clip) {
+        Reach::Rect(rect) => return Some(rect),
+        Reach::Nothing => return Some(Rect::ZERO),
+        Reach::NonFinite => return None,
+        // `mapped` bounds no projective map: project the corners here.
+        Reach::Unbounded => {}
+    }
+    let m = &ctm.m;
+    let mut covering: Option<Rect<f64>> = None;
+    for (x, y) in [
+        (clip.left(), clip.top()),
+        (clip.right(), clip.top()),
+        (clip.left(), clip.bottom()),
+        (clip.right(), clip.bottom()),
+    ] {
+        let w = m[3] * x + m[7] * y + m[15];
+        if !(w.is_finite() && w > 0.0) {
+            return None;
+        }
+        let (px, py) = (
+            (m[0] * x + m[4] * y + m[12]) / w,
+            (m[1] * x + m[5] * y + m[13]) / w,
+        );
+        if !(px.is_finite() && py.is_finite()) {
+            return None;
+        }
+        let corner = Rect::from_ltrb(px, py, px, py);
+        covering = Some(covering.map_or(corner, |covering| covering.union(&corner)));
+    }
+    let covering = covering?;
+    Some(if covering.width() > 0.0 && covering.height() > 0.0 {
+        covering
+    } else {
+        Rect::ZERO
+    })
 }
 
 /// The product of every map in `links`, outermost first.

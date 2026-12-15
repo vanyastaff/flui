@@ -321,9 +321,19 @@ impl PipelineOwner {
                 }
             }
         }
-        // Queued, not run: listeners run in the post-frame lane.
+        // Queued, not run: listeners run in the post-frame lane. A scene is
+        // applied only after the root's layout, so the root has a size. The
+        // empty window that stands in otherwise leaves every leader the clip
+        // `Rect::ZERO`: nothing of it is read as shown until a frame with a
+        // laid-out root. A resize lays the root out again, and the paint that
+        // relayout commits (`layout_batch` marks each relaid root) stages the
+        // patch that brings the watches here with the new window.
+        let window = self
+            .root_id()
+            .and_then(|root| self.render_tree.get(root)?.laid_out_size())
+            .unwrap_or(flui_foundation::geometry::Size::ZERO);
         self.leader_watches
-            .check(version, self.device_pixel_ratio())
+            .check(version, self.device_pixel_ratio(), window)
     }
 
     /// Gives up a patch that was never applied: its contents go to `writer`,

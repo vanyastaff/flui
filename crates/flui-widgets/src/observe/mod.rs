@@ -1,5 +1,6 @@
 //! Widgets that report what a frame decided about their subtree: where it was
-//! placed, after the frame laid it out and painted it.
+//! placed, and how much of it the clips above it leave, after the frame laid
+//! it out and painted it.
 //!
 //! An observer wraps its child in a leader of its own ([`leader`]) and holds a
 //! [`LeaderWatch`](flui_rendering::pipeline::LeaderWatch) on it, taken when its
@@ -10,5 +11,10 @@
 
 mod geometry;
 mod leader;
+mod visibility;
 
 pub use geometry::{GeometryObserver, GeometryObserverState, ObservedGeometry};
+pub use visibility::{
+    ObservedVisibility, VisibilityObserver, VisibilityObserverState, VisibilityThresholds,
+    VisibilityThresholdsError,
+};
