@@ -1211,9 +1211,10 @@ mod toplevel {
             let told = self.record.take();
             let close_requested = told.close_requested;
             let configure = told.configure;
-            let (resized, first, activated) = {
+            let (resized, size_only, activated) = {
                 let mut applied = self.applied.borrow_mut();
                 let first = !applied.configured;
+                let states = applied.sizing.states();
                 if told.frame_answered {
                     applied.decoration_answered = true;
                 }
@@ -1237,7 +1238,12 @@ mod toplevel {
                     );
                     resized || first
                 });
-                (resized, first, applied.sizing.states().activated)
+                let same_states = applied.sizing.states() == states;
+                (
+                    resized,
+                    !first && same_states,
+                    applied.sizing.states().activated,
+                )
             };
             if resized {
                 // A configured or resized window needs a frame at its size.
@@ -1249,11 +1255,15 @@ mod toplevel {
                 self.record.redraw.store(true, Ordering::Release);
             }
             if let Some(configure) = configure {
-                // A window that draws next takes the configure up with the
-                // frame that lays out at its size ([`ConfigureCommit`]). The
-                // first is acknowledged at once: the window draws nothing
-                // before it.
-                let draws = !first
+                // A window that draws next takes a configure that only sizes
+                // it up with the frame that lays out at its size
+                // ([`ConfigureCommit`]). The first is acknowledged at once,
+                // since the window draws nothing before it, and so is one
+                // that changes the states: a compositor applies a request that
+                // follows it (Weston, `unset_maximized` on the way out of
+                // fullscreen, [`Self::leave_restored_maximized`]) only once
+                // the states are committed.
+                let draws = size_only
                     && self.record.redraw.load(Ordering::Acquire)
                     && !self.applied.borrow().sizing.states().suspended;
                 if draws {
