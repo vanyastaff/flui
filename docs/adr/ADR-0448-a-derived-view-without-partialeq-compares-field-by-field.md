@@ -3,6 +3,7 @@
 - **Status:** Accepted (2026-12-15)
 - **Date:** 2026-12-15
 - **Supersedes:** [ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md) §1 only (a derived view without `PartialEq` is never equal)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-view-comparison-says-when-nothing-could-compare.md) for the method's shape in §1 (`View::compare -> ViewComparison` replaces `should_skip_rebuild -> bool`), and for the development report its Decision left to its own change
 - **Related:** [ADR-0245](ADR-0245-a-view-handed-back-unchanged-is-not-built-again.md) (the
   same allocation is not built again), [ADR-0074](ADR-0074-realm-scoped-signals.md) (§5.7:
   `build` is a function of the view, the state and what it reads through the framework),
@@ -69,7 +70,7 @@ without skipping one whose fields cannot show that two values build the same sub
 
 Chosen option: 1, because it makes skipping the default and holds the soundness rule in a trait
 the compiler checks. A development warning (option 3) is still useful for the views that remain
-uncompared, and is left to its own change ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+uncompared, and is built by [ADR-0454](ADR-0454-a-view-comparison-says-when-nothing-could-compare.md).
 
 ### §1 The derives compare a view without `PartialEq` field by field
 
@@ -160,7 +161,7 @@ list's contents look equal or different by accident.
   view marks itself `#[view(always_rebuild)]`.
 - Bad, because an application's record type that does not derive `ViewValue`, a `Copy` one
   included, makes its view rebuild until it derives `ViewValue` or the view derives `PartialEq`.
-- Neutral, because each derived view's `should_skip_rebuild` grows by one comparison per field.
+- Neutral, because each derived view's comparison grows by one comparison per field.
   This is the same code a derived `PartialEq` emits, compiled once per view type.
 
 ### Confirmation

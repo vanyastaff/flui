@@ -120,7 +120,7 @@ use derive::view::ViewKind;
 /// # Equal views
 ///
 /// A derived view is not built again when its parent offers a view equal to
-/// the one its element holds (`View::should_skip_rebuild`). A view type that
+/// the one its element holds (`View::compare`). A view type that
 /// is `PartialEq` compares by it (ADR-0412); any other compares field by
 /// field (ADR-0448), each field through `ViewValue`, so a row built from
 /// data needs no derive beyond the view's own and its record's `ViewValue`:
@@ -135,7 +135,9 @@ use derive::view::ViewKind;
 /// ```
 ///
 /// An `Rc` or `Arc` field compares by pointer. A field nothing can compare
-/// (a callback, a shared cell, a child view) takes every view it is offered.
+/// (a callback, a shared cell, a child view) takes every view it is offered,
+/// and the build report counts each such rebuild in `builds_uncompared`
+/// (ADR-0454).
 /// A `PartialEq` that leaves out a field `build` reads keeps a build that
 /// would have differed. What a `build` reads besides its view (a signal, an
 /// inherited value, state) rebuilds it either way.

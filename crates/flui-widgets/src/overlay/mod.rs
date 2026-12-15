@@ -84,7 +84,9 @@ use flui_foundation::{RenderId, ViewKey};
 use flui_objects::SubtreeAnchor;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, InheritedView, RebuildHandle, ValueKey, impl_inherited_view};
+use flui_view::{
+    BoxedView, InheritedView, RebuildHandle, ValueKey, ViewComparison, impl_inherited_view,
+};
 pub use placement::{
     AnchoredLayout, AnchoredPlacement, NoFit, Placed, PlacementAlignment, PlacementArea,
     PlacementMemory, PlacementSide,
@@ -930,14 +932,16 @@ impl View for OverlayEntryView {
     }
 
     /// This `impl View` is written by hand because it writes its own
-    /// `should_skip_rebuild`, a method `#[derive(StatefulView)]` writes too
+    /// `compare`, a method `#[derive(StatefulView)]` writes too
     /// (ADR-0412); the key would otherwise be a `#[view(key)]` field.
     fn key(&self) -> Option<&dyn ViewKey> {
         Some(&self.key)
     }
 
-    fn should_skip_rebuild(&self, previous: &Self) -> bool {
-        self.entry.is_same(&previous.entry) && self.overlay.is_same(&previous.overlay)
+    fn compare(&self, previous: &Self) -> ViewComparison {
+        ViewComparison::of_equal(
+            self.entry.is_same(&previous.entry) && self.overlay.is_same(&previous.overlay),
+        )
     }
 }
 

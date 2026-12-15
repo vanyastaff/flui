@@ -28,7 +28,7 @@ froze in the live smoke. The same cascade rebuilds everything under any
 `Navigator`, `Theme`, `MediaQuery` or animation wrapper that rebuilds for its
 own reasons.
 
-`View::should_skip_rebuild` and `Memo<V>` skip a rebuild when contents compare
+`View::compare` and `Memo<V>` skip a rebuild when contents compare
 equal, but only for views that implement `PartialEq`, which a view holding a
 callback or a child cannot. A wrapper's child is exactly that.
 
@@ -54,7 +54,7 @@ a signal).
 `Child` and `Children` lend their `BoxedView`s as views, not the views inside
 them, so the reconciler sees the identity.
 
-The check runs ahead of `should_skip_rebuild`, which answers for views that
+The check runs ahead of `View::compare`, which answers for views that
 compare equal without being the same value: a view's own override, `Memo`, and
 the comparison the derives write, by the type's `PartialEq`
 ([ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md))

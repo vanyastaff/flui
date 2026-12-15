@@ -9,7 +9,7 @@ use flui_material::{Theme, ThemeData};
 use flui_sdk::geometry::Size;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{BoxedView, ProxyView, View};
+use flui_sdk::view::{BoxedView, ProxyView, View, ViewComparison};
 use flui_sdk::widgets::{Column, SizedBox};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
@@ -64,8 +64,8 @@ impl View for StaticChild {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::proxy(self)
     }
-    fn should_skip_rebuild(&self, _prev: &Self) -> bool {
-        true
+    fn compare(&self, _held: &Self) -> ViewComparison {
+        ViewComparison::Same
     }
 }
 

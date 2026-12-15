@@ -3,7 +3,7 @@
 //! any field; non-dependents never rebuild from a provider-only change.
 //!
 //! The provider is swapped through `Tester::replace_root`, and the subtree
-//! below it sits behind a `should_skip_rebuild` boundary (the
+//! below it sits behind a `View::compare` boundary (the
 //! `rebuild_exactness` pattern), so the only way a leaf rebuilds is through the
 //! dependency path.
 
@@ -18,7 +18,7 @@ use flui_testing::scenario::Tester;
 use flui_view::element::ElementKind;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
-use flui_view::{BoxedView, ProxyView, View};
+use flui_view::{BoxedView, ProxyView, View, ViewComparison};
 use flui_widgets::{Column, SizedBox};
 
 type Count = Rc<Cell<u32>>;
@@ -105,8 +105,8 @@ impl View for StaticChild {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::proxy(self)
     }
-    fn should_skip_rebuild(&self, _prev: &Self) -> bool {
-        true
+    fn compare(&self, _held: &Self) -> ViewComparison {
+        ViewComparison::Same
     }
 }
 

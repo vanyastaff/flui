@@ -458,7 +458,7 @@ where
     /// match (the caller replaces the element), [`ViewUpdate::Unchanged`]
     /// when the view offered is the one the element already holds,
     /// [`ViewUpdate::Equal`] when it compares equal under
-    /// [`View::should_skip_rebuild`] (kept as it was), and
+    /// [`View::compare`] (kept as it was), and
     /// [`ViewUpdate::Replaced`] otherwise, with the view held before.
     pub(crate) fn update_view(&mut self, new_view: &dyn View) -> ViewUpdate<V>
     where

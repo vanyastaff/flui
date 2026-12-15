@@ -383,7 +383,15 @@ where
         // notification. An offer of the view the element already holds
         // touches nothing, so there is no behavior to tell.
         match self.core.update_view(new_view) {
-            ViewUpdate::Replaced { previous } => {
+            ViewUpdate::Replaced {
+                previous,
+                comparison,
+            } => {
+                if let crate::ViewComparison::Uncompared { field } = comparison {
+                    owner
+                        .element_counts
+                        .rebuilt_uncompared(std::any::type_name::<V>(), field);
+                }
                 self.behavior.on_update(&self.core, owner);
                 self.behavior.on_view_updated(&self.core, &previous, owner);
             }

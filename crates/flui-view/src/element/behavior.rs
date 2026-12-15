@@ -1450,7 +1450,7 @@ where
     /// borrowed so that `RenderObjectContext::depend_on` resolves. Pushing a
     /// tree-less configuration here as well would publish a stand-in value
     /// (`Ltr` for a widget under `Rtl`) and invalidate twice. A view equal to
-    /// the held one (`View::should_skip_rebuild`) leaves the element clean: its
+    /// the held one (`View::compare`) leaves the element clean: its
     /// configuration did not change, and an inherited change reaches it as a
     /// dependency rebuild.
     fn on_update(&mut self, _core: &ElementCore<V, A>, _owner: &mut crate::ElementOwner<'_>) {}

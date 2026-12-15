@@ -52,6 +52,7 @@ mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
 mod reclaim;
+mod uncompared_views;
 
 use build_pass::MAX_MID_DRAIN_ABSORBS;
 pub(crate) use build_report::ElementCounts;
@@ -1384,7 +1385,7 @@ mod tests {
     // ========================================================================
 
     /// A render-family leaf, identical to `TestView` in every other respect,
-    /// that opts into [`View::should_skip_rebuild`]. Every fixture below that
+    /// that opts into [`View::compare`]. Every fixture below that
     /// returns a leaf from its own `build()` uses THIS type, not the shared
     /// `TestView` every other test in this module also mounts: without the
     /// skip, a parent rebuilding and re-declaring the same leaf every time
@@ -1426,11 +1427,8 @@ mod tests {
             crate::element::ElementKind::render_variable(self)
         }
 
-        fn should_skip_rebuild(&self, _prev: &Self) -> bool
-        where
-            Self: Sized,
-        {
-            true
+        fn compare(&self, _held: &Self) -> crate::ViewComparison {
+            crate::ViewComparison::Same
         }
     }
 

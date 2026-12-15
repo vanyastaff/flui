@@ -22,6 +22,8 @@ pub(super) struct FrameBuildCounts {
     /// the report's own figures are what the tree did since.
     mounted_at_reset: u64,
     unmounted_at_reset: u64,
+    /// The tree's uncompared-rebuild total when the report was last reset.
+    uncompared_at_reset: u64,
     /// The builds of every pass before this one, folded in when a pass is reset; the current
     /// pass is added when the totals are read. A build bumps only the pass's own counters, so
     /// the totals cost the build loop nothing.
@@ -38,6 +40,24 @@ impl FrameBuildCounts {
         self.builds_run = 0;
         self.mounted_at_reset = elements.mounted.get();
         self.unmounted_at_reset = elements.unmounted.get();
+        #[cfg(debug_assertions)]
+        let warning = {
+            let pass = elements
+                .uncompared
+                .get()
+                .saturating_sub(self.uncompared_at_reset);
+            elements
+                .uncompared_views
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut views| views.finish_pass(pass))
+        };
+        self.uncompared_at_reset = elements.uncompared.get();
+        // The subscriber is user code: it runs once the pass is folded and the table released.
+        #[cfg(debug_assertions)]
+        if let Some(warning) = warning {
+            warning.emit();
+        }
     }
 
     /// The builds of every pass so far, this one included, which has built `elements_built`
@@ -100,11 +120,16 @@ impl FrameBuildCounts {
 /// How many elements the owner's tree has mounted and unmounted since the owner was made: bumped
 /// by the tree where a node enters and leaves its slab, whichever kind of element it holds and
 /// whichever path put it there. A node whose mount panicked and that the tree discarded counts
-/// once each way.
+/// once each way. Beside them, the rebuilds no comparison could skip (ADR-0454), bumped by the
+/// element that took the offered view.
 #[derive(Debug, Default)]
 pub(crate) struct ElementCounts {
     mounted: Cell<u64>,
     unmounted: Cell<u64>,
+    uncompared: Cell<u64>,
+    /// Which views those were, for the warning at the end of a pass; debug builds only.
+    #[cfg(debug_assertions)]
+    uncompared_views: std::cell::RefCell<super::uncompared_views::UncomparedViews>,
 }
 
 impl ElementCounts {
@@ -116,6 +141,19 @@ impl ElementCounts {
     /// A node left the tree's slab.
     pub(crate) fn unmounted_one(&self) {
         self.unmounted.set(self.unmounted.get().saturating_add(1));
+    }
+
+    /// An element of `view` took an offered view and rebuilds because nothing compared it with
+    /// the held one: `field` is the first field nothing could compare, `None` where the view
+    /// states no comparison.
+    pub(crate) fn rebuilt_uncompared(&self, view: &'static str, field: Option<&'static str>) {
+        self.uncompared.set(self.uncompared.get().saturating_add(1));
+        #[cfg(debug_assertions)]
+        if let Ok(mut views) = self.uncompared_views.try_borrow_mut() {
+            views.note(view, field);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = (view, field);
     }
 }
 
@@ -138,6 +176,12 @@ pub struct FrameBuildReport {
     pub elements_mounted: usize,
     /// Elements the tree unmounted since the report was reset.
     pub elements_unmounted: usize,
+    /// Rebuilds since the report was reset that no comparison could skip: an element took an
+    /// offered view whose [`View::compare`](crate::View::compare) answered
+    /// [`Uncompared`](crate::ViewComparison::Uncompared), so it rebuilt where a comparison might
+    /// have kept its children (ADR-0454). Debug builds also warn, once per view type, after a
+    /// pass with many.
+    pub builds_uncompared: usize,
 }
 
 impl FrameBuildReport {
@@ -170,6 +214,8 @@ pub struct BuildTotals {
     pub elements_mounted: u64,
     /// Elements the tree unmounted.
     pub elements_unmounted: u64,
+    /// Rebuilds no comparison could skip, as [`FrameBuildReport::builds_uncompared`] counts them.
+    pub builds_uncompared: u64,
     /// The causes any build carried, which orders the per-cause split of a report.
     reasons: Option<RebuildReasons>,
     /// Builds per cause, indexed by the `RebuildReason` discriminant.
@@ -202,6 +248,7 @@ impl BuildTotals {
         report.builds_run = since(self.builds_run, before.builds_run);
         report.elements_mounted = since(self.elements_mounted, before.elements_mounted);
         report.elements_unmounted = since(self.elements_unmounted, before.elements_unmounted);
+        report.builds_uncompared = since(self.builds_uncompared, before.builds_uncompared);
         report.by_reason.clear();
         report.by_reason.extend(
             self.reasons
@@ -244,6 +291,10 @@ impl BuildOwner {
             self.element_counts.unmounted.get(),
             counts.unmounted_at_reset,
         );
+        report.builds_uncompared = since(
+            self.element_counts.uncompared.get(),
+            counts.uncompared_at_reset,
+        );
         report.by_reason.clear();
         report.by_reason.extend(counts.reasons());
     }
@@ -255,6 +306,7 @@ impl BuildOwner {
         BuildTotals {
             elements_mounted: self.element_counts.mounted.get(),
             elements_unmounted: self.element_counts.unmounted.get(),
+            builds_uncompared: self.element_counts.uncompared.get(),
             ..self.frame_builds.totals(self.built_this_frame.len())
         }
     }

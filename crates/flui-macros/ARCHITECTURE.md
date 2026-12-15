@@ -223,22 +223,25 @@ in `flui-view`), and a field type that names one of the view's parameters adds
 that make the field a key. A view with a key therefore derives like any other
 (`a_derived_view_reports_the_key_its_marked_field_holds`); an `impl View`
 written by hand is for a view that mounts its own element or overrides
-`can_update`, or writes a `should_skip_rebuild` of its own.
+`can_update`, or writes a `compare` of its own.
 
 ### A derived view compares itself, whole or field by field
 
-Both view derives write `View::should_skip_rebuild` as method lookups the compiler resolves at
-the derive's type, so `View` carries no `PartialEq` bound. `flui_view::__equal::Pair` answers
-first: `ByPartialEq` gives `Some` for a type that is `PartialEq`
+Both view derives write `View::compare` as method lookups the compiler resolves at the derive's
+type, so `View` carries no `PartialEq` bound. `flui_view::__equal::Pair` answers first:
+`ByPartialEq` gives `Some` for a type that is `PartialEq`
 ([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)),
-`Uncompared` gives `None` for any other. On `None` a struct's fields are compared one by one
+`ByFields` gives `None` for any other. On `None` a struct's fields are compared one by one
 through `__equal::Field`: `ByViewValue` for a field that is `ViewValue`, `Opaque` (`None`, take
 the rebuild) for any other, a `Copy + PartialEq` type included, since `&Cell<T>` is one
 ([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)).
-An enum or union view without `PartialEq` takes the rebuild. `#[derive(ViewValue)]` writes the
-trait for a struct or enum whose every field is `ViewValue`, and refuses a union.
-`#[view(always_rebuild)]` on the type writes no method, for a view whose comparison does not
-see everything its `build` reads
+A field that differs answers `ViewComparison::Differs` at once; else the first field nothing
+compared names the answer, `Uncompared { field: Some(name) }`, its index for a tuple struct
+([ADR-0454](../../docs/adr/ADR-0454-a-view-comparison-says-when-nothing-could-compare.md)).
+An enum or union view without `PartialEq` answers `Uncompared { field: None }`.
+`#[derive(ViewValue)]` writes the trait for a struct or enum whose every field is `ViewValue`,
+and refuses a union. `#[view(always_rebuild)]` on the type writes no method, for a view whose
+comparison does not see everything its `build` reads
 (`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`,
 `a_derived_view_without_partial_eq_compares_field_by_field`,
 `a_field_nothing_can_compare_takes_the_rebuild`,

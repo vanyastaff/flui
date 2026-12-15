@@ -62,6 +62,7 @@ use super::{
     generic::ElementCore,
     unified::Element,
 };
+use crate::ViewComparison;
 use crate::{
     BoxedView, ElementOwner,
     context::BuildContext,
@@ -189,8 +190,8 @@ impl View for LayoutBuilder {
         )))
     }
 
-    fn should_skip_rebuild(&self, previous: &Self) -> bool {
-        Rc::ptr_eq(&self.builder, &previous.builder)
+    fn compare(&self, previous: &Self) -> ViewComparison {
+        ViewComparison::of_equal(Rc::ptr_eq(&self.builder, &previous.builder))
     }
 }
 

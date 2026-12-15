@@ -1,17 +1,18 @@
 //! Whether a derived view equals the one its element holds.
 //!
 //! `#[derive(StatelessView)]` and `#[derive(StatefulView)]` write
-//! [`View::should_skip_rebuild`](crate::View::should_skip_rebuild) in two steps (ADR-0448):
+//! [`View::compare`](crate::View::compare) in two steps (ADR-0448, ADR-0454):
 //!
-//! 1. `(&Pair(self, prev)).whole()`, with [`ByPartialEq`] and [`Uncompared`] in scope. Method
+//! 1. `(&Pair(self, held)).whole()`, with [`ByPartialEq`] and [`ByFields`] in scope. Method
 //!    lookup tries [`ByPartialEq`] first, which takes the pair by reference, and reaches
-//!    [`Uncompared`], which takes a reference to that reference, only for a type without
+//!    [`ByFields`], which takes a reference to that reference, only for a type without
 //!    `PartialEq`. A view's own `PartialEq` is the author's statement and decides alone.
-//! 2. Without one, each field is compared by `(&&Field(&self.f, &prev.f)).same()`, with
+//! 2. Without one, each field is compared by `(&&Field(&self.f, &held.f)).same()`, with
 //!    [`ByViewValue`] and [`Opaque`] in scope. Lookup finds a [`ViewValue`] field first and
-//!    answers `None` for any other, which makes the view rebuild. The view skips only when every
-//!    field answers `Some(true)`. A `Copy + PartialEq` type is not trusted on its own: a
-//!    `&Cell<T>` is both, and its `PartialEq` reads the cell.
+//!    answers `None` for any other. A field that answers `Some(false)` makes the view differ;
+//!    else the first that answers `None` leaves it uncompared, which rebuilds; the view skips
+//!    only when every field answers `Some(true)`. A `Copy + PartialEq` type is not trusted on its
+//!    own: a `&Cell<T>` is both, and its `PartialEq` reads the cell.
 //!
 //! So `View` carries no bound, and a field type the comparison cannot trust (a shared cell, a
 //! closure, a child view) takes the rebuild instead of a guess.
@@ -260,12 +261,12 @@ impl<V: PartialEq> ByPartialEq for Pair<'_, V> {
 }
 
 /// A view type without `PartialEq`: its fields decide.
-pub trait Uncompared {
+pub trait ByFields {
     /// `None`: the type states no comparison of its own.
     fn whole(&self) -> Option<bool>;
 }
 
-impl<V> Uncompared for &Pair<'_, V> {
+impl<V> ByFields for &Pair<'_, V> {
     #[inline]
     fn whole(&self) -> Option<bool> {
         None
@@ -317,7 +318,7 @@ mod tests {
     use flui_painting::typography::{FontWeight, TextStyle};
 
     use super::{
-        ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair, Uncompared as _, ViewValue,
+        ByFields as _, ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair, ViewValue,
     };
 
     #[derive(PartialEq)]

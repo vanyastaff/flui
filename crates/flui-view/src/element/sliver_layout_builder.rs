@@ -41,6 +41,7 @@ use super::{
     generic::ElementCore,
     unified::Element,
 };
+use crate::ViewComparison;
 use crate::{
     BoxedView, ElementOwner,
     context::BuildContext,
@@ -223,8 +224,8 @@ impl View for SliverLayoutBuilder {
         )))
     }
 
-    fn should_skip_rebuild(&self, previous: &Self) -> bool {
-        self.builder.same(&previous.builder)
+    fn compare(&self, previous: &Self) -> ViewComparison {
+        ViewComparison::of_equal(self.builder.same(&previous.builder))
     }
 }
 

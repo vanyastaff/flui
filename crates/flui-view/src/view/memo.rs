@@ -1,7 +1,7 @@
 //! `Memo<V>` — a proxy-family memoization combinator.
 //!
 //! Wraps any `View + PartialEq` and overrides
-//! [`View::should_skip_rebuild`] to bail out of a rebuild when the
+//! [`View::compare`] to bail out of a rebuild when the
 //! inner view compares equal to the previous version.
 //!
 //! # The `PartialEq` bound is intentionally narrow
@@ -16,7 +16,7 @@
 //! skips an equal rebuild, by its `PartialEq` (ADR-0412) or field by field
 //! (ADR-0448), so `Memo<V>` is for a view type the caller does not own or one
 //! that implements `View` by hand. A hand-written view that does not override
-//! [`View::should_skip_rebuild`] keeps its default (`false`, always rebuild).
+//! [`View::compare`] keeps its default (uncompared, always rebuild).
 //! `Clone` is *not* part of the trap: the whole view universe
 //! is already `Clone` (`ProxyView: Clone`, and an element's view type is),
 //! so `Memo<V>` requires `V: Clone` like any other proxy wrapper.
@@ -69,14 +69,14 @@ use super::{into_view::BoxedView, view::View};
 /// # Design notes
 ///
 /// - The `PartialEq` bound lives only here, not on `View`; the
-///   default `should_skip_rebuild` is `false`.
-/// - `should_skip_rebuild` carries `where Self: Sized`, keeping
+///   default `compare` answers uncompared.
+/// - `compare` carries `where Self: Sized`, keeping
 ///   `View` object-safe.
 /// - The equality check runs with both concrete `V` values
 ///   coexisting; zero `dyn` at the comparison site.
 #[derive(Clone, Debug)]
 pub struct Memo<V> {
-    /// The wrapped view, compared by `should_skip_rebuild`.
+    /// The wrapped view, compared by `compare`.
     inner: Rc<V>,
     /// `inner`'s allocation erased, the child the proxy element is given.
     child: BoxedView,
@@ -116,18 +116,18 @@ impl<V: View + PartialEq + Clone> View for Memo<V> {
         self.inner.key()
     }
 
-    /// Skip the rebuild when `self.inner == prev.inner`.
+    /// `Same` when `self.inner == held.inner`, else `Differs`.
     ///
     /// The `PartialEq` bound is on `Memo<V>`, not on the base `View` trait
     /// (C1); the view derives reach the same comparison for a type that is
-    /// `PartialEq` without a bound (ADR-0412). Both `self` and `prev` are
+    /// `PartialEq` without a bound (ADR-0412). Both `self` and `held` are
     /// concrete `Memo<V>` values, so no `dyn` dispatch occurs at the
     /// comparison (C9).
-    fn should_skip_rebuild(&self, prev: &Self) -> bool
+    fn compare(&self, held: &Self) -> crate::ViewComparison
     where
         Self: Sized,
     {
-        self.inner == prev.inner
+        crate::ViewComparison::of_equal(self.inner == held.inner)
     }
 }
 
