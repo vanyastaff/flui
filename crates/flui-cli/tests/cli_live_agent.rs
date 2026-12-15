@@ -8,9 +8,10 @@
 //! `flui devices`) because it builds and launches a real application; the
 //! nightly platform workflow sets it on each runner. Where FLUI cannot yet
 //! drive the device, the scenario fails as that device's entry of
-//! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes. On an iOS Simulator it
-//! then runs the counter without the agent: `flui run` builds it, installs it and launches it,
-//! and it has to be running still a while later.
+//! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
+//! On an iOS Simulator it then runs the counter without the agent: `flui run`
+//! builds it, installs it, launches it and closes its run, and the app has to
+//! be running still a while later.
 //!
 //! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
 //! reads the count kept across both reloads.
@@ -431,24 +432,43 @@ fn button(tree: &Value, name: &str) -> Option<String> {
         .and_then(|node| node["id"].as_str().map(str::to_owned))
 }
 
-/// Ends the app `flui run` launched on a Simulator, on every exit of the scenario.
+/// Ends the app `flui run` launches on a Simulator, on every exit of the scenario. It is built
+/// before the run: a run that fails after its launch leaves the app up.
 struct LaunchedOnSimulator<'a> {
     udid: &'a str,
-    bundle: String,
+    bundle: &'a str,
 }
 
 impl Drop for LaunchedOnSimulator<'_> {
     fn drop(&mut self) {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "terminate", self.udid, &self.bundle])
-            .output();
+        // `simctl terminate` answers at once, also for an app that is not running; one that
+        // hangs is killed at the deadline, so the job shows the scenario's own failure.
+        let Ok(mut terminate) = Command::new("xcrun")
+            .args(["simctl", "terminate", self.udid, self.bundle])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while matches!(terminate.try_wait(), Ok(None)) {
+            if Instant::now() >= deadline {
+                let _ = terminate.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = terminate.wait();
     }
 }
 
 /// What the open gap leaves of the scenario on an iOS Simulator: `flui run` without the agent
-/// builds the counter, installs it and launches it, and the app is still running
-/// [`STAYS_UP`] later.
-fn the_counter_stays_up_on_the_simulator(project: &Path, udid: &str) {
+/// builds the counter, installs it and launches it as `bundle`, closes its run, and the app is
+/// still running [`STAYS_UP`] later.
+fn the_counter_stays_up_on_the_simulator(project: &Path, udid: &str, bundle: &str) {
+    let _launched = LaunchedOnSimulator { udid, bundle };
     let output = flui()
         .current_dir(project)
         .env("CARGO_NET_OFFLINE", "true")
@@ -457,27 +477,32 @@ fn the_counter_stays_up_on_the_simulator(project: &Path, udid: &str) {
         .stderr(Stdio::inherit())
         .output()
         .expect("run flui run");
-    let events = String::from_utf8_lossy(&output.stdout);
-    eprintln!("flui run: {events}");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    eprintln!("flui run: {printed}");
     assert!(
         output.status.success(),
         "flui run failed on the Simulator {udid}"
     );
-    let started = events
+    let events = printed
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|event| event["event"] == "run.ios.start")
+        .collect::<Vec<Value>>();
+    let launched_at = events
+        .iter()
+        .position(|event| event["event"] == "run.ios.start")
         .expect("flui run reports run.ios.start once the app is launched");
-    let bundle = started["bundle"]
-        .as_str()
-        .unwrap_or_else(|| panic!("run.ios.start names no bundle: {started}"));
-    let _launched = LaunchedOnSimulator {
-        udid,
-        bundle: bundle.to_owned(),
-    };
+    let started = &events[launched_at];
+    assert_eq!(started["device"], udid, "the device launched on: {started}");
+    assert_eq!(started["bundle"], bundle, "the app launched: {started}");
     let pid = started["pid"]
         .as_u64()
+        .filter(|pid| *pid != 0)
         .unwrap_or_else(|| panic!("run.ios.start names no process: {started}"));
+    let stop = events[launched_at..]
+        .iter()
+        .find(|event| event["event"] == "run.stop")
+        .expect("run.stop closes the run after its launch");
+    assert_eq!(stop["interrupted"], false, "{stop}");
     std::thread::sleep(STAYS_UP);
     // A Simulator's app is a process of this Mac, which signal 0 finds while it runs.
     let running = Command::new("kill")
@@ -489,7 +514,6 @@ fn the_counter_stays_up_on_the_simulator(project: &Path, udid: &str) {
         "the counter (process {pid}) ended within {STAYS_UP:?} of its launch on {udid}"
     );
 }
-
 #[test]
 fn an_agent_presses_the_counter_on_a_live_device() {
     let Ok(device) = std::env::var("FLUI_CLI_LIVE_DEVICE") else {
@@ -517,7 +541,12 @@ fn an_agent_presses_the_counter_on_a_live_device() {
                 // The refusal comes before any build, so the rest of what the device does is
                 // run without the agent.
                 if platform == "ios" {
-                    the_counter_stays_up_on_the_simulator(&project, &device);
+                    // `com.test` and the project's name, as an Apple bundle identifier.
+                    the_counter_stays_up_on_the_simulator(
+                        &project,
+                        &device,
+                        "com.test.flui-live-agent",
+                    );
                 }
                 return;
             }

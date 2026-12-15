@@ -116,7 +116,10 @@ pub(crate) fn execute(
     );
 
     if let Target::IosSimulator(udid) = &target {
-        return super::ios::run(udid, release, profile.as_deref());
+        // One launch: the run ends with the application still running on the Simulator.
+        let launched = super::ios::run(udid, release, profile.as_deref());
+        emit_stop(&launched);
+        return launched;
     }
 
     // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
@@ -137,15 +140,19 @@ pub(crate) fn execute(
             register_associations,
         },
     );
-    // `run.stop` closes `run.start` on every outcome; the `error` event that
-    // follows a failure carries the exit code.
-    ui::emit(
-        "run.stop",
-        &serde_json::json!({ "interrupted": matches!(result, Err(CliError::Interrupted)) }),
-    );
+    emit_stop(&result);
     result?;
     ui::outro(style("Application finished").green())?;
     Ok(())
+}
+
+/// `run.stop` closes `run.start` on every outcome of a run; the `error` event that follows a
+/// failure carries the exit code.
+fn emit_stop(outcome: &CliResult<()>) {
+    ui::emit(
+        "run.stop",
+        &serde_json::json!({ "interrupted": matches!(outcome, Err(CliError::Interrupted)) }),
+    );
 }
 
 /// The `flui run` flags that only some targets read.

@@ -754,11 +754,13 @@ without the marker is the application's and is never replaced or removed.
 
 `build ios` means a native executable application; `--lib` opts into static-library
 XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The booted
-device's `SIMULATOR_ARCHS` names what it runs, one architecture or several (a universal
-runtime on Apple silicon runs `arm64` and, through Rosetta, `x86_64`): the build is for the
-CLI's own architecture where the device names it, else for the other, and only for one the
-runtime's `supportedArchitectures` lists too where it lists any; a device that reports none is
-read from that list (`architecture_triple`). There is no host-run fallback.
+device's `SIMULATOR_ARCHS` names the architectures it runs, one or several (Xcode 26 installs a
+runtime as an Apple silicon or a universal variant): the build is for the CLI's own architecture
+where the device names it, else for the other, and only for one the runtime's
+`supportedArchitectures` names too. An absent or empty list restricts nothing, and a device
+that reports no architecture is read from that list (`architecture_triple`). There is no
+host-run fallback. `run.stop` closes the run once the app is launched: a Simulator run is one
+launch and watches nothing.
 Commands have deadlines and drain both output streams. Install and launch use
 the validated bundle's identity and selected UDID, without shutting down devices.
 Config SemVer maps to numeric Apple keys while the full value remains in FLUIVersion.

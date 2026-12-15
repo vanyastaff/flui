@@ -1802,8 +1802,9 @@ booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet; on the iOS Simulator it then builds, installs and launches the counter without the
-agent and fails unless the app is still running after its `STAYS_UP`. A pull request runs it only when it edits the workflow, the
+it yet; on the iOS Simulator it then builds, installs and launches the counter
+without the agent, and fails unless `flui run` closed its run and the app is
+still running after its `STAYS_UP`. A pull request runs it only when it edits the workflow, the
 scenario, the files of the image session `flui run` drives it with or the reader of code ranges, which the workflow's `pull_request.paths` list. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
