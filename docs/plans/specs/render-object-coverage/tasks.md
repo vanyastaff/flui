@@ -503,35 +503,6 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ## Tier B, beyond Flutter
 
-### RC44. The visibility observer — gated
-
-- **What:** W19's gated half. `LeaderGeometry` gains the leader chain's transform and its
-  resolved clip, read from the applied `SceneVersion`, so a watch reports a change of either;
-  `VisibilityObserver` and `ObservedVisibility` with thresholds and a margin. The record
-  "A follower's build hears its leader's geometry after paint" of
-  `crates/flui-rendering/ARCHITECTURE.md` is rewritten: what a watch reports, and why a
-  watch and not a post-frame check, in terms that hold since ADR-0367. No ADR: the fields
-  are additive on a `#[non_exhaustive]` struct and change no decision. Its first step shows
-  that the clip a leader's chain resolves equals the clip `presented_placement` reports for
-  the same node.
-- **Frozen-crate files:** `crates/flui-rendering/src/pipeline/owner/leader_watch.rs`, that
-  paragraph of `crates/flui-rendering/ARCHITECTURE.md`; the read in
-  `crates/flui-layer/src/scene/version.rs`.
-- **Owns:** those and `crates/flui-widgets/src/observe/visibility.rs` (new, after RC37) with
-  its tests.
-- **Tests:** in `flui-rendering`'s tests
-  `a_leader_watch_reports_a_change_of_its_clip_and_transform` and the existing leader-watch
-  tests unchanged; widget tests
-  `a_visibility_observer_reports_the_fraction_a_viewport_leaves`,
-  `a_visibility_observer_reports_only_when_a_threshold_is_crossed`,
-  `a_visibility_observer_with_a_margin_reports_before_its_subtree_shows`,
-  `a_visibility_observer_reports_zero_for_an_offstage_subtree`,
-  `a_visibility_observer_under_a_rotation_reports_its_bounding_fraction`; the selection
-  handles' suites unchanged.
-- **Checks:** clippy and nextest for `flui-layer`, `flui-rendering`, `flui-widgets`,
-  `flui-sdk` (the plugin hook that listens to a watch).
-- **Depends:** RC37 **Size:** M
-
 ### RC39. Item effects
 
 - **What:** W25. `ItemEffect`, `ItemProgress`, `ItemAppearance`, `sliver/item_effect.rs`; the

@@ -64,11 +64,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`): `PipelineCell::watch_leader`
   returns a watch on the leader that publishes under a `LayerLink`. The pipeline owner
   compares every live watch against each applied `SceneVersion` and, when the leader's
-  `LeaderGeometry { size, origin }` changed, queues one post-frame delivery to the watch's
+  `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed by more
+  than rounding, queues one post-frame delivery to the watch's
   listeners. A leader is a `RenderLeaderLayer` (`flui-objects`, `proxy/leader.rs`). The
   selection handles of both text widgets and a plugin hook listen to one. There is no public
   leader widget.
-- **Shape** *(proposed, `crates/flui-widgets/src/observe/`)*. Both observers wrap their child
+- **Shape** (`crates/flui-widgets/src/observe/`). Both observers wrap their child
   in a leader of their own and hold a watch on it, taken in `create_state`:
   - `GeometryObserver::new(on_change, child)` reports `ObservedGeometry { size, origin }`:
     the child's size and its top-left corner in the window in logical pixels, the watch's origin
@@ -81,22 +82,23 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     against, so a list can start loading before a row appears. This is the report an
     intersection observer gives, and it cannot fire once per frame of a scroll unless the
     application asks for a threshold per frame.
-- **What the visibility observer waits for.** The fraction needs the transform of the
-  leader's chain and the clip that chain resolves, and `LeaderGeometry` carries neither. The
-  scene already resolves both for a follower (ADR-0276's `LeaderClip::Hide`). One gated
-  change adds them to `LeaderGeometry`, which is `#[non_exhaustive]`, with a read on
-  `SceneVersion`, and rewrites the record "A follower's build hears its leader's geometry
-  after paint" ([design.md](design.md), "Decisions for the owner", 17). `GeometryObserver`
-  does not wait.
+- **What the visibility observer reads.** `LeaderGeometry` carries the transform of the
+  leader's chain into the window and its paint clip, cut by the window, in logical pixels,
+  every value the device value divided by the ratio. `SceneVersion::leader_placement` reads
+  them over the chain a follower resolves (ADR-0276's `LeaderClip::Hide`), and gives no
+  placement where a clip on the chain has no rect on the surface (not finite, or partly behind
+  the eye of a perspective), so the observer reports zero there rather than an unclipped
+  child ([design.md](design.md), "Decisions for the owner", 17).
 - **Delivery.** The watch's listener holds a `Weak` to the state's cell and reads the current
   `on_change` there, so a rebuilt observer calls what it was rebuilt with, and runs it through
   `flui_foundation::panic::commit`. The watch clears its queued mark before its listeners run,
   so a callback that panics is contained and the next change is delivered; the panic stops
   that frame's post-frame lane, and the deliveries queued after it run in the next frame,
-  which the lane asks for. A delivery reads the watch when it runs, so the observer keeps the
-  geometry it last reported and runs nothing when a delivery the panic put off finds that
-  geometry again (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps the geometry it
-  last reported"). Dropping the watch with the state ends delivery. An observer whose
+  which the lane asks for. A delivery reads the watch when it runs, so the geometry observer
+  keeps the geometry it last reported and the visibility observer the fraction it last
+  reported, and each runs nothing when a delivery the panic put off finds the same report again
+  (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps what it last reported"). Dropping
+  the watch with the state ends delivery. An observer whose
   child does not move runs no callback in a frame; its leader is still a layer an
   animation's composited-layer update in the same boundary copies, with a pass over every live
   watch on each applied scene, a cost that grows with the observers ([gaps.md](../../../gaps.md),
@@ -104,9 +106,10 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
-  report's documentation says. A leader that is not in the scene (offstage, not painted)
-  reports zero. Siblings painted over the child are not counted: the documentation says "not
-  clipped away", never "seen".
+  report's documentation says. A leader no frame has painted yet reports nothing, and one
+  that was painted and then is not (offstage, dropped by a lazy list) reports zero. Siblings
+  painted over the child are not counted: the documentation says "not clipped away", never
+  "seen". A rebuild with other thresholds or another margin queues a read after its frame.
 - **A hidden window.** A presentation that is minimised or hidden draws no frame, so no
   scene is applied and the last report stands; the frame drawn when it shows again reports only
   what changed meanwhile. The documentation says so and names what to combine it with, the

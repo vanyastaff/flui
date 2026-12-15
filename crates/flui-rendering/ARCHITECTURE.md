@@ -1645,11 +1645,20 @@ top-left corner, the map from the leader's local space into the window, and the 
 rotation by the rect that covers it. The clip is the paint clip, which cuts pixels: a sibling
 painted over the leader does not narrow it, a pinned sliver header over a row included, so it
 can be wider than the approximate paint clip `PipelineOwner::presented_placement` reports
-(`a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`). A chain that is
-not finite, or holds a follower that resolves to nothing, gives no transform and an empty clip.
-The owner schedules a delivery into the watch's post-frame lane only when one of these values
-changed (`a_leader_watch_reports_a_change_of_its_clip_and_transform`); the listeners run there,
-outside every render-tree borrow.
+(`a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`), and clips that
+leave nothing, two that only touch the window or each other included, give `Rect::ZERO`
+(`a_watch_cuts_its_leaders_clip_by_the_window`). A chain that is not finite, holds a follower
+that resolves to nothing, or holds a clip with no rect on the surface (not finite, or partly at
+or behind the eye of a perspective) gives no transform and the clip `Rect::ZERO`, never the
+window as if the leader were unclipped (`a_clip_behind_the_eye_gives_the_leader_no_place`). Every
+logical value is the device value divided by the ratio, the transform's rows included, so an edge
+of the leader and the same edge of its clip round alike. The owner schedules a delivery into the
+watch's post-frame lane only when one of these values changed by more than rounding
+(`a_leader_watch_reports_a_change_of_its_clip_and_transform`): a reading apart from the one held
+by a billionth of its magnitude or of a logical pixel at most, what a division by another ratio
+leaves of a stationary leader, is the same reading, and the watch keeps the value it holds
+(`a_stationary_leader_is_not_heard_at_a_new_scale_factor`). The listeners run there, outside
+every render-tree borrow.
 
 **Why a watch and not a check after each frame.** A post-frame callback asks for no frame
 (ADR-0367), so a widget could re-register one each frame, read its leader and compare; that loop

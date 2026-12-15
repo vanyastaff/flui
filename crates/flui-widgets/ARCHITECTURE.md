@@ -477,13 +477,13 @@ as much (once per observer on each frame, where the pass runs once per watch on 
 applied scene), and it would add a registration to each frame that each observer must keep
 and drop with its state. The pass holds when a delivery is queued, the re-queue after a
 listener's panic and the pruning of dead watches; each observer holds its latest callback
-and the geometry it last reported (next section). What the pass and the
+and what it last reported (next section). What the pass and the
 leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
 in its boundary").
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
 
-### An observer keeps the geometry it last reported
+### An observer keeps what it last reported
 
 **Choice:** the record a report reads (`Observation`) keeps the `ObservedGeometry` its last
 report carried, in logical pixels, `None` before the first and after a report that found the
@@ -506,6 +506,17 @@ callback would end on the wrong geometry; it would also change the watch in
 heard. The watch's comparison stays the one source of when a delivery is
 queued; the kept value decides only whether a queued delivery still carries news.
 **Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
+
+`VisibilityObserver`'s `Observation` keeps the fraction its last report carried, `None` before
+the first, not the geometry: a report is due when the fraction now lies on another side of the
+current thresholds than the kept one, so a rebuild that changes the thresholds compares the two
+under the new ones. The watch hears only a change of the leader, so a rebuild that changes the
+thresholds or the margin of a child that stays put queues a read of its own in the post-frame
+lane, one however many rebuilds ask before it runs, and never calls the callback during the
+build. Before the leader is first painted, a read reports nothing.
+**Test:** `a_rebuilt_margin_is_read_for_a_box_that_stays`,
+`a_rebuilt_observer_reports_its_latest_thresholds_to_its_latest_callback`,
+`a_visibility_observer_that_panicked_reports_its_next_crossing`.
 
 ## Controls
 

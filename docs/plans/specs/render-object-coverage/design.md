@@ -632,7 +632,8 @@ forms.
 
 - **Placement the paint decided: `LeaderWatch`.** The pipeline owner compares each live
   watch against every applied `SceneVersion` and queues one post-frame delivery when the
-  leader's `LeaderGeometry { size, origin }` changed
+  leader's `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed
+  by more than rounding
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`); it is a `Listenable`, and the
   selection handles and a plugin hook use it. W19's observers are watches over a leader they
   place around their child, and add no mechanism.
@@ -870,13 +871,12 @@ so a different answer can be given per item.
     window, and every item when the count is at most `EAGER_EXTENT_LIMIT` *(proposed)*, a
     constant of the list's own set by a perf scenario, 10,000 until that scenario exists.
     Alternative: no eager case, which gives up the exact scroll extent the list is chosen for.
-17. **How does the visibility observer learn of a change?** Recommended: from the leader
-    watch, which gains the leader chain's transform and resolved clip (two fields on the
-    `#[non_exhaustive]` `LeaderGeometry`, one read on `SceneVersion`). That is a gated
-    addition to `flui-rendering` and `flui-layer`, so `VisibilityObserver` waits for the
-    freeze or an exception; `GeometryObserver` needs nothing new and does not wait.
-    Alternative: an ungated observer that re-reads `presented_placement` after every frame,
-    the poll that section rejects. Alternative: strike the visibility observer.
+17. **How does the visibility observer learn of a change?** From the leader watch, whose
+    `#[non_exhaustive]` `LeaderGeometry` carries the leader chain's transform into the window
+    and its paint clip, which the watch reads with `SceneVersion::leader_placement` and cuts by
+    the window. `GeometryObserver` reads the same watch for its size and origin. The rejected
+    alternatives: an observer that re-reads `presented_placement` after every frame, the poll
+    that section rejects, and striking the visibility observer.
 18. **Where does a chip's identity live in an editable field?** Recommended: in the editing
     value. One type holds the text and one id per U+FFFC and is edited only through a range
     replace, and the controller and the input session's document are both that type, so no
