@@ -32,8 +32,9 @@ app author needs from their owning crates. The widgets `flui-view` defines besid
 state (`LayoutBuilder`, `SliverList`, `SliverGrid`, `FutureBuilder`, `StreamBuilder` and its
 snapshot vocabulary) are catalog items, re-exported at the root. The doc-hidden seams are
 `__private` (the catalogs' `node`, form-field core, flight seat), `__derive` (what
-`#[derive(Routable)]` expands to calls of, and the `RoutePath`/`RouteParseError` it names) and
-the `testing`-only `__test_access`.
+`#[derive(Routable)]` expands to calls of, the `RoutePath`, `RoutePathRef` and
+`RouteParseError` it names, and the `ParseFailure` and `NestSite` that `Routable`'s hidden methods
+name) and the `testing`-only `__test_access`.
 
 ### Module layers
 
@@ -3510,8 +3511,10 @@ page gives the focus back to the element that opened it
 
 ### The `Router` is derived from the route type, and reached from the build context
 
-**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable` —
-`to_path`, `from_path`, and a provided `back_stack` — and keeps its stack
+**Choice:** `Router<R>` (`src/router/`, ADR-0330) needs only `R: Routable`
+(`to_path`, `from_path`, a provided `back_stack`, and the hidden `__from_ref`, a
+location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
+writes and a hand-written impl leaves at their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
 is a `PageRoute<()>` named with the value's path, on a `Navigator` the router
 builds, so transitions, heroes and `PopScope` are unchanged. The router's build

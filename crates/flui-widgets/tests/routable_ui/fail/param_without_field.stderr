@@ -3,3 +3,15 @@ error: `:id` names no field of `Note`
   |
 5 |     #[route("/note/:id")]
   |             ^^^^^^^^^^^
+
+error: `:org` names no field of `Org`
+ --> tests/routable_ui/fail/param_without_field.rs:7:12
+  |
+7 |     #[nest("/org/:org")]
+  |            ^^^^^^^^^^^
+
+error: `:team` names no field of `Team`: a tuple `#[nest]` variant holds its `Nested<_>` field alone; name the fields to fill the prefix parameters: `Team { team: …, route: Nested<ChildRoute> }`
+ --> tests/routable_ui/fail/param_without_field.rs:9:12
+  |
+9 |     #[nest("/team/:team")]
+  |            ^^^^^^^^^^^^^

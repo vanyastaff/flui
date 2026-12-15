@@ -43,6 +43,24 @@ pub(crate) fn parse(pattern: &str) -> Result<Vec<Segment>, String> {
     rest.split('/').map(segment).collect()
 }
 
+/// Parse a `#[nest]` prefix: a route pattern whose last segment is not
+/// followed by `/` unless it is `/` alone, since the child's paths start
+/// with their own `/`.
+///
+/// # Errors
+///
+/// Why the prefix is not one, phrased for a compile error.
+pub(crate) fn parse_prefix(prefix: &str) -> Result<Vec<Segment>, String> {
+    if prefix.len() > 1 && prefix.ends_with('/') {
+        return Err(format!(
+            "a nest prefix has no trailing `/`: write `{}`, and the child's paths start with \
+             their own `/`",
+            prefix.trim_end_matches('/')
+        ));
+    }
+    parse(prefix)
+}
+
 fn segment(text: &str) -> Result<Segment, String> {
     if text.is_empty() {
         return Err("a route pattern has no empty segment".to_owned());
@@ -92,6 +110,19 @@ pub(crate) fn specificity(a: &[Segment], b: &[Segment]) -> Ordering {
 pub(crate) fn match_order(patterns: &[&[Segment]]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..patterns.len()).collect();
     order.sort_by(|&a, &b| specificity(patterns[a], patterns[b]));
+    order
+}
+
+/// Indices of `#[nest]` prefixes in the order they are tried: more segments
+/// first, since a prefix matches the start of locations of every length,
+/// then segment by segment a literal before a parameter, as
+/// [`specificity`] ranks them.
+pub(crate) fn nest_order(prefixes: &[&[Segment]]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..prefixes.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (prefixes[a], prefixes[b]);
+        b.len().cmp(&a.len()).then_with(|| specificity(a, b))
+    });
     order
 }
 
@@ -170,10 +201,42 @@ mod tests {
         }
     }
 
+    fn a_nest_prefix_has_no_trailing_slash_but_the_root() {
+        assert_eq!(parse_prefix("/"), Ok(Vec::new()));
+        assert_eq!(parse_prefix("/settings"), parse("/settings"));
+        for prefix in ["/settings/", "/org/:org/"] {
+            let error = parse_prefix(prefix).expect_err(prefix);
+            assert!(
+                error.contains("a nest prefix has no trailing `/`"),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("write `{}`", prefix.trim_end_matches('/'))),
+                "{error}"
+            );
+        }
+        let error = parse_prefix("settings").expect_err("no leading slash");
+        assert!(error.contains("starts with `/`"), "{error}");
+    }
+
+    fn nest_order_tries_more_segments_first_then_literals() {
+        let prefixes = [
+            parsed("/"),
+            parsed("/a/:x"),
+            parsed("/a"),
+            parsed("/a/new"),
+            parsed("/:any/b/c"),
+        ];
+        let prefixes: Vec<&[Segment]> = prefixes.iter().map(Vec::as_slice).collect();
+        assert_eq!(nest_order(&prefixes), [4, 3, 1, 2, 0]);
+    }
+
     #[test]
     fn route_pattern_contract() {
         a_pattern_is_segments_or_the_reason_it_is_not();
         match_order_puts_literals_before_parameters();
         two_patterns_share_a_shape_when_they_match_the_same_locations();
+        a_nest_prefix_has_no_trailing_slash_but_the_root();
+        nest_order_tries_more_segments_first_then_literals();
     }
 }
