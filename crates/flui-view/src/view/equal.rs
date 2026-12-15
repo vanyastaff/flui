@@ -414,6 +414,18 @@ mod tests {
             (&&Field(&Alignment::TOP_LEFT, &Alignment::CENTER_LEFT)).same(),
             Some(false)
         );
+        let graph = crate::reactive::Reactive::new();
+        let tone = graph.signal(1_u8);
+        assert_eq!(
+            (&&Field(&tone, &tone)).same(),
+            Some(true),
+            "one signal handed on"
+        );
+        assert_eq!(
+            (&&Field(&tone, &graph.signal(1_u8))).same(),
+            Some(false),
+            "two signals holding equal values are two slots"
+        );
         fn is_view_value<T: ViewValue + ?Sized>() {}
         is_view_value::<flui_foundation::geometry::Point>();
         is_view_value::<Rect>();
