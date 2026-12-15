@@ -1,15 +1,17 @@
-//! Watches on a leader's laid-out geometry, delivered after the frame that
-//! changed it.
+//! Watches on a leader's geometry in the painted scene, delivered after the
+//! frame that changed it.
 //!
 //! A follower's *position* tracks its leader at composite time. A follower
 //! whose *build* depends on its leader (a selection handle sized to its end's
-//! line, a menu that opens above or below its anchor) needs to hear when that
-//! geometry changes (its size, or where it stands after a scroll), including
-//! after a relayout no build caused. A
-//! [`LeaderWatch`] is that signal: the owner compares each live watch against
-//! the scene version each painted frame is applied as and queues only the watches whose
-//! value changed into the frame's post-frame lane. A steady layout queues
-//! nothing and requests no frame.
+//! line, a menu that opens above or below its anchor), and an observer of how
+//! much of its child the clips leave, need to hear when that geometry changes:
+//! its size, where it stands (its origin and the map from its space into the
+//! window, which a scroll or a transform above it moves), and the part of the
+//! window the clips on its chain leave it, including after a relayout no build
+//! caused. A [`LeaderWatch`] is that signal: the owner compares each live
+//! watch against the scene version each painted frame is applied as and
+//! queues only the watches whose value changed into the frame's post-frame
+//! lane. A steady layout queues nothing and requests no frame.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -31,12 +33,15 @@ pub struct LeaderGeometry {
     /// The leader's top-left corner in logical pixels relative to the scene's
     /// root, which a scroll or a transform above the leader moves while its
     /// size stays; `None` when a transform on its chain is singular or not
-    /// finite.
+    /// finite, or its logical value is not finite.
     pub origin: Option<Point<f64>>,
     /// The map from the leader's local space into the window, in logical
     /// pixels: every placement, offset and transform on the leader's chain, a
     /// follower's resolved placement included. `None` when a transform on the
-    /// chain is not finite or a follower on it resolves to nothing.
+    /// chain is not finite, a follower on it resolves to nothing, a clip on
+    /// it has no rect in the window (one that is not finite, or one a
+    /// perspective puts partly at or behind the eye), or the map in logical
+    /// pixels is not finite.
     pub transform: Option<Matrix4>,
     /// The part of the window, in logical pixels relative to the scene's
     /// root, that the clips on the leader's chain leave it: the window (the
@@ -46,8 +51,9 @@ pub struct LeaderGeometry {
     /// pinned sliver header over a row included, does not narrow it, so it
     /// can be wider than the approximate paint clip
     /// `PipelineOwner::presented_placement` reports for the leader's node.
-    /// `Rect::ZERO` when the clips leave nothing, and when
-    /// [`Self::transform`] is `None`.
+    /// `Rect::ZERO` when the clips leave nothing, clips that only touch the
+    /// window or each other included, and when [`Self::transform`] is
+    /// `None`.
     pub clip: Rect<f64>,
 }
 
@@ -88,7 +94,9 @@ impl LeaderWatch {
     }
 
     /// The leader's geometry in the last committed frame that painted; `None`
-    /// while no leader publishes under the link.
+    /// while no leader publishes under the link. A frame whose reading is the
+    /// one held to rounding (a stationary leader at a new scale factor) keeps
+    /// the value held.
     #[must_use]
     pub fn geometry(&self) -> Option<LeaderGeometry> {
         self.0.geometry.get()
@@ -159,8 +167,9 @@ impl LeaderWatches {
     /// Reads the leaders of `version`, the scene a frame's paint was just
     /// applied as at `device_pixel_ratio` in a window of `window` logical
     /// pixels (the root's laid-out size), and queues a delivery for each live
-    /// watch whose logical geometry changed. Runs no user code: listeners run
-    /// in the post-frame lane.
+    /// watch whose logical geometry changed by more than rounding
+    /// ([`same_reading`]): a watch whose reading is the same keeps the value
+    /// it holds. Runs no user code: listeners run in the post-frame lane.
     #[must_use = "the replaced version drops its annotations, user code"]
     pub(crate) fn check(
         &self,
@@ -178,7 +187,7 @@ impl LeaderWatches {
         for entry in live.drain(..) {
             let geometry = leader_geometry(version, entry.link, device_pixel_ratio, window);
             let previous = entry.geometry.get();
-            if previous == geometry {
+            if same_reading(previous, geometry) {
                 continue;
             }
             if previous.is_some() && geometry.is_none() {
@@ -217,6 +226,12 @@ impl LeaderWatches {
 /// The logical geometry `version` gives the leader publishing `link` at
 /// `device_pixel_ratio` in a window of `window` logical pixels, `None`
 /// without an attached one.
+///
+/// The scene is in the surface's device pixels. Every logical value is the
+/// device value divided by the ratio, the transform's rows that give a
+/// point's place included, so an edge of the clip and the same edge of the
+/// leader mapped through the transform round alike, and a child flush with
+/// its clip is whole at any ratio.
 fn leader_geometry(
     version: &SceneVersion,
     link: LayerLink,
@@ -224,35 +239,78 @@ fn leader_geometry(
     window: Size<f64>,
 ) -> Option<LeaderGeometry> {
     let size = version.leader_size(link)?;
-    // The scene is in the surface's device pixels; the geometry a watch
-    // compares and reports is logical, so a scale-factor change alone moves
-    // nothing.
     let scale = device_pixel_ratio.get();
-    let (transform, clip) = match version.leader_placement(link) {
-        Some(placement) => {
-            let window = Rect::from_origin_size(Point::ZERO, window);
-            let clip = match placement.clip {
-                None => Some(window),
-                Some(clip) => window.intersect(&Rect::from_ltrb(
-                    clip.left() / scale,
-                    clip.top() / scale,
-                    clip.right() / scale,
-                    clip.bottom() / scale,
-                )),
-            };
-            (
-                Some(Matrix4::scaling(scale.recip(), scale.recip(), 1.0) * placement.transform),
-                clip.unwrap_or(Rect::ZERO),
-            )
+    let logical = |value: f64| value / scale;
+    let placed = version.leader_placement(link).and_then(|placement| {
+        let mut transform = placement.transform;
+        for row in [0, 1] {
+            for column in 0..4 {
+                transform.m[column * 4 + row] = logical(transform.m[column * 4 + row]);
+            }
         }
-        None => (None, Rect::ZERO),
-    };
+        if !transform.m.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        let window = Rect::from_origin_size(Point::ZERO, window);
+        let clip = match placement.clip {
+            None => Some(window),
+            Some(clip) => window.intersect(&Rect::from_ltrb(
+                logical(clip.left()),
+                logical(clip.top()),
+                logical(clip.right()),
+                logical(clip.bottom()),
+            )),
+        }
+        .filter(|clip| clip.width() > 0.0 && clip.height() > 0.0)
+        .unwrap_or(Rect::ZERO);
+        Some((transform, clip))
+    });
     Some(LeaderGeometry {
         size,
         origin: version
             .leader_origin(link)
-            .map(|origin| Point::new(origin.x / scale, origin.y / scale)),
-        transform,
-        clip,
+            .map(|origin| Point::new(logical(origin.x), logical(origin.y)))
+            .filter(|origin| origin.x.is_finite() && origin.y.is_finite()),
+        transform: placed.map(|(transform, _)| transform),
+        clip: placed.map_or(Rect::ZERO, |(_, clip)| clip),
     })
 }
+
+/// Whether `a` and `b` are one reading of the leader: equal, or apart only by
+/// what rounding leaves in a value read at another scale factor, at most a
+/// billionth of the value's magnitude or of a logical pixel. A stationary
+/// leader read at a new ratio is not a change.
+fn same_reading(a: Option<LeaderGeometry>, b: Option<LeaderGeometry>) -> bool {
+    let close =
+        |x: f64, y: f64| x == y || (x - y).abs() <= ROUNDING * x.abs().max(y.abs()).max(1.0);
+    let rects = |a: Rect<f64>, b: Rect<f64>| {
+        close(a.left(), b.left())
+            && close(a.top(), b.top())
+            && close(a.right(), b.right())
+            && close(a.bottom(), b.bottom())
+    };
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.size == b.size
+                && match (a.origin, b.origin) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => close(a.x, b.x) && close(a.y, b.y),
+                    _ => false,
+                }
+                && match (a.transform, b.transform) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.m.iter().zip(b.m.iter()).all(|(x, y)| close(*x, *y)),
+                    _ => false,
+                }
+                && rects(a.clip, b.clip)
+        }
+        _ => false,
+    }
+}
+
+/// How far apart, relative to its magnitude or to one logical pixel, two
+/// readings of a value may be and still be one reading: far above the few
+/// units in the last place a division by another ratio moves it, far below
+/// any pixel.
+const ROUNDING: f64 = 1e-9;
