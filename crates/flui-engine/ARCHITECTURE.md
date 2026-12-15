@@ -476,7 +476,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 | Axis-parallel hairline, butt or square caps | `fit_hairline` | an oblique line, round caps |
 | Hard and anti-aliased rectangle clip | `fit_edges` for scissor and link | off `Direct`: the bounding box is covered |
 | Rounded and superellipse clip | `fit_edges` on the bounds, `fit_cover` for the scissor | the corner curves |
-| Path clip bounds | `fit_cover` | the path |
+| Path clip bounds | `fit_cover`; a path made as one rectangle, rounded rectangle or rounded superellipse clips as that shape, by the two rows above | the path; an oval |
 
 A recording keys a chunk by the grid's variant and, under `Direct`, the rest frame's scale and
 fraction (`RasterKey::from_ctm`), so a carried translation replays through the whole-pixel
@@ -497,8 +497,18 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   nodes and `MAX_CLIP_EDGES` edges. Membership is Boolean on a common 8×8 sample grid before one
   `R8` coverage resolve; an all-hard expression tests the pixel centre once. Cumulative membership
   work is admitted per frame against a ceiling of 10⁹ units (`GpuResources::admit_clip_work`).
-- **Path clips** lower through Lyon into a bounded edge tape; the GPU evaluates the fill rule,
-  and the bounding box only limits work
+- **A path made as one shape clips as that shape.** A clip to a path that is still one rectangle,
+  oval, rounded rectangle or rounded superellipse (`clip_geometry::PathShape`, read from the
+  path's shape hint) is recorded as the clip of that shape, whichever widget or command brought
+  it: its bounds fit the grid as the shape's do (an oval's stay as recorded), its mask tests a
+  sample against the shape's curve and answers the pixels clear of every corner of a box without
+  sampling, and a draw carries it in its slot where the slot is the shape, so a screen
+  of `Material` cards, each clipped to the path of its rounded rectangle, resolves no mask
+  (`a_path_made_as_one_shape_records_the_clip_of_its_shape`,
+  `a_screen_of_material_cards_reads_no_clip_mask`,
+  `several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours`).
+- **Any other path clip** lowers through Lyon into a bounded edge tape; the GPU evaluates the
+  fill rule at every sample against every edge, and the bounding box only limits work
   (`a_path_clip_lets_through_what_lies_inside_the_box_but_outside_the_shape` asserts the exterior
   keeps the backdrop; `an_empty_clip_path_clips_everything`).
 - **Superellipse clips** evaluate the n=4 curve at the membership samples with independent

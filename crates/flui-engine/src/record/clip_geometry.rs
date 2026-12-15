@@ -270,8 +270,9 @@ pub(crate) enum PathShape {
     Rect(Rect<f64>),
     RRect(RRect),
     /// An oval, as the rounded rectangle whose corners are its half extents.
-    /// No edge of it is parallel to an axis, so its clip keeps the bounds a
-    /// rounded rectangle's clip fits to the device grid (ADR-0425 §4).
+    /// No edge of it lies along an axis, so its clip keeps its bounds as
+    /// recorded, where a rounded rectangle's clip fits them to the device
+    /// grid (ADR-0425 §4).
     Oval(RRect),
     RSuperellipse(RSuperellipse),
 }

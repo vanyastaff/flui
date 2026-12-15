@@ -1072,13 +1072,17 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### The engine's limits its code does not lift yet
 
-> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, and one that draws elliptical corners under a transform · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, one that draws elliptical corners under a transform, and one that clips a large area to a free-form path · **Parity:** none (the engine)
 
-Seven limits of `flui-engine`, each stated where the code holds it:
+Eight limits of `flui-engine`, each stated where the code holds it:
 
 - a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
   changes the frame contract and needs its own ADR;
 - clip mask atlases are not bounded and a mask is not reused across frames;
+- a clip to a path that is no single shape tests each of 64 samples of every pixel of its box
+  against every edge of the path, so one of 780 by 500 device pixels with 40 edges asks for more
+  than the clip membership work a frame admits (`GpuResources::admit_clip_work`) and its frame is
+  refused; a mask that samples only the pixels an edge crosses is not built;
 - no cap covers the engine's whole memory: `DrawItem` metadata is admitted by no budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, a filter's foreground input

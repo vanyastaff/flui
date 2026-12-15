@@ -4,7 +4,7 @@ use super::{
     clip_frames::{FLATTENED, RAMP, Rendered, Stage, contour_of},
     *,
 };
-use crate::record::{clip_chain::ClipOp, clip_geometry::PathShape};
+use crate::record::clip_chain::ClipOp;
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_painting::{
     paint::{Clip, Paint, Path},
@@ -472,11 +472,15 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
 
 /// Three clips in one frame, each to the path of a circle or of an oval, cut
 /// at the contours of those paths, antialiased and hard, on the grid, off
-/// it, stretched and turned. Their runs do not overlap, so the frame takes
-/// the early-Z path (ADR-0427 §3): a circle is a rounded rectangle whose
-/// corners are circular and half its side, which a draw carries in its slot,
-/// and reads no mask; an oval that is no circle reads its mask, resolved
-/// from the shape and not edge by edge.
+/// it, stretched and turned. Their runs do not overlap, so a frame on the
+/// axes takes the early-Z path (ADR-0427 §3): a circle is a rounded rectangle
+/// whose corners are circular and half its side, which a draw carries in its
+/// slot, and reads no mask. An oval that is no circle reads its mask, and so
+/// does a circle in a turned frame, each resolved from the shape for a
+/// sixtieth or less of the clip work its contour takes edge by edge.
+///
+/// Red-check: with a clip to a path left at its contour, a circle on the
+/// axes resolves three masks where this expects none.
 #[test]
 fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
     const SIZE: (u32, u32) = (400, 300);
@@ -535,21 +539,21 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
             let soft = clipped(false, Clip::AntiAlias);
             let hard = clipped(false, Clip::HardEdge);
             let what = format!("{name}, {place}");
-            eprintln!(
-                "EXPLORE {what}: reference {:?} {} soft {:?} {} hard {:?} {}",
-                reference.work,
-                reference.clip_work,
-                soft.work,
-                soft.clip_work,
-                hard.work,
-                hard.clip_work
-            );
             let in_slot = is_circle && upright;
             let masks = if in_slot { 0 } else { BOXES.len() as u64 };
             // A mask reads the area a pixel has inside the shape; a slot adds its ramp.
             let near = if in_slot { FLATTENED + RAMP } else { FLATTENED };
             assert_eq!(soft.work.clip_masks, masks, "{what}: {:?}", soft.work);
             assert_eq!(hard.work.clip_masks, masks, "{what}, hard: {:?}", hard.work);
+            // A mask of the shape tests a sample against one curve, a mask
+            // of its contour against every edge: sixty or more here.
+            assert!(
+                soft.clip_work * 60 <= reference.clip_work,
+                "{what}: {} of clip work for the contour's {}",
+                soft.clip_work,
+                reference.clip_work
+            );
+            assert_eq!(soft.clip_work == 0, in_slot, "{what}: {}", soft.clip_work);
             let coverage = |frame: &Rendered, at: usize| frame.pixels[at * 4];
             let (mut covered, mut left) = (0, 0);
             for at in 0..(SIZE.0 * SIZE.1) as usize {
