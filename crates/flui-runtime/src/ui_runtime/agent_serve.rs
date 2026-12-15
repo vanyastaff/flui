@@ -1,6 +1,6 @@
 //! How the owner answers the protocol's window methods (ADR-0238 §1): one [`Serve`] impl per
 //! method, or one [`Annotate`] impl per method that only annotates, and one place,
-//! [`UiRuntime::serve_window_call`], that runs any of them.
+//! [`UiRuntime::serve_lease_call`], that runs any of them through the lease they were asked through.
 //!
 //! Every call reaches the owner as one [`WindowCall`] in one command. What every method needs
 //! around its own work is written once here: the presentation looked up, a panic contained and
@@ -31,14 +31,14 @@ use flui_foundation::panic::FirstPanic;
 use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
-    clock::ClockParams, clock::ClockState, events::AnnouncementJournal,
+    clock::ClockParams, clock::ClockState, error::ErrorObject, events::AnnouncementJournal,
     events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalSize,
     input::InputParams, input::InputPath, input::Journal, input::JournalParams, input::Released,
     inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
     locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
-    session::Empty, session::Placement, session::Platform, session::WindowParams, tree::ReadParams,
-    tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams,
-    wait::WaitOutcome, wait::WaitParams,
+    session::ClientRole, session::Empty, session::Placement, session::Platform,
+    session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition,
+    wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -101,8 +101,10 @@ pub(super) struct ServeContext<'a, T> {
     /// A panic a step caught and handed back instead of unwinding (the hit-test's): the first
     /// failure, resumed once the request is answered.
     pub(super) caught: FirstPanic,
-    /// The input lease the call was asked through, if any.
-    pub(super) lease: Option<LeaseId>,
+    /// The lease the call was asked through: what the call leaves is its.
+    pub(super) lease: LeaseId,
+    /// The role the lease was opened in.
+    pub(super) role: ClientRole,
     /// The owner's frame is woken once the answer is sent.
     wake_after: bool,
 }
@@ -145,11 +147,18 @@ pub(super) trait Serve: WindowMethod {
 /// `run_annotation`, which needs an [`Annotate`] impl, and any other through
 /// `run_window_method`, which needs a [`Serve`] impl.
 macro_rules! run_row {
-    (Annotates, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $reply:ident, $report:ident) => {
-        $runtime.run_annotation::<method::$ty>($presentation, $params, $reply, $report)
+    (Annotates, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $role:ident, $reply:ident, $report:ident) => {
+        $runtime.run_annotation::<method::$ty>($presentation, $params, $lease, $reply, $report)
     };
-    ($effect:ident, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $reply:ident, $report:ident) => {
-        $runtime.run_window_method::<method::$ty>($presentation, $params, $lease, $reply, $report)
+    ($effect:ident, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $role:ident, $reply:ident, $report:ident) => {
+        $runtime.run_window_method::<method::$ty>(
+            $presentation,
+            $params,
+            $lease,
+            $role,
+            $reply,
+            $report,
+        )
     };
 }
 
@@ -200,6 +209,7 @@ impl UiRuntime {
         &self,
         presentation: PresentationId,
         params: M::Params,
+        lease: LeaseId,
         reply: Reply<M::Output>,
         report: &mut DrainReport,
     ) {
@@ -223,6 +233,12 @@ impl UiRuntime {
             Ok(result) => {
                 report.invoked += 1;
                 let changed = matches!(result, Ok((_, true)));
+                if result.is_ok() {
+                    // The window draws the latest report, and the lease whose report it is
+                    // clears it when it ends (ADR-0421 §1).
+                    let shown = state.build_banner.is_shown();
+                    Self::with_leases(state, |leases| leases.set_overlay(shown.then_some(lease)));
+                }
                 send_reply(&reply, None, result.map(|(output, _)| output));
                 if changed {
                     // The wake reaches the platform, which must not stand between the request
@@ -241,7 +257,8 @@ impl UiRuntime {
         &self,
         presentation: PresentationId,
         params: M::Params,
-        lease: Option<LeaseId>,
+        lease: LeaseId,
+        role: ClientRole,
         reply: Reply<M::Output>,
         report: &mut DrainReport,
     ) {
@@ -260,6 +277,15 @@ impl UiRuntime {
             report.dropped_stale += 1;
             return;
         };
+        if !role.may_call(<M as Method>::EFFECT) {
+            // Only the window's driver lease acts (ADR-0421 §1): an observer's lease holds no
+            // input and no clock rate.
+            reply.send(Err(
+                AgentError::NotDriver { method: M::NAME }.into_error(window)
+            ));
+            report.invoked += 1;
+            return;
+        }
         let issued = super::agent::issued_of(state);
         let mut ctx = ServeContext {
             runtime: self,
@@ -270,6 +296,7 @@ impl UiRuntime {
             if_panics: PanicAnswer(RefCell::new(AgentError::Panicked)),
             caught: FirstPanic::new(),
             lease,
+            role,
             wake_after: false,
         };
         let served = catch(|| M::serve(&mut ctx, params));
@@ -322,21 +349,37 @@ impl UiRuntime {
         }
     }
 
-    /// Answers `call` at the owner's drain: the window method it is, run in `presentation`.
-    pub(super) fn serve_window_call(
+    /// Answers `call`, asked through `lease`, at the owner's drain: the window method it is, run
+    /// in `presentation`. A lease no longer in the table (its end or the window's close took it)
+    /// is answered `gone`.
+    pub(super) fn serve_lease_call(
         &self,
         presentation: PresentationId,
+        lease: LeaseId,
         call: WindowCall,
         report: &mut DrainReport,
     ) {
+        let window = super::agent::window_of(presentation);
+        let state = self.presentations.get(presentation);
+        let role = state
+            .and_then(|state| Self::with_leases(state, |leases| leases.role_of(lease)).flatten());
+        let Some(role) = role else {
+            let gone = if state.is_some() {
+                AgentError::LeaseEnded
+            } else {
+                AgentError::PresentationGone
+            };
+            refuse_call(call, &gone.into_error(window));
+            report.dropped_stale += 1;
+            return;
+        };
         macro_rules! dispatch {
             ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
-                let lease = call.lease();
                 $(
                     let call = match call.open::<method::$ty>() {
                         Ok((params, reply)) => {
                             return run_row!(
-                                $effect, self, $ty, presentation, params, lease, reply, report
+                                $effect, self, $ty, presentation, params, lease, role, reply, report
                             );
                         }
                         Err(call) => call,
@@ -347,6 +390,25 @@ impl UiRuntime {
         }
         flui_protocol::for_each_window_method!(dispatch)
     }
+}
+
+/// Answers `call` with `error`, whichever window method it is.
+fn refuse_call(call: WindowCall, error: &ErrorObject) {
+    macro_rules! refuse {
+        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
+            $(
+                let call = match call.open::<method::$ty>() {
+                    Ok((_, reply)) => {
+                        reply.send(Err(error.clone()));
+                        return;
+                    }
+                    Err(call) => call,
+                };
+            )+
+            unreachable!("BUG: a window call is one of the table's window methods: {call:?}");
+        }};
+    }
+    flui_protocol::for_each_window_method!(refuse)
 }
 
 /// Whether this build's windows answer the window method named `name`: a method of the table
@@ -445,11 +507,7 @@ impl Serve for method::InputInject {
     /// Plays the actions through the call's lease, one tick per frame boundary, and answers once
     /// a frame has passed since the last one, with the reading the call asks for.
     fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: InputParams) -> Answer<ActOutcome> {
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.inject is asked through an input lease",
-            }));
-        };
+        let lease = ctx.lease;
         if params
             .via
             .is_some_and(|via| via.require && via.prefer != InputPath::Synthetic)
@@ -483,11 +541,7 @@ impl Serve for method::InputInject {
 impl Serve for method::InputReleaseActions {
     /// Lets go what the call's lease holds once the work queued before it has run.
     fn serve(ctx: &mut ServeContext<'_, Released>, _: WindowParams) -> Answer<Released> {
-        let Some(lease) = ctx.lease else {
-            return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.release_actions is asked through an input lease",
-            }));
-        };
+        let lease = ctx.lease;
         ctx.runtime.queue_release(ctx.state, lease, ctx.park());
         Answer::Later
     }
@@ -549,7 +603,7 @@ impl Serve for method::ElementPerformAction {
                 let (runtime, state) = (ctx.runtime, ctx.state);
                 // No act holds it, so it has no deadline of its own: a window that draws no
                 // frame answers it when a newer reading displaces it or the window closes.
-                runtime.park_act_read(state, owed, None, reply, &mut ctx.caught);
+                runtime.park_act_read(state, owed, ctx.lease, None, reply, &mut ctx.caught);
                 Answer::Later
             }
             Err(error) => Answer::Now(Err(error)),
@@ -590,7 +644,7 @@ impl Serve for method::WaitUntil {
     fn serve(ctx: &mut ServeContext<'_, WaitOutcome>, params: WaitParams) -> Answer<WaitOutcome> {
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
-            .park_agent_wait(ctx.state, params, ctx.park(), &ctx.if_panics);
+            .park_agent_wait(ctx.state, params, ctx.lease, ctx.park(), &ctx.if_panics);
         Answer::Later
     }
 }
@@ -610,7 +664,7 @@ impl Serve for method::WaitSettled {
         wait.timeout_ms = params.timeout_ms;
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
-            .park_agent_wait(ctx.state, wait, ctx.park(), &ctx.if_panics);
+            .park_agent_wait(ctx.state, wait, ctx.lease, ctx.park(), &ctx.if_panics);
         Answer::Later
     }
 }
@@ -627,7 +681,7 @@ impl Serve for method::WaitFrames {
         wait.timeout_ms = params.timeout_ms;
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
-            .park_agent_wait(ctx.state, wait, ctx.park(), &ctx.if_panics);
+            .park_agent_wait(ctx.state, wait, ctx.lease, ctx.park(), &ctx.if_panics);
         Answer::Later
     }
 }
@@ -668,7 +722,7 @@ impl Serve for method::InspectLayerTree {
         params: InspectParams,
     ) -> Answer<InspectReading> {
         ctx.runtime
-            .park_agent_layer_read(ctx.state, &params, ctx.park());
+            .park_agent_layer_read(ctx.state, &params, ctx.lease, ctx.park());
         Answer::Later
     }
 }
@@ -678,6 +732,14 @@ impl Serve for method::ClockSet {
         let applied = ctx.state.apply_motion(params.request);
         let result = match applied {
             Ok((state, demand)) => {
+                // The rate is the driver lease's hold: its end puts the clock back at its own.
+                let leased = ctx.state.leased_motion_rate();
+                let lease = ctx.lease;
+                UiRuntime::with_leases(ctx.state, |leases| {
+                    if let Some(holds) = leases.driver_mut(lease) {
+                        holds.clock = leased;
+                    }
+                });
                 if demand {
                     // An accepted inspection sample outlives animation pause or run completion.
                     ctx.state

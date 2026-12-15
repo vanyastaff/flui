@@ -119,12 +119,14 @@ use derive::view::ViewKind;
 ///
 /// # Equal views
 ///
-/// A view type that is also `PartialEq` is not built again when its parent
-/// offers a view equal to the one its element holds (`View::should_skip_rebuild`,
-/// ADR-0412), so a row built from data derives it:
+/// A derived view is not built again when its parent offers a view equal to
+/// the one its element holds (`View::should_skip_rebuild`). A view type that
+/// is `PartialEq` compares by it (ADR-0412); any other compares field by
+/// field (ADR-0448), each field through `ViewValue`, so a row built from
+/// data needs no derive beyond the view's own and its record's `ViewValue`:
 ///
 /// ```rust,ignore
-/// #[derive(Clone, PartialEq, StatelessView)]
+/// #[derive(Clone, StatelessView)]
 /// struct OrderRow {
 ///     #[view(key)]
 ///     key: ValueKey<u32>,
@@ -132,10 +134,10 @@ use derive::view::ViewKind;
 /// }
 /// ```
 ///
-/// The comparison is the type's own: a `PartialEq` that leaves out a field
-/// `build` reads keeps a build that would have differed. A type that is not
-/// `PartialEq`, as one holding a callback or a child view, takes every view
-/// it is offered. What a `build` reads besides its view (a signal, an
+/// An `Rc` or `Arc` field compares by pointer. A field nothing can compare
+/// (a callback, a shared cell, a child view) takes every view it is offered.
+/// A `PartialEq` that leaves out a field `build` reads keeps a build that
+/// would have differed. What a `build` reads besides its view (a signal, an
 /// inherited value, state) rebuilds it either way.
 ///
 /// # Refused attributes
@@ -309,6 +311,32 @@ pub fn derive_lerp(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Emit `impl ViewValue` for a struct or an enum: two values are the same when every field is
+/// (for an enum, the same variant with the same fields), each compared by its own `ViewValue`.
+///
+/// A field whose type is not a `ViewValue` (a `RefCell`, a `Cell`, a lock, a closure) fails to
+/// compile at that field: a view that holds the type then skips an equal rebuild only by what
+/// the type itself compares (ADR-0448). A field whose type names a type parameter bounds the impl
+/// by `FieldType: ViewValue`.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use flui_view::ViewValue;
+///
+/// #[derive(Clone, ViewValue)]
+/// struct Order {
+///     number: u32,
+///     customer: String,
+/// }
+/// ```
+#[proc_macro_derive(ViewValue)]
+pub fn derive_view_value(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::view_value::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 /// Emit `impl Routable` for a route enum: `to_path` and `from_path` from one
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).

@@ -13,18 +13,19 @@ use flui_protocol::{
 };
 use flui_semantics::{SemanticsAction, SemanticsNode, SemanticsOwner, SemanticsRole};
 
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use super::LeasedWindow;
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{act_params, counter, find, frame, read};
 use super::*;
 
 static_assertions::assert_impl_all!(AgentAnswer<ActOutcome>: Send);
 
-fn shown() -> (UiRuntime, Arc<AtomicU32>, AgentWindow, ScriptedSink) {
+fn shown() -> (UiRuntime, Arc<AtomicU32>, LeasedWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     let presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -33,7 +34,7 @@ fn shown() -> (UiRuntime, Arc<AtomicU32>, AgentWindow, ScriptedSink) {
 
 fn tap_and_read(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     snapshot: Snapshot,
 ) -> AgentAnswer<ActOutcome> {
     let button = find(&read(ui_runtime, window), "Increment").id;
@@ -125,7 +126,7 @@ fn an_action_that_dirtied_nothing_still_reads_back_after_a_frame() {
         .pipeline_for_test()
         .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let element = flui_semantics::element_id_of(render_id);
 
@@ -179,7 +180,7 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
         .pipeline()
         .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let element = flui_semantics::element_id_of(render_id);
     let mut reply = window
@@ -198,4 +199,37 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
     assert!(outcome.readback_failed, "the tree could not be read back");
     assert_eq!(outcome.snapshot, None);
+}
+
+/// A lease's end answers the reading an action asked through it still owes, without the
+/// reading: the action ran, and the window owes no reading of the lease any more.
+///
+/// Fails if the end leaves the reading owed, so it is answered at a later frame, after its lease
+/// ended.
+#[test]
+fn a_lease_end_answers_the_reading_its_action_owes_without_it() {
+    let (ui_runtime, presses, window, _sink) = shown();
+    let mut reply = tap_and_read(&ui_runtime, &window, Snapshot::Delta);
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(presses.load(Ordering::Relaxed), 1, "the action ran");
+    assert!(reply.try_take().is_none(), "the reading waits for a frame");
+
+    let (lease, _window) = window.into_parts();
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let outcome = reply
+        .try_take()
+        .expect("the lease's end answers the reading")
+        .expect("the action ran");
+    assert!(outcome.readback_failed, "{outcome:?}");
+    assert_eq!(outcome.snapshot, None, "{outcome:?}");
+    assert!(
+        ui_runtime
+            .presentations
+            .primary()
+            .agent_reads
+            .borrow()
+            .is_empty(),
+        "no reading stays owed"
+    );
 }

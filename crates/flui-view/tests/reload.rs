@@ -37,7 +37,6 @@ impl StatelessView for Label {
 /// adopts its element.
 #[derive(Clone, StatelessView)]
 struct Tagged<T: Clone + 'static> {
-    #[expect(dead_code, reason = "the type argument is what the row reads")]
     tag: T,
 }
 

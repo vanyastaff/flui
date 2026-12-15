@@ -703,9 +703,10 @@ impl StatelessView for FilterRow {
     }
 }
 
-/// The same row as a type that does not compare, as a row holding a callback
-/// is: a parent that makes it again has it built again.
+/// The same row as a type that declines the comparison, as a row holding a
+/// callback does: a parent that makes it again has it built again.
 #[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
 struct UncomparedRow {
     #[view(key)]
     key: flui_foundation::ValueKey<u32>,

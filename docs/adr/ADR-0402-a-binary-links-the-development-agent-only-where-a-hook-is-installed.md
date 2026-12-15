@@ -26,7 +26,7 @@ every release binary carried the agent's owner side. What bears on that:
 
 | Fact | Evidence |
 |---|---|
-| The UI runtime's own paths call into the agent directly: the command drain matches `UiCommand::Agent`, `AgentSubscribe` and `AgentRecord` and counts and releases leases; a frame's end completes agents' readings, publishes their events and evaluates their waits; an owner turn evaluates waits; platform input is journalled; a scene's settlement reads parked layer reads; a presentation's close answers every job an agent parked | `crates/flui-runtime/src/ui_runtime/commands.rs`, `frame.rs`, `pump.rs`, `input.rs`, `settlement.rs`, `presentation/close.rs` at `40af5f05d` |
+| The UI runtime's own paths call into the agent directly: the command drain matches `UiCommand::Agent`, `AgentLeaseOpen` and `AgentLeaseEnd` and opens and ends leases (ADR-0421 §2); a frame's end completes agents' readings, publishes their events and evaluates their waits; an owner turn evaluates waits; platform input is journalled; a scene's settlement reads parked layer reads; a presentation's close answers every job an agent parked | `crates/flui-runtime/src/ui_runtime/commands.rs`, `frame.rs`, `pump.rs`, `input.rs`, `settlement.rs`, `presentation/close.rs` at `40af5f05d` |
 | Every runner vends a window to the loop's hooks through `DevAgentHost::vend`, which named `UiRuntime::dev_agent_window`, whether or not a hook was installed | `crates/flui-app/src/app/runner/dev_agents.rs`, `crates/flui-runtime/src/dev_agent.rs` |
 | A linker keeps what a reachable function names: a direct call, a match arm or a vtable keeps the window methods, the protocol's answers and their serialization, `flui-semantics`' agent reads and the recordings' wire forms | the release counter's symbols |
 | Built as CI's `size` job builds it, the generated counter's Linux x86_64 release binary is 21,157,744 bytes on `main` and 20,572,784 with the seam below (584,960, 2.8%); with the seam, its wasm32 module is 12,803,927 bytes and the `--hot-reload` host 20,743,272, against 13,450,375 and 21,408,760 in `main`'s `perf/size.toml` | local builds with the `size` job's commands of `40af5f05d` and of the seam at `661e5d6b9`, 2026-11-24; the wasm32 and host figures are measured against the recorded lines, the Linux one against a local build of `main`, 0.4% under its line |
@@ -61,8 +61,8 @@ in every build mode, with nothing for the build to agree on.
 ### §1. The runtime reaches the agent through the side a vended window installs
 
 `flui-runtime`'s `ui_runtime::agent_side::AgentSide` is the one seam between the UI runtime's
-own paths and the agent: the drain (leases counted and released, window calls, subscriptions,
-recordings, the recordings swept), a frame's end, an owner turn, the next wait deadline, platform
+own paths and the agent: the drain (a lease's open and end, and the calls made through a lease), a
+frame's end, an owner turn, the next wait deadline, platform
 input's journal, a presentation leaving the runtime, a scene's layer reads, a presentation's
 close (its window handles withdrawn, its parked jobs answered) and the runtime's own drop (every
 recording ended). `UiRuntime` and each `PresentationState` hold an

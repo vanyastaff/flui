@@ -2,6 +2,7 @@
 //! trees as the typed snapshot they describe themselves with, a subtree by its handle or by a
 //! reference that must name this window, and the limits.
 
+use super::LeasedWindow;
 use flui_foundation::PresentationId;
 use flui_foundation::inspect::{Link, NodeRef};
 use flui_protocol::method;
@@ -9,7 +10,7 @@ use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, inspect::InspectLevel,
     inspect::InspectNode, inspect::InspectParams, inspect::InspectReading, tree::WindowId,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow};
+use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{counter, frame};
 use super::pump_transaction::manual_clock_ui_runtime;
@@ -34,7 +35,7 @@ enum InspectTarget {
     )
 )]
 fn ask(
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
     params: InspectParams,
 ) -> Result<AgentAnswer<InspectReading>, ErrorObject> {
@@ -63,12 +64,12 @@ fn assert_window_gone(error: &ErrorObject, window: WindowId) {
 }
 
 /// A counter on a manual clock, one frame in, and its window.
-fn shown() -> (UiRuntime, AgentWindow) {
+fn shown() -> (UiRuntime, LeasedWindow) {
     let clock = flui_foundation::ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -84,7 +85,7 @@ fn shown() -> (UiRuntime, AgentWindow) {
 )]
 fn inspect(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
     params: InspectParams,
 ) -> Result<InspectReading, ErrorObject> {
@@ -102,7 +103,7 @@ fn inspect(
 )]
 fn whole(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     target: InspectTarget,
 ) -> Result<InspectReading, ErrorObject> {
     inspect(
@@ -284,7 +285,7 @@ fn a_window_that_closed_answers_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     assert!(ui_runtime.close_presentation_entered(second));
 
@@ -303,7 +304,7 @@ fn a_window_that_closed_answers_gone() {
 /// while the returned flag is set, and the agent's window onto it.
 fn runtime_with_an_unnameable_render_object(
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> (UiRuntime, AgentWindow, Arc<AtomicBool>) {
+) -> (UiRuntime, LeasedWindow, Arc<AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -379,7 +380,7 @@ fn runtime_with_an_unnameable_render_object(
         })
         .expect("the stack attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -505,7 +506,7 @@ fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
 
 fn park_layers(
     ui_runtime: &UiRuntime,
-    window: &AgentWindow,
+    window: &LeasedWindow,
     params: InspectParams,
 ) -> AgentAnswer<InspectReading> {
     let reply = ask(window, InspectTarget::Layers, params).expect("the inbox has room");
@@ -633,7 +634,7 @@ fn a_layer_read_whose_window_closes_before_its_scene_is_gone() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let mut parked = park_layers(&ui_runtime, &window, InspectParams::new(window.id()));
     assert!(parked.try_take().is_none());
@@ -769,7 +770,7 @@ fn a_reply_that_panics_while_a_window_closes_does_not_strand_its_layer_read() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let second_window = WindowId::from_u64(second.as_u64()).expect("a generation");
     // A wait nobody listens to any more: answering it traces, and the trace panics.
@@ -980,4 +981,54 @@ fn a_subscriber_that_panics_as_the_submit_span_closes_does_not_lose_the_verdict(
         .try_take()
         .expect("the scene was shown, so the read is answered")
         .expect("the layers are read");
+}
+
+/// A lease's end answers `gone` a layer read of it staged with a frame whose settlement has not
+/// arrived, and the frame keeps no read of it.
+///
+/// Fails if the end answers only the reads parked for the next scene, so a staged one waits for
+/// the settlement and is answered with the scene's layers after its lease ended.
+#[test]
+fn a_lease_end_answers_a_layer_read_staged_in_a_pending_frame_gone() {
+    use crate::sink::SubmitVerdict;
+    use crate::ui_runtime::PendingFrame;
+
+    let (ui_runtime, window) = shown();
+    let mut parked = park_layers(
+        &ui_runtime,
+        &window,
+        InspectParams::new(window_id(&ui_runtime)),
+    );
+    frame(
+        &ui_runtime,
+        &mut ScriptedSink::new(|_, _| SubmitVerdict::Queued),
+    );
+    let presentation = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is open");
+    let staged = || {
+        presentation
+            .pending_frames
+            .borrow()
+            .iter()
+            .map(PendingFrame::staged_layer_reads)
+            .sum::<usize>()
+    };
+    assert!(parked.try_take().is_none(), "the scene is not settled yet");
+    assert!(
+        presentation.agent_layer_reads.borrow().is_empty(),
+        "the read left the parking list"
+    );
+    assert_eq!(staged(), 1, "the read is staged with the queued frame");
+
+    let (lease, _window) = window.into_parts();
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let error = parked
+        .try_take()
+        .expect("the lease's end answers it")
+        .expect_err("its lease ended");
+    assert_eq!(error.code, ErrorCode::Gone, "{error:?}");
+    assert_eq!(staged(), 0, "the pending frame keeps no read of the lease");
 }

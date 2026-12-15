@@ -185,7 +185,7 @@ where
     ///
     /// Both depths play the plan of [`flui_protocol::input::plan`], lowered by one function
     /// ([`flui_runtime::input_lowering`]). On [`Observed`](super::Observed) the window's agent
-    /// plays it at its frame boundaries through the window's input lease, as `input.inject` does,
+    /// plays it at its frame boundaries through the window's driver lease, as `input.inject` does,
     /// and the lease keeps what it leaves held for the next step. On [`Unobserved`] the host
     /// delivers it as host input on its virtual clock, a frame at the end of each tick, and then
     /// drains what those frames queued. Nothing keeps held input there between steps: each

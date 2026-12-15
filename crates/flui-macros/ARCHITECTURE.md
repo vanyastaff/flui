@@ -225,18 +225,23 @@ that make the field a key. A view with a key therefore derives like any other
 written by hand is for a view that mounts its own element or overrides
 `can_update`, or writes a `should_skip_rebuild` of its own.
 
-### A derived view compares itself when its type is `PartialEq`
+### A derived view compares itself, whole or field by field
 
-Both view derives write `View::should_skip_rebuild` as a method lookup over
-`flui_view::__equal::Pair`: `ByPartialEq` answers for a type that is `PartialEq`,
-`Uncompared` answers `false` for any other, and the compiler picks at the derive's
-type, so `View` carries no `PartialEq` bound
-([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)).
-The import of the two traits carries `#[allow(unused_imports)]`, since each type uses one of
-them. A type with parameters compares only when its own bounds make it `PartialEq`.
-`#[view(always_rebuild)]` on the type writes no method, for a view whose `PartialEq` does not
+Both view derives write `View::should_skip_rebuild` as method lookups the compiler resolves at
+the derive's type, so `View` carries no `PartialEq` bound. `flui_view::__equal::Pair` answers
+first: `ByPartialEq` gives `Some` for a type that is `PartialEq`
+([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)),
+`Uncompared` gives `None` for any other. On `None` a struct's fields are compared one by one
+through `__equal::Field`: `ByViewValue` for a field that is `ViewValue`, `Opaque` (`None`, take
+the rebuild) for any other, a `Copy + PartialEq` type included, since `&Cell<T>` is one
+([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)).
+An enum or union view without `PartialEq` takes the rebuild. `#[derive(ViewValue)]` writes the
+trait for a struct or enum whose every field is `ViewValue`, and refuses a union.
+`#[view(always_rebuild)]` on the type writes no method, for a view whose comparison does not
 see everything its `build` reads
-(`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`,
+(`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`,
+`a_derived_view_without_partial_eq_compares_field_by_field`,
+`a_field_nothing_can_compare_takes_the_rebuild`,
 `a_view_marked_always_rebuild_is_taken_though_it_compares_equal` in `flui-view`).
 
 ### Inspect derive: the field type is the mapping

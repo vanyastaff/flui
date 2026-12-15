@@ -7,12 +7,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use super::LeasedWindow;
 use flui_foundation::RenderId;
 use flui_interaction::ids::InputSurface;
 use flui_interaction::pointer::{TapRegionEvent, TapSide};
 use flui_protocol::method;
 use flui_protocol::{error::ErrorCode, wire::ActionName};
-use flui_view::dev_agent::AgentWindow;
 use flui_widgets::{Positioned, Semantics, Stack, TapRegion};
 
 use super::agent_semantics::{act_params, answer, find, frame, read};
@@ -75,7 +75,7 @@ impl StatelessView for Scene {
 }
 
 /// A runtime showing a [`Scene`], its agent window and its first frame.
-fn shown(closes: bool) -> (Rc<UiRuntime>, Scene, AgentWindow) {
+fn shown(closes: bool) -> (Rc<UiRuntime>, Scene, LeasedWindow) {
     let ui_runtime = Rc::new(UiRuntime::for_test());
     let scene = Scene {
         log: Log::default(),
@@ -89,14 +89,14 @@ fn shown(closes: bool) -> (Rc<UiRuntime>, Scene, AgentWindow) {
         })
         .expect("the scene attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .leased_window(ui_runtime.presentation_id())
         .expect("the ui_runtime hosts its primary presentation");
     frame(&ui_runtime, &mut ScriptedSink::always_presents());
     (ui_runtime, scene, window)
 }
 
 /// Clicks the node named `Target` through the agent and answers the agent's error code.
-fn click_target(ui_runtime: &UiRuntime, window: &AgentWindow) -> Result<(), ErrorCode> {
+fn click_target(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Result<(), ErrorCode> {
     let target = find(&read(ui_runtime, window), "Target").id;
     let reply = window
         .call::<method::ElementPerformAction>(act_params(window, target, ActionName::Invoke))

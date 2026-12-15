@@ -120,14 +120,15 @@ impl Callbacks {
 }
 
 /// How long a configure waits for the window's next frame to take effect
-/// with it before the window commits it without one.
+/// with it before a window with a viewport commits it without one.
 ///
 /// A compositor resizing a window interactively (mutter, KWin) sends the next
 /// configure once the window committed the last one, so a window with a
 /// viewport that does not draw within this time commits the configure with
 /// the buffer it last drew, which the viewport stretches to the new size, and
 /// the resize goes on. Without a viewport that buffer would give the surface
-/// its old size: the configure is acknowledged, and the next frame commits it.
+/// its old size, so the configure waits for the next frame however long it
+/// takes. A frame under way holds the next one back for this time at most.
 pub(crate) const CONFIGURE_COMMIT_GRACE: Duration = Duration::from_millis(100);
 
 /// Where the newest configure is on its way to the commit that applies it.
@@ -139,15 +140,17 @@ pub(crate) const CONFIGURE_COMMIT_GRACE: Duration = Duration::from_millis(100);
 /// buffer of the old size; committed on its own, the buffer the window last
 /// drew would show stretched, and the commit would take the frame callback
 /// the next present armed. So while a configure waits, no frame starts until
-/// the frame under way has presented (the app runner builds one frame of a
-/// compositor-paced window at a time, ADR-0356). A configure no frame takes up
-/// within [`CONFIGURE_COMMIT_GRACE`] is committed without one, and a frame
-/// that never presents (one the renderer skips) holds the next for that grace
-/// at most.
+/// the frame under way has presented, or its renderer said it never will
+/// ([`Self::frames_settled`]; the app runner builds one frame of a
+/// compositor-paced window at a time, ADR-0356). With a viewport, a configure
+/// no frame takes up within [`CONFIGURE_COMMIT_GRACE`] is committed without
+/// one; a frame that neither presents nor settles holds the next for that
+/// grace at most.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ConfigureCommit {
     stage: Stage,
-    /// When the window last started a frame that has not presented yet.
+    /// When the window last started a frame that has not presented or
+    /// settled yet.
     frame_out: Option<Instant>,
 }
 
@@ -158,11 +161,12 @@ enum Stage {
     #[default]
     Committed,
     /// The configure `serial` waits for the next frame to start; `since` is
-    /// when the oldest configure still uncommitted came.
-    Held { serial: u32, since: Instant },
+    /// when the oldest configure still uncommitted came, `None` for one that
+    /// only a frame commits (no viewport).
+    Held { serial: u32, since: Option<Instant> },
     /// The configure is acknowledged for the frame under way, whose present
     /// commits it.
-    Acknowledged { since: Instant },
+    Acknowledged { since: Option<Instant> },
 }
 
 /// A configure [`ConfigureCommit::take_overdue`] found past its grace.
@@ -175,15 +179,23 @@ pub(crate) enum Overdue {
 }
 
 impl ConfigureCommit {
-    /// The configure `serial`, which came at `now`, waits for the next frame.
-    /// A newer configure replaces an older one, which is never acknowledged,
-    /// and keeps the deadline of the oldest still uncommitted.
-    pub(crate) fn hold(&mut self, serial: u32, now: Instant) {
+    /// The configure `serial`, which came at `now`, waits for the next frame;
+    /// `viewported` when a commit without a frame can apply it once its grace
+    /// is over. A newer configure replaces an older one, which is never
+    /// acknowledged, and keeps the deadline of the oldest still uncommitted.
+    pub(crate) fn hold(&mut self, serial: u32, now: Instant, viewported: bool) {
         let since = match self.stage {
-            Stage::Committed => now,
+            Stage::Committed => viewported.then_some(now),
             Stage::Held { since, .. } | Stage::Acknowledged { since } => since,
         };
         self.stage = Stage::Held { serial, since };
+    }
+
+    /// No frame the window started is on its way to a present any more: the
+    /// renderer settled the last one without one. A configure that waits
+    /// holds no frame back.
+    pub(crate) fn frames_settled(&mut self) {
+        self.frame_out = None;
     }
 
     /// A configure the window acknowledged and commits itself: nothing waits.
@@ -249,12 +261,13 @@ impl ConfigureCommit {
         }
     }
 
-    /// The instant the window commits the configure without a frame.
+    /// The instant the window commits the configure without a frame; `None`
+    /// for one only a frame commits.
     pub(crate) fn deadline(self) -> Option<Instant> {
         match self.stage {
             Stage::Committed => None,
             Stage::Held { since, .. } | Stage::Acknowledged { since } => {
-                Some(since + CONFIGURE_COMMIT_GRACE)
+                since.map(|since| since + CONFIGURE_COMMIT_GRACE)
             }
         }
     }
@@ -455,7 +468,7 @@ mod tests {
         assert_eq!(configure.frame_starts(now), None, "no configure to take up");
         assert!(!configure.holds_frame(now), "nothing waits on that frame");
 
-        configure.hold(7, now);
+        configure.hold(7, now, true);
         assert!(
             configure.holds_frame(now + ms(5)),
             "the frame under way would carry it at the old size"
@@ -466,13 +479,13 @@ mod tests {
             Some(7),
             "a commit of another kind leaves it held"
         );
-        configure.hold(7, now);
+        configure.hold(7, now, true);
         configure.presented();
         assert!(
             !configure.holds_frame(now + ms(5)),
             "the frame under way presented"
         );
-        configure.hold(8, now + ms(10));
+        configure.hold(8, now + ms(10), true);
         assert_eq!(
             configure.deadline(),
             Some(now + CONFIGURE_COMMIT_GRACE),
@@ -487,9 +500,9 @@ mod tests {
         configure.presented();
         assert_eq!(configure.deadline(), None, "its present commits it");
 
-        configure.hold(9, now + ms(30));
+        configure.hold(9, now + ms(30), true);
         configure.frame_starts(now + ms(30));
-        configure.hold(10, now + ms(40));
+        configure.hold(10, now + ms(40), true);
         assert!(configure.holds_frame(now + ms(40)));
         assert!(
             !configure.holds_frame(now + ms(30) + CONFIGURE_COMMIT_GRACE),
@@ -512,7 +525,7 @@ mod tests {
         );
         assert_eq!(configure.deadline(), None);
 
-        configure.hold(11, now);
+        configure.hold(11, now, true);
         assert_eq!(
             configure.take_overdue(now + ms(99)),
             None,
@@ -526,9 +539,64 @@ mod tests {
         );
         assert_eq!(configure.take_overdue(now + CONFIGURE_COMMIT_GRACE), None);
 
-        configure.hold(12, now);
+        configure.hold(12, now, true);
         configure.settle();
         assert_eq!(configure.deadline(), None, "committed by the window itself");
+    }
+
+    /// A frame its renderer settled without a present holds no configure
+    /// back; a configure of a window without a viewport has no deadline: it
+    /// is never acknowledged while another frame is out, and the next frame
+    /// takes it up however late.
+    #[test]
+    fn a_settled_frame_holds_no_configure_and_without_a_viewport_only_a_frame_commits() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut configure = ConfigureCommit::default();
+        assert_eq!(configure.frame_starts(now), None, "an empty frame starts");
+        configure.hold(1, now + ms(5), true);
+        assert!(
+            configure.holds_frame(now + ms(5)),
+            "the frame under way may still present"
+        );
+        configure.frames_settled();
+        assert!(
+            !configure.holds_frame(now + ms(5)),
+            "it settled without a present"
+        );
+        assert_eq!(
+            configure.wake_at(now + ms(5)),
+            Some(now + ms(5) + CONFIGURE_COMMIT_GRACE),
+            "only the deadline wakes the loop"
+        );
+        assert_eq!(configure.frame_starts(now + ms(6)), Some(1));
+        configure.presented();
+
+        let _none = configure.frame_starts(now + ms(10));
+        configure.hold(2, now + ms(10), false);
+        let late = now + ms(10) + CONFIGURE_COMMIT_GRACE * 10;
+        assert_eq!(configure.deadline(), None, "only a frame commits it");
+        assert_eq!(
+            configure.take_overdue(late),
+            None,
+            "never acknowledged while the frame under way may present"
+        );
+        assert!(
+            !configure.holds_frame(now + ms(10) + CONFIGURE_COMMIT_GRACE),
+            "the frame under way holds the next for the grace at most"
+        );
+        assert_eq!(configure.wake_at(late), None, "nothing to wake for");
+        assert_eq!(
+            configure.frame_starts(late),
+            Some(2),
+            "the next frame takes it up"
+        );
+        configure.hold(3, late, false);
+        assert_eq!(
+            configure.deadline(),
+            None,
+            "a newer configure keeps the older one's lack of a deadline"
+        );
     }
 
     /// An occluded window (the compositor suspended it) is given no frame
