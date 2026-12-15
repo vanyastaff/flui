@@ -173,7 +173,7 @@ what moves state when a position changes.
 | A list's key | `usize` by value: no boxed key, no hash of a key, and no dynamic call in `want`, `retain` or `take`, which are generic over the key. The builder stays one `Rc<dyn Fn>` call per built child, as on `main` | the bounds of `LazyKey` (§1) and the signatures of §2, by the compiler; `a_demand_pass_records_keys_without_the_heap` |
 | A layout pass of a lazy host that changes no child, and its service | 0 allocations and 0 reallocations in the request path (the pass, its commit, the set of hosts, the service), with three leases held in the tree and one pinned child among its cases, which spill the two inline entries `main` resolves them into | `a_settled_lazy_pass_allocates_nothing`, and the perf scenario `lazy_list_settled_pass` of flui-view under `flui_testing::perf::Baselines` |
 | A warm scroll of one screen of a 10,000-row list | at most 674 allocations and at most 57 reallocations. `main` holds 690 and 57, and its measured frame serves at least two passes: one that asks, at least ten transport allocations, and one that only states its band, at least six (the context table). Neither is left | `perf_a_warm_scroll_reuses_what_the_earlier_ones_kept`, whose baseline is `crates/flui-widgets/perf/baseline/list_10k_scroll_warm.toml` |
-| What one pass may want and one frame may build for a host | at most `MAX_WANTED_PER_PASS`, 1,000 keys, in a pass; at most 6,000 children in a frame, which is that times the six band passes of ADR-0308; a demand holds at most 2,000 keys, those committed and those of the pass under way, which is 32 KB of `CellIndex` | `a_pass_past_its_cap_answers_deferred_and_records_nothing`, `a_window_past_the_cap_fills_over_passes_and_is_not_settled_before_it_is_full` |
+| What one pass may want and one frame may build for a host | at most `MAX_WANTED_PER_PASS`, 1,000 keys, in a pass; at most 6,000 children built and laid out in a frame, which is that times the six band passes of ADR-0308, and 1,000 more built by the service that follows it; a demand holds at most 2,000 keys, those committed and those of the pass under way, which is 32 KB of `CellIndex` | `a_pass_past_its_cap_answers_deferred_and_records_nothing`, `a_window_past_the_cap_fills_over_passes_and_is_not_settled_before_it_is_full` |
 | A key looked up in the host's map | a binary search of a sorted buffer; 0 hashes | `LazyKey` has no `Hash` bound and neither `CellIndex` nor `LazySlot` derives `Hash`, so a hash table keyed by a position does not compile |
 | Host code per key type | the reconcile, the eviction and the build loop are compiled once per key type, where `main` compiles `service` once per render type, six times | no gate: the `size` job measures a counter that links no lazy host. The change that builds §3 reports the symbol sizes `nm -S -C` prints for a binary that links the lazy lists |
 | The position an element carries | `size_of::<Option<LazySlot>>() == 3 * size_of::<usize>()`, the size of `Option<SliverSlot>` on `main` | a `const` assertion beside `LazySlot` |
@@ -341,10 +341,12 @@ two sinks behind them, `PipelineOwner::take_pending_child_requests` and
      the 1,000,000 of `MAX_UNBOUNDED_WINDOW_CHILDREN` (`:92`), which stays in flui-objects as the
      count above which a count means "none": that file's documentation says a window of that size
      is a million builds a frame.
-   - A frame serves a band at most `MAX_LAZY_BAND_PASSES` times, six (ADR-0308 §1,
-     `crates/flui-view/src/owner/layout_builder.rs:79`), so a host builds at most 6,000 children
-     in a frame. What is left is built for the next frame by the service that follows the frame,
-     as ADR-0017 §8 leaves what its budget did not reach.
+   - A frame's fixpoint serves a band at most `MAX_LAZY_BAND_PASSES` times, six (ADR-0308 §1,
+     `crates/flui-view/src/owner/layout_builder.rs:79`, `:639`), so a host builds and lays out at
+     most 6,000 children in a frame. The service that follows the frame
+     (`crates/flui-runtime/src/ui_runtime/frame.rs:738`) builds one pass more for the next
+     frame, as ADR-0017 §8 leaves what its budget did not reach: at most 7,000 builds between two
+     paints.
    - The object's own window stays the object's: a pass whose window lacks fewer children than
      the cap is served whole, as on `main`.
    - `ChildLayout` is `#[non_exhaustive]` (`sliver_protocol.rs:307-316`). What each object does
@@ -504,7 +506,9 @@ One service of one host, in order:
    (`KeepAliveHolds::held_children` and `pinned_children` answer a `SmallVec` of two inline
    entries on `main`, `keep_alive.rs:62`; they write into a caller's buffer instead).
 3. Reconcile, when the delegate changed (§5).
-4. Evict every resident the region does not contain and no lease holds.
+4. Evict every resident the region does not contain and no lease holds. The leases are resolved
+   again when the reconcile ran, since its updates may take or release one (`main` does the
+   same, `sliver_adaptor.rs:742-747`).
 5. `Build` only: merge the wanted keys in. A key outside the region was dropped by `retain`,
    and a key that is resident is skipped.
 6. Hand the render object the declined keys and the pinned keys outside the region (§6).
@@ -562,7 +566,7 @@ The element mirror is refreshed by every operation that changes the source:
 | A failed resident is replaced | the replacement mounts at the slot `resident_slot(failed)` answered |
 | A child is evicted, forgotten or retired with its host | nothing: the element is removed, and its entry with it |
 | A keyed child is grafted into the host from elsewhere (a GlobalKey retake) | `lazy_slot` of the grafted element from `ChildPlace::Lazy`, then the walk |
-| A resident is grafted out of the host | the walk at its new parent, which is not a host, writes what that parent hands down |
+| A resident is grafted out of the host | the host forgets it (`forget_child`), and the graft writes its slot at its new parent: what that parent hands down, or what another host states |
 
 **The rule of inheritance** is one function of the tree, where `main` has it as a trait method of
 every element (`unified.rs:220-232`). An element whose parent hosts lazy children keeps the
