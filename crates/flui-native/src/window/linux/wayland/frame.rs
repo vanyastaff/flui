@@ -119,6 +119,101 @@ impl Callbacks {
     }
 }
 
+/// How long a configure waits for the window's next frame to take effect
+/// with it before the window commits it without one.
+///
+/// A compositor resizing a window interactively (mutter, KWin) sends the next
+/// configure once the window committed the last one, so a window that does not
+/// draw within this time commits the configure with the buffer it last drew,
+/// which its viewport stretches to the new size, and the resize goes on.
+pub(crate) const CONFIGURE_COMMIT_GRACE: Duration = Duration::from_millis(100);
+
+/// Where the newest configure is on its way to the commit that applies it.
+///
+/// A configure the window will draw for is acknowledged when the frame that
+/// lays out at its size starts, and that frame's present commits it: the
+/// compositor takes the new size with a buffer drawn at it. Acknowledged
+/// earlier, a present of the frame already under way would carry it with a
+/// buffer of the old size; committed on its own, the buffer the window last
+/// drew would show stretched, and the commit would take the frame callback
+/// the next present armed. A configure no frame takes up within
+/// [`CONFIGURE_COMMIT_GRACE`] is committed without one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ConfigureCommit {
+    /// Every configure acknowledged is committed.
+    #[default]
+    Committed,
+    /// The configure `serial` waits for the next frame to start; `since` is
+    /// when the oldest configure still uncommitted came.
+    Held { serial: u32, since: Instant },
+    /// The configure is acknowledged for the frame under way, whose present
+    /// commits it.
+    Acknowledged { since: Instant },
+}
+
+/// A configure [`ConfigureCommit::take_overdue`] found past its grace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overdue {
+    /// No frame started: acknowledge `serial` and commit it.
+    Held(u32),
+    /// The frame acknowledged for has not presented: commit it.
+    Acknowledged,
+}
+
+impl ConfigureCommit {
+    /// The configure `serial`, which came at `now`, waits for the next frame.
+    /// A newer configure replaces an older one, which is never acknowledged,
+    /// and keeps the deadline of the oldest still uncommitted.
+    pub(crate) fn hold(&mut self, serial: u32, now: Instant) {
+        let since = match *self {
+            Self::Committed => now,
+            Self::Held { since, .. } | Self::Acknowledged { since } => since,
+        };
+        *self = Self::Held { serial, since };
+    }
+
+    /// A frame starts: the serial to acknowledge for it, if a configure waits.
+    pub(crate) fn release(&mut self) -> Option<u32> {
+        let Self::Held { serial, since } = *self else {
+            return None;
+        };
+        *self = Self::Acknowledged { since };
+        Some(serial)
+    }
+
+    /// A commit is made: it applies the configure acknowledged. One held is
+    /// not acknowledged yet, and waits on.
+    pub(crate) fn committed(&mut self) {
+        if let Self::Acknowledged { .. } = self {
+            *self = Self::Committed;
+        }
+    }
+
+    /// The instant the window commits the configure without a frame.
+    pub(crate) fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Committed => None,
+            Self::Held { since, .. } | Self::Acknowledged { since } => {
+                Some(since + CONFIGURE_COMMIT_GRACE)
+            }
+        }
+    }
+
+    /// The configure past its grace at `now`, which the caller commits; it
+    /// counts as committed from here on.
+    pub(crate) fn take_overdue(&mut self, now: Instant) -> Option<Overdue> {
+        if self.deadline().is_none_or(|deadline| now < deadline) {
+            return None;
+        }
+        let overdue = match std::mem::take(self) {
+            Self::Held { serial, .. } => Overdue::Held(serial),
+            Self::Acknowledged { .. } => Overdue::Acknowledged,
+            Self::Committed => return None,
+        };
+        Some(overdue)
+    }
+}
+
 /// What decides whether a window delivers a frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pacing {
@@ -283,6 +378,74 @@ mod tests {
             FrameHold::Until(now + CALLBACK_GRACE)
         );
         assert_eq!(unconfigured.hold(), FrameHold::Compositor);
+    }
+
+    /// A configure the window draws for is acknowledged when the next frame
+    /// starts and committed by that frame's present; the newest of several
+    /// replaces the older ones and keeps the oldest one's deadline; one that
+    /// no frame takes up, or whose frame never presents, is committed without
+    /// a frame once its grace is over.
+    #[test]
+    fn a_configure_is_acknowledged_by_the_next_frame_and_committed_by_its_present() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut configure = ConfigureCommit::default();
+        assert_eq!(configure.deadline(), None, "nothing waits");
+        assert_eq!(configure.release(), None, "no frame needed");
+
+        configure.hold(7, now);
+        configure.committed();
+        assert_eq!(
+            configure,
+            ConfigureCommit::Held {
+                serial: 7,
+                since: now
+            },
+            "a present of the frame under way does not carry it"
+        );
+        configure.hold(8, now + ms(10));
+        assert_eq!(
+            configure.deadline(),
+            Some(now + CONFIGURE_COMMIT_GRACE),
+            "the oldest configure sets the deadline"
+        );
+        assert_eq!(configure.release(), Some(8), "the newest is acknowledged");
+        assert_eq!(configure.release(), None, "once");
+        configure.committed();
+        assert_eq!(
+            configure,
+            ConfigureCommit::Committed,
+            "its present commits it"
+        );
+
+        configure.hold(9, now);
+        assert_eq!(
+            configure.take_overdue(now + ms(99)),
+            None,
+            "within its grace"
+        );
+        assert_eq!(
+            configure.take_overdue(now + CONFIGURE_COMMIT_GRACE),
+            Some(Overdue::Held(9)),
+            "no frame started"
+        );
+        assert_eq!(configure.take_overdue(now + CONFIGURE_COMMIT_GRACE), None);
+
+        configure.hold(10, now);
+        assert_eq!(configure.release(), Some(10));
+        configure.hold(11, now + ms(50));
+        assert_eq!(
+            configure.deadline(),
+            Some(now + CONFIGURE_COMMIT_GRACE),
+            "an acknowledged one still uncommitted keeps its deadline"
+        );
+        assert_eq!(configure.release(), Some(11));
+        assert_eq!(
+            configure.take_overdue(now + CONFIGURE_COMMIT_GRACE),
+            Some(Overdue::Acknowledged),
+            "its frame never presented"
+        );
+        assert_eq!(configure, ConfigureCommit::Committed);
     }
 
     /// An occluded window (the compositor suspended it) is given no frame
