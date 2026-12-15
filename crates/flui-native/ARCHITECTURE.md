@@ -1501,10 +1501,10 @@ trait depends on `flui-platform` instead.
   at its size starts, and that frame's present commits it; the first, one that
   changes the states and one of a window that draws nothing are acknowledged
   and committed at once. While one waits, no frame starts until the frame
-  under way presented or the app runner said no frame is on its way to a
-  present (`SurfaceTarget::frames_settled_notify`), for 100 ms at most. With
-  a viewport, one no frame takes up within 100 ms is committed without one;
-  without a viewport it waits for its frame (`frame::ConfigureCommit`,
+  under way presented or the renderer or the app runner said no frame is on
+  its way to a present (`SurfaceTarget::frames_settled_notify`), for 100 ms
+  at most. With a viewport, one no frame takes up within 100 ms is committed
+  without one; without a viewport it waits for its frame (`frame::ConfigureCommit`,
   `wayland_scripted::a_configure_takes_effect_with_the_frame_drawn_at_its_size`,
   `wayland_scripted::a_frame_that_presents_nothing_holds_no_configure_back`).
   Of a burst the window takes up only the newest configure, whose size it

@@ -1876,7 +1876,9 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// the timeout, outdated and validation rows find their slot released; keep
 /// it for every error and the lost row's second frame asks the lost surface
 /// again; answer `Acquired::Occluded` as `Ok(NoDamage)` and the occluded
-/// row's frame reports nothing owed.
+/// row's frame reports nothing owed; skip `frames_settled_notify` in
+/// `GpuContext::render_window` and no row tells its window that its frame
+/// settled.
 #[cfg(feature = "testing")]
 #[test]
 fn a_window_frame_without_a_texture_answers_its_acquisition() {
@@ -1907,8 +1909,9 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
         ),
     ] {
         let (mut context, factory) = noop_context();
+        let target = Arc::new(crate::testing::FakeWindow::new(7));
         let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
+            .create(Arc::clone(&target) as _)
             .expect("the no-op backend makes a surface for any window");
         let window = WindowSlot::configured_without_capabilities(surface, (32, 16), acquire);
         let slot = crate::executor::SlotMint::default()
@@ -1956,6 +1959,11 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             frame(),
             (next, keeps_surface),
             "{acquire:?}: the second frame"
+        );
+        assert_eq!(
+            target.frames_settled(),
+            2,
+            "{acquire:?}: each frame that presented nothing told the window"
         );
     }
 }

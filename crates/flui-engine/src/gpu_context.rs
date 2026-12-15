@@ -575,7 +575,17 @@ impl GpuContext {
         damage: DamageRegion,
         at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome> {
-        self.draw_window(slot, scene, WindowDraw::Frame { damage, frame, at })
+        let outcome = self.draw_window(slot, scene, WindowDraw::Frame { damage, frame, at });
+        // A frame that ends without a present, on any path, holds nothing
+        // back on a host that waits for the frame under way (Wayland's
+        // configure); the frame's settlement then wakes the window.
+        if !matches!(outcome, Ok(PresentOutcome::Presented))
+            && let Some(ContextSlot::Window(window)) =
+                self.slots.get(slot).map(|record| &record.target)
+        {
+            window.surface_target().frames_settled_notify();
+        }
+        outcome
     }
 
     fn draw_window(

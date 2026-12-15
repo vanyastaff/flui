@@ -388,6 +388,12 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
+    /// What the window's surfaces are made over, which the slot tells of its
+    /// presents.
+    pub(crate) fn surface_target(&self) -> &Arc<dyn SurfaceTarget> {
+        &self.target
+    }
+
     /// The working format and size the painter renders the next frame in;
     /// `None` while the slot has nothing to present into.
     pub(crate) fn target_format(&self) -> Option<(wgpu::TextureFormat, (u32, u32))> {

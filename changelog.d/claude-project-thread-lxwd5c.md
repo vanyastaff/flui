@@ -1,9 +1,9 @@
 ### Added
 
 - **`flui-platform`**: `SurfaceTarget::frames_settled_notify`, which the app
-  runner calls once no frame of the window is on its way to a present. A host
-  that waits on the frame under way (Wayland) stops waiting; the default does
-  nothing.
+  runner and the renderer call once no frame of the window is on its way to a
+  present. A host that waits on the frame under way (Wayland) stops waiting;
+  the default does nothing.
 
 ### Fixed
 
