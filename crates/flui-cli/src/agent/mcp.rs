@@ -562,12 +562,16 @@ mod tests {
     use flui_protocol::wait::WaitParams;
 
     use super::*;
-
     /// A stand-in app on a Unix socket that closes its first connection on the first request,
     /// unanswered, and answers each request on the connections after it; the call makes one of
-    /// `method` through [`Live`] and answers the call's outcome and every request the app read.
+    /// `method` with `params` through [`Live`] and answers the call's outcome and every request the
+    /// app read.
+    /// `method` with `params` through [`Live`] and answers the call's outcome and every request the app read.
     #[cfg(unix)]
-    fn call_through_a_broken_connection(method: &str) -> (Result<Value, Failure>, Vec<String>) {
+    fn call_through_a_broken_connection(
+        method: &str,
+        params: Value,
+    ) -> (Result<Value, Failure>, Vec<String>) {
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
@@ -624,33 +628,45 @@ mod tests {
             asked
         });
         let mut live = Live::new(Some(session));
-        let outcome = live.call(
-            method,
-            json!({ "window": "w1", "state": "building" }),
-            Duration::ZERO,
-        );
+        let outcome = live.call(method, params, Duration::ZERO);
         drop(live);
         done.send(()).expect("the stand-in waits");
         (outcome, app.join().expect("the stand-in app"))
     }
 
     /// A call that reached the app before its connection broke goes again on a new connection
-    /// only when it repeats: a build status does, an act does not.
-    /// Fails if `overlay.show_build_status` is not resent or an act is.
+    /// only when it repeats (ADR-0421 §4): a build status does; a start, which leaves the app as
+    /// it was but makes a span, does not, and neither does an act.
+    /// Fails if `overlay.show_build_status` is not resent, or if `perf.start` or an `element.tap`
+    /// whose parameters are the protocol's is.
     #[cfg(unix)]
     #[test]
-    fn a_call_whose_connection_broke_goes_again_only_when_it_leaves_the_app_as_it_was() {
-        let (outcome, asked) = call_through_a_broken_connection("overlay.show_build_status");
+    fn a_call_whose_connection_broke_goes_again_only_when_it_repeats() {
+        let (outcome, asked) = call_through_a_broken_connection(
+            "overlay.show_build_status",
+            json!({ "window": "w1", "state": "building" }),
+        );
         assert!(
             outcome.is_ok(),
-            "the annotation is answered on the new connection: {outcome:?}"
+            "the build status is answered on the new connection: {outcome:?}"
         );
         assert_eq!(
             asked,
             ["overlay.show_build_status", "overlay.show_build_status"]
         );
 
-        let (outcome, asked) = call_through_a_broken_connection("element.tap");
+        let (outcome, asked) =
+            call_through_a_broken_connection("perf.start", json!({ "window": "w1" }));
+        assert!(
+            matches!(outcome, Err(Failure::Transport(_))),
+            "a start that may have made a span is not sent again: {outcome:?}"
+        );
+        assert_eq!(asked, ["perf.start"]);
+
+        let (outcome, asked) = call_through_a_broken_connection(
+            "element.tap",
+            json!({ "target": { "locator": { "identifier": "go" } } }),
+        );
         assert!(
             matches!(outcome, Err(Failure::Transport(_))),
             "an act that may have run is not sent again: {outcome:?}"
@@ -661,7 +677,7 @@ mod tests {
     /// Which calls [`resendable`] lets go again: exactly those that repeat, a read and a build
     /// status, never a start, a stop or an act.
     #[test]
-    fn a_broken_call_goes_again_only_when_it_leaves_the_app_as_it_was() {
+    fn a_broken_call_goes_again_only_when_it_repeats() {
         let window = json!("w1");
         let cases = [
             ("window.snapshot", json!({ "window": window }), true),
