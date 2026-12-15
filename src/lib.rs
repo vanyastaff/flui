@@ -108,7 +108,6 @@ returned request or poll `try_result` to obtain the window result."
 //! | `single-instance` | off | one instance per user session on Linux and Windows (`Application::single_instance`): a later launch hands the running instance its links and files; off, each launch is a process of its own, and `flui build` and `flui run` refuse a desktop build of an application that declares URL schemes or file types |
 //! | `unstable-input` | off | `flui::platform::input_capabilities` and `flui::platform::haptics`, the unstable input vocabulary (ADR-0213 §5, ADR-0210 §9) |
 //! | `native` | off | `flui::native`, the operating systems' window extensions (Evolving, ADR-0089 §5) |
-//! | `unstable-windows` | off | `app::open_window`, `app::open_secondary_window` and `app::WindowPolicy`: windows beyond the first (unstable) |
 //! | `devtools` | off | `flui::devtools`: the frame profiler, timeline and inspector counters |
 //! | `driver` | off | the driver agent in an optimized build; every debug build serves its windows to a driver launched with an endpoint (ADR-0239) |
 //! | `release-max-level-info` | off | no `trace!` or `debug!` call site, FLUI's or the application's, in a build without debug assertions (ADR-0398); `flui build --release` and `flui run --release` turn it on, a plain `cargo build --release` does not, and `profiling` and agent builds keep every span |
@@ -123,16 +122,11 @@ returned request or poll `try_result` to obtain the window result."
 //! installs with `app::AppConfig::dev_reload`; the facade re-exports no
 //! package for it (ADR-0311 §6).
 //!
-//! `native` and `unstable-windows` are absent without their feature:
+//! `native` is absent without its feature:
 //!
 #![cfg_attr(not(feature = "native"), doc = "```compile_fail,E0432")]
 #![cfg_attr(feature = "native", doc = "```")]
 //! use flui::native::HostWindow;
-//! ```
-//!
-#![cfg_attr(not(feature = "unstable-windows"), doc = "```compile_fail,E0432")]
-#![cfg_attr(feature = "unstable-windows", doc = "```no_run")]
-//! use flui::app::WindowPolicy;
 //! ```
 //!
 //! # Using a design system

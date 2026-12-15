@@ -662,7 +662,7 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
     /// the default synchronous `Ready` resolution to the deferred
     /// `Pending` arm a backend that defers a call after
     /// `on_ready` would return — a test-only seam for exercising Pending-arm completion
-    /// paths (e.g. `flui-app`'s `open_secondary_window`) without a real
+    /// paths (e.g. `flui-app`'s main window) without a real
     /// event loop. Must be called before [`Platform::run`]; the returned
     /// [`HeadlessDeferredWindowOpens`] resolves each request in FIFO order,
     /// on demand, via [`HeadlessDeferredWindowOpens::resolve_next`].
