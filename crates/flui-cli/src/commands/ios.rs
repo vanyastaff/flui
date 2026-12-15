@@ -106,41 +106,108 @@ pub(super) fn resolve_simulator(udid: &str) -> CliResult<Simulator> {
             })
         })
         .ok_or_else(|| invalid("selected runtime disappeared from inventory"))?;
-    let triple = architecture_triple(&architecture, runtime.get("supportedArchitectures"))?;
+    let triple = architecture_triple(
+        &architecture,
+        runtime.get("supportedArchitectures"),
+        SimulatorArchitecture::HOST,
+    )?;
     Ok(Simulator {
         udid: udid.into(),
         triple: triple.into(),
         version,
     })
 }
-fn architecture_triple(
-    bytes: &[u8],
-    supported: Option<&serde_json::Value>,
-) -> CliResult<&'static str> {
-    let architecture = std::str::from_utf8(bytes)
-        .map_err(|_| invalid("SIMULATOR_ARCHS is not UTF-8"))?
-        .trim();
-    let triple = match architecture {
-        "arm64" => "aarch64-apple-ios-sim",
-        "x86_64" => "x86_64-apple-ios",
-        _ => {
-            return Err(invalid(
-                "SIMULATOR_ARCHS must contain exactly one supported architecture (arm64 or x86_64)",
-            ));
-        }
+/// An architecture a simulator's processes run as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SimulatorArchitecture {
+    Arm64,
+    X86_64,
+}
+
+impl SimulatorArchitecture {
+    /// What a simulator runs natively on the Mac this CLI was built for:
+    /// `arm64` on Apple silicon, `x86_64` on Intel.
+    const HOST: Self = if cfg!(target_arch = "aarch64") {
+        Self::Arm64
+    } else {
+        Self::X86_64
     };
-    if let Some(supported) = supported {
-        let supported = supported
-            .as_array()
-            .filter(|values| !values.is_empty() && values.iter().all(serde_json::Value::is_string))
-            .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))?;
-        if !supported.iter().any(|value| value == architecture) {
-            return Err(invalid(
-                "selected device architecture conflicts with its runtime supportedArchitectures",
-            ));
+
+    /// The name CoreSimulator gives it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Arm64 => "arm64",
+            Self::X86_64 => "x86_64",
         }
     }
-    Ok(triple)
+
+    const fn other(self) -> Self {
+        match self {
+            Self::Arm64 => Self::X86_64,
+            Self::X86_64 => Self::Arm64,
+        }
+    }
+
+    /// The Rust target of a simulator build for it.
+    const fn triple(self) -> &'static str {
+        match self {
+            Self::Arm64 => "aarch64-apple-ios-sim",
+            Self::X86_64 => "x86_64-apple-ios",
+        }
+    }
+}
+
+/// The Rust target for a simulator that reports `reported` as its
+/// `SIMULATOR_ARCHS`, on a Mac whose own architecture is `host`. A device
+/// names one architecture or several separated by spaces: a universal runtime
+/// on Apple silicon runs `arm64` natively and `x86_64` through Rosetta. The
+/// build is for the Mac's own where the device names it, else for the other,
+/// and only for one the device's runtime lists too where it lists any
+/// (`supportedArchitectures`); a device that reports none is read from that
+/// list.
+fn architecture_triple(
+    reported: &[u8],
+    supported: Option<&serde_json::Value>,
+    host: SimulatorArchitecture,
+) -> CliResult<&'static str> {
+    let reported =
+        std::str::from_utf8(reported).map_err(|_| invalid("SIMULATOR_ARCHS is not UTF-8"))?;
+    let supported = supported
+        .map(|supported| {
+            supported
+                .as_array()
+                .filter(|values| !values.is_empty())
+                .and_then(|values| {
+                    values
+                        .iter()
+                        .map(serde_json::Value::as_str)
+                        .collect::<Option<Vec<&str>>>()
+                })
+                .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))
+        })
+        .transpose()?;
+    let named = reported.split_ascii_whitespace().collect::<Vec<&str>>();
+    let runs = if named.is_empty() {
+        supported.as_deref().unwrap_or(&[])
+    } else {
+        &named[..]
+    };
+    let listed = |name: &str| {
+        supported
+            .as_deref()
+            .is_none_or(|supported| supported.contains(&name))
+    };
+    let Some(architecture) = [host, host.other()]
+        .into_iter()
+        .find(|candidate| runs.contains(&candidate.name()) && listed(candidate.name()))
+    else {
+        return Err(invalid(format!(
+            "no architecture FLUI builds a simulator app for (arm64, x86_64) is named by the simulator and by its runtime: SIMULATOR_ARCHS is {:?}, supportedArchitectures {}",
+            reported.trim(),
+            supported.map_or_else(|| "is not listed".to_owned(), |list| format!("{list:?}")),
+        )));
+    };
+    Ok(architecture.triple())
 }
 pub(super) fn configured_bundle(root: &Path) -> CliResult<Option<AppBundle>> {
     let path = root.join("flui.toml");
@@ -289,7 +356,7 @@ fn launched_pid(output: &[u8], identifier: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::launched_pid;
+    use super::{SimulatorArchitecture, architecture_triple, launched_pid};
 
     #[test]
     fn the_launched_process_is_read_from_what_simctl_prints() {
@@ -309,5 +376,68 @@ mod tests {
             assert_eq!(launched_pid(output.as_bytes(), id), expected, "{output:?}");
         }
         assert_eq!(launched_pid(&[0xff, 0xfe], id), None, "not UTF-8");
+    }
+
+    #[test]
+    fn a_simulator_is_built_for_the_macs_own_architecture_where_it_runs_it() {
+        use SimulatorArchitecture::{Arm64, X86_64};
+        const ARM: &str = "aarch64-apple-ios-sim";
+        const INTEL: &str = "x86_64-apple-ios";
+        let both = serde_json::json!(["arm64", "x86_64"]);
+        let arm = serde_json::json!(["arm64"]);
+        let intel = serde_json::json!(["x86_64"]);
+        for (reported, supported, host, expected) in [
+            ("arm64\n", None, Arm64, Some(ARM)),
+            ("x86_64\n", None, X86_64, Some(INTEL)),
+            // A universal runtime names both, in either order.
+            ("arm64 x86_64\n", Some(&both), Arm64, Some(ARM)),
+            ("arm64 x86_64\n", Some(&both), X86_64, Some(INTEL)),
+            ("x86_64 arm64", None, Arm64, Some(ARM)),
+            ("arm64\tx86_64\r\n", None, X86_64, Some(INTEL)),
+            // The other one, where the device does not run the Mac's own.
+            ("x86_64", Some(&both), Arm64, Some(INTEL)),
+            ("arm64", None, X86_64, Some(ARM)),
+            // A device that reports none is read from its runtime.
+            ("", Some(&arm), Arm64, Some(ARM)),
+            ("\n", Some(&both), X86_64, Some(INTEL)),
+            ("  ", Some(&intel), Arm64, Some(INTEL)),
+            ("", None, Arm64, None),
+            // A name is a whole word.
+            ("arm64e", None, Arm64, None),
+            ("i386", Some(&both), X86_64, None),
+            ("arm64,x86_64", None, Arm64, None),
+            // The runtime's list holds the choice wherever there is one.
+            ("arm64", Some(&intel), Arm64, None),
+            ("arm64 x86_64", Some(&intel), Arm64, Some(INTEL)),
+            ("x86_64", Some(&arm), X86_64, None),
+        ] {
+            let triple = architecture_triple(reported.as_bytes(), supported, host).ok();
+            assert_eq!(
+                triple, expected,
+                "{reported:?} with {supported:?} on {host:?}"
+            );
+        }
+        for malformed in [
+            serde_json::json!([]),
+            serde_json::json!(["arm64", 64]),
+            serde_json::json!("arm64"),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                architecture_triple(b"arm64", Some(&malformed), Arm64).is_err(),
+                "{malformed}"
+            );
+        }
+        assert!(
+            architecture_triple(&[0xff, 0xfe], None, Arm64).is_err(),
+            "not UTF-8"
+        );
+        let refusal = architecture_triple(b"riscv64\n", Some(&arm), X86_64)
+            .expect_err("no architecture FLUI builds for")
+            .to_string();
+        assert!(
+            refusal.contains("\"riscv64\"") && refusal.contains("[\"arm64\"]"),
+            "the refusal names what was read: {refusal}"
+        );
     }
 }
