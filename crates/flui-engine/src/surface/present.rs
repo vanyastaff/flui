@@ -684,4 +684,24 @@ mod surface_acquisition_tests {
             assert_eq!(doubled(answer), mapped);
         }
     }
+
+    /// An answer of wgpu that carries no texture keeps its name in the
+    /// seam's.
+    ///
+    /// Red-check: swap two arms of the `From` impl and a row no longer
+    /// matches.
+    #[test]
+    fn an_answer_of_wgpu_without_a_texture_keeps_its_name() {
+        let named: [(wgpu::CurrentSurfaceTexture, SurfaceAcquireOutcome<()>); 5] = [
+            (wgpu::CurrentSurfaceTexture::Timeout, Timeout),
+            (wgpu::CurrentSurfaceTexture::Occluded, Occluded),
+            (wgpu::CurrentSurfaceTexture::Outdated, Outdated),
+            (wgpu::CurrentSurfaceTexture::Lost, Lost),
+            (wgpu::CurrentSurfaceTexture::Validation, Validation),
+        ];
+        for (answer, expected) in named {
+            let seam = SurfaceAcquireOutcome::<wgpu::SurfaceTexture>::from(answer);
+            assert_eq!(seam.map(|_texture| ()), expected);
+        }
+    }
 }

@@ -2227,17 +2227,41 @@ fn a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture() 
 
 /// A wide-gamut window draws in a working format its swapchain's is
 /// converted from, so its frame reaches the surface's texture through the
-/// conversion blit: wgpu refuses no call of that frame, whose blit pipeline
-/// and passes are made for two formats.
+/// conversion blit: one render pass more than the same frame drawn straight
+/// into a texture, and wgpu refuses no call of that frame, whose blit
+/// pipeline and passes are made for two formats.
 ///
 /// Red-check: make the conversion blit's pipeline for the working format in
-/// place of the swapchain's and wgpu refuses the pass that draws with it.
+/// place of the swapchain's and wgpu refuses the pass that draws with it;
+/// drop the blit from `FrameProtocol::run` and the frame counts the direct
+/// window's passes.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
     use crate::{
         executor::{PresentOutcome, RasterBackend},
+        surface::slot::WindowSlot,
         testing::ScriptedAcquire,
+    };
+
+    // The passes the same frame takes in a window that draws straight into
+    // its texture, with no blit of either kind.
+    let direct_passes = {
+        let (mut context, slot, _shown, refused) = noop_context_with_a_window(|surface| {
+            WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Success)
+                .offering_copy_src()
+        });
+        let counters = window_frame(
+            &mut context,
+            slot,
+            drawn_frame(),
+            &square_and_glyph(),
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        )
+        .1
+        .expect("a presented frame committed a pass");
+        assert_eq!(configures_refused(&refused), 0, "wgpu refused no call");
+        counters.gpu.render_passes
     };
 
     let ((mut context, slot, shown, refused), wide) =
@@ -2271,9 +2295,12 @@ fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
         "{answered:?}"
     );
     assert_eq!(shown.announced_presents(), [Some(first)]);
-    assert!(
-        counters.is_some_and(|counters| counters.gpu.draws > 0),
-        "the frame drew: {counters:?}"
+    let counters = counters.expect("a presented frame committed a pass");
+    assert!(counters.gpu.draws > 0, "the frame drew: {counters:?}");
+    assert_eq!(
+        counters.gpu.render_passes,
+        direct_passes + 1,
+        "the frame's own passes, then the conversion blit's"
     );
     assert_eq!(
         configures_refused(&refused),
@@ -2303,11 +2330,13 @@ fn a_suboptimal_window_frame_presents_configures_and_presents_once_more() {
     let first = drawn_frame();
     let second = frame_after(first);
     let one_pass = {
-        let (mut context, slot, _shown, _refused) =
+        let (mut context, slot, _shown, refused) =
             noop_context_with_a_scripted_window(ScriptedAcquire::Success);
-        window_frame(&mut context, slot, first, &scene, full())
+        let counters = window_frame(&mut context, slot, first, &scene, full())
             .1
-            .expect("a presented frame committed a pass")
+            .expect("a presented frame committed a pass");
+        assert_eq!(configures_refused(&refused), 0, "wgpu refused no call");
+        counters
     };
 
     let (mut context, slot, shown, refused) =

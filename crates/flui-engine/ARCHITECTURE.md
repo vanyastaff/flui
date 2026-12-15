@@ -876,9 +876,9 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   and a released surface leaves none. The slot's frame tests run on wgpu's no-op backend, whose
   surface hands out no texture and whose adapter refuses every surface configure. A scripted
   acquisition (`testing::AcquireScript`) hands the slot an offscreen texture of its
-  configuration's size, format and usage in place of the surface's; the refused configures count
-  the ones the slot made, and any other call wgpu refuses fails the test
-  (`testing::RefusedCalls`). What only a surface's own texture reaches is a
+  configuration's size, format and usage in place of the surface's; a test that reads what wgpu
+  refused (`testing::RefusedCalls`) counts by the refused configures the ones the slot made, and
+  fails on any other refused call. What only a surface's own texture reaches is a
   [gap](../../docs/gaps.md#no-engine-test-presents-to-a-surface).
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass
   through to wgpu and are unified per target by `Cargo.toml`, whose per-target entries must stay
