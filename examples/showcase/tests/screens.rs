@@ -7,13 +7,13 @@ use flui::geometry::DevicePixelRatio;
 use flui::prelude::*;
 use flui::testing::golden::{self, Held};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_showcase::{ScreenSize, home, pulse, trips};
+use flui_showcase::{ScreenSize, hero, home, pulse, trips};
 
-/// Settles `view` in a window of `size` at two device pixels per logical pixel, writes it to
+/// Settles `view` in a window of `size` at `scale` device pixels per logical pixel, writes it to
 /// `FLUI_SHOWCASE_SHOTS` when that is set, and holds it as the golden `name`.
-fn hold(view: impl IntoView, size: ScreenSize, name: &str) {
-    let two = DevicePixelRatio::try_new(2.0).expect("2 is a device pixel ratio");
-    let window = TestWindow::new(WindowSpec::new(size.width, size.height).scale(two));
+fn hold(view: impl IntoView, size: ScreenSize, scale: f64, name: &str) {
+    let scale = DevicePixelRatio::try_new(scale).expect("a device pixel ratio");
+    let window = TestWindow::new(WindowSpec::new(size.width, size.height).scale(scale));
     let goldens = golden::goldens!();
     let mut t = Tester::mount_in(view, window);
     let mut settled = t.settle();
@@ -36,15 +36,20 @@ fn hold(view: impl IntoView, size: ScreenSize, name: &str) {
 
 #[test]
 fn pulse_holds_its_golden() {
-    hold(pulse::Pulse, pulse::SIZE, "pulse");
+    hold(pulse::Pulse, pulse::SIZE, 2.0, "pulse");
 }
 
 #[test]
 fn trips_holds_its_golden() {
-    hold(trips::Trips, trips::SIZE, "trips");
+    hold(trips::Trips, trips::SIZE, 2.0, "trips");
 }
 
 #[test]
 fn home_holds_its_golden() {
-    hold(home::Home, home::SIZE, "home");
+    hold(home::Home, home::SIZE, 2.0, "home");
+}
+
+#[test]
+fn the_hero_holds_its_golden() {
+    hold(hero::Hero, hero::SIZE, 1.5, "hero");
 }

@@ -14,6 +14,7 @@
 
 pub mod pulse;
 
+pub mod hero;
 pub mod home;
 pub mod trips;
 
