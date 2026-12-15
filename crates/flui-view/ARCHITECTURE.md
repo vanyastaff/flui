@@ -380,6 +380,20 @@ still reaches its caller, the binding. Pinned by
 `a_panicking_wake_still_reports_the_committed_selection` and
 `a_failing_wake_during_an_update_is_reported_not_unwound`.
 
+**Decision 6 (what a disposal schedules is built in its frame):**
+An element under a global key that leaves the tree waits in the inactive list
+and is disposed when the pass finalizes, after the elements that replace it
+have mounted. A disposal that hands work to an element that stays (an
+`Overlay` passing its handle to the overlay that mounted over the same handle
+beside it) schedules a rebuild then. `draw_frame_impl` builds what
+finalization left dirty and finalizes again, at most `FINALIZE_REBUILDS`
+times, so the frame never shows the gap; work left past the bound waits for
+the next frame, which its schedule requested. Flutter unmounts the inactive
+elements under `lockState` and asserts on a `markNeedsBuild` there
+(`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`
+and `:5392`), so a hand-over at disposal cannot be written at all. Pinned by
+`a_rebuild_a_disposal_schedules_is_built_in_the_same_frame`.
+
 ### Render children adopt themselves at mount
 
 **Rule:** a render child enters the render tree by adopting ITSELF at mount

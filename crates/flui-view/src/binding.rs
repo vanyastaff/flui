@@ -116,6 +116,11 @@ pub struct WidgetsBinding {
     debug_building_dirty_elements: Cell<bool>,
 }
 
+/// How many times a build pass rebuilds what its finalization scheduled. A
+/// hand-over needs one; the bound keeps a disposal that schedules a build that
+/// disposes again from looping within the frame.
+const FINALIZE_REBUILDS: usize = 2;
+
 /// Which build pass of a frame [`WidgetsBinding::draw_frame_impl`] runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuildPass {
@@ -949,7 +954,12 @@ impl WidgetsBinding {
 
         before_finalize();
 
-        // Finalization phase: unmount inactive elements
+        // Finalization phase: unmount inactive elements. A disposal can hand
+        // work to an element that stays (an `Overlay` taking over the handle
+        // its leaving twin served): what it schedules is built, and what that
+        // build removes finalized, in this frame, so the frame never shows
+        // the gap. The repeats are bounded; work left past them waits for the
+        // next frame, which its schedule requested.
         {
             let WidgetsBindingInner {
                 ref mut build_owner,
@@ -957,6 +967,13 @@ impl WidgetsBinding {
                 ..
             } = *inner;
             build_owner.finalize_tree(element_tree);
+            for _ in 0..FINALIZE_REBUILDS {
+                if !build_owner.has_dirty_elements() {
+                    break;
+                }
+                build_owner.build_scope(element_tree);
+                build_owner.finalize_tree(element_tree);
+            }
         }
 
         // `debug_building_dirty_elements` resets when `_building_guard`
