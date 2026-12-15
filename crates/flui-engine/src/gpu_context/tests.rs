@@ -1492,13 +1492,14 @@ fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
 }
 
 /// A no-op context holding one scripted window of `size`, whose surface
-/// offers BGRA8 in sRGB and Display P3 and is asked for a wide gamut, and a
+/// offers BGRA8 in sRGB and Display P3 with `usages` and is asked for a wide gamut, and a
 /// Display P3 display's colour: on that display the window's frames draw in
 /// a working format its swapchain's is converted from. Its acquisitions
 /// answer `answers`.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 fn noop_context_with_a_scripted_wide_gamut_window(
     size: (u32, u32),
+    usages: wgpu::TextureUsages,
     answers: impl Into<crate::testing::AcquireScript>,
 ) -> (WindowUnderTest, flui_platform::DisplayColor) {
     use std::sync::Arc;
@@ -1521,7 +1522,7 @@ fn noop_context_with_a_scripted_wide_gamut_window(
                 }],
                 present_modes: vec![wgpu::PresentMode::Fifo],
                 alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
-                usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usages,
             },
             hdr: wgpu::DisplayHdrInfo::default(),
             working_renderable: true,
@@ -1541,6 +1542,7 @@ fn noop_context_with_a_wide_gamut_window(
 ) -> (GpuContext, SlotId, flui_platform::DisplayColor) {
     let ((context, slot, _shown, _refused), wide) = noop_context_with_a_scripted_wide_gamut_window(
         size,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
         crate::testing::ScriptedAcquire::Timeout,
     );
     (context, slot, wide)
@@ -2227,14 +2229,17 @@ fn a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture() 
 
 /// A wide-gamut window draws in a working format its swapchain's is
 /// converted from, so its frame reaches the surface's texture through the
-/// conversion blit: one render pass more than the same frame drawn straight
+/// conversion blit, whether or not its surface offers `COPY_SRC`: one render
+/// pass more than the same frame drawn straight
 /// into a texture, and wgpu refuses no call of that frame, whose blit
 /// pipeline and passes are made for two formats.
 ///
 /// Red-check: make the conversion blit's pipeline for the working format in
 /// place of the swapchain's and wgpu refuses the pass that draws with it;
 /// drop the blit from `FrameProtocol::run` and the frame counts the direct
-/// window's passes.
+/// window's passes; answer for the surface's `COPY_SRC` alone in
+/// `Configured::needs_intermediate` and the row that offers it draws straight
+/// into its texture, one pass short.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
@@ -2264,49 +2269,93 @@ fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
         counters.gpu.render_passes
     };
 
-    let ((mut context, slot, shown, refused), wide) =
-        noop_context_with_a_scripted_wide_gamut_window((32, 16), ScriptedAcquire::Success);
-    RasterBackend::set_display_color(&mut context, slot, wide)
-        .expect("the surface offers the display's gamut");
-    assert_eq!(
-        configures_refused(&refused),
-        1,
-        "the colour change configured the surface"
-    );
-    let formats = context
-        .window_slot(slot)
-        .and_then(|(window, gpu)| window.expected_formats(&gpu))
-        .expect("the window holds a surface");
-    assert_ne!(
-        formats.working, formats.presented,
-        "the frame draws in one format and presents in another"
-    );
+    // Offering `COPY_SRC` changes nothing: a frame its swapchain's format is
+    // converted from never draws straight into the texture.
+    for usages in [
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    ] {
+        let ((mut context, slot, shown, refused), wide) =
+            noop_context_with_a_scripted_wide_gamut_window(
+                (32, 16),
+                usages,
+                ScriptedAcquire::Success,
+            );
+        RasterBackend::set_display_color(&mut context, slot, wide)
+            .expect("the surface offers the display's gamut");
+        assert_eq!(
+            configures_refused(&refused),
+            1,
+            "{usages:?}: the colour change configured the surface"
+        );
+        let formats = context
+            .window_slot(slot)
+            .and_then(|(window, gpu)| window.expected_formats(&gpu))
+            .expect("the window holds a surface");
+        assert_ne!(
+            formats.working, formats.presented,
+            "{usages:?}: the frame draws in one format and presents in another"
+        );
 
-    let first = drawn_frame();
+        let first = drawn_frame();
+        let (answered, counters) = window_frame(
+            &mut context,
+            slot,
+            first,
+            &square_and_glyph(),
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        );
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{usages:?}: {answered:?}"
+        );
+        assert_eq!(shown.announced_presents(), [Some(first)], "{usages:?}");
+        let counters = counters.expect("a presented frame committed a pass");
+        assert!(
+            counters.gpu.draws > 0,
+            "{usages:?}: the frame drew: {counters:?}"
+        );
+        assert_eq!(
+            counters.gpu.render_passes,
+            direct_passes + 1,
+            "{usages:?}: the frame's own passes, then the conversion blit's"
+        );
+        assert_eq!(
+            configures_refused(&refused),
+            0,
+            "{usages:?}: no configure, and no other refusal"
+        );
+    }
+}
+
+/// A window frame the submission ledger refuses after its acquisition handed
+/// out a texture answers the refusal: the texture is dropped unpresented, no
+/// present is announced and no counters are delivered.
+///
+/// Red-check: unwrap what `FrameProtocol::run` answers in
+/// `WindowSlot::present` and the frame panics where it answered the refusal.
+#[cfg(feature = "testing")]
+#[test]
+fn a_window_frame_refused_after_its_acquisition_announces_no_present() {
+    use crate::testing::ScriptedAcquire;
+
+    let (mut context, slot, shown, refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    context.limit_submissions(0);
     let (answered, counters) = window_frame(
         &mut context,
         slot,
-        first,
+        drawn_frame(),
         &square_and_glyph(),
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     assert!(
-        matches!(answered, Ok(PresentOutcome::Presented)),
+        matches!(answered, Err(crate::error::Error::GpuBackpressure)),
         "{answered:?}"
     );
-    assert_eq!(shown.announced_presents(), [Some(first)]);
-    let counters = counters.expect("a presented frame committed a pass");
-    assert!(counters.gpu.draws > 0, "the frame drew: {counters:?}");
-    assert_eq!(
-        counters.gpu.render_passes,
-        direct_passes + 1,
-        "the frame's own passes, then the conversion blit's"
-    );
-    assert_eq!(
-        configures_refused(&refused),
-        0,
-        "no configure, and no other refusal"
-    );
+    assert_eq!(shown.announced_presents(), []);
+    assert_eq!(counters, None);
+    assert_eq!(configures_refused(&refused), 0, "wgpu refused no call");
 }
 
 /// A suboptimal texture is presented, then its surface is configured again
