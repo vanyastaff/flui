@@ -37,8 +37,8 @@ use flui_protocol::{
     inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
     locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
     session::ClientRole, session::Empty, session::Placement, session::Platform,
-    session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition,
-    wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
+    wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -47,7 +47,7 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReplySender, Served, record_issued, record_issued_matches,
     record_issued_outcome, record_issued_wait, send_reply,
 };
-use super::agent_input::{self, HoldsAsk};
+use super::agent_input;
 use super::agent_inspect::InspectTarget;
 use super::agent_journal;
 use super::agent_log;
@@ -359,14 +359,16 @@ impl UiRuntime {
         call: WindowCall,
         report: &mut DrainReport,
     ) {
+        // The ask of what the lease holds is the one call that is no window method.
+        let call = match call.open_holds() {
+            Ok(reply) => return self.serve_holds(presentation, lease, &reply, report),
+            Err(call) => call,
+        };
         let window = super::agent::window_of(presentation);
         let state = self.presentations.get(presentation);
-        let leased = state.and_then(|state| {
-            Self::with_leases(state, |leases| leases.role_of(lease))
-                .flatten()
-                .map(|role| (state, role))
-        });
-        let Some((state, role)) = leased else {
+        let role = state
+            .and_then(|state| Self::with_leases(state, |leases| leases.role_of(lease)).flatten());
+        let Some(role) = role else {
             let gone = if state.is_some() {
                 AgentError::LeaseEnded
             } else {
@@ -375,19 +377,6 @@ impl UiRuntime {
             refuse_call(call, &gone.into_error(window));
             report.dropped_stale += 1;
             return;
-        };
-        // The ask of what the lease holds is the one call that is no window method: answered
-        // once the input jobs and held acts of the calls the lease sent before it are done, so
-        // the answer reads what those calls did.
-        let call = match call.open_holds() {
-            Ok(reply) => {
-                let reply =
-                    ReplySender::new(reply, window, super::agent::issued_of(state), |_, _| {});
-                self.ask_lease_holds(state, HoldsAsk::new(lease, reply));
-                report.invoked += 1;
-                return;
-            }
-            Err(call) => call,
         };
         macro_rules! dispatch {
             ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
@@ -405,6 +394,50 @@ impl UiRuntime {
             }};
         }
         flui_protocol::for_each_window_method!(dispatch)
+    }
+
+    /// Answers the ask of what `lease` holds in `presentation` (`session.holds`, ADR-0421 §6) in
+    /// the drain that takes it: the lease's record and the input it holds now, with
+    /// `input_queued` set while input its earlier calls queued is still to play. A lease no
+    /// longer in the table is answered `gone`. A panic while the record is read answers the ask
+    /// `platform` (`AgentError::Panicked`) before it continues, so the asker never finds the reply
+    /// dropped unsent while the owner lives.
+    fn serve_holds(
+        &self,
+        presentation: PresentationId,
+        lease: LeaseId,
+        reply: &Reply<WindowHolds>,
+        report: &mut DrainReport,
+    ) {
+        let window = super::agent::window_of(presentation);
+        let read = catch(|| {
+            if self.presentations.get(presentation).is_none() {
+                return Err(AgentError::PresentationGone);
+            }
+            self.lease_holds(presentation, lease)
+                .ok_or(AgentError::LeaseEnded)
+        });
+        match read {
+            Ok(answer) => {
+                if answer.is_ok() {
+                    report.invoked += 1;
+                } else {
+                    report.dropped_stale += 1;
+                }
+                // The asker's waker runs contained inside the send.
+                reply.send(answer.map_err(|error| error.into_error(window)));
+            }
+            Err(payload) => {
+                report.invoked += 1;
+                let mut first = FirstPanic::from(payload);
+                first.contain(|| reply.send(Err(AgentError::Panicked.into_error(window))));
+                if self.has_queued_work() {
+                    // The owner wake runs contained before the panic continues.
+                    first.contain(|| self.sender_prototype.wake_owner());
+                }
+                first.resume();
+            }
+        }
     }
 }
 

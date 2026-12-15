@@ -514,8 +514,10 @@ impl UiRuntime {
     }
 
     /// What lease `lease` of `presentation` holds (`session.holds`, ADR-0421 §6): its record in
-    /// the table and the input it holds in the window. `None` once the lease is out of the table
-    /// (its end or the window's close took it). Reads only; no code outside the runtime runs.
+    /// the table, the input it holds in the window now, and whether input of its earlier calls
+    /// is still to play there (a job queued or playing, or an act held). `None` once the lease is
+    /// out of the table (its end or the window's close took it). Reads only; no code outside the
+    /// runtime runs.
     pub(super) fn lease_holds(
         &self,
         presentation: PresentationId,
@@ -525,14 +527,19 @@ impl UiRuntime {
         let window = window_of(presentation);
         let mut holds =
             Self::with_leases(state, |leases| leases.record_of(lease, window)).flatten()?;
+        let (held, queued) = {
+            let input = state.agent_input.borrow();
+            (input.held_by(lease), input.has_work_of(lease))
+        };
         let HeldInput {
             pointers,
             keys,
             gesture,
-        } = state.agent_input.borrow().held_by(lease);
+        } = held;
         holds.pointers = pointers;
         holds.keys = keys;
         holds.gesture = gesture;
+        holds.input_queued = queued || state.agent_acts.borrow().holds_for(lease);
         Some(holds)
     }
 

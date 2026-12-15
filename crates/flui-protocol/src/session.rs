@@ -550,6 +550,11 @@ pub struct WindowHolds {
     pub keys: Vec<String>,
     /// Whether a scroll or trackpad gesture a source of the lease began is under way.
     pub gesture: bool,
+    /// Whether the lease has input still to play in the window: an `input.inject`, an act's input
+    /// or a release queued or playing, or an act held there (a gesture until its target turns
+    /// actionable, a scroll search until its element shows). `pointers`, `keys` and `gesture`
+    /// are what the window holds now, and may change when that input plays.
+    pub input_queued: bool,
     /// The rate the window's animation clock runs at for the lease, when it is not the
     /// presentation's own.
     #[cfg_attr(
@@ -577,6 +582,7 @@ impl WindowHolds {
             pointers: Vec::new(),
             keys: Vec::new(),
             gesture: false,
+            input_queued: false,
             clock_rate: None,
             span: false,
             recordings: Vec::new(),

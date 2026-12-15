@@ -90,13 +90,11 @@ pub(crate) trait AgentSide {
     );
 
     /// An owner turn ended without a frame: the acts, their queued input and the readings they owe
-    /// whose deadline passed are answered in the windows `turn` answers ([`Frameless`]), each ask
-    /// of what a lease holds whose lease's work is done is answered, and the waits agents parked
-    /// that hold without reading settledness see the window as it is.
+    /// whose deadline passed are answered in the windows `turn` answers ([`Frameless`]), and the
+    /// waits agents parked that hold without reading settledness see the window as it is.
     fn after_turn(&self, ui_runtime: &UiRuntime, turn: Frameless);
 
-    /// The frame boundary: input agents injected goes on, one tick, and each ask of what a lease
-    /// holds whose lease's work is done is answered.
+    /// The frame boundary: input agents injected goes on, one tick.
     fn advance_input(&self, ui_runtime: &UiRuntime, now: Instant);
 
     /// The frame boundary, before injected input goes on: the acts agents hold are attempted
@@ -231,15 +229,13 @@ impl AgentSide for AgentOwnerSide {
     fn after_turn(&self, ui_runtime: &UiRuntime, turn: Frameless) {
         // A held act whose deadline passed is answered on a turn without a frame too, and so are
         // the input an act queued that no frame started by its deadline and the reading an act
-        // owes that no frame came for, in a window no frame of this wake serves; then each ask of
-        // what a lease holds that no longer waits for the lease's input work or acts. The waits
-        // are evaluated whichever panics, and the first panic continues after all five.
+        // owes that no frame came for, in a window no frame of this wake serves. The waits are
+        // evaluated whichever panics, and the first panic continues after all four.
         let pass = Pass::Expired(turn);
         let mut first = FirstPanic::new();
         first.contain(|| ui_runtime.advance_held_acts(pass));
         first.contain(|| ui_runtime.expire_act_input(pass));
         first.contain(|| ui_runtime.expire_act_reads(turn));
-        first.contain(|| ui_runtime.answer_holds_asks());
         first.contain(|| ui_runtime.evaluate_agent_waits(false));
         first.resume();
     }

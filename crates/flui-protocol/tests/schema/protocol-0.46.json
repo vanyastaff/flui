@@ -12795,6 +12795,9 @@
         "gesture": {
           "type": "boolean"
         },
+        "input_queued": {
+          "type": "boolean"
+        },
         "keys": {
           "items": {
             "type": "string"
@@ -12835,6 +12838,7 @@
         "pointers",
         "keys",
         "gesture",
+        "input_queued",
         "span",
         "recordings",
         "subscriptions",

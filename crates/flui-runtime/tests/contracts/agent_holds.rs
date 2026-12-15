@@ -1,7 +1,7 @@
 //! `session.holds` over the agent's wire (ADR-0421 §6): what each of a connection's leases holds,
-//! window by window, asked through the lease and answered once the input and held acts of the
-//! calls sent before it are done, and the connection's subscriptions to the app's events beside
-//! them.
+//! window by window, asked through the lease and answered in the drain that takes the ask, with
+//! the input its earlier calls still have to play named, and the connection's subscriptions to
+//! the app's events beside them.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
@@ -225,6 +225,7 @@ fn session_holds_lists_what_each_lease_holds() {
                 "pointers": ["finger"],
                 "keys": ["Shift"],
                 "gesture": false,
+                "input_queued": false,
                 "clock_rate": 0.5,
                 "span": true,
                 "recordings": [recording],
@@ -250,6 +251,7 @@ fn session_holds_lists_what_each_lease_holds() {
                 "pointers": [],
                 "keys": [],
                 "gesture": false,
+                "input_queued": false,
                 "span": true,
                 "recordings": [observed_recording],
                 "subscriptions": [observed_subscription],
@@ -331,6 +333,7 @@ fn session_holds_leaves_out_a_window_that_closed_while_it_was_asked() {
                 "pointers": [],
                 "keys": [],
                 "gesture": false,
+                "input_queued": false,
                 "span": true,
                 "recordings": [],
                 "subscriptions": [],
@@ -373,18 +376,25 @@ fn time_out(
     late
 }
 
-/// The pointers and keys the one window of `held` lists.
-fn input_of(held: &Value) -> (Value, Value) {
+/// The input the one window of `held` holds, and whether the lease's input still has to play:
+/// its `pointers`, `keys`, `gesture` and `input_queued`.
+fn input_of(held: &Value) -> Value {
     let window = &held["windows"][0];
-    (window["pointers"].clone(), window["keys"].clone())
+    json!({
+        "pointers": window["pointers"],
+        "keys": window["keys"],
+        "gesture": window["gesture"],
+        "input_queued": window["input_queued"],
+    })
 }
 
-/// A mouse that only moved holds nothing. An `input.inject` that puts it down, still queued when
-/// its request timed out, is listed by a `session.holds` sent after it, and an
-/// `input.release_actions` still queued the same way is reflected too: the answer waits for the
-/// input work the lease queued before the ask.
+/// A mouse that only moved holds nothing and has nothing queued. An `input.inject` that puts it
+/// down, still queued when its request timed out, is named by a `session.holds` sent after it as
+/// input still to play, beside what the window holds before it plays; once it has played the
+/// answer lists the contact and nothing queued, the gesture of a lease that holds input left
+/// unset. An `input.release_actions` still queued the same way is named likewise.
 #[test]
-fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
+fn session_holds_names_the_input_its_lease_still_has_to_play() {
     let service = service(Limits::default(), None);
     let (mut host, _agent, _presses) = shown(&service);
     let waker = CountingWaker::new().shared().waker();
@@ -405,6 +415,7 @@ fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
             }]),
         ))
     };
+    let input = |pointers: &[&str], input_queued: bool| json!({ "pointers": pointers, "keys": [], "gesture": false, "input_queued": input_queued });
 
     let _ = result_of(ask(
         &mut driver,
@@ -422,7 +433,7 @@ fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
         "session.holds",
         &json!({}),
     ));
-    assert_eq!(input_of(&hovering), (json!([]), json!([])), "{hovering}");
+    assert_eq!(input_of(&hovering), input(&[], false), "{hovering}");
 
     let pressed_at = time_out(
         &mut driver,
@@ -438,7 +449,7 @@ fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
         ]),
         Instant::now(),
     );
-    let pressed = result_of(ask_at(
+    let pressing = result_of(ask_at(
         &mut driver,
         &mut host,
         &waker,
@@ -447,35 +458,113 @@ fn session_holds_answers_after_the_input_its_lease_queued_before_it() {
         &json!({}),
         pressed_at,
     ));
-    assert_eq!(
-        input_of(&pressed),
-        (json!(["mouse"]), json!([])),
-        "{pressed}"
-    );
-
-    // The press has played by now, whenever the ask before was answered: the release below is
-    // the one job of the lease queued.
+    assert_eq!(input_of(&pressing), input(&[], true), "{pressing}");
     for _ in 0..4 {
         let _ = host.pump(Duration::from_millis(16));
     }
+    let pressed = result_of(ask_at(
+        &mut driver,
+        &mut host,
+        &waker,
+        5,
+        "session.holds",
+        &json!({}),
+        pressed_at,
+    ));
+    assert_eq!(input_of(&pressed), input(&["mouse"], false), "{pressed}");
+
     let released_at = time_out(
         &mut driver,
         &waker,
-        5,
+        6,
         "input.release_actions",
         &json!({ "window": window }),
         pressed_at,
     );
-    let released = result_of(ask_at(
+    let releasing = result_of(ask_at(
         &mut driver,
         &mut host,
         &waker,
-        6,
+        7,
         "session.holds",
         &json!({}),
         released_at,
     ));
-    assert_eq!(input_of(&released), (json!([]), json!([])), "{released}");
+    assert_eq!(input_of(&releasing), input(&["mouse"], true), "{releasing}");
+    for _ in 0..4 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
+    let released = result_of(ask_at(
+        &mut driver,
+        &mut host,
+        &waker,
+        8,
+        "session.holds",
+        &json!({}),
+        released_at,
+    ));
+    assert_eq!(input_of(&released), input(&[], false), "{released}");
+}
+
+/// In a hidden window, which draws no frame, an injection the driver sent stays queued; a
+/// `session.holds` sent after it is answered anyway, naming the input still to play.
+#[test]
+fn session_holds_answers_in_a_window_that_draws_no_frame() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let mut driver = greeted(&service, Instant::now(), &waker);
+    let window = windows(&mut driver, &mut host, &waker)[0];
+    // The lease opens at the first call, in a drain of the shown window.
+    let _ = result_of(ask(
+        &mut driver,
+        &mut host,
+        &waker,
+        1,
+        "perf.start",
+        &json!({ "window": window }),
+    ));
+    host.set_window_visible(false);
+    let press = InputParams::new(
+        window,
+        ActionSequence::new(vec![InputSource::Pointer {
+            id: "finger".to_owned(),
+            device: PointerDevice::Touch,
+            actions: vec![
+                PointerAction::Move {
+                    to: LogicalPoint::new(50.0, 50.0),
+                    duration_ms: 0,
+                    pressure: None,
+                },
+                PointerAction::Down {
+                    button: PointerButton::Primary,
+                    pressure: None,
+                },
+            ],
+        }]),
+    );
+    let at = time_out(
+        &mut driver,
+        &waker,
+        2,
+        "input.inject",
+        &json!(press),
+        Instant::now(),
+    );
+    let held = result_of(ask_at(
+        &mut driver,
+        &mut host,
+        &waker,
+        3,
+        "session.holds",
+        &json!({}),
+        at,
+    ));
+    assert_eq!(
+        input_of(&held),
+        json!({ "pointers": [], "keys": [], "gesture": false, "input_queued": true }),
+        "{held}"
+    );
 }
 
 /// Two contacts and two keys pressed in turn are listed as they went down, the earliest first,
@@ -540,7 +629,12 @@ fn session_holds_lists_contacts_and_keys_in_the_order_they_went_down() {
     ));
     assert_eq!(
         input_of(&held),
-        (json!(["zeta", "alpha"]), json!(["a", "Shift"])),
+        json!({
+            "pointers": ["zeta", "alpha"],
+            "keys": ["a", "Shift"],
+            "gesture": false,
+            "input_queued": false,
+        }),
         "{held}"
     );
 }

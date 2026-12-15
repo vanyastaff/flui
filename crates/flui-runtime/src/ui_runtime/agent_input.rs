@@ -51,8 +51,7 @@ use flui_platform::input::pointer::{
 use flui_platform::{EventTime, PlatformInput};
 use flui_protocol::{
     act::ActOutcome, act::Effect, act::EffectKind, act::JournalSpan, input::ActionSequence,
-    input::InputPath, input::PointerDevice, input::Released, session::WindowHolds,
-    snapshot::Snapshot, tree::ElementRef,
+    input::InputPath, input::PointerDevice, input::Released, snapshot::Snapshot, tree::ElementRef,
 };
 use flui_semantics::TreeSnapshot;
 use flui_view::__runtime::LeaseId;
@@ -110,37 +109,6 @@ pub(crate) struct AgentInput {
     injections: u64,
     /// How many frame boundaries the window's work has seen, the current one included.
     boundaries: u64,
-    /// The asks of what a lease holds (`session.holds`) that wait for the lease's input work,
-    /// in the order they came. See [`HoldsAsk`].
-    asks: Vec<HoldsAsk>,
-}
-
-/// An ask of what a lease holds (`session.holds`, ADR-0421 §6), answered once the lease has no
-/// job queued or playing here and no act held in the window ([`UiRuntime::answer_holds_asks`]):
-/// the answer follows what every call the lease sent before it did, not only that the calls
-/// arrived. Its conversation sends nothing after it until it is answered or its deadline passes,
-/// so the work it waits for is the work queued before it, and an act it waited for that turns
-/// actionable queues its input before the act is let go.
-pub(crate) struct HoldsAsk {
-    lease: LeaseId,
-    reply: ReplySender<WindowHolds>,
-}
-
-impl HoldsAsk {
-    /// An ask of what `lease` holds, answered at `reply`.
-    pub(super) fn new(lease: LeaseId, reply: ReplySender<WindowHolds>) -> Self {
-        Self { lease, reply }
-    }
-
-    /// The lease it asks of.
-    pub(super) fn lease(&self) -> LeaseId {
-        self.lease
-    }
-
-    /// Answer it `answer`; a failure is turned into the protocol's error for its window.
-    pub(super) fn answer(self, answer: Result<WindowHolds, AgentError>) {
-        send_reply(&self.reply, None, answer);
-    }
 }
 
 /// Whether `input` presses or releases a key `kept` holds: a key the lease held as an act's
@@ -575,57 +543,22 @@ impl AgentInput {
         Ok(())
     }
 
-    /// Whether `lease` has a job queued or playing.
+    /// Whether `lease` has a job queued or playing: an injection, an act's input or a release.
     pub(super) fn has_work_of(&self, lease: LeaseId) -> bool {
         self.jobs.iter().any(|job| job.lease() == lease)
-    }
-
-    /// Keep `ask` until its lease's work is done; the asks nobody awaits any more are let go
-    /// first.
-    ///
-    /// # Errors
-    ///
-    /// The ask back when the window already keeps [`MAX_QUEUED`] of them.
-    pub(super) fn ask_holds(&mut self, ask: HoldsAsk) -> Result<(), HoldsAsk> {
-        self.asks.retain(|ask| ask.reply.is_awaited());
-        if self.asks.len() >= MAX_QUEUED {
-            return Err(ask);
-        }
-        self.asks.push(ask);
-        Ok(())
-    }
-
-    /// The asks whose lease has no job here and of which `holds_acts` says it holds no act, in
-    /// the order they came, taken out to be answered; the asks nobody awaits any more are let
-    /// go.
-    pub(super) fn take_answerable(
-        &mut self,
-        holds_acts: impl Fn(LeaseId) -> bool,
-    ) -> Vec<HoldsAsk> {
-        let (ready, waiting): (Vec<HoldsAsk>, Vec<HoldsAsk>) = std::mem::take(&mut self.asks)
-            .into_iter()
-            .filter(|ask| ask.reply.is_awaited())
-            .partition(|ask| !self.has_work_of(ask.lease) && !holds_acts(ask.lease));
-        self.asks = waiting;
-        ready
     }
 
     /// Whether any lease holds input here (an entry is kept from its first press until its end)
     /// or has work queued.
     #[cfg(test)]
     pub(super) fn holds_any(&self) -> bool {
-        !self.jobs.is_empty() || !self.leases.is_empty() || !self.asks.is_empty()
+        !self.jobs.is_empty() || !self.leases.is_empty()
     }
 
-    /// The window closed: every queued job and ask, to be answered that it is gone.
+    /// The window closed: every queued job, to be answered that it is gone.
     pub(crate) fn abandon(&mut self) -> Vec<Abandoned> {
         self.leases.clear();
-        let asks = std::mem::take(&mut self.asks);
-        self.jobs
-            .drain(..)
-            .map(Abandoned::from)
-            .chain(asks.into_iter().map(Abandoned::Holds))
-            .collect()
+        self.jobs.drain(..).map(Abandoned::from).collect()
     }
 
     /// The journal entries in `span` came of injection `id`'s tick, if it is still under way.
@@ -745,27 +678,18 @@ impl AgentInput {
     }
 
     /// The lease went: what it holds is let go, stamped `time`, and its queued work, a
-    /// half-played injection included, and its asks of what it holds are taken off the queue to
-    /// be answered that the lease was released.
+    /// half-played injection included, is taken off the queue to be answered that the lease was
+    /// released.
     fn forget(&mut self, lease: LeaseId, time: EventTime) -> (Vec<PlatformInput>, Vec<Abandoned>) {
         let (dropped, kept): (VecDeque<Job>, VecDeque<Job>) = std::mem::take(&mut self.jobs)
             .into_iter()
             .partition(|job| job.lease() == lease);
         self.jobs = kept;
-        let (asked, waiting): (Vec<HoldsAsk>, Vec<HoldsAsk>) = std::mem::take(&mut self.asks)
-            .into_iter()
-            .partition(|ask| ask.lease == lease);
-        self.asks = waiting;
         let batch = self
             .leases
             .remove(&lease)
             .map_or_default(|held| held.let_go(&mut self.device, time).0);
-        let abandoned = dropped
-            .into_iter()
-            .map(Abandoned::from)
-            .chain(asked.into_iter().map(Abandoned::Holds))
-            .collect::<Vec<Abandoned>>();
-        (batch, abandoned)
+        (batch, dropped.into_iter().map(Abandoned::from).collect())
     }
 
     /// What lease `lease` holds, as `session.holds` names it (ADR-0421 §6): the sources with a
@@ -800,11 +724,10 @@ pub(super) struct HeldInput {
     pub(super) gesture: bool,
 }
 
-/// A queued job or ask that will not run, to be answered why.
+/// A queued job that will not run, to be answered why.
 pub(crate) enum Abandoned {
     Inject(ReplySender<ActOutcome>),
     Release(ReplySender<Released>),
-    Holds(HoldsAsk),
 }
 
 impl From<Job> for Abandoned {
@@ -831,7 +754,6 @@ impl Abandoned {
         match self {
             Self::Inject(reply) => send_reply(&reply, None, Err(error())),
             Self::Release(reply) => send_reply(&reply, None, Err(error())),
-            Self::Holds(ask) => ask.answer(Err(error())),
         }
     }
 }
@@ -891,51 +813,10 @@ impl UiRuntime {
         }
     }
 
-    /// Answer `ask` in `state`'s window now when its lease has no input job queued or playing
-    /// and no act held there, and otherwise keep it until the last of them is done
-    /// ([`Self::answer_holds_asks`]); `busy` when the window keeps as many asks as it may.
-    pub(super) fn ask_lease_holds(&self, state: &PresentationState, ask: HoldsAsk) {
-        let lease = ask.lease();
-        let waits = state.agent_acts.borrow().holds_for(lease)
-            || state.agent_input.borrow().has_work_of(lease);
-        if !waits {
-            let answer = self.lease_holds(state.id(), lease);
-            ask.answer(answer.ok_or(AgentError::LeaseEnded));
-            return;
-        }
-        let kept = state.agent_input.borrow_mut().ask_holds(ask);
-        if let Err(ask) = kept {
-            ask.answer(Err(AgentError::InputQueueFull));
-        }
-    }
-
-    /// Answer, in every window, each ask of what a lease holds whose lease no longer has an input
-    /// job queued or playing or an act held, from the lease's record and the input it holds now.
-    /// Each answer wakes its asker, contained, after the window's state is let go; the first panic
-    /// continues once every answer is sent.
-    pub(super) fn answer_holds_asks(&self) {
-        let mut first = FirstPanic::new();
-        for state in self.presentations.iter() {
-            let ready = {
-                let acts = state.agent_acts.borrow();
-                state
-                    .agent_input
-                    .borrow_mut()
-                    .take_answerable(|lease| acts.holds_for(lease))
-            };
-            for ask in ready {
-                let answer = self.lease_holds(state.id(), ask.lease());
-                first.contain(|| ask.answer(answer.ok_or(AgentError::LeaseEnded)));
-            }
-        }
-        first.resume();
-    }
-
     /// Advance every window's injections at a frame boundary at `now`: a running tick's inputs
     /// due by now go out, a tick that has lasted its time ends, and the next one starts, at most
-    /// one per window per boundary; then the asks of what a lease holds whose lease's work is
-    /// done are answered. A panic in the app's handler of injected input continues once every
-    /// window has had its turn; the first is kept.
+    /// one per window per boundary. A panic in the app's handler of injected input continues once
+    /// every window has had its turn; the first is kept.
     pub(super) fn advance_agent_input(&self, now: Instant) {
         let mut first = FirstPanic::new();
         for state in self.presentations.iter() {
@@ -943,9 +824,6 @@ impl UiRuntime {
         }
         // After the boundary's input went on: what could start at it has.
         first.contain(|| self.expire_act_input(Pass::Boundary));
-        // After the jobs that ended at this boundary left the queue: an ask of what a lease holds
-        // that waited for them reads what they did.
-        first.contain(|| self.answer_holds_asks());
         first.resume();
     }
 

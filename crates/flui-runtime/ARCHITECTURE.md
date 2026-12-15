@@ -1088,11 +1088,11 @@ the call by its method's type (`serve_lease_call`, generated from the same table
 through that method's `Serve` impl, in `agent_serve.rs` or a module beside it (`agent_audit.rs`,
 `agent_perf.rs`), which answers now or parks the reply and answers later. The one call that is
 no window method, `session.holds` asked through the lease (`WindowLease::holds`, ADR-0421 §6),
-is opened first (`WindowCall::open_holds`) and answered once the lease has no input job queued or
-playing and no act in `HeldActs`: at the drain that asked when nothing waits, and otherwise kept
-as a `HoldsAsk` in the window's `AgentInput` and answered at the frame boundary or owner turn
-whose work ended the last of them (`answer_holds_asks`). `UiRuntime::lease_holds` reads the
-answer from the lease's record (`Leases::record_of`) and its input (`AgentInput::held_by`).
+is opened first (`WindowCall::open_holds`) and answered in the drain that takes it
+(`serve_holds`), waiting for no frame: `UiRuntime::lease_holds` reads the lease's record
+(`Leases::record_of`), the input it holds (`AgentInput::held_by`), and sets `input_queued` while
+the lease has a job queued or playing (`AgentInput::has_work_of`) or an act held
+(`HeldActs::holds_for`). A panic while it reads is answered `platform` before it continues.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
 `ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another

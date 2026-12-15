@@ -757,6 +757,8 @@ pub struct WindowHolds {
     pub window: WindowId,
     /// The sequence's names of the pointer sources with a contact down, and the keys pressed.
     pub pointers: Vec<String>, pub keys: Vec<String>, pub gesture: bool,
+    /// Input of the lease still queued, playing or held for its target in the window.
+    pub input_queued: bool,
     pub clock_rate: Option<f64>,
     pub span: bool,
     pub recordings: Vec<RecordingNumber>, pub subscriptions: Vec<SubscriptionNumber>,
@@ -766,14 +768,18 @@ pub struct WindowHolds {
 ```
 
 The conversation drops each lease that is spent (ended and its stream read out, §1), then asks
-each window whose lease has not ended, through the lease. The window's owner answers once the
-input jobs the lease queued and the acts it holds for actionability are done, so the answer reads
-what every call sent before it did: an `input.inject` or `input.release_actions` whose request
-timed out and is still queued or playing is in it. The conversation's deadline bounds the request
-as a read's: past it the answer is `timeout`, retry `soon`. A window that closes, or whose owner
-goes, while it is asked answers `gone` or `shutting_down` and is left out of the answer, which a
-window that closed never fails; any other failure, `busy` among them, fails the request.
-`WindowHolds` is filled from the lease's record and the input it holds, each read by a
+each window whose lease has not ended, through the lease. The window's owner answers in the drain
+that takes the ask, after every call the lease sent before it, and waits for nothing: a window
+that draws no frame (a hidden one) answers as soon as one that does. `pointers`, `keys` and
+`gesture` are what the window holds at that drain, and `input_queued` names the work still to
+play: an `input.inject`, an act's input or an `input.release_actions` queued or playing, or an act
+held for its target, whose request may have timed out. A client that needs what that work will
+hold asks again once it has played; a lease that ends lets that work go unplayed with the
+rest of what it holds (§2). A window that closes, or whose owner goes,
+while it is asked answers `gone` or `shutting_down` and is left out of the answer, which a window
+that closed never fails. A panic while the owner reads the record answers the ask `platform`, so
+a reply dropped unsent means the owner went; any other failure, `busy` among them, fails the
+request. `WindowHolds` is filled from the lease's record and the input it holds, each read by a
 destructuring that names every field, so a kind of hold added to the record does not compile
 until the answer says what it holds. It is the
 instrument for five claims: what a call that timed out made, set or released (§4), what a test
@@ -809,7 +815,8 @@ last epoch and tag of each connection, and the record of the epoch each tag stan
   from another conversation is `unknown_handle`, a reference of another run is `stale`, and
   `session_holds`, listed whenever a tool that can leave a hold is (§9), says what is held.
 - **Idle.** A connection that has had no call for `--idle-timeout` (5 minutes by default,
-  `never` to keep it) is asked `session.holds`, and closed when nothing is held. One that holds
+  `never` to keep it) is asked `session.holds`, and closed when nothing is held and no input is
+  queued (`input_queued`). One that holds
   something stays, since a model that paused the clock meant it to stay paused between its own
   calls. The timer stops while a call is outstanding on any connection and starts again at its
   answer; a call that arrives while the check or the close is under way waits for it and then

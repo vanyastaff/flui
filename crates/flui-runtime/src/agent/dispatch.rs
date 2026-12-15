@@ -405,11 +405,11 @@ where
 }
 
 /// `session.holds` asked of each window the conversation holds a lease on (ADR-0421 §6): each
-/// window is asked through its lease once the lease is open, and its owner answers once the input
-/// work and held acts of the calls the lease sent before it are done, so the answer reads what
-/// those calls did. A window that closed, or whose owner went, before the ask or while it was
-/// asked, is left out: its lease holds nothing. Any other failure, `busy` among them, fails the
-/// whole answer.
+/// window is asked through its lease once the lease is open, and its owner answers in the drain
+/// that takes the ask, after every call the lease sent before it; `input_queued` names the input
+/// those calls still have to play. A window that closed, or whose owner went, before the ask or
+/// while it was asked, is left out: its lease holds nothing. Any other failure, `busy` and a
+/// panic while the owner read the record among them, fails the whole answer.
 struct HoldsAsked {
     /// The windows whose lease is not open yet, or is open and not asked yet.
     unasked: Vec<WindowId>,
@@ -490,7 +490,8 @@ impl HoldsAsked {
 
 /// Whether `error`, from a window asked what its lease holds, says the lease holds nothing: the
 /// window closed (`gone`), or its owner went without answering (`shutting_down`), which ended
-/// every lease of it.
+/// every lease of it. The owner answers a panic while it reads the record (`platform`), so a
+/// reply dropped unsent means only that the owner went with the ask in its inbox.
 fn holds_nothing(error: &ErrorObject) -> bool {
     matches!(error.code, ErrorCode::Gone | ErrorCode::ShuttingDown)
 }

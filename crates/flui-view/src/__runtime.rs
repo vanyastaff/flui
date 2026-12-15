@@ -171,8 +171,8 @@ impl WindowCall {
     }
 
     /// The ask of `session.holds` through a lease: what the lease holds in its window, and the
-    /// answer its reply fills (ADR-0421 §6). It travels as a call, so the owner has every call
-    /// the lease sent before it in hand when it reads it.
+    /// answer its reply fills (ADR-0421 §6). It travels as a call, so it follows every call the
+    /// lease sent before it.
     pub(crate) fn holds() -> (Self, AgentAnswer<WindowHolds>) {
         let (reply, answer) = reply_pair::<WindowHolds>();
         let call = Self {
