@@ -140,12 +140,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let sd = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
         let unit_texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(color_page));
         let screen_tex_size = vec2<f32>(1.0) / max(uv_fwidth, vec2<f32>(1e-6));
-        // Screen pixels per field texel; the antialiasing ramp is kept at
-        // least a pixel wide, but the edge bias moves the edge by its own
-        // texels exactly, so it is not widened with the ramp.
+        // Screen pixels per field texel. The antialiasing ramp is kept at
+        // least a pixel wide; the edge bias moves the edge by its own texels
+        // in screen pixels, not widened with the ramp. Where the field has
+        // saturated (`sd` at -0.5, farther out than its range encodes) the
+        // bias fades to nothing over its own reach, so a widened ramp's floor
+        // does not tint the slot's padding or a glyph's counters.
         let texel_px = 0.5 * dot(unit_texel, screen_tex_size);
         let screen_px_range = max(MSDF_PX_RANGE * texel_px, 1.0);
-        let coverage = clamp(sd * screen_px_range + in.edge_bias * texel_px + 0.5, 0.0, 1.0);
+        let bias_reach = max(in.edge_bias / MSDF_PX_RANGE, 1e-6);
+        let bias = in.edge_bias * texel_px * clamp((sd + 0.5) / bias_reach, 0.0, 1.0);
+        let coverage = clamp(sd * screen_px_range + bias + 0.5, 0.0, 1.0);
         color = vec4<f32>(in.color.rgb, in.color.a * coverage);
     } else {
         // A silhouette: the colour glyph's coverage in the instance colour.

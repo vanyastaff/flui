@@ -418,17 +418,17 @@ fn synthetic_bold_inks_more_than_regular(renderer: &crate::headless::HeadlessRen
 
 /// Synthetic bold on the field route inks as much more than Regular as it
 /// does on the grid: a slot rasterized at the canonical 48 px grows by the
-/// 1/32 ratio, and a run drawn at 10 px, where the grid grows by nearer
-/// 1/24, takes the difference as the field's edge bias.
+/// 1/32 ratio, and a run drawn at 10 or 20 px, where the grid grows by more
+/// (up to 1/24), takes the difference as the field's edge bias.
 fn field_bold_inks_as_grid_bold(renderer: &crate::headless::HeadlessRenderer) {
     use flui_painting::typography::FontWeight;
 
     let fonts = FontCollection::new();
-    let coverage = |weight: FontWeight, angle: f64| -> u64 {
+    let coverage = |size: f64, weight: FontWeight, angle: f64| -> u64 {
         let painter = laid_out(
             &fonts,
             "Hamburg Hamburg",
-            black(10.0).with_font_weight(weight),
+            black(size).with_font_weight(weight),
             TextDirection::Ltr,
             f64::INFINITY,
         );
@@ -451,15 +451,20 @@ fn field_bold_inks_as_grid_bold(renderer: &crate::headless::HeadlessRenderer) {
     // The ink bold adds over Regular: the outline's growth along its length,
     // whatever the two routes' Regular inks (the field's antialiasing ramp
     // differs from a hinted mask's).
-    let added = |angle: f64| {
-        coverage(FontWeight::W700, angle) as f64 - coverage(FontWeight::W400, angle) as f64
+    let added = |size: f64, angle: f64| {
+        coverage(size, FontWeight::W700, angle) as f64
+            - coverage(size, FontWeight::W400, angle) as f64
     };
-    let (grid, field) = (added(0.0), added(0.02));
-    assert!(grid > 0.0, "grid bold inks more than Regular");
-    assert!(
-        (field - grid).abs() <= 0.15 * grid,
-        "ink bold adds over Regular: grid {grid}, field {field}"
-    );
+    // 10 px draws the field under the antialiasing ramp's one-pixel floor,
+    // 20 px above it.
+    for size in [10.0, 20.0] {
+        let (grid, field) = (added(size, 0.0), added(size, 0.02));
+        assert!(grid > 0.0, "grid bold inks more than Regular at {size} px");
+        assert!(
+            (field - grid).abs() <= 0.1 * grid,
+            "ink bold adds over Regular at {size} px: grid {grid}, field {field}"
+        );
+    }
 }
 
 /// CJK over the host's faces breaks at U+2028 as Latin does.

@@ -623,6 +623,9 @@ glyph on `flui-engine`'s field route is rasterized at the canonical 48 px,
 whose ratio is 1/32; the run's own device size may ask for up to 1/24, and the
 glyph shader moves the field's edge outward by the remainder, half on each
 side (the instance's edge bias), so bold text weighs the same on both routes.
+The bias fades out where the field has saturated, so the slot's padding takes
+no tint, and a segment holding a biased glyph leaves the early-Z compact path,
+whose instance keeps its depth in that lane.
 
 **Flutter:** Skia's paragraph module emboldens when the wanted weight is at
 least SemiBold and at least 200 above the face, and then by one width
