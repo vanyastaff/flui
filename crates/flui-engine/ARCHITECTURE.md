@@ -854,7 +854,9 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   (`Acquired::Texture`, `AfterPresent`), an occluded window, or the frame's error, which is
   `Timeout` or, after the reconfigure, `SurfaceLost` for a surface still outdated,
   `SurfaceValidation`, and `SurfaceReplacementNeeded` for one still lost. No step of the seam's
-  backend fails. A texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent`
+  backend returns a failure: `wgpu::Surface::configure` returns nothing and hands a configuration
+  it refuses to the device's error handler, which logs it, so the seam counts a refused configure
+  as made. A texture acquired `Suboptimal` is owed one configure per episode: `AfterPresent`
   borrows the episode its acquisition read (`SuboptimalEpisode`), and its `settle` configures the
   surface right after the present (`acquisition_reconfigures_once_and_reports_what_stays_wrong`).
   `WindowSlot::present` asks only a surface the slot holds configured. It drops a surface that
@@ -863,11 +865,16 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   never `NoDamage`
   ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1;
   `a_window_frame_without_a_texture_answers_its_acquisition`). With a texture it plans again,
-  since the acquisition may have configured the surface, and after a configure `settle` made it
-  presents the same scene again. The episode is a field of the slot's configuration, so a
-  configuration derived again from the surface's capabilities starts a new one and a released
-  surface leaves none. No engine test runs a window frame past its acquisition
-  ([gaps](../../docs/gaps.md#no-engine-test-presents-a-window-frame)).
+  since the acquisition may have configured the surface
+  (`a_window_frame_whose_acquisition_configured_its_surface_paints_in_full`), and after a
+  configure `settle` made it runs a second pass of the same frame over the same scene, in full,
+  whose answer is the frame's: a second present, or what that pass's acquisition came to, the
+  repaint staying owed (`a_suboptimal_window_frame_presents_configures_and_presents_once_more`,
+  `a_second_pass_without_a_texture_answers_for_its_frame`). The episode is a field of the slot's
+  configuration, so a configuration derived again from the surface's capabilities starts a new one
+  and a released surface leaves none. Those tests run on wgpu's no-op backend, whose surface hands
+  out no texture: a scripted acquisition (`testing::AcquireScript`) hands the slot an offscreen
+  texture made from its surface's configuration, which the frame draws into and no surface shows.
 - **Backends are additive.** The `vulkan`, `metal`, `dx12`, `webgpu` and `gles` features pass
   through to wgpu and are unified per target by `Cargo.toml`, whose per-target entries must stay
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in

@@ -1022,11 +1022,14 @@ impl flui_platform::DisplayConnection for FakeDisplay {}
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
 /// presents to. It records whether the host asked to keep it past its close
-/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)).
+/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
+/// and each frame that told it a present follows
+/// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
+    presents_announced: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeWindow {
@@ -1036,6 +1039,7 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
+            presents_announced: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1043,6 +1047,14 @@ impl FakeWindow {
     #[must_use]
     pub fn kept_past_close(&self) -> usize {
         self.kept_past_close
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many presents a renderer announced to this window: one for each
+    /// pass of a frame that reached its present.
+    #[must_use]
+    pub fn presents_announced(&self) -> usize {
+        self.presents_announced
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -1076,6 +1088,8 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         _frame: Option<flui_foundation::FrameStamp>,
         _statistics: flui_platform::SwapChainStatistics,
     ) {
+        self.presents_announced
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn keep_past_close(&self) {
@@ -1084,22 +1098,63 @@ impl flui_platform::SurfaceTarget for FakeWindow {
     }
 }
 
-/// What a test's window slot acquires instead of a surface texture.
+/// What one acquisition of a test's window slot answers instead of its
+/// surface, which on wgpu's no-op backend hands out no texture.
 #[cfg(test)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScriptedAcquire {
+    /// The surface hands out a texture that matches its configuration.
+    Success,
+    /// The surface hands out a texture and reports it suboptimal.
+    Suboptimal,
     /// The surface hands out no texture in time.
     Timeout,
     /// The window is occluded: the surface hands out no texture, and nothing
     /// is wrong with it.
     Occluded,
-    /// The surface is outdated, and stays outdated after a reconfigure.
+    /// The surface is outdated.
     Outdated,
-    /// wgpu's validation refuses the acquisition, before and after a
-    /// reconfigure.
+    /// wgpu's validation refuses the acquisition.
     Validation,
-    /// The surface is lost, and stays lost after a reconfigure.
+    /// The surface is lost.
     Lost,
+}
+
+/// What the acquisitions of a test's window slot answer, one answer each:
+/// the first ones in order, then one answer for every acquisition after
+/// them, a reconfigure changing none.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct AcquireScript {
+    first: std::collections::VecDeque<ScriptedAcquire>,
+    rest: ScriptedAcquire,
+}
+
+#[cfg(test)]
+impl AcquireScript {
+    /// `first`, in order, then `rest` for every later acquisition.
+    pub(crate) fn first(
+        first: impl IntoIterator<Item = ScriptedAcquire>,
+        rest: ScriptedAcquire,
+    ) -> Self {
+        Self {
+            first: first.into_iter().collect(),
+            rest,
+        }
+    }
+
+    /// The next acquisition's answer.
+    pub(crate) fn answer(&mut self) -> ScriptedAcquire {
+        self.first.pop_front().unwrap_or(self.rest)
+    }
+}
+
+/// Every acquisition answers the same.
+#[cfg(test)]
+impl From<ScriptedAcquire> for AcquireScript {
+    fn from(every: ScriptedAcquire) -> Self {
+        Self::first([], every)
+    }
 }
 
 /// A surface whose acquisitions answer from a script, in order, and which

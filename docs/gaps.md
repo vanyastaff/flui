@@ -1091,13 +1091,6 @@ Seven limits of `flui-engine`, each stated where the code holds it:
 - The experiment ADR-0400 §6 sets before the golden target (30 snapshots run 100 times on the CI image and on two processor generations) has not run. The tolerance of 0 rests on two runs equal byte for byte on one Intel Xeon with AVX-512: whether runners of another processor family draw the same bytes on one Mesa version is not measured.
 - The goldens cover SDF cards, the blend modes, the Dual Kawase backdrop blur, distance-field and `COLRv1` text and one PBR scene with weighted blended transparency, on Vulkan alone. Not covered: image draws and image filters other than the blur, colour filters and shader masks, path strokes and dashes, gradients in Oklab, a scene with damage (a partial repaint), and the GL backend. The comparison is exact per channel; no SSIM or other perceptual metric is built, and ADR-0400 §6 weighs a tolerance only as one measured for an adapter.
 
-### No engine test presents a window frame
-
-> **Environments:** all · **Who it hurts:** Contributors, whose change to a window frame after its surface hands out a texture is held by no test of the engine · **Parity:** none (a test tier)
-
-- `flui-engine`'s window slot tests run on wgpu's no-op backend, whose surface answers every acquisition `Timeout`, and no test can make a `wgpu::SurfaceTexture`, so a scripted acquisition (`ScriptedAcquire`) answers only what carries no texture. What `WindowSlot::present` does with a texture runs in no engine test: the second frame plan, the frame protocol's run over `SwapchainFrame` (the clear, the content and the blit into the surface texture), the notification before the present, the present, the configure a suboptimal texture is owed and the second pass that follows it. The frame protocol is held by the headless renderer's suites, and the acquire seam's decisions by a scripted surface (`acquisition_reconfigures_once_and_reports_what_stays_wrong`).
-- The entry closes when a scripted acquisition hands a window slot a texture to draw into, an offscreen one standing in for the surface's, so an engine test runs a window frame to its present and through the pass after a configure.
-
 ### Desktop probes drive the desktop the user works on
 
 > **Environments:** Windows · **Who it hurts:** Contributors whose machine runs the probes, and the probes, which fail when the user moves the mouse · **Parity:** none (test infrastructure)

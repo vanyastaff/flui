@@ -15,7 +15,7 @@ use flui_layer::{DamageRegion, Scene};
 use flui_platform::{DisplayColor, FramePacing, SurfaceTarget};
 
 #[cfg(all(test, feature = "testing"))]
-use crate::testing::ScriptedAcquire;
+use crate::testing::{AcquireScript, ScriptedAcquire};
 use crate::{
     blit::SurfaceBlitter,
     error::{Error, Result},
@@ -102,10 +102,10 @@ pub(crate) struct WindowSlot {
     latency: FrameLatency,
     frame: FrameProtocol,
     shown: bool,
-    /// What every acquire answers instead of the surface, in a test of a
+    /// What each acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
-    acquire_answers: Option<ScriptedAcquire>,
+    acquire_answers: Option<AcquireScript>,
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
     #[cfg(all(test, feature = "testing"))]
@@ -154,13 +154,15 @@ impl WindowSlot {
     /// A slot over `surface`, configured at `size` in 8-bit sRGB as if the
     /// adapter offered it: wgpu's no-op adapter reports no capabilities, so a
     /// test reaches the acquire path of a surface no GPU presents to, and
-    /// every acquire answers `answers`.
+    /// each acquire answers from `answers` (one [`ScriptedAcquire`] answers
+    /// them all).
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn configured_without_capabilities(
         surface: PendingSurface,
         size: (u32, u32),
-        answers: ScriptedAcquire,
+        answers: impl Into<AcquireScript>,
     ) -> Self {
+        let answers: AcquireScript = answers.into();
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let caps = wgpu::SurfaceCapabilities {
             formats: vec![format],
@@ -485,7 +487,7 @@ impl WindowSlot {
                 frame: &mut self.frame,
                 gpu,
                 #[cfg(all(test, feature = "testing"))]
-                answers: self.acquire_answers,
+                answers: self.acquire_answers.as_mut(),
             },
             &mut configured.suboptimal,
         );
@@ -509,7 +511,7 @@ impl WindowSlot {
         // repaint: plan again.
         let plan = self.frame.plan(needs_intermediate);
         let view = output
-            .texture
+            .texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
         let domain = Arc::clone(painter.domain());
         let mut steps = SwapchainFrame {
@@ -523,7 +525,7 @@ impl WindowSlot {
             &domain,
             crate::frame::protocol::FrameTarget {
                 view: &view,
-                texture: &output.texture,
+                texture: output.texture(),
                 size,
                 format: working_format,
             },
@@ -544,7 +546,7 @@ impl WindowSlot {
             event = "pre_present_notified",
             "platform notified before present"
         );
-        gpu.queue.present(output);
+        output.present(gpu.queue);
         tracing::trace!(
             target: "flui.gpu",
             event = "present_submitted",
@@ -561,7 +563,7 @@ impl WindowSlot {
             frame: &mut self.frame,
             gpu,
             #[cfg(all(test, feature = "testing"))]
-            answers: self.acquire_answers,
+            answers: self.acquire_answers.as_mut(),
         });
         if configured_again {
             return self.present(gpu, painter, offscreen, scene, frame, None);
@@ -770,6 +772,37 @@ fn presentable(gpu: &SlotDevice<'_>, lease: &SurfaceLease<wgpu::Surface<'static>
     }
 }
 
+/// The texture one pass of a window frame draws into and presents.
+enum SwapchainTexture {
+    /// The surface's own.
+    Surface(wgpu::SurfaceTexture),
+    /// What a test's scripted acquisition hands out in its place: wgpu's
+    /// no-op surface hands out no texture, and no test can make a
+    /// `wgpu::SurfaceTexture`.
+    #[cfg(all(test, feature = "testing"))]
+    Scripted(wgpu::Texture),
+}
+
+impl SwapchainTexture {
+    fn texture(&self) -> &wgpu::Texture {
+        match self {
+            Self::Surface(output) => &output.texture,
+            #[cfg(all(test, feature = "testing"))]
+            Self::Scripted(texture) => texture,
+        }
+    }
+
+    /// Hand the drawn texture back to its surface, which shows it.
+    fn present(self, queue: &wgpu::Queue) {
+        match self {
+            Self::Surface(output) => queue.present(output),
+            // No surface shows a scripted texture.
+            #[cfg(all(test, feature = "testing"))]
+            Self::Scripted(_) => {}
+        }
+    }
+}
+
 /// The acquire path's view of a slot: the surface it holds, the configuration
 /// that surface was given, and the frame protocol a reconfigure invalidates.
 struct Acquire<'a, 'g> {
@@ -777,19 +810,46 @@ struct Acquire<'a, 'g> {
     config: &'a wgpu::SurfaceConfiguration,
     frame: &'a mut FrameProtocol,
     gpu: &'a SlotDevice<'g>,
-    /// What every acquire answers instead of the surface, in a test of a
+    /// What each acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
-    answers: Option<ScriptedAcquire>,
+    answers: Option<&'a mut AcquireScript>,
+}
+
+#[cfg(all(test, feature = "testing"))]
+impl Acquire<'_, '_> {
+    /// A texture as the surface's configuration describes its own, for a
+    /// scripted acquisition to hand out.
+    fn scripted_texture(&self) -> SwapchainTexture {
+        SwapchainTexture::Scripted(self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scripted surface texture"),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: self.config.usage,
+            view_formats: &self.config.view_formats,
+            texture_binding_view_dimension: None,
+        }))
+    }
 }
 
 impl SurfaceAcquireBackend for Acquire<'_, '_> {
-    type Frame = wgpu::SurfaceTexture;
+    type Frame = SwapchainTexture;
 
     fn acquire(&mut self) -> SurfaceAcquireOutcome<Self::Frame> {
         #[cfg(all(test, feature = "testing"))]
-        if let Some(answer) = self.answers {
+        if let Some(answer) = self.answers.as_deref_mut().map(AcquireScript::answer) {
             return match answer {
+                ScriptedAcquire::Success => SurfaceAcquireOutcome::Success(self.scripted_texture()),
+                ScriptedAcquire::Suboptimal => {
+                    SurfaceAcquireOutcome::Suboptimal(self.scripted_texture())
+                }
                 ScriptedAcquire::Timeout => SurfaceAcquireOutcome::Timeout,
                 ScriptedAcquire::Occluded => SurfaceAcquireOutcome::Occluded,
                 ScriptedAcquire::Outdated => SurfaceAcquireOutcome::Outdated,
@@ -798,6 +858,7 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
             };
         }
         SurfaceAcquireOutcome::from(self.surface.get_current_texture())
+            .map(SwapchainTexture::Surface)
     }
 
     fn reconfigure(&mut self) {

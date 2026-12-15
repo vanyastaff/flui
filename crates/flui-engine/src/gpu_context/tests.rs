@@ -1875,8 +1875,10 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// Red-check: drop the surface for every error in `WindowSlot::present` and
 /// the timeout, outdated and validation rows find their slot released; keep
 /// it for every error and the lost row's second frame asks the lost surface
-/// again; answer `Acquired::Occluded` as `Ok(NoDamage)` and the occluded
-/// row's frame reports nothing owed.
+/// again; forget the configuration in `WindowSlot::release` and keep the
+/// lease, and the lost row's slot still holds its surface; answer
+/// `Acquired::Occluded` as `Ok(NoDamage)` and the occluded row's frame
+/// reports nothing owed.
 #[cfg(feature = "testing")]
 #[test]
 fn a_window_frame_without_a_texture_answers_its_acquisition() {
@@ -1935,8 +1937,10 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
                 other => panic!("{acquire:?}: a frame without a texture answered {other:?}"),
             };
             let holds_surface = match context.slots.get(slot).map(|record| &record.target) {
-                Some(super::ContextSlot::Window(window)) => window.target_format().is_some(),
-                Some(super::ContextSlot::Offscreen(_)) | None => false,
+                Some(super::ContextSlot::Window(window)) => window.surface().is_some(),
+                Some(super::ContextSlot::Offscreen(_)) | None => {
+                    panic!("{acquire:?}: the frame left no window in its slot")
+                }
             };
             (answered, holds_surface)
         };
@@ -1956,6 +1960,306 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             frame(),
             (next, keeps_surface),
             "{acquire:?}: the second frame"
+        );
+    }
+}
+
+/// A no-op context holding one window of 32 by 16 pixels whose acquisitions
+/// answer `answers`, and that window, which counts the presents announced to
+/// it.
+#[cfg(feature = "testing")]
+fn noop_context_with_a_scripted_window(
+    answers: impl Into<crate::testing::AcquireScript>,
+) -> (
+    GpuContext,
+    SlotId,
+    std::sync::Arc<crate::testing::FakeWindow>,
+) {
+    use std::sync::Arc;
+
+    use crate::{surface::slot::WindowSlot, testing::FakeWindow};
+
+    let (mut context, factory) = noop_context();
+    let shown = Arc::new(FakeWindow::new(7));
+    let surface = factory
+        .create(Arc::<FakeWindow>::clone(&shown))
+        .expect("the no-op backend makes a surface for any window");
+    let window = WindowSlot::configured_without_capabilities(surface, (32, 16), answers);
+    let slot = crate::executor::SlotMint::default()
+        .mint()
+        .expect("a slot id");
+    context
+        .insert(slot, super::ContextSlot::Window(Box::new(window)))
+        .expect("the slot's index is free");
+    (context, slot, shown)
+}
+
+/// One frame of `scene` on the window `slot`, owing `damage`: what it
+/// answered, and what its passes that committed did, summed (`None` when none
+/// committed).
+#[cfg(feature = "testing")]
+fn window_frame(
+    context: &mut GpuContext,
+    slot: SlotId,
+    scene: &Scene,
+    damage: DamageRegion,
+) -> (
+    crate::error::Result<crate::executor::PresentOutcome>,
+    Option<crate::frame::protocol::RasterCounters>,
+) {
+    let answered = context.render_window(
+        slot,
+        drawn_frame(),
+        scene,
+        damage,
+        flui_layer::TrackTime::REST,
+    );
+    let counters = crate::executor::RasterBackend::take_last_counters(context, slot);
+    (answered, counters)
+}
+
+/// A window frame whose acquisition hands out a texture draws the scene,
+/// announces one present to its window and reports its walk; the damage it
+/// covered is paid, so the next frame owing nothing asks its surface for
+/// nothing.
+///
+/// Red-check: drop the `pre_present_notify` call from `WindowSlot::present`
+/// and no present is announced; drop `self.frame.presented()` and the frame
+/// owing nothing presents again.
+#[cfg(feature = "testing")]
+#[test]
+fn a_window_frame_draws_into_its_acquired_texture_and_presents_it_once() {
+    use crate::{executor::PresentOutcome, testing::ScriptedAcquire};
+
+    let (mut context, slot, shown) = noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    let scene = square_and_glyph();
+    let (answered, counters) = window_frame(
+        &mut context,
+        slot,
+        &scene,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    assert!(
+        matches!(answered, Ok(PresentOutcome::Presented)),
+        "{answered:?}"
+    );
+    assert_eq!(shown.presents_announced(), 1, "one pass, one present");
+    let counters = counters.expect("a presented frame committed a pass");
+    assert!(
+        counters.nodes_entered > 0,
+        "the pass walked the scene: {counters:?}"
+    );
+    assert_eq!(
+        counters.region_passes, 0,
+        "the first frame paints in full: {counters:?}"
+    );
+
+    let (answered, counters) = window_frame(&mut context, slot, &scene, DamageRegion::Unchanged);
+    assert!(
+        matches!(answered, Ok(PresentOutcome::NoDamage)),
+        "{answered:?}"
+    );
+    assert_eq!(
+        shown.presents_announced(),
+        1,
+        "a frame owing nothing presents nothing"
+    );
+    assert_eq!(
+        counters,
+        Some(crate::frame::protocol::RasterCounters::default()),
+        "and reports that it drew nothing"
+    );
+}
+
+/// A suboptimal texture is presented, then its surface is configured again
+/// and the same scene presented once more in full: two passes of one frame,
+/// whose counters add. A surface that stays suboptimal is configured once, so
+/// the frames after it present once (ADR-0068 §1).
+///
+/// Red-check: drop `self.frame.surface_changed()` from `Acquire::reconfigure`
+/// and the second pass finds nothing owed, so the frame answers `NoDamage`
+/// after one present; answer `Presented` in place of the second
+/// `self.present` and the frame presents once; give each frame a new
+/// `SuboptimalEpisode` and the second frame presents twice.
+#[cfg(feature = "testing")]
+#[test]
+fn a_suboptimal_window_frame_presents_configures_and_presents_once_more() {
+    use crate::{executor::PresentOutcome, testing::ScriptedAcquire};
+
+    let scene = square_and_glyph();
+    let full = || DamageRegion::Full(flui_layer::FullReason::FirstFrame);
+    let one_pass = {
+        let (mut context, slot, _shown) =
+            noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+        window_frame(&mut context, slot, &scene, full())
+            .1
+            .expect("a presented frame committed a pass")
+    };
+
+    let (mut context, slot, shown) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Suboptimal);
+    let (answered, counters) = window_frame(&mut context, slot, &scene, full());
+    assert!(
+        matches!(answered, Ok(PresentOutcome::Presented)),
+        "{answered:?}"
+    );
+    assert_eq!(
+        shown.presents_announced(),
+        2,
+        "the suboptimal texture, then the one after the configure"
+    );
+    let counters = counters.expect("a presented frame committed its passes");
+    assert_eq!(
+        counters.nodes_entered,
+        2 * one_pass.nodes_entered,
+        "the second pass walks the scene again, and its counters add"
+    );
+    assert_eq!(
+        counters.region_passes, 0,
+        "both passes paint in full: {counters:?}"
+    );
+
+    let (answered, counters) = window_frame(&mut context, slot, &scene, full());
+    assert!(
+        matches!(answered, Ok(PresentOutcome::Presented)),
+        "{answered:?}"
+    );
+    assert_eq!(
+        shown.presents_announced(),
+        3,
+        "a surface that stays suboptimal is configured once"
+    );
+    assert_eq!(
+        counters.map(|counters| counters.nodes_entered),
+        Some(one_pass.nodes_entered),
+        "one pass"
+    );
+}
+
+/// The second pass of a frame whose surface was configured after a present
+/// answers for the frame: without a texture the frame is not shown, or ends
+/// in that acquisition's error, although its first pass presented. The
+/// repaint the configure owed stays owed, so the next frame presents in full
+/// though nothing else changed.
+///
+/// Red-check: answer `Presented` once `settle` configured, without the
+/// second `self.present`, and both rows' first frames answer `Presented`;
+/// drop `self.frame.surface_changed()` from `Acquire::reconfigure` and the
+/// second pass owes nothing, so the first frame answers `NoDamage` and the
+/// one after it presents nothing.
+#[cfg(feature = "testing")]
+#[test]
+fn a_second_pass_without_a_texture_answers_for_its_frame() {
+    use crate::{
+        executor::PresentOutcome,
+        testing::{AcquireScript, ScriptedAcquire},
+    };
+
+    /// What the frame answered, with the error named, since `Error` does not
+    /// compare.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Answer {
+        Presented,
+        NotShown,
+        Timeout,
+    }
+
+    let scene = square_and_glyph();
+    for (second_pass, answer) in [
+        (ScriptedAcquire::Occluded, Answer::NotShown),
+        (ScriptedAcquire::Timeout, Answer::Timeout),
+    ] {
+        let (mut context, slot, shown) = noop_context_with_a_scripted_window(AcquireScript::first(
+            [ScriptedAcquire::Suboptimal, second_pass],
+            ScriptedAcquire::Success,
+        ));
+        let mut frame = |damage| {
+            let (answered, counters) = window_frame(&mut context, slot, &scene, damage);
+            let answered = match answered {
+                Ok(PresentOutcome::Presented) => Answer::Presented,
+                Ok(PresentOutcome::NotShown) => Answer::NotShown,
+                Err(Error::Timeout) => Answer::Timeout,
+                other => panic!("{second_pass:?}: the frame answered {other:?}"),
+            };
+            (answered, shown.presents_announced(), counters)
+        };
+        let (answered, presents, _counters) =
+            frame(DamageRegion::Full(flui_layer::FullReason::FirstFrame));
+        assert_eq!(
+            (answered, presents),
+            (answer, 1),
+            "{second_pass:?}: the frame's answer after its one present"
+        );
+        let (answered, presents, counters) = frame(DamageRegion::Unchanged);
+        assert_eq!(
+            (answered, presents),
+            (Answer::Presented, 2),
+            "{second_pass:?}: the repaint the configure owed"
+        );
+        assert_eq!(
+            counters.map(|counters| (counters.nodes_entered > 0, counters.region_passes)),
+            Some((true, 0)),
+            "{second_pass:?}: a full pass over the scene"
+        );
+    }
+}
+
+/// A frame whose acquisition configured its surface again paints in full,
+/// whatever region it owed: the configure invalidated the retained target the
+/// region would have been drawn into. The same frame on a surface that hands
+/// out its texture at once draws the region alone.
+///
+/// Red-check: drop `self.frame.surface_changed()` from `Acquire::reconfigure`
+/// and the frame after the outdated answer draws its region alone.
+#[cfg(feature = "testing")]
+#[test]
+fn a_window_frame_whose_acquisition_configured_its_surface_paints_in_full() {
+    use crate::{
+        executor::PresentOutcome,
+        testing::{AcquireScript, ScriptedAcquire},
+    };
+
+    let scene = square_and_glyph();
+    let corner = || {
+        DamageRegion::Region(flui_layer::Region::new(
+            flui_layer::DamageRect::try_enclosing(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0), (32, 16))
+                .expect("a finite rect")
+                .expect("a rect on the surface"),
+        ))
+    };
+    for (answers, region_passes) in [
+        (AcquireScript::from(ScriptedAcquire::Success), 1),
+        (
+            AcquireScript::first(
+                [ScriptedAcquire::Success, ScriptedAcquire::Outdated],
+                ScriptedAcquire::Success,
+            ),
+            0,
+        ),
+    ] {
+        let script = format!("{answers:?}");
+        let (mut context, slot, shown) = noop_context_with_a_scripted_window(answers);
+        let (answered, _counters) = window_frame(
+            &mut context,
+            slot,
+            &scene,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        );
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{script}: the first frame answered {answered:?}"
+        );
+
+        let (answered, counters) = window_frame(&mut context, slot, &scene, corner());
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{script}: the frame owing a region answered {answered:?}"
+        );
+        assert_eq!(shown.presents_announced(), 2, "{script}: one present each");
+        assert_eq!(
+            counters.map(|counters| counters.region_passes),
+            Some(region_passes),
+            "{script}: the passes the frame owing a region drew"
         );
     }
 }

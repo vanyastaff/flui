@@ -116,6 +116,21 @@ pub(crate) enum SurfaceAcquireOutcome<T> {
     Validation,
 }
 
+impl<T> SurfaceAcquireOutcome<T> {
+    /// The same answer about another form of the texture.
+    pub(crate) fn map<U>(self, texture: impl FnOnce(T) -> U) -> SurfaceAcquireOutcome<U> {
+        match self {
+            Self::Success(frame) => SurfaceAcquireOutcome::Success(texture(frame)),
+            Self::Suboptimal(frame) => SurfaceAcquireOutcome::Suboptimal(texture(frame)),
+            Self::Timeout => SurfaceAcquireOutcome::Timeout,
+            Self::Occluded => SurfaceAcquireOutcome::Occluded,
+            Self::Outdated => SurfaceAcquireOutcome::Outdated,
+            Self::Lost => SurfaceAcquireOutcome::Lost,
+            Self::Validation => SurfaceAcquireOutcome::Validation,
+        }
+    }
+}
+
 impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTexture> {
     fn from(outcome: wgpu::CurrentSurfaceTexture) -> Self {
         match outcome {
