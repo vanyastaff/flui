@@ -1,17 +1,17 @@
 //! Pixels of the focus ring `RenderInteractive` paints inside the control it marks.
 //!
-//! A control fills a 16 by 16 surface with one colour. A row reads every pixel of the surface's
-//! middle row and middle column, which cross all four sides of the ring and the middle it leaves
-//! alone. It reads the control without a ring, gives it the ring a visible focus sets, reads
-//! again, then takes the ring off, as a blur does, and reads a third time. With one logical pixel
-//! to a device pixel and bands of whole pixels, each pixel is one band's colour or the control's:
-//! the outer band within its width of an edge, the inner band within the next pixels, and the
-//! control's own colour inside both.
+//! A control fills a 24 by 24 surface, the least target size of WCAG 2.2's 2.5.8, with one
+//! colour. A row reads every pixel of the surface without a ring, gives the control the ring a
+//! visible focus sets, reads again, then takes the ring off, as a blur does, and reads a third
+//! time. Its middle row and middle column cross all four sides of the ring and the middle it
+//! leaves alone: with one logical pixel to a device pixel and bands of whole pixels, each of their
+//! pixels is one band's colour or the control's, the outer band within its width of an edge, the
+//! inner band within the next pixels, and the control's own colour inside both.
 //!
-//! The ring must be visible on what it marks: in one band, the pixels the ring changes reach a
-//! contrast of at least 3:1 between the focused and the unfocused state, the contrast WCAG 2.2's
-//! focus appearance asks for (success criterion 2.4.13), measured on the pixels read back. The
-//! criterion's least thickness is not checked here.
+//! The ring must meet WCAG 2.2's focus appearance (success criterion 2.4.13) on what it marks:
+//! the pixels whose colour changes between the unfocused and the focused state by a contrast of
+//! 3:1 or more cover at least the area of a 2 px band along the control's edge, counted over the
+//! whole surface read back.
 //!
 //! It lives in the facade for the reason `composited_layer_update_readback` does: it needs both
 //! the render pipeline and `flui_engine::HeadlessRenderer`.
@@ -30,12 +30,15 @@ use flui_rendering::{
 };
 
 /// The surface's side, in device pixels; one logical pixel is one device pixel.
-const SIDE: usize = 16;
+const SIDE: usize = 24;
 /// How far a channel may stray from its expected value: an 8-bit colour through floating point
 /// rounds either way.
 const TOLERANCE: u8 = 2;
-/// The least contrast between a band's focused and unfocused pixels (WCAG 2.2, 2.4.13).
+/// The least contrast between a pixel's focused and unfocused colour (WCAG 2.2, 2.4.13).
 const FOCUS_CONTRAST: f64 = 3.0;
+/// The pixels of a 2 px band along the surface's edge: the least area of changed pixels WCAG 2.2's
+/// focus appearance (2.4.13) asks of a focus indicator.
+const PERIMETER_AREA: usize = SIDE * SIDE - (SIDE - 4) * (SIDE - 4);
 
 type Pixel = [u8; 4];
 
@@ -58,6 +61,21 @@ impl Cross {
 
     fn pixels(&self) -> impl Iterator<Item = Pixel> + '_ {
         self.row.iter().chain(&self.column).copied()
+    }
+}
+
+/// Every pixel of the surface, row by row.
+#[derive(Debug, Clone, PartialEq)]
+struct Surface(Vec<Pixel>);
+
+impl Surface {
+    /// The middle row and the middle column.
+    fn cross(&self) -> Cross {
+        let pixel = |x: usize, y: usize| self.0[y * SIDE + x];
+        Cross {
+            row: std::array::from_fn(|x| pixel(x, SIDE / 2)),
+            column: std::array::from_fn(|y| pixel(SIDE / 2, y)),
+        }
     }
 }
 
@@ -100,8 +118,8 @@ impl Mounted {
         }
     }
 
-    /// Runs a frame and reads the middle row and the middle column.
-    fn sample(&mut self) -> Cross {
+    /// Runs a frame and reads every pixel of the surface, row by row.
+    fn sample(&mut self) -> Surface {
         let layers = self
             .scene
             .run_frame(&mut self.owner)
@@ -112,14 +130,11 @@ impl Mounted {
             .renderer
             .render_layer_tree(&layers, (side, side))
             .expect("the control readback");
-        let pixel = |x: usize, y: usize| {
-            let at = (y * SIDE + x) * 4;
-            <Pixel>::try_from(&pixels[at..at + 4]).expect("an RGBA pixel")
-        };
-        Cross {
-            row: std::array::from_fn(|x| pixel(x, SIDE / 2)),
-            column: std::array::from_fn(|y| pixel(SIDE / 2, y)),
-        }
+        let (pixels, rest) = pixels.as_chunks::<4>();
+        assert!(rest.is_empty(), "the readback is whole RGBA pixels");
+        let pixels: Vec<Pixel> = pixels.to_vec();
+        assert_eq!(pixels.len(), SIDE * SIDE, "one pixel per device pixel");
+        Surface(pixels)
     }
 
     /// Sets the control's ring, which marks paint and nothing else.
@@ -145,7 +160,8 @@ fn near(actual: Pixel, expected: Pixel) -> bool {
         .all(|(actual, expected)| actual.abs_diff(expected) <= TOLERANCE)
 }
 
-fn assert_cross(actual: &Cross, expected: &Cross, case: &str) {
+fn assert_cross(actual: &Surface, expected: &Cross, case: &str) {
+    let actual = actual.cross();
     assert!(
         actual
             .pixels()
@@ -202,7 +218,8 @@ fn band_pixels(width: f64) -> usize {
 }
 
 /// The ring paints its outer and inner band along all four sides and leaves the middle alone;
-/// the pixels it changes reach the focus contrast in one band; a blur takes the whole ring off.
+/// the pixels whose colour it changes by the focus contrast cover a 2 px band along the edge; a
+/// blur takes the whole ring off.
 fn the_ring_marks_the_focused_control(case: &Case) {
     let mut mounted = Mounted::new(case.fill);
     let unfocused = mounted.sample();
@@ -219,21 +236,23 @@ fn the_ring_marks_the_focused_control(case: &Case) {
         &case.focused(),
         &format!("{}, with the ring", case.name),
     );
-    let best = [case.outer, case.inner]
-        .map(|band| contrast(band, case.fill))
-        .into_iter()
-        .fold(0.0, f64::max);
+    let changed = unfocused
+        .0
+        .iter()
+        .zip(&focused.0)
+        .filter(|&(&before, &after)| contrast(before, after) >= FOCUS_CONTRAST)
+        .count();
     assert!(
-        best >= FOCUS_CONTRAST,
-        "{}: the ring's bands reach {best:.2}:1 against the unfocused control, under \
-         {FOCUS_CONTRAST}:1",
+        changed >= PERIMETER_AREA,
+        "{}: {changed} pixels change by {FOCUS_CONTRAST}:1 or more, fewer than the \
+         {PERIMETER_AREA} of a 2 px band along the control's edge",
         case.name
     );
 
     mounted.set_ring(None);
     assert_cross(
         &mounted.sample(),
-        &unfocused,
+        &unfocused.cross(),
         &format!("{}, after the blur", case.name),
     );
 }
@@ -257,7 +276,7 @@ fn the_built_in_ring_shows_on_light_dark_and_grey_controls() {
     }
 }
 
-/// A ring in two colours of its own and bands of other widths, as a theme sets one: a 1 px outer
+/// A ring in two colours of its own and bands of other widths, as a theme sets one: a 3 px outer
 /// band and a 2 px inner band.
 fn a_themed_ring_paints_its_own_colours_and_widths() {
     let outer = [103, 80, 164, 255];
@@ -268,7 +287,7 @@ fn a_themed_ring_paints_its_own_colours_and_widths() {
         ring: FocusRingStyle {
             outer: Color::rgba(outer[0], outer[1], outer[2], outer[3]),
             inner: Color::rgba(inner[0], inner[1], inner[2], inner[3]),
-            outer_width: 1.0,
+            outer_width: 3.0,
             inner_width: 2.0,
         },
         outer,

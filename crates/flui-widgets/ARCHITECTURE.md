@@ -1570,8 +1570,8 @@ its `RenderInteractive`'s ring while its node has visible focus (a key, traversa
 technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
 bands around any child under a `Focus`. The ring is painted after the child and inside the
 control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
-default 2 px black and 1 px white (`FocusRingStyle::BUILT_IN`, the WinUI focus visual), so one
-band contrasts with any fill. The style is inherited from `DefaultFocusRingStyle`; Material's
+default 2 px black and 3 px white (`FocusRingStyle::BUILT_IN`), so one
+band contrasts with any fill and, alone, covers the area WCAG 2.4.13 asks of a focus indicator (a 2 px band along the edge) on a control of at least 24 by 24 px. The style is inherited from `DefaultFocusRingStyle`; Material's
 `Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
 `InkWell` draws it around buttons, tabs and list rows, while a checkbox, switch or radio draws
 the M3 halo from the well's `FocusVisible` state instead.
@@ -1579,8 +1579,8 @@ the M3 halo from the well's `FocusVisible` state instead.
 **Why:** a ring outside the box is clipped by a scroll viewport or covered by the next sibling,
 and a single-colour indicator vanishes on a fill of its own colour. **Tests:**
 `focus_indicator_follows_input_modality`, `theme_installs_the_focus_ring_style`, and
-`focus_indicator_is_painted` (the facade's GPU readback: every band on all four sides, and 3:1
-contrast against the unfocused pixels).
+`focus_indicator_is_painted` (the facade's GPU readback: every band on all four sides, and the pixels whose focused and unfocused
+colours differ by 3:1 cover at least a 2 px band along the edge).
 
 ## Text and editing
 
@@ -3659,6 +3659,39 @@ there, all with the stack unchanged. A top page that handles the pop itself
 facade's `pop` and `pop_with`). `pop_until` stopping at the last page, and the
 last page beneath a popup surviving removal and pops: **Unasserted:** no test
 pins this.
+
+### A Back descends from one root to the Router that takes it
+
+**Choice:** a navigator built under no page registers as its presentation's
+Back root with the `UrlOwnerSlot` (ADR-0443 §3): the navigator of the Router
+that owns the URL, or the home navigator of `WidgetsApp::new(home)`. Every
+other navigator places itself in the host list of the page it is built under
+(`navigator/back_root.rs`, `BackStacks`), and both are decided again in
+`did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
+`NavigationOp::Pop`, goes to the slot's root and descends from it: of the
+inner navigators of its top page that no hidden scope covers
+(`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
+by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
+holds the focus goes first, then the rest by activation stamp, latest first.
+A stamp is drawn from the root's `IdMint` when a navigator takes a new place,
+is shown again, gains focus inside its subtree or receives a pointer down in
+it (a translucent `Listener` around a Router's navigator, outside the gesture
+arena), so mount order settles two navigators no one touched. The first
+navigator reached that pops or refuses takes the Back; with none, the level
+pops its own top page. The focus test needs the node a Router places around its
+navigator: a bare `Navigator` in a page, which no application builds
+(ADR-0330 §4), is ordered by its stamp alone.
+
+**Pinned by:** `back_enters_the_focused_local_router_of_two`,
+`back_without_focus_enters_the_last_activated_local_router`,
+`back_before_any_activation_enters_the_last_mounted_local_router`,
+`back_never_enters_a_local_router_kept_offstage`,
+`back_never_enters_a_local_router_visibility_hides`,
+`back_never_enters_a_local_router_in_an_unselected_tab`,
+`selecting_a_tab_activates_its_local_router`,
+`a_home_app_takes_back_through_its_root_navigator`,
+`a_home_navigator_moved_by_the_app_builder_stays_the_back_root` and
+`a_second_back_root_waits_until_the_first_leaves` (`tests/back_root.rs`).
 
 ### `go` reconciles by common prefix
 

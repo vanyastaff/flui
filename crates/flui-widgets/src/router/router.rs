@@ -582,7 +582,10 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     fn build(&self, _view: &Router<R>, _ctx: &dyn BuildContext) -> impl IntoView {
         RouterScope {
             shared: Rc::clone(&self.shared),
-            child: Terminal::new(Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed()),
+            child: Terminal::new(crate::navigator::back_root::activation_bounds(
+                &self.navigator,
+                Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed(),
+            )),
         }
     }
 
@@ -781,11 +784,14 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
                     RouterError::Parse(_) => Refusal::Unknown(path),
                     other => Refusal::Edit(other),
                 }),
-                // The Back key's path: a `PopScope` that refuses keeps its
-                // page and the pop counts as handled; the last page is
+                // The Back key's path, the descent from this Back root
+                // (ADR-0443 §3): a `PopScope` that refuses keeps its page and
+                // the pop counts as handled; the last page is
                 // left to the platform.
                 NavigationOp::Pop => match shared.navigator() {
-                    Ok(navigator) if navigator.maybe_pop() => Ok(()),
+                    Ok(navigator) if crate::navigator::back_root::take_back(&navigator, true) => {
+                        Ok(())
+                    }
                     Ok(_) => Err(Refusal::Refused(NavigationRefused::NothingToPop)),
                     Err(error) => Err(Refusal::Edit(error)),
                 },
@@ -799,13 +805,6 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
             Refusal::Edit(error) => Self::refused(error),
             Refusal::Refused(refused) => refused,
         })
-    }
-
-    fn handles_back(&self) -> bool {
-        self.shared
-            .upgrade()
-            .and_then(|shared| shared.navigator().ok())
-            .is_some_and(|navigator| navigator.handles_back())
     }
 
     fn location(&self) -> Option<RoutePath> {

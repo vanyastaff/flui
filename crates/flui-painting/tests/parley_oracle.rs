@@ -313,6 +313,10 @@ fn place(
                 .collect();
             let variation = fonts.intern_variation(&coords);
             let synthesis = run.synthesis();
+            assert!(
+                run.font_attrs().weight.value() < Synthesis::BOLD_THRESHOLD,
+                "the oracle shapes below the bold threshold"
+            );
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "fontique's skew is whole degrees"
@@ -329,7 +333,9 @@ fn place(
                     )
                     .with_variation(variation)
                     .with_synthesis(Synthesis {
-                        embolden: synthesis.embolden(),
+                        // The oracle shapes at the default weight, below the bold
+                        // threshold, so no face is emboldened.
+                        embolden_weight: 0,
                         skew_degrees,
                     }),
                 );
@@ -900,4 +906,90 @@ pub(crate) fn placed_glyphs_keep_cancelling_vertical_coordinates() {
     );
     assert_eq!(placed[0].y, 0);
     assert_eq!(placed[1].y, 0);
+}
+
+/// The weight synthetic bold adds: from SemiBold up, at least 100 above the
+/// face, rounded and capped at `MAX_EMBOLDEN_WEIGHT`; none below the
+/// threshold, under a 100 gap, or for a weight that is not a number.
+pub(crate) fn embolden_weight_is_the_weight_the_face_lacks() {
+    let cases: [(f32, f32, u16); 15] = [
+        (400.0, 400.0, 0),
+        (500.0, 400.0, 0),
+        (599.9, 400.0, 0),
+        (600.0, 400.0, 200),
+        (600.0, 500.0, 100),
+        (600.0, 500.6, 0),
+        (600.0, 600.0, 0),
+        (700.0, 650.0, 0),
+        (700.0, 400.0, Synthesis::FULL_EMBOLDEN_WEIGHT),
+        (900.0, 100.0, Synthesis::MAX_EMBOLDEN_WEIGHT),
+        (1000.0, 399.0, Synthesis::MAX_EMBOLDEN_WEIGHT),
+        (1000.0, 401.0, 599),
+        (f32::NAN, 400.0, 0),
+        (700.0, f32::NAN, 0),
+        (f32::INFINITY, 400.0, Synthesis::MAX_EMBOLDEN_WEIGHT),
+    ];
+    for (requested, face, added) in cases {
+        assert_eq!(
+            Synthesis::embolden_weight_for(requested, face),
+            added,
+            "{requested} asked of a {face} face"
+        );
+    }
+}
+
+/// A key starts with no synthesis; an emboldened glyph grows by the
+/// fake-bold width (`size / 32` in total at 200 px) scaled by the weight it
+/// adds over `FULL_EMBOLDEN_WEIGHT`; and a key past the rasterizer's bounds
+/// (more weight than `MAX_EMBOLDEN_WEIGHT`, a skew past `MAX_SKEW_DEGREES`)
+/// is refused while the bound itself is drawn.
+pub(crate) fn synthetic_bold_grows_a_glyph_by_the_weight_it_adds() {
+    let mut shaper = Shaper::new();
+    let family = shaper.register(ROBOTO.to_vec());
+    let mut rasterizer = FontRasterizer::new();
+    let key = place(
+        &mut shaper,
+        rasterizer.fonts_mut(),
+        "l",
+        200.0,
+        &family,
+        0.0,
+    )[0];
+    assert_eq!(
+        GlyphKey::new(key.face(), key.glyph_id(), key.size(), key.x_bin()).synthesis(),
+        Synthesis::default(),
+        "a new key starts plain"
+    );
+    let mut drawn = |embolden_weight: u16, skew_degrees: i8| {
+        rasterizer.rasterize(key.with_synthesis(Synthesis {
+            embolden_weight,
+            skew_degrees,
+        }))
+    };
+    let width = |image: Option<GlyphImage>| i64::from(image.expect("the glyph is drawn").width());
+    let plain = width(drawn(0, 0));
+    // 200 / 32 = 6.25 px at the full weight, two thirds of it at 200 added,
+    // twice it at the cap; a pixel either way for the bitmap's rounding.
+    for (embolden_weight, grows) in [
+        (200, 3..=6),
+        (Synthesis::FULL_EMBOLDEN_WEIGHT, 5..=8),
+        (Synthesis::MAX_EMBOLDEN_WEIGHT, 11..=14),
+    ] {
+        let grown = width(drawn(embolden_weight, 0)) - plain;
+        assert!(
+            grows.contains(&grown),
+            "{embolden_weight} added grows the glyph by {grown} px, not {grows:?}"
+        );
+    }
+    assert!(
+        drawn(Synthesis::MAX_EMBOLDEN_WEIGHT + 1, 0).is_none(),
+        "more weight than the cap is refused"
+    );
+    let steepest = i8::try_from(Synthesis::MAX_SKEW_DEGREES).expect("the bound fits i8");
+    assert!(drawn(0, steepest).is_some(), "the steepest skew is drawn");
+    assert!(
+        drawn(0, steepest + 1).is_none(),
+        "a steeper skew is refused"
+    );
+    assert!(drawn(0, -steepest - 1).is_none(), "either way");
 }

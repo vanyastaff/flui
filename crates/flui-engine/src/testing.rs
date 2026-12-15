@@ -1090,6 +1090,57 @@ impl flui_platform::SurfaceTarget for FakeWindow {
 pub(crate) enum ScriptedAcquire {
     /// The surface hands out no texture in time.
     Timeout,
+    /// The window is occluded: the surface hands out no texture, and nothing
+    /// is wrong with it.
+    Occluded,
+    /// The surface is outdated, and stays outdated after a reconfigure.
+    Outdated,
+    /// wgpu's validation refuses the acquisition, before and after a
+    /// reconfigure.
+    Validation,
     /// The surface is lost, and stays lost after a reconfigure.
     Lost,
+}
+
+/// A surface whose acquisitions answer from a script, in order, and which
+/// logs each call the acquire path makes on it: how the escalation of
+/// [`acquire_surface_texture_with`](crate::surface::present::acquire_surface_texture_with)
+/// is read without a GPU surface.
+#[cfg(test)]
+pub(crate) struct ScriptedSurface {
+    outcomes: std::vec::IntoIter<crate::surface::present::SurfaceAcquireOutcome<u8>>,
+    /// The calls made on the surface since a test last cleared them.
+    pub(crate) calls: Vec<&'static str>,
+}
+
+#[cfg(test)]
+impl ScriptedSurface {
+    /// A surface whose acquisitions answer `outcomes`, in order.
+    pub(crate) fn new(outcomes: Vec<crate::surface::present::SurfaceAcquireOutcome<u8>>) -> Self {
+        Self {
+            outcomes: outcomes.into_iter(),
+            calls: Vec::new(),
+        }
+    }
+
+    /// Whether every scripted answer was asked for.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.outcomes.as_slice().is_empty()
+    }
+}
+
+#[cfg(test)]
+impl crate::surface::present::SurfaceAcquireBackend for ScriptedSurface {
+    type Frame = u8;
+
+    fn acquire(&mut self) -> crate::surface::present::SurfaceAcquireOutcome<Self::Frame> {
+        self.calls.push("acquire");
+        self.outcomes
+            .next()
+            .expect("BUG: the case scripts every acquisition it makes")
+    }
+
+    fn reconfigure(&mut self) {
+        self.calls.push("reconfigure");
+    }
 }

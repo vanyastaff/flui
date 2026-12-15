@@ -21,9 +21,9 @@ use crate::typography;
 type StateColor = WidgetStateProperty<Option<Color>>;
 
 /// The baseline focus ring in `scheme`'s colours: the shape of
-/// [`FocusRingStyle::BUILT_IN`], a 2 px `on_surface` band outside a 1 px
-/// `surface` band. The two roles contrast with each other in every scheme,
-/// so one of them contrasts with whatever the ring is drawn over.
+/// [`FocusRingStyle::BUILT_IN`], a 2 px `on_surface` band outside a 3 px
+/// `surface` band. In M3's tonal schemes the two roles differ by more than
+/// 9:1, so one of them reaches 3:1 against whatever the ring is drawn over.
 fn focus_ring(scheme: &ColorScheme) -> FocusRingStyle {
     FocusRingStyle {
         outer: scheme.on_surface,
