@@ -11,7 +11,8 @@ use std::time::Duration;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset};
 use flui_objects::CrossAxisAlignment;
-use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+use flui_painting::typography::TextStyle;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
@@ -523,4 +524,131 @@ fn a_menu_with_no_items_does_not_open() {
     live.press_export();
     assert!(live.menu().is_none(), "no menu opened");
     assert_eq!(live.builder_saw_open(), Some(false));
+}
+
+/// Each setter of `MenuStyle` keeps the value it is given, and a width,
+/// item height or padding that is not finite and positive leaves the
+/// style as it was; a label style without a colour keeps the menu's.
+///
+/// Red-check: drop the finiteness check of `width` (a NaN width is kept).
+#[test]
+fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
+    let plain = MenuStyle::new();
+    let red = Color::rgb(200, 0, 0);
+    let rows: [(&str, MenuStyle, bool); 16] = [
+        ("default", MenuStyle::default(), true),
+        (
+            "surface",
+            plain.clone().surface(BoxDecoration::with_color(red)),
+            false,
+        ),
+        (
+            "padding",
+            plain.clone().padding(EdgeInsets::all(2.0)),
+            false,
+        ),
+        (
+            "negative padding",
+            plain
+                .clone()
+                .padding(EdgeInsets::all(-2.0))
+                .padding(EdgeInsets::symmetric(4.0, 0.0)),
+            true,
+        ),
+        (
+            "NaN padding",
+            plain
+                .clone()
+                .padding(EdgeInsets::new(f64::NAN, 0.0, 4.0, 0.0))
+                .padding(EdgeInsets::symmetric(4.0, 0.0)),
+            true,
+        ),
+        ("width", plain.clone().width(160.0), false),
+        ("NaN width", plain.clone().width(f64::NAN), true),
+        ("zero width", plain.clone().width(0.0), true),
+        ("item height", plain.clone().item_height(36.0), false),
+        (
+            "infinite item height",
+            plain.clone().item_height(f64::INFINITY),
+            true,
+        ),
+        (
+            "item padding",
+            plain.clone().item_padding(EdgeInsets::all(2.0)),
+            false,
+        ),
+        ("hover", plain.clone().hover(red), false),
+        (
+            "item radius",
+            plain.clone().item_radius(BorderRadius::circular(6.0)),
+            false,
+        ),
+        (
+            "label without a colour",
+            plain.clone().label(TextStyle::default()),
+            true,
+        ),
+        (
+            "label with a colour",
+            plain.clone().label(TextStyle::default().with_color(red)),
+            false,
+        ),
+        (
+            "label size",
+            plain
+                .clone()
+                .label(TextStyle::default().with_font_size(20.0)),
+            false,
+        ),
+    ];
+    for (name, style, same) in rows {
+        assert_eq!(style == plain, same, "{name}: {style:?}");
+    }
+    let padded = plain
+        .clone()
+        .padding(EdgeInsets::new(f64::NAN, -1.0, 4.0, 3.0));
+    assert_eq!(
+        padded,
+        plain.clone().padding(EdgeInsets::new(0.0, 0.0, 4.0, 3.0)),
+        "each refused side is none, the others are kept"
+    );
+}
+
+/// An item takes the style's hover colour, in its own bounds, while the
+/// mouse is over it, and gives it up when the mouse leaves.
+///
+/// Red-check: never wrap the row in its mouse region (no hover colour is
+/// drawn).
+#[test]
+fn an_item_takes_the_hover_colour_under_the_mouse() {
+    let hover = Color::rgb(1, 2, 3);
+    let style = MenuStyle::new().width(160.0).item_height(36.0).hover(hover);
+    let mut live = Scene::new().style(style).mount();
+    live.press_export();
+    let csv = live.item(CSV);
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut live.t, center(csv));
+    live.settle();
+    let drawn = live
+        .t
+        .frame()
+        .draw_commands(&find::root())
+        .expect("the window is drawn")
+        .rects_of(hover);
+    let [rect] = drawn.as_slice() else {
+        panic!("one item takes the hover colour: {drawn:?}");
+    };
+    assert!(
+        (rect.top() - csv.y).abs() < 0.5 && (rect.height() - csv.height).abs() < 0.5,
+        "the hovered item is the one under the mouse: {rect:?} {csv:?}"
+    );
+    mouse.move_to(&mut live.t, LogicalPoint::new(390.0, 290.0));
+    live.settle();
+    let drawn = live
+        .t
+        .frame()
+        .draw_commands(&find::root())
+        .expect("the window is drawn")
+        .rects_of(hover);
+    assert!(drawn.is_empty(), "the item gave the colour up: {drawn:?}");
 }
