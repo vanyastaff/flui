@@ -347,7 +347,9 @@ fn a_rounded_clip_without_area_leaves_nothing_of_its_draw() {
                     .expect("the frame renders");
                 let lit = frame
                     .pixels
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|pixel| pixel[0] != 0)
                     .count();
                 assert_eq!(
