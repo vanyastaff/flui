@@ -95,6 +95,8 @@ mod recovered_panics;
 mod reload;
 #[path = "render_update_borrow.rs"]
 mod render_update_borrow;
+#[path = "route_path.rs"]
+mod route_path;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
 #[path = "seam_record.rs"]
@@ -115,6 +117,8 @@ mod trybuild_ui;
 mod unmount_hook;
 #[path = "window_handle.rs"]
 mod window_handle;
+#[path = "windows.rs"]
+mod windows;
 #[path = "writer_source.rs"]
 mod writer_source;
 

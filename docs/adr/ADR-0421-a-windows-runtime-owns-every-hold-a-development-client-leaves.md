@@ -1029,7 +1029,7 @@ every user listed with it.
 `:1155–1156`, `:1171–1211` (the leases that share the agent's device), `:1212–1215`, `:1315`,
 `:1347`, `:1355`, `:1441`, `:1505–1519`; `crates/flui-testing/ARCHITECTURE.md:187`, `:217`,
 `:426`, `:453`; `docs/testing.md:25`, `:1514`; `docs/plans/specs/flui-driver/design.md:898`,
-`:922`, `:1058`, `:1139`; `docs/plans/specs/testing-platform/tasks.md:690`;
+`:922`, `:1058`, `:1139`; [`docs/plans/specs/testing-platform/tasks.md:690` at `0afed8f`](https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/testing-platform/tasks.md#L690);
 `changelog.d/claude-project-thread-vksl9w.md:138`, whose `InputLease` is added and removed
 before a release. ADR-0151:111 and :635 name `flui-platform`'s callback `InputLease`, another
 type, and stay.

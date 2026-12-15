@@ -53,9 +53,13 @@ chapters! {
     mapping => "mapping.md",
     catalog => "widgets/catalog.md",
     cookbook => "cookbook/overview.md",
+    // the recipes check what they show through `flui::testing`
+    #[cfg(feature = "testing")]
     forms => "cookbook/forms.md",
     async_work => "cookbook/async.md",
+    #[cfg(all(feature = "testing", feature = "material"))]
     themes => "cookbook/themes.md",
+    #[cfg(feature = "testing")]
     animation => "cookbook/animation.md",
     // `flui::testing` exists only with the `testing` feature; CI runs the
     // book's doctests with it (`ci.yml` `doc-test`, `docs.yml`).

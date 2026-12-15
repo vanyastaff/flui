@@ -259,15 +259,15 @@ pub use flui_devtools as devtools;
 pub mod foundation {
     pub use flui_foundation::{
         AsViewKey, BuildPhase, BuildPhaseGuard, ChangeNotifier, CreationSite, DataTransferId,
-        DragSessionId, ElementId, FrameCallbackId, FrameEpoch, FrameStamp, GenId, Id, IdExhausted,
-        Identifier, InputSequenceId, LayerId, Listenable, ListenerCallback, ListenerId,
-        ListenerObserver, ManualClock, Marker, MintedId, MonotonicClock, MutatedDuringBuild,
-        NotificationCallback, Notifier, NotifierCallback, PathEntry, PresentationAddress,
-        PresentationId, PressId, RawId, RebuildReason, RebuildReasons, RecoveryCallback, RenderId,
-        SemanticsId, Subscription, SurfaceGeneration, TextDirection, TextScaleProfile, TextSize,
-        TextSizeError, TextSizeRequest, TextSizingIntent, TreeContext, TreeError, TreeId,
-        UiRuntimeId, UniqueKey, ValueKey, ValueListenable, ValueNotifier, ViewId, ViewKey, inspect,
-        markers, observe,
+        DragSessionId, ElementId, FrameCallbackId, FrameEpoch, FrameStamp, GenId, Hosted, Id,
+        IdExhausted, Identifier, InputSequenceId, LayerId, Listenable, ListenerCallback,
+        ListenerId, ListenerObserver, ManualClock, Marker, MintedId, MonotonicClock,
+        MutatedDuringBuild, NotificationCallback, Notifier, NotifierCallback, PathEntry,
+        PresentationAddress, PresentationId, PressId, RawId, RebuildReason, RebuildReasons,
+        RecoveryCallback, RenderId, SemanticsId, Subscription, SurfaceGeneration, TextDirection,
+        TextScaleProfile, TextSize, TextSizeError, TextSizeRequest, TextSizingIntent, TreeContext,
+        TreeError, TreeId, UiRuntimeId, UniqueKey, ValueKey, ValueListenable, ValueNotifier,
+        ViewId, ViewKey, inspect, markers, observe,
     };
 
     /// A slot's typed generation, as the ids above carry it.

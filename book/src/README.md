@@ -8,6 +8,11 @@ Rust. Cross-crate decisions are recorded as ADRs. See
 [`AGENTS.md`](https://github.com/vanyastaff/flui/blob/main/AGENTS.md)'s Design stance for the
 full policy.
 
+FLUI is pre-release: the framework crates are not on crates.io yet, and APIs change between
+commits. The repository README says
+[what works today, on which platforms](https://github.com/vanyastaff/flui#status), and
+[what comes next](https://github.com/vanyastaff/flui#roadmap).
+
 This book teaches the current development version of FLUI. Start with a checkout and the
 [installation guide](getting-started/installation.md); what each platform has been run on is
 recorded in the repository's
@@ -41,7 +46,7 @@ the repository; the linked source has the required features.
 | Widget discovery | [Widget catalog](widgets/catalog.md) |
 | Testing an application without a native window | [Testing recipe](cookbook/testing.md) |
 | Design decisions and crate boundaries | [Architecture](architecture.md) |
-| Current release requirements | [Release requirements](https://github.com/vanyastaff/flui/blob/main/docs/plans/specs/release/requirements.md) |
+| What works today and what is planned | [Status](https://github.com/vanyastaff/flui#status) and [roadmap](https://github.com/vanyastaff/flui#roadmap) in the repository README; open work in the [tracking epic](https://github.com/vanyastaff/flui/issues/3461) |
 | Which platforms have been run, and where FLUI falls short | [Platform status](https://github.com/vanyastaff/flui/blob/main/docs/platform-parity.md) and [gaps](https://github.com/vanyastaff/flui/blob/main/docs/gaps.md) |
 
 The [repository](https://github.com/vanyastaff/flui) contains this book's source. Use the edit

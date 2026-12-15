@@ -10,7 +10,7 @@
   [ADR-0203](ADR-0203-semantics-vocabulary.md),
   [ADR-0090](ADR-0090-ime-pull-text-store-contract.md) (the editing path assistive edits share),
   [ADR-0205](ADR-0205-semantics-relations-by-anchor.md); the
-  [semantics-model spec](../plans/specs/semantics-model/design.md), (h) and (j).
+  [semantics-model spec](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/semantics-model/design.md), (h) and (j).
 
 ## Context
 

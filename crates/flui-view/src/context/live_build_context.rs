@@ -480,6 +480,9 @@ impl LifecycleContext for LiveBuildContext<'_> {
     fn window(&self) -> Option<crate::WindowHandle> {
         self.capabilities.window_handle.clone()
     }
+    fn windows(&self) -> Option<crate::Windows> {
+        self.capabilities.presentation.windows.clone()
+    }
     fn focus_manager(&self) -> Rc<FocusManager> {
         Rc::clone(self.capabilities.focus_manager)
     }

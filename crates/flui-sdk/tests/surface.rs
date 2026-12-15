@@ -129,6 +129,11 @@ mod measured {
     };
     use flui_sdk::painting::typography::{FontWeight as _, TextStyle as _};
     use flui_sdk::painting::{Canvas as _, DrawOp as _};
+    // A value a render object paints, fixed or read from its owner's source (ADR-0423 §3).
+    use flui_sdk::painting::{
+        LiveValue as _, PaintField as _, PaintRecord as _, PaintSource as _, PaintValue as _,
+        RecordField as _,
+    };
     // The 3D scene a `Scene3dView` paints and picks from (ADR-0436 §4).
     use flui_sdk::painting::scene3d::{Camera3d as _, Mesh3d as _, Scene3d as _, SceneHit as _};
     // The shapes the Material 3 Expressive loading indicators morph between.
@@ -419,6 +424,12 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::SemanticsRegion) -> flui_sdk::painting::SemanticsRegion = |x| x;
     let _: fn(flui::painting::SemanticsRegionKey) -> flui_sdk::painting::SemanticsRegionKey = |x| x;
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
+    let _: fn(flui::painting::PaintValue<f64>) -> flui_sdk::painting::PaintValue<f64> = |x| x;
+    let _: fn(flui::painting::LiveValue<f64>) -> flui_sdk::painting::LiveValue<f64> = |x| x;
+    let _: fn(flui::foundation::Hosted<()>) -> flui_sdk::foundation::Hosted<()> = |x| x;
+    let _: fn(flui::painting::PaintRecord<(f64,)>) -> flui_sdk::painting::PaintRecord<(f64,)> =
+        |x| x;
+    let _: fn(flui::painting::RecordField<0>) -> flui_sdk::painting::RecordField<0> = |x| x;
     let _: fn(flui::painting::scene3d::Scene3d) -> flui_sdk::painting::scene3d::Scene3d = |x| x;
     let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
@@ -666,6 +677,12 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::BlurSigma;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
+        "pub use flui_painting::LiveValue;",
+        "pub use flui_painting::PaintField;",
+        "pub use flui_painting::PaintRecord;",
+        "pub use flui_painting::PaintSource;",
+        "pub use flui_painting::PaintValue;",
+        "pub use flui_painting::RecordField;",
         "pub use flui_painting::TextSizing;",
         "pub use flui_painting::{paint, scene3d, styling, typography};",
         "pub use flui_platform::AdmissionError;",

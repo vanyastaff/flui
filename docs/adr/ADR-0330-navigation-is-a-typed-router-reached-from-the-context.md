@@ -147,8 +147,9 @@ variant's fields.
   `/s/new`, which parses as the literal variant; patterns that cross do the same. The derive
   cannot see which values a field type prints, so the overlap is documented on `Routable` rather
   than rejected; two patterns of the same shape, which overlap for every value, are rejected.
-- **Nesting.** `#[nest("/settings")] Settings(SettingsRoute)` composes a child route enum into
-  the parent's path: one stack, one URL.
+- **Nesting.** `#[nest("/settings")] Settings(Nested<SettingsRoute>)` composes a child route enum
+  into the parent's path: one stack, one URL. The variant's `Nested<C>` field marks the child
+  (ADR-0443 §1).
 
 ### §2. The URL is the source of truth, and dialogs are pageless popups
 

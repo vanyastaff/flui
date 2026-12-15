@@ -1,0 +1,11 @@
+error: the `#[nest]` variant `Settings` holds exactly one `Nested<_>` field, the child route: `Settings(Nested<ChildRoute>)`, or a named field beside the prefix parameters
+ --> tests/routable_ui/fail/nest_without_nested_field.rs:8:5
+  |
+8 |     Settings,
+  |     ^^^^^^^^
+
+error: the `#[nest]` variant `Org` holds exactly one `Nested<_>` field, the child route: `Org(Nested<ChildRoute>)`, or a named field beside the prefix parameters
+  --> tests/routable_ui/fail/nest_without_nested_field.rs:10:5
+   |
+10 |     Org { org: u32 },
+   |     ^^^

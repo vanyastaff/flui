@@ -163,25 +163,39 @@ impl RoutePath {
 
     /// The decoded path segments, first to last; the root has none.
     pub fn segments(&self) -> impl Iterator<Item = Cow<'_, str>> + '_ {
-        self.path_part()
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .map(|segment| percent_decode_str(segment).decode_utf8_lossy())
+        RoutePathRef::from(self)
+            .segments()
+            .map(RouteSegment::decoded)
     }
 
     /// The decoded query pairs, in order; a repeated key appears once per
     /// pair.
     pub fn query(&self) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, str>)> + '_ {
-        self.query_part()
-            .into_iter()
-            .flat_map(|query| query.split('&'))
-            .map(|pair| {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                (
-                    percent_decode_str(key).decode_utf8_lossy(),
-                    percent_decode_str(value).decode_utf8_lossy(),
-                )
-            })
+        RoutePathRef::from(self).query()
+    }
+
+    /// Append the segments of `suffix` after this location's segments, and its
+    /// query pairs after this location's pairs: `/settings` joined with
+    /// `/privacy?q=1` is `/settings/privacy?q=1`, and joined with the root it
+    /// stays `/settings`.
+    #[must_use]
+    pub fn join_path(mut self, suffix: &RoutePath) -> Self {
+        let query = self.0.find('?').map(|at| self.0.split_off(at));
+        let tail = suffix.path_part();
+        if tail != "/" {
+            if self.0 == "/" {
+                self.0.clear();
+            }
+            self.0.push_str(tail);
+        }
+        if let Some(query) = query {
+            self.0.push_str(&query);
+        }
+        if let Some(pairs) = suffix.query_part() {
+            self.0.push(if self.0.contains('?') { '&' } else { '?' });
+            self.0.push_str(pairs);
+        }
+        self
     }
 
     /// Every prefix of this location, root first and this location last: `/`,
@@ -234,6 +248,145 @@ impl RoutePath {
 impl fmt::Display for RoutePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// A location borrowed from a [`RoutePath`]: the whole of it, or the part
+/// below some of its segments with its query ([`suffix_after`](Self::suffix_after)).
+///
+/// A nested route type parses the part of its parent's location below the
+/// parent's prefix (ADR-0443 §1); reading it in place, rather than from a
+/// copied [`RoutePath`], keeps a nested parse from allocating per level. The
+/// text is the canonical encoding of the location it was cut from, so two
+/// equal `RoutePathRef`s name the same location.
+///
+/// ```
+/// use flui_view::navigation::{RoutePath, RoutePathRef};
+///
+/// let path = RoutePath::parse("/settings/%C3%A9t%C3%A9?q=1")?;
+/// let suffix = RoutePathRef::from(&path).suffix_after(1);
+/// assert_eq!(suffix.to_route_path(), RoutePath::parse("/été?q=1")?);
+/// let segment = suffix.segments().next().expect("one segment");
+/// assert!(segment.decodes_to("été"));
+/// assert_eq!(segment.decoded(), "été");
+/// # Ok::<(), flui_view::navigation::RouteParseError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RoutePathRef<'a> {
+    /// The encoded path, `/` and its segments; empty for the root.
+    path: &'a str,
+    /// The encoded query, without its `?`.
+    query: Option<&'a str>,
+}
+
+impl<'a> RoutePathRef<'a> {
+    /// The path segments, first to last, as the location's text spells them;
+    /// the root has none. [`RouteSegment::decoded`] reads one.
+    pub fn segments(self) -> impl Iterator<Item = RouteSegment<'a>> + 'a {
+        self.path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(RouteSegment)
+    }
+
+    /// The decoded query pairs, in order; a repeated key appears once per
+    /// pair.
+    pub fn query(self) -> impl Iterator<Item = (Cow<'a, str>, Cow<'a, str>)> + 'a {
+        self.query
+            .into_iter()
+            .flat_map(|query| query.split('&'))
+            .map(|pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    percent_decode_str(key).decode_utf8_lossy(),
+                    percent_decode_str(value).decode_utf8_lossy(),
+                )
+            })
+    }
+
+    /// The location below the first `segments` segments, with the same query:
+    /// `/b?q=1` after one segment of `/a/b?q=1`. A count that reaches past the
+    /// last segment leaves the root with the query, so a caller that needs the
+    /// segments it skips to exist checks them first, as a route type does when
+    /// it matches its prefix.
+    #[must_use]
+    pub fn suffix_after(self, segments: usize) -> Self {
+        // In canonical text each segment starts at a `/`, so the suffix starts
+        // at the slash of segment `segments`.
+        let path = self
+            .path
+            .match_indices('/')
+            .nth(segments)
+            .map_or("", |(start, _)| &self.path[start..]);
+        Self {
+            path,
+            query: self.query,
+        }
+    }
+
+    /// The same location, owned.
+    #[must_use]
+    pub fn to_route_path(self) -> RoutePath {
+        RoutePath(self.to_string())
+    }
+}
+
+impl<'a> From<&'a RoutePath> for RoutePathRef<'a> {
+    fn from(path: &'a RoutePath) -> Self {
+        let full = path.path_part();
+        Self {
+            path: if full == "/" { "" } else { full },
+            query: path.query_part(),
+        }
+    }
+}
+
+impl fmt::Display for RoutePathRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.path.is_empty() { "/" } else { self.path })?;
+        if let Some(query) = self.query {
+            f.write_str("?")?;
+            f.write_str(query)?;
+        }
+        Ok(())
+    }
+}
+
+/// One segment of a location as the location's canonical text spells it,
+/// escapes and all: `%C3%A9t%C3%A9` for `été`.
+///
+/// A route type's parse compares its literal segments with
+/// [`decodes_to`](Self::decodes_to), which decodes as it compares, and
+/// decodes a segment with [`decoded`](Self::decoded) only to fill a field, so
+/// matching a location allocates nothing, whatever its segments escape.
+/// `Default` is the empty segment, which no location holds: the filler of a
+/// fixed array that a location fills only in part.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RouteSegment<'a>(&'a str);
+
+impl<'a> RouteSegment<'a> {
+    /// The segment's text decoded: borrowed when it holds no escape, else
+    /// one allocation of the escaped length, which bounds the decoded one.
+    #[must_use]
+    pub fn decoded(self) -> Cow<'a, str> {
+        if !self.0.contains('%') {
+            return Cow::Borrowed(self.0);
+        }
+        let mut bytes = Vec::with_capacity(self.0.len());
+        bytes.extend(percent_decode_str(self.0));
+        // A segment of canonical text decodes to UTF-8; the lossy form stands
+        // in for a panic on the case that cannot occur.
+        Cow::Owned(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+        )
+    }
+
+    /// Whether the segment decodes to `text`, compared byte by byte with no
+    /// copy.
+    #[must_use]
+    pub fn decodes_to(self, text: &str) -> bool {
+        percent_decode_str(self.0).eq(text.bytes())
     }
 }
 

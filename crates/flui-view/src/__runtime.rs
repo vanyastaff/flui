@@ -9,8 +9,11 @@
 //! stamping the frame phase at the build-to-finalize boundary, and running the
 //! presentation's terminal lifecycle ladder; the host's sides of a
 //! presentation's close guard ([`CloseGuardSource`]) and of the flush registry
-//! ([`FlushHost`]), and the [`OwnerNotify`] channel both signal through; and
-//! the development agent's port ([`AgentPort`]) and a lease's end ([`LeaseEnd`]), which only the runtime
+//! ([`FlushHost`]), and the [`OwnerNotify`] channel both signal through; the
+//! loop's window table ([`WindowTable`]), the [`WindowHost`] seam a host
+//! implements for it and the [`OpenTicket`] it names an open by (ADR-0446); and
+//! the development agent's port ([`AgentPort`]) and a lease's end
+//! ([`LeaseEnd`]), which only the runtime
 //! implements and through which it builds the [`AgentWindow`]s a
 //! [`DevAgentHook`](crate::dev_agent::DevAgentHook) is handed. Their intended
 //! users are `flui-runtime`, `flui-app`, `flui-testing`, `flui-hot-reload`, and
@@ -68,6 +71,7 @@ pub use crate::reactive::{BuildInProgress, SlotInfo};
 pub use crate::tree::{ElementNode, ElementTree};
 pub use crate::view::{RootRenderElement, RootRenderView};
 pub use crate::window_handle::WindowSource;
+pub use crate::windows::{OpenTicket, WindowHost, WindowTable};
 
 /// What an [`AgentWindow`] and its [`WindowLease`]s call: one window's requests, enqueued on its
 /// owner. The runtime's development-agent port is the implementation.

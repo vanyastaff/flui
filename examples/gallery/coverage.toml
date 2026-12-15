@@ -202,6 +202,7 @@ support = [
     "MenuRequest",
     "MenuSpec",
     "MotionBuilder",
+    "Nested",
     "NestedScrollConnection",
     "NestedScrollState",
     "NetworkImage",
