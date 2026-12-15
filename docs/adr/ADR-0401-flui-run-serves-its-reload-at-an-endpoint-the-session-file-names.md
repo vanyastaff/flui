@@ -119,7 +119,8 @@ fallback an older client could read it with.
 §4. **`flui mcp`'s `flui_reload`.** The tool calls `run.reload` over a connection of its own to
 the run endpoint, kept beside the app's, and waits up to 600 s: a build whose dependencies
 changed takes minutes. A session without `run` answers `not_supported`. The method is
-destructive, so a call that timed out or whose connection broke is not sent again (ADR-0395 §4).
+destructive, so it does not repeat, and a call that timed out or whose connection broke is not
+sent again (ADR-0421 §4).
 A connection whose other end closed since the last call (the app a reload restarted, a run that
 ended) sends nothing: the call is unsent and goes on a new connection whatever its method, so the
 first call after a restart reaches the new app. The tool `app_process` calls `app.process` over
