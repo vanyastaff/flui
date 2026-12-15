@@ -609,7 +609,7 @@ fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
         .padding(EdgeInsets::new(f64::NAN, -1.0, 4.0, 3.0));
     assert_eq!(
         padded,
-        plain.clone().padding(EdgeInsets::new(0.0, 0.0, 4.0, 3.0)),
+        plain.padding(EdgeInsets::new(0.0, 0.0, 4.0, 3.0)),
         "each refused side is none, the others are kept"
     );
 }
