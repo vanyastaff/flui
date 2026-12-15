@@ -22,14 +22,19 @@
 // library carries the same lint expectation; an integration test is a
 // separate crate, so it is repeated here.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::ElementId;
+use flui_foundation::{ChangeNotifier, ElementId, Listenable};
+use flui_view::GlobalKey;
 use flui_view::prelude::*;
 use flui_view::testing::{Record, Recorder, Recording};
 use flui_widgets::__test_access::{OverlayEntryProbe as _, OverlayProbe as _};
-use flui_widgets::{InsertPosition, Overlay, OverlayEntry, OverlayHandle, SizedBox};
+use flui_widgets::{
+    AnimatedBuilder, InsertPosition, Overlay, OverlayEntry, OverlayHandle, SizedBox,
+};
 
 use crate::common::harness::{Harness, mount};
 
@@ -185,3 +190,71 @@ pub(crate) fn overlay_opaque_top_entry_drops_lower_entries_entirely() {
 // ============================================================================
 // ADR-0076 — `Overlay::of` / `Overlay::maybe_of`
 // ============================================================================
+
+// ============================================================================
+// Two elements over one handle
+// ============================================================================
+
+/// An overlay element that mounts while an older one still serves the same
+/// handle takes the handle over when the older one leaves: its entries are
+/// built and an insertion after the hand-over reaches it.
+///
+/// A global key moved out of the tree keeps the old element alive until the
+/// end of the frame, after the new element mounted, which is the order a
+/// layout that drops a keyed wrapper around an app's navigator produces.
+pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
+    let (first, second) = (Calls::default(), Calls::default());
+    let entry = counting_entry(&first);
+    let (handle, overlay) = overlay_with(std::slice::from_ref(&entry));
+    let wrapped = Rc::new(Cell::new(true));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let root = {
+        let (wrapped, key) = (Rc::clone(&wrapped), GlobalKey::<()>::new());
+        AnimatedBuilder::new(Rc::clone(&toggle) as Rc<dyn Listenable>, move || {
+            if wrapped.get() {
+                Kept {
+                    key: key.clone(),
+                    child: overlay.clone().boxed(),
+                }
+                .boxed()
+            } else {
+                overlay.clone().boxed()
+            }
+        })
+    };
+    let mut harness = mount(root);
+    assert_eq!(first.get(), 1);
+
+    wrapped.set(false);
+    toggle.notify_listeners();
+    harness.tick();
+    // The old element leaves at the end of that frame and hands the handle
+    // over; the new one builds the entries in the next.
+    harness.tick();
+    assert!(
+        entry.is_mounted(),
+        "the new element builds the handle's entries once the old one leaves"
+    );
+    assert!(
+        first.get() >= 2,
+        "the entry was built again under the new element"
+    );
+
+    handle.insert(&counting_entry(&second), &InsertPosition::Top);
+    harness.tick();
+    assert_eq!(second.get(), 1, "an insertion after the hand-over is built");
+}
+
+/// Its child, under a global key.
+#[derive(Clone, StatelessView)]
+struct Kept {
+    #[view(key)]
+    key: GlobalKey<()>,
+    child: BoxedView,
+}
+
+impl StatelessView for Kept {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}

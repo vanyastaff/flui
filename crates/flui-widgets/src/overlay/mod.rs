@@ -206,7 +206,7 @@ impl OverlayShared {
         &self,
         handle: &RebuildHandle,
         pipeline: Option<&flui_rendering::pipeline::PipelineCell>,
-    ) -> bool {
+    ) {
         // Decided under the borrow; replaced handles drop after it ends.
         let claim = {
             let mut slot = self.rebuild.borrow_mut();
@@ -221,7 +221,6 @@ impl OverlayShared {
                     std::mem::replace(&mut *self.pipeline.borrow_mut(), pipeline.cloned());
                 drop(prev_pipeline);
                 drop(previous);
-                true
             }
             Err(holder) => {
                 tracing::debug!(
@@ -235,7 +234,6 @@ impl OverlayShared {
                     .borrow_mut()
                     .replace((handle.clone(), pipeline.cloned()));
                 drop(replaced);
-                false
             }
         }
     }
@@ -664,9 +662,11 @@ impl Overlay {
     /// is then.
     ///
     /// **One handle, one mounted `Overlay`.** A second `Overlay` mounted with a
-    /// handle another live `Overlay` already serves builds nothing and logs an
-    /// error; the first keeps the handle. Rebuilding this view with a
-    /// *different* handle moves the mounted overlay onto that handle's list.
+    /// handle another live `Overlay` already serves builds nothing until that
+    /// one is disposed, and then takes the handle over and builds its entries
+    /// (a navigator's new element mounting before its old one, kept by a
+    /// global key, leaves). Rebuilding this view with a *different* handle
+    /// moves the mounted overlay onto that handle's list.
     #[must_use]
     pub fn new(handle: OverlayHandle) -> Self {
         Self { handle }
