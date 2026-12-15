@@ -1,6 +1,6 @@
 # render-object-coverage: tasks
 
-- **Status:** In progress — requirements and design approved by the owner on 2026-11-25, the decisions in design.md as recommended; the table below records each task
+- **Status:** In progress. Requirements and design approved by the owner on 2026-11-25, the decisions in design.md as recommended; the gated tasks follow the pipeline rule of AGENTS.md since 2026-12-14; the table below records each task
 - **Date:** 2026-11-25
 - **Base:** `main` @ `fcab477`
 - **Design:** [design.md](design.md) (shared seams, ADR list, decisions),
@@ -39,11 +39,12 @@
   to the review.
 - **A consumer-visible change adds `changelog.d/<branch-slug>.md`.** A task that replaces a
   form names the old form and its migration there.
-- **Gated tasks** (G1) are marked *gated* with the frozen-crate files they need. None starts
-  while ADR-0304 or ADR-0305 has a bullet in
-  [gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet), unless the owner writes an
-  exception beside the task here. A task that edits no frozen crate and depends on a gated one
-  is not gated; it waits on its dependency.
+- **Gated tasks** (G1) are marked *gated* with the files of `flui-layer`, `flui-rendering`,
+  `flui-painting` or `flui-engine` they need. Each pull request says which kind of pipeline
+  change it is (AGENTS.md, "Build what is accepted before designing further"): it builds the
+  ADR its task depends on once that ADR is accepted, or, like RC44, restructures inside the
+  accepted decisions. A task that edits no pipeline crate and depends on a gated one is not
+  gated; it waits on its dependency.
 - **An ADR task is a design change:** it is read with the design lenses before it merges
   (AGENTS.md, "Before a merge"), and the code tasks it blocks do not start until it is
   accepted. It merges `Proposed`. The change that accepts it writes the `Supersedes:` and
@@ -51,10 +52,9 @@
   unbuilt section under "Accepted ADR sections not built yet" of
   [gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet); each code task removes the
   bullets it builds, and the last writes `Implemented` on the record.
-- **An ADR for a frozen pipeline waits with its code.** RC16, RC19, RC23, RC26 and RC29
-  decide in `flui-layer`, `flui-rendering`, `flui-painting` or `flui-engine`. Each is written
-  when its first code task may start: the freeze has lifted, or the owner has written an
-  exception beside that task here. RC14 decides in no frozen crate and is written now.
+- **An ADR for a pipeline crate comes before its code.** RC16, RC19, RC23, RC26 and RC29
+  decide in `flui-layer`, `flui-rendering`, `flui-painting` or `flui-engine`; each code task
+  they block starts once its ADR is accepted.
 - **The record first.** A task that pins a tracker row marked `†` in
   [requirements.md](requirements.md) reads the thread before writing the test and corrects the
   row. A task of R19–R26 checks the pitfalls it relies on against the other framework's source
@@ -118,15 +118,15 @@
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
 
-"Defect fix" in the Gated column: the task edits a frozen crate and the freeze admits it as a
+"Defect fix" in the Gated column: the task edits a pipeline crate as a
 defect fix (AGENTS.md, "Build what is accepted before designing further"); the owner confirms
 that reading for RC42 in [design.md](design.md), "Decisions for the owner", 12 and 13. RC3
 edits `flui-engine` on the same ground only if its readback row shows a seam. "With RCn": an
-ADR for a frozen pipeline, written when that code task may start ("Execution rules").
+ADR for a pipeline crate, accepted before that code task starts ("Execution rules").
 
 ## Order and parallelism
 
-1. **Gated, once the freeze lifts or an exception is written,** each ADR first and its code
+1. **Gated:** each ADR first and its code
    after it is accepted: RC16, then RC17, then RC18 and RC40; RC19, then RC20, then RC21 and
    RC22; RC23, then RC24, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
    after RC31 and RC38; RC44 after RC37; RC15 after RC14 (its exception, decision 21, is written),
@@ -443,7 +443,7 @@ joining the field's group in RC15). Whoever lands second rebases.
   `a_hit_under_a_transformed_sliver_child_carries_its_transform`,
   `a_child_painted_twice_reports_its_regions_once`; every sliver row of the harness unchanged.
 - **Checks:** clippy and nextest for `flui-rendering`, `flui-objects`, `flui-widgets`.
-- **Depends:** RC26. The third part is a defect fix and may land alone before the freeze lifts.
+- **Depends:** RC26. The third part is a defect fix and may land alone before RC26.
   **Size:** M
 
 ### RC27. The wheel sliver
