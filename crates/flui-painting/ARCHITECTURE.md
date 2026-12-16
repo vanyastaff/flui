@@ -93,8 +93,10 @@ SipHash-seeded `HashMap` bucket index that `take_recording` and `reset` drop. `P
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
-copies no geometry. A rounded rectangle or rounded superellipse made by its constructor
-whose corners are circular with radii between zero and half its shorter side (the shapes
+copies no geometry. A rounded rectangle made by its constructor whose radii fit its box as given
+(each nonnegative, a corner zero on one axis zero on both, the radii along each side no longer
+than it, so a corner may be elliptical), a rounded superellipse whose corners are circular with
+radii between zero and half its shorter side (the shapes
 `flui-engine`'s direct instanced SDF fill accepts), and an empty path, leave
 the `Arc` unset until something reads the elements, and a translate of such a path
 records the offset instead of moving curves: the hint moved by the offset is the shape,
