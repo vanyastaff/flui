@@ -560,6 +560,97 @@ mod tests {
         let _ = Arc::strong_count(&device);
     }
 
+    /// The names the host declares at module scope around a program: each
+    /// `fn`, `struct`, `const`, `var`, `alias` and `override` outside a brace.
+    fn host_module_scope_names() -> Vec<String> {
+        let host = format!(
+            "{}\n{}",
+            crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+            crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
+        );
+        let code: String = host
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or_default())
+            .collect::<Vec<&str>>()
+            .join("\n");
+        let mut names = Vec::new();
+        let mut depth = 0usize;
+        let mut chars = code.char_indices().peekable();
+        let mut declares_next = false;
+        let mut in_var_template = 0usize;
+        while let Some((start, ch)) = chars.next() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                '<' if declares_next => in_var_template += 1,
+                '>' if in_var_template > 0 => in_var_template -= 1,
+                c if c.is_ascii_alphabetic() || c == '_' => {
+                    let mut end = start + c.len_utf8();
+                    while let Some(&(index, next)) = chars.peek() {
+                        if next.is_ascii_alphanumeric() || next == '_' {
+                            end = index + next.len_utf8();
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let word = &code[start..end];
+                    if depth != 0 || in_var_template > 0 {
+                        continue;
+                    }
+                    if declares_next {
+                        names.push(word.to_owned());
+                        declares_next = false;
+                    } else {
+                        declares_next = matches!(
+                            word,
+                            "fn" | "struct" | "const" | "var" | "alias" | "override"
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// A program that declares a name the host already declares would fail
+    /// in the engine at its first draw; construction refuses it instead, for
+    /// every name the host's prelude declares, so a helper added to a shared
+    /// include cannot reopen the gap.
+    #[test]
+    fn a_program_declaring_any_host_name_is_refused_at_construction() {
+        // The host's own entry the program calls and the entry it defines.
+        const PROGRAM_FACING: [&str; 2] = ["flui_uniform", "flui_fragment"];
+        let names = host_module_scope_names();
+        assert!(
+            names.iter().any(|name| name == "sdRoundedBox") && names.len() > 30,
+            "the scan reads the prelude's declarations: {names:?}"
+        );
+        let mut accepted = Vec::new();
+        for name in names
+            .iter()
+            .filter(|name| !PROGRAM_FACING.contains(&name.as_str()))
+        {
+            let source = format!(
+                "fn {name}() {{}}\n\
+                 fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}"
+            );
+            match FragmentProgram::try_new("host-name", source, 0) {
+                Err(flui_painting::paint::FragmentShaderError::ReservedHostIdentifier {
+                    ident,
+                }) if ident == *name => {}
+                other => accepted.push(format!("{name}: {other:?}")),
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "host names a program may declare: {accepted:#?}"
+        );
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn host_module_validator_rejects_undeclared_bindings_overrides_and_extra_stages() {

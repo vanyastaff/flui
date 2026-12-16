@@ -626,9 +626,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Shapes and paths
 
-- **The direct SDF route** draws circular-cornered rounded rectangles and superellipse path fills
-  under antialiased `SrcOver` without a shader; radii must be finite, nonnegative and at most half
-  either extent. Other corners, strokes and paints keep tessellation
+- **The direct SDF route** draws rounded rectangles and superellipse path fills
+  under antialiased `SrcOver` without a shader. A rounded rectangle whose corners are circular and at
+  most half its shorter side takes `RectInstance`; one with elliptical corners, or radii up to a
+  whole side, takes `EllipticalRectInstance`, whose four corners are ellipse quarters under any
+  affine (`elliptical_corners_are_ellipse_quarters_under_any_affine`). Radii must be finite and
+  nonnegative, a corner zero on one axis is square, and the radii along each side fit it; other
+  shapes, strokes and paints keep tessellation
   (`closed_form_path_fill_fits_without_ssaa_attachments`, `rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
 - **SSAA tiles** intersect recorded scissors before allocating, clear in their first geometry
