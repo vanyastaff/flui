@@ -662,7 +662,12 @@ impl GpuReplay {
                 prepared_image
             {
                 let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
-                let use_mip_lod = !use_nearest && mip_count > 1;
+                // A `KTX2` image keeps its own levels at every quality, so the
+                // quality, not the level count, decides whether they are read.
+                let use_mip_lod = matches!(
+                    img_shader.filter_quality,
+                    Some(FilterQuality::Medium | FilterQuality::High)
+                ) && mip_count > 1;
                 let flag_bits = u32::from(use_mip_lod)
                     | (u32::from(is_standalone) << 1)
                     | (u32::from(is_mesh) << 2);

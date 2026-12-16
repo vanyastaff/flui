@@ -206,7 +206,9 @@ struct LoadedImage {
 
 /// Loads `image` for a draw with `paint`. `FilterQuality::Medium` and `High` load the
 /// image's mip chain, which the cache generates on the first such draw and keeps; `Low`
-/// and `None` load its one level, so an image never drawn above `Low` pays for no chain.
+/// and `None` load a decoded image's one level, so an image never drawn above `Low` pays for
+/// no chain. A `KTX2` image keeps its own levels at every quality, and the sampling below
+/// decides whether they are read.
 fn load_image(
     cache: &mut TextureCache,
     image: &Image,

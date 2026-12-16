@@ -663,10 +663,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Images
 
-- **Sampling.** `FilterQuality::None` samples nearest, the others bilinear at mip zero.
-  Straight-alpha linear sampling premultiplies four texel loads before interpolating; nearest,
-  opaque and premultiplied sources use hardware sampling. The colour contract is encoded sRGB
-  blended in encoded space; sRGB views, linear-light, wide-gamut and HDR inputs are refused.
+- **Sampling.** `FilterQuality::None` reads the nearest level-zero texel and `Low` filters level
+  zero bilinearly; `Medium` and `High` read a texture that has levels (a generated mip chain or a
+  `KTX2` image's own) through the sampler, and bilinearly at level zero otherwise. An image
+  shader follows the same rule. Straight-alpha linear sampling premultiplies four texel loads
+  before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
+  sources use the hardware sampler. The colour contract is encoded sRGB blended in encoded space;
+  sRGB views, linear-light, wide-gamut and HDR inputs are refused.
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`,
   transform each texel before premultiplication, interpolation and tint, and batch only when
   texture, scissor, blend and filter agree. `color_filter.wgsl` owns the arithmetic layer effects

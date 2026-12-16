@@ -685,8 +685,9 @@ impl TextureInstance {
     }
 
     /// Hardware-sampled straight-alpha sources (mipmapped `Rgba8Unorm` pyramids and
-    /// block-compressed `KTX2` textures) sample via `textureSampleGrad` and convert
-    /// straight RGBA to premultiplied RGBA through `filterSourceTexel`.
+    /// block-compressed `KTX2` textures, drawn at `Medium` or `High`) sample via
+    /// `textureSampleGrad` and convert straight RGBA to premultiplied RGBA through
+    /// `filterSourceTexel`.
     #[must_use]
     pub(crate) fn with_hardware_straight_source(self) -> Self {
         self.with_straight_source(3)

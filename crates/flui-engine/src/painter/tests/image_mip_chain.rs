@@ -213,12 +213,9 @@ fn a_magnified_image_reads_the_same_at_every_bilinear_quality() {
     }
 }
 
-/// A `KTX2` image that carries its own levels reads them at `Medium` and `High` only: at `Low`
-/// it is filtered bilinearly from level zero, as a decoded image is, and at `None` it reads its
-/// nearest level-zero texel. Level zero is the black and white stripes and level one is red, so
-/// a read of level one shows as red and a read of level zero as a whole stripe.
-#[test]
-fn a_ktx2_images_own_levels_are_read_only_above_low() {
+/// A two-level RGBA8 `KTX2` image: level zero the opaque black and white stripes, level one
+/// red, so a read of level one shows as red.
+fn two_level_ktx2() -> Image {
     use flui_painting::paint::{Ktx2Format, Ktx2Image};
 
     let level_zero = stripes([255, 255, 255, 255], [0, 0, 0, 255]);
@@ -231,47 +228,123 @@ fn a_ktx2_images_own_levels_are_read_only_above_low() {
         &[level_zero.data().to_vec(), level_one],
     )
     .expect("a two-level RGBA8 KTX2 encodes");
-    let image = Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses");
+    Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses")
+}
+
+/// The first pixel of `pixels` (in the target's first 63 columns, clear of the clamped last
+/// one) that `expected` refuses.
+fn first_refused(pixels: &[u8], expected: impl Fn([u8; 4]) -> bool) -> Option<(usize, [u8; 4])> {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| (*index as u32) % TARGET < TARGET - 1)
+        .map(|(index, pixel)| (index, *pixel))
+        .find(|(_, pixel)| !expected(*pixel))
+}
+
+/// A `KTX2` image that carries its own levels reads them at `Medium` and `High` only: at `Low`
+/// it is filtered bilinearly from level zero, as a decoded image is, and at `None` it reads its
+/// nearest level-zero texel. Minified threefold, level zero shows as whole stripes and level one
+/// as red; magnified eightfold, a bilinear read blends a black and a white stripe where a nearest
+/// read keeps them whole.
+#[test]
+fn a_ktx2_images_own_levels_are_read_only_above_low() {
+    let image = two_level_ktx2();
     let (device, queue) = test_device_and_queue();
-    let whole = Rect::from_xywh(0.0, 0.0, f64::from(SOURCE), f64::from(SOURCE));
-    for quality in [FilterQuality::None, FilterQuality::Low] {
-        let pixels = frame(
+    let draw = |src, quality| {
+        frame(
             &mut painter(&device, &queue),
             &device,
             &queue,
             wgpu::Color::BLACK,
             &image,
-            whole,
+            src,
             quality,
-        );
-        if let Some((index, pixel)) = pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .find(|(_, pixel)| **pixel != [255, 255, 255, 255] && **pixel != [0, 0, 0, 255])
-        {
-            panic!("{quality:?}: pixel {index} is {pixel:?}, not a level-zero stripe");
+        )
+    };
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(SOURCE), f64::from(SOURCE));
+    let stripe = |pixel: [u8; 4]| pixel == [255, 255, 255, 255] || pixel == [0, 0, 0, 255];
+    let red = |pixel: [u8; 4]| pixel == [255, 0, 0, 255];
+    let rows: [(FilterQuality, &dyn Fn([u8; 4]) -> bool, &str); 4] = [
+        (FilterQuality::None, &stripe, "a level-zero stripe"),
+        (FilterQuality::Low, &stripe, "a level-zero stripe"),
+        (FilterQuality::Medium, &red, "level one's red"),
+        (FilterQuality::High, &red, "level one's red"),
+    ];
+    for (quality, expected, what) in rows {
+        if let Some((index, pixel)) = first_refused(&draw(whole, quality), expected) {
+            panic!("{quality:?} minified: pixel {index} is {pixel:?}, not {what}");
         }
     }
-    for quality in [FilterQuality::Medium, FilterQuality::High] {
-        let pixels = frame(
-            &mut painter(&device, &queue),
+
+    let eight_texels = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+    if let Some((index, pixel)) = first_refused(&draw(eight_texels, FilterQuality::None), stripe) {
+        panic!("None magnified: pixel {index} is {pixel:?}, not a whole stripe");
+    }
+    let blended = |pixel: [u8; 4]| !stripe(pixel);
+    let low = draw(eight_texels, FilterQuality::Low);
+    assert!(
+        first_refused(&low, |pixel| !blended(pixel)).is_some(),
+        "Low magnified: no pixel blends a black and a white stripe"
+    );
+}
+
+/// An image shader reads a `KTX2` image's own levels at `Medium` and `High` only, as an image
+/// draw does: a rect filled with the image minified threefold shows level zero's stripes at
+/// `None` and `Low` and level one's red above them.
+#[test]
+fn a_ktx2_image_shaders_levels_are_read_only_above_low() {
+    use flui_painting::paint::{ImageShader, Shader, TileMode};
+
+    let image = two_level_ktx2();
+    let (device, queue) = test_device_and_queue();
+    let third = 1.0 / 3.0;
+    for quality in [
+        FilterQuality::None,
+        FilterQuality::Low,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ] {
+        let (target, view) = crate::tests::support::create_target(
             &device,
-            &queue,
-            wgpu::Color::BLACK,
-            &image,
-            whole,
-            quality,
+            "image shader levels",
+            TARGET,
+            TARGET,
+            READBACK_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
-        if let Some((index, pixel)) = pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .find(|(_, pixel)| **pixel != [255, 0, 0, 255])
-        {
-            panic!("{quality:?}: pixel {index} is {pixel:?}, not level one's red");
+        crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+        let mut painter = painter(&device, &queue);
+        painter.begin_frame().expect("shader frame begins");
+        let shader = ImageShader::from_image(image.clone(), TileMode::Clamp, TileMode::Clamp)
+            .with_transform([[third, 0.0, 0.0], [0.0, third, 0.0], [0.0, 0.0, 1.0]])
+            .with_filter_quality(quality);
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, f64::from(TARGET), f64::from(TARGET)),
+            &Paint::fill(Color::WHITE).with_shader(Shader::Image(shader)),
+        );
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        painter
+            .render_to_view(&view, &mut encoder)
+            .expect("shader frame renders");
+        painter
+            .submit_encoder(encoder)
+            .expect("shader frame submits");
+        painter.finish_frame();
+        let pixels =
+            crate::tests::support::readback_bytes(&device, &queue, &target, TARGET, TARGET);
+        let above_low = matches!(quality, FilterQuality::Medium | FilterQuality::High);
+        let expected = |pixel: [u8; 4]| {
+            if above_low {
+                pixel == [255, 0, 0, 255]
+            } else {
+                pixel == [255, 255, 255, 255] || pixel == [0, 0, 0, 255]
+            }
+        };
+        if let Some((index, pixel)) = first_refused(&pixels, expected) {
+            panic!("{quality:?}: shader pixel {index} is {pixel:?}");
         }
     }
 }
