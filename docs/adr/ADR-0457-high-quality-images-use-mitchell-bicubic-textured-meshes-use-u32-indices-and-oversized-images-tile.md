@@ -1,0 +1,133 @@
+# ADR-0457: High-quality images use Mitchell bicubic filtering, textured meshes use `u32` indices, and oversized images tile seamlessly
+
+- **Status:** Proposed (2026-12-16)
+- **Date:** 2026-12-16
+- **Related:** [ADR-0422](ADR-0422-mipmaps-for-medium-and-high-filter-quality.md) (mip chains for
+  `FilterQuality::Medium` and `High`),
+  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (closed
+  pipeline key space)
+- **Sources:** `crates/flui-painting/src/paint/canvas.rs` (`FilterQuality`),
+  `crates/flui-painting/src/display_list/payload.rs` (`VertexMesh`),
+  `crates/flui-engine/src/painter/draw.rs` (`draw_vertices`),
+  `crates/flui-engine/src/resources/mipmap.rs`,
+  Skia `SkCubicResampler::Mitchell()` (`B = 1/3, C = 1/3`),
+  `wgpu-types` 31.0.1 (`SamplerDescriptor::anisotropy_clamp`).
+
+## Context and problem statement
+
+Four image-sampling and mesh limits remain in `flui-painting` and `flui-engine`:
+
+| Fact | Evidence |
+|---|---|
+| `FilterQuality::Medium` doc claims bicubic interpolation while the engine draws trilinear mipmaps for both `Medium` and `High` | `crates/flui-painting/src/paint/canvas.rs:52-63` |
+| No sampler sets `anisotropy_clamp > 1`, so oblique or non-uniformly scaled images blur along the shorter axis | `crates/flui-engine/src/resources/samplers.rs` |
+| `VertexMesh::indices` is `Vec<u16>` (capped at 65 535 vertices) and `FramePainter::draw_vertices` copies `tex_coords` into the vertex buffer without binding any texture | `crates/flui-painting/src/display_list/payload.rs:175`, `crates/flui-engine/src/painter/draw.rs:639-656` |
+| Any decoded image wider or taller than `device.limits().max_texture_dimension_2d` is refused at upload | `crates/flui-engine/src/resources/image_cache.rs` |
+
+How should `flui-engine` implement `FilterQuality::High` bicubic resampling and anisotropy, wire
+textured `VertexMesh` draws with `u32` indices, and display images larger than the GPU texture
+dimension limit without seams?
+
+Targets, each held by a test in Confirmation:
+
+| Target | Bar |
+|---|---|
+| `FilterQuality::High` magnification of a high-contrast step | Mitchell-Netravali (`B = 1/3, C = 1/3`) 4x4 tap filter matches analytical Mitchell weights within `1` code of `255`, with `0` extra render passes |
+| `FilterQuality::Medium` and `High` anisotropy | `anisotropy_clamp = 4` (clamped to adapter support) on trilinear samplers |
+| Textured `VertexMesh` with > 65 535 vertices | draws without index truncation and samples the paint's `Shader::Image` at interpolated `tex_coords`, modulated by vertex `colors` |
+| Oversized image (> `max_texture_dimension_2d`) | tiles into textures with a 1-texel overlap border and reads back with `0` seam pixels |
+
+## Decision drivers
+
+- **Honest `FilterQuality` contract:** `None` = nearest, `Low` = bilinear (base level), `Medium` =
+  trilinear mipmaps + anisotropy, `High` = trilinear mipmaps + anisotropy on minification and
+  Mitchell-Netravali bicubic on magnification.
+- **Zero extra passes for bicubic:** a 4x4 cubic filter evaluated via 4 bilinear taps (or 16
+  texel fetches in the fragment shader) adds no intermediate texture or render pass.
+- **No silent vertex truncation:** `u32` indices lift the 65 535-vertex cap directly in
+  `VertexMesh` and `Canvas::draw_vertices` (pre-1.0).
+- **Seamless tiling for oversized images:** clamping a tile at its edge produces visible bilinear
+  or bicubic seams unless each interior tile carries a 1-texel (2-texel for bicubic) apron of
+  neighboring source texels.
+
+## Considered options
+
+1. **Catmull-Rom (`B = 0, C = 1/2`) vs Mitchell-Netravali (`B = 1/3, C = 1/3`) for `High`:**
+   Catmull-Rom is sharper but introduces stronger ringing halos on UI screenshots and text.
+   Mitchell-Netravali (`B = 1/3, C = 1/3`, Skia's default `SkCubicResampler::Mitchell`) balances
+   sharpness and ringing across photos and UI content.
+2. **4-tap hardware bilinear trick vs 16-tap `textureLoad` for bicubic:**
+   Because Mitchell-Netravali has negative outer lobes, the 4-tap bilinear trick requires positive
+   weights per tap pair (which holds for B-spline, not Mitchell). For Mitchell, 16 `textureLoad`
+   fetches from mip 0 (exact texel coordinates with clamped/tiled wrap) give exact weights and
+   avoid half-texel bilinear precision drift on mobile GPUs.
+3. **Keep `Vec<u16>` + chunk meshes internally vs switch `VertexMesh::indices` to `Vec<u32>`:**
+   `wgpu::IndexFormat::Uint32` is universal on every backend including WebGL2 (`OES_element_index_uint`
+   is core in WebGL2 / GLES 3.0). Switching `VertexMesh::indices` to `Vec<u32>` avoids complex
+   vertex-reindexing splits and matches `Mesh3d`.
+4. **Refuse oversized images vs tile with apron:**
+   Tiling inside `ImageCache` with a 2-texel apron per interior edge (covering both bilinear and
+   4x4 bicubic support) and splitting the draw quad into per-tile sub-quads lets any panoramas,
+   maps, or long screenshots render without changing `Canvas::draw_image`.
+
+## Decision
+
+### §1. `FilterQuality` contract, anisotropy, and Mitchell bicubic
+
+- Update `FilterQuality::Medium` doc to state trilinear mipmapped sampling (with up to 4x
+  anisotropic filtering where the sampler uses mipmaps).
+- Update `FilterQuality::High` doc and shader path:
+  - Minification (`scale < 1.0`): trilinear mipmapped sampling with `anisotropy_clamp = 4`.
+  - Magnification (`scale > 1.0` on either axis): Mitchell-Netravali bicubic (`B = 1/3, C = 1/3`)
+    evaluated over the 4x4 neighborhood of mip 0 in the image fragment shader, clamping final
+    premultiplied alpha to `0.0..=1.0` and RGB to `0.0..=alpha` so negative cubic lobes never
+    produce out-of-gamut premultiplied values.
+- The bicubic branch is selected by a specialization/uniform flag on the existing image shader
+  pipeline or one dedicated `TextureBicubic` pipeline in `PipelineSet::deferred`, keeping zero
+  extra render passes.
+
+### §2. Textured `VertexMesh` with `u32` indices
+
+- Change `VertexMesh::indices` and `Canvas::draw_vertices` from `Vec<u16>` / `&[u16]` to
+  `Vec<u32>` / `&[u32]`.
+- When `paint.shader` is `Shader::Image(img_shader)` and `tex_coords` is `Some(_)`,
+  `DrawBatcher::draw_vertices` routes to the textured mesh pipeline (using `wgpu::IndexFormat::Uint32`),
+  binding the decoded image and sampler and multiplying the sampled texel by the interpolated
+  vertex color (or white if `colors` is `None`).
+- When `paint.shader` is not `Shader::Image`, `draw_vertices` continues to draw colored triangles
+  with `wgpu::IndexFormat::Uint32`.
+
+### §3. Seamless tiling for oversized images
+
+- When a decoded `Image`'s width or height exceeds `max_texture_dimension_2d` (or a test-injected
+  tile limit), `ImageCache` uploads it as a grid of `tile_size = max_dim - 4` logical tiles,
+  each padded with a 2-texel apron copied from adjacent source pixels (clamped at image borders).
+- `FramePainter` emits one textured quad per visible tile whose UV rect maps strictly to the
+  inner logical region of that tile, so bilinear and 4x4 bicubic taps near tile edges read real
+  neighbor texels from the apron with zero visible seams.
+- Total tile memory is charged against `ImageCache`'s existing byte budget.
+
+## Consequences
+
+- **Good:** `FilterQuality::Medium` and `High` match their documented behavior; magnified images
+  gain crisp Mitchell-Netravali resampling with no extra render pass.
+- **Good:** `draw_vertices` supports > 65 535 vertices and textured sprite/UI meshes.
+- **Good:** oversized images render seamlessly instead of failing silently or returning an upload
+  error.
+- **Bad:** `VertexMesh::indices` doubles index buffer memory for small meshes (2 bytes -> 4 bytes
+  per index); acceptable because 2D vertex meshes are small and `Mesh3d` already uses `u32`.
+- **Neutral:** `FilterQuality::High` adds 16 texel loads per magnified fragment only when `High`
+  is requested and magnification occurs.
+
+## Confirmation
+
+- `flui-engine`:
+  - `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul` (golden + readback of a
+    magnified step edge under `FilterQuality::High` vs analytical Mitchell weights, asserting
+    `0 <= rgb <= alpha <= 255`).
+  - `textured_vertex_mesh_above_65536_vertices_samples_image` (draws a textured mesh with > 65 536
+    vertices and verifies sampled texels + vertex color modulation by readback).
+  - `oversized_image_tiles_without_seams` (uses a lowered tile limit to tile a gradient/checker
+    image across 2x2 tiles and verifies 0 seam error along both interior tile boundaries under
+    `Low` and `High`).
+- `flui-painting`: `FilterQuality` doc comments match the engine's exact behavior.
