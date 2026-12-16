@@ -114,9 +114,12 @@ impl ExternalSurface {
 }
 
 #[non_exhaustive]
-pub enum SurfaceFormat { Rgba8(SurfaceAlpha), Bgra8(SurfaceAlpha), Nv12(YuvColor) }
+pub enum SurfaceFormat { Rgba8(SurfaceAlpha), Bgra8(SurfaceAlpha), Nv12(YuvColor), P010(YuvColor) }
 #[non_exhaustive]
-pub enum SurfaceMemory { #[cfg(target_os = "linux")] DmaBuf(DmaBuf) }
+pub enum SurfaceMemory {
+    #[cfg(target_os = "linux")] DmaBuf(DmaBuf),
+    #[cfg(windows)] DxgiSharedHandle(DxgiSharedHandle),
+}
 #[non_exhaustive]
 pub enum SurfaceEnd { Sampled, Unused, Refused(SurfaceRefusal) }
 #[non_exhaustive]
@@ -134,7 +137,8 @@ pub enum SurfaceRefusal { Unsupported, Size, Layout, Driver }
   or in an integer newtype, so `flui-layer` gains no OS binding and the surface is `Send` by its
   fields. It crosses to the raster side as a `worker-result`, and its callback as a `job`
   (ADR-0323 §2).
-- The format carries what its samples mean: an RGB format its alpha, `Nv12` its matrix and range.
+- The format carries what its samples mean: an RGB format its alpha, `Nv12` and `P010` their
+  matrix and range.
   A conversion cannot be stated for a format that has none.
 
 ### §2. One access, ended by the last reader
@@ -178,8 +182,10 @@ addition to `ExternalSurface` and changes no other section.
 ### §4. Every surface is one or two ordinary textures, converted by one pipeline
 
 An import yields `SurfacePlanes { first, chroma }`, `wgpu::Texture`s the registry validates like
-any trusted import: `Rgba8Unorm` or `Bgra8Unorm` alone, or for `Nv12` an `R8Unorm` luma plane and
-an `Rg8Unorm` chroma plane of half its size in each direction, rounded up. NV12 is imported plane
+any trusted import: `Rgba8Unorm` or `Bgra8Unorm` alone, for `Nv12` an `R8Unorm` luma plane and
+an `Rg8Unorm` chroma plane of half its size in each direction, rounded up, and for `P010` the same
+planes as `R16Unorm` and `Rg16Unorm`, refused `Unsupported` on a device without
+`TEXTURE_FORMAT_16BIT_NORM`. NV12 and P010 are imported plane
 by plane, which every backend can do with what wgpu exposes:
 
 | Backend | The two planes |
