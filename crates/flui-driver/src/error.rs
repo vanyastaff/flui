@@ -150,13 +150,13 @@ pub enum Error {
         /// Whether the same call can succeed later.
         retry: Retry,
     },
-    /// No answer came in time. An acting call carries `may_have_run` and is never resent: read
-    /// the tree for its effect.
+    /// No answer came in time. A call that does not repeat (`Method::repeats`, ADR-0421 §4)
+    /// carries `may_have_run` and is never resent: read the tree for its effect.
     #[error("timeout: {message}")]
     Timeout {
         /// What did not answer: the app's agent or a tool on the host.
         awaited: Awaited,
-        /// How much of an acting call may have reached the app.
+        /// How much of a call that does not repeat may have reached the app.
         effect: Option<Effect>,
         /// For people.
         message: String,

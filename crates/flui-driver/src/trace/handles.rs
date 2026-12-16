@@ -40,7 +40,7 @@ impl WireSchema {
         macro_rules! method_schemas {
             ($(
                 $(#[$meta:meta])*
-                $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident, $tier:ident,
+                $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident, $($leaves:ident)+, $tier:ident,
                     $params:ty => $output:ty;
             )+) => {$(
                 methods.insert(

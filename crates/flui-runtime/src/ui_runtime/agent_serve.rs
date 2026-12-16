@@ -379,7 +379,7 @@ impl UiRuntime {
             return;
         };
         macro_rules! dispatch {
-            ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
+            ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {{
                 $(
                     let call = match call.open::<method::$ty>() {
                         Ok((params, reply)) => {
@@ -451,7 +451,7 @@ fn refuse_call(call: WindowCall, error: &ErrorObject) {
         Err(call) => call,
     };
     macro_rules! refuse {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {{
             $(
                 let call = match call.open::<method::$ty>() {
                     Ok((_, reply)) => {
@@ -472,7 +472,7 @@ fn refuse_call(call: WindowCall, error: &ErrorObject) {
 #[must_use]
 pub fn window_answers(name: &str) -> bool {
     macro_rules! answers {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match name {
                 $($name => answers_row!($effect, $ty),)+
                 _ => false,

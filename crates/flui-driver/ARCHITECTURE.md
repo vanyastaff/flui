@@ -39,8 +39,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   not hand over (an unfinished last line, a line too long, what the app sent past the bound); a
   send that finds the thread ended keeps the lines it
   reads to learn why.
-- **A timed-out act is never resent.** A call with no answer in its budget is `timeout`, with
-  `may_have_run` for a method that acts; a late answer is passed over by its id. `Error::Timeout`
+- **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
+  `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
+  (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
+  (a read, a build status); `call_repeats` reads the rule for a call named on the wire. A late
+  answer is passed over by its id. `Error::Timeout`
   says what it awaited (`Awaited`): only the app's agent leaving a call unanswered is a
   `Connection`'s `CallError::Unanswered`, which releases the input of the connection's
   window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its

@@ -68,7 +68,7 @@ fn every_method_is_named_group_dot_member_once_and_listed_in_order() {
 fn every_row_fits_the_kind_of_its_group() {
     macro_rules! outputs {
         ($($(#[$meta:meta])* $ty:ident = $name:literal, $served:ident $(($scope:ident))?,
-            $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+            $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             [$(($name, std::any::type_name::<$output>())),+]
         };
     }
@@ -288,7 +288,7 @@ fn every_respelled_method_is_a_method_under_its_latest_name() {
 #[test]
 fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
     macro_rules! names {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             [$($name),+]
         };
     }
@@ -425,9 +425,9 @@ fn addressing_names_a_window_only_where_the_parameters_name_none() {
     }
 }
 
-/// What an observer may call and what a timeout lets a client resend is one rule over the
-/// effects (ADR-0395): a read and an annotation leave the app as it was, an act and a destructive
-/// call change it.
+/// What an observer may call is one rule over the effects (ADR-0395): a read and an annotation
+/// leave the app as it was, an act and a destructive call change it. Whether a call may be sent
+/// again is `Method::repeats` (ADR-0421 §4, `row_leaves`).
 #[test]
 fn only_an_act_or_a_destructive_call_changes_the_app() {
     let changes: Vec<(MethodEffect, bool)> = MethodEffect::ALL

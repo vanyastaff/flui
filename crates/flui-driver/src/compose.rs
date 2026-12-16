@@ -204,7 +204,7 @@ where
             M::NAME
         ))
     })?;
-    let output = driver.agent_value(M::NAME, M::EFFECT, value, params.holds_for())?;
+    let output = driver.agent_value(M::NAME, M::repeats(&params), value, params.holds_for())?;
     crate::driver::decode::<ActOutcome>(M::NAME, output).map(Some)
 }
 
