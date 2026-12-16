@@ -30,7 +30,7 @@
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
 | T6. Частичный показ | EC9 | не нужен (запись `docs/gaps.md`) | сделана, прогон на устройстве за строкой паритета | нет |
-| T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | ADR принят, код не начат | нет |
+| T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`) | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | новый | не начата | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | новый | не начата | T2 |
 | T10. Цвет источников и дизеринг | EC7 | новый, дополняет ADR-0256 | не начата | нет |

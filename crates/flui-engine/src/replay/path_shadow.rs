@@ -46,10 +46,12 @@ struct BlurUniforms {
     step: [i32; 2],
     radius: i32,
     inv_two_sigma_sq: f32,
+    blur_style: u32,
+    _pad: [u32; 3],
 }
 
 const _: () = assert!(std::mem::size_of::<MaskUniforms>() == 16);
-const _: () = assert!(std::mem::size_of::<BlurUniforms>() == 16);
+const _: () = assert!(std::mem::size_of::<BlurUniforms>() == 32);
 
 /// The three pipelines of a path shadow for one tile format.
 #[derive(Clone)]
@@ -101,6 +103,16 @@ impl PathShadowPipeline {
                 ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -304,11 +316,19 @@ impl ShadowTile {
         Self::plan(op.device_bounds, op.sigma, op.offset, visible, max_extent)
     }
 
-    fn blur(&self, step: [i32; 2]) -> BlurUniforms {
+    fn blur(&self, step: [i32; 2], style: flui_painting::paint::BlurStyle) -> BlurUniforms {
+        let blur_style = match style {
+            flui_painting::paint::BlurStyle::Normal => 0,
+            flui_painting::paint::BlurStyle::Solid => 1,
+            flui_painting::paint::BlurStyle::Outer => 2,
+            flui_painting::paint::BlurStyle::Inner => 3,
+        };
         BlurUniforms {
             step,
             radius: self.radius,
             inv_two_sigma_sq: 1.0 / (2.0 * self.sigma_texels * self.sigma_texels),
+            blur_style,
+            _pad: [0; 3],
         }
     }
 }
@@ -402,12 +422,17 @@ impl GpuReplay {
                 });
                 (bind_group, &pipeline.mask)
             } else {
-                let (source, step, render_pipeline) = if index == 1 {
-                    (&mask.0.view, [1, 0], &pipeline.blur_coverage)
+                let (source, step, style, render_pipeline) = if index == 1 {
+                    (
+                        &mask.0.view,
+                        [1, 0],
+                        flui_painting::paint::BlurStyle::Normal,
+                        &pipeline.blur_coverage,
+                    )
                 } else {
-                    (&across.0.view, [0, 1], &pipeline.blur_tile)
+                    (&across.0.view, [0, 1], op.blur_style, &pipeline.blur_tile)
                 };
-                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(step)));
+                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(step, style)));
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Blur Bind Group"),
                     layout: &pipeline.blur_layout,
@@ -419,6 +444,10 @@ impl GpuReplay {
                         wgpu::BindGroupEntry {
                             binding: 1,
                             resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&mask.0.view),
                         },
                     ],
                 });
@@ -458,7 +487,7 @@ impl GpuReplay {
                 foreground_sampling: wgpu::FilterMode::Linear,
                 opacity: alpha,
                 tint: [red, green, blue],
-                mode: flui_painting::paint::BlendMode::SrcOver,
+                mode: op.blend_mode,
                 clip: op.clip.as_ref(),
                 attachment_to_root: op.attachment_to_root,
                 scissor: op.scissor,

@@ -123,6 +123,8 @@ struct GeometryParams {
     stroke_width_bits: u32,
     stroke_cap: StrokeCap,
     stroke_join: StrokeJoin,
+    /// The stroke miter limit's `f32` bits, the precision the tessellator reads.
+    stroke_miter_limit_bits: u32,
     scale_bucket: u64,
 }
 
@@ -253,6 +255,7 @@ impl<S: BuildHasher> PathCache<S> {
             stroke_width_bits: (paint.stroke_width as f32).to_bits(),
             stroke_cap: paint.stroke_cap,
             stroke_join: paint.stroke_join,
+            stroke_miter_limit_bits: (paint.stroke_miter_limit as f32).to_bits(),
             scale_bucket: quantize_scale(max_scale),
         };
         if let Some(ptr) = path.commands_ptr()

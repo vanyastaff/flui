@@ -123,6 +123,8 @@ fn rect_stroke_ink(rect: Rect<f64>, paint: &Paint) -> Result<(RRect, RRect), Not
     }
     if paint.dash_pattern.is_some()
         || paint.stroke_join == flui_painting::paint::StrokeJoin::Bevel
+        || (paint.stroke_join == flui_painting::paint::StrokeJoin::Miter
+            && paint.stroke_miter_limit < std::f64::consts::SQRT_2)
         || !(rect.width() > width && rect.height() > width)
     {
         return Err(NotSnapped::Shape);
@@ -193,6 +195,18 @@ impl DrawBatcher {
             // through the tessellated path, whose pipeline is selected per
             // `PipelineKey::from_paint` (fixed-function Porter-Duff).
             if paint.blend_mode == BlendMode::SrcOver {
+                if let Some(mask_filter) = paint.mask_filter
+                    && Self::try_draw_analytic_mask_blur(
+                        target.segment,
+                        state,
+                        &RRect::from_rect_circular(rect, 0.0),
+                        0,
+                        color,
+                        mask_filter,
+                    )
+                {
+                    return;
+                }
                 // Every rectangle parallel to the axes goes through the grid
                 // (ADR-0425 §4): its fitted device rectangle is baked under the
                 // identity affine. Anti-aliasing selects the aliased flag only;
@@ -433,6 +447,18 @@ impl DrawBatcher {
 
             // SrcOver rrect: preserve local curvature through non-translation
             // transforms, each corner the ellipse it is.
+            if let Some(mask_filter) = paint.mask_filter
+                && Self::try_draw_analytic_mask_blur(
+                    target.segment,
+                    state,
+                    &rrect,
+                    0,
+                    color,
+                    mask_filter,
+                )
+            {
+                return;
+            }
             let corners = BoxCorners::of_normalized(
                 rrect.rect,
                 [
@@ -622,6 +648,25 @@ impl DrawBatcher {
             )
         {
             let color = paint.color;
+            if let Some(mask_filter) = paint.mask_filter {
+                let rrect = RRect::from_rect_and_corners(
+                    rsuperellipse.outer_rect(),
+                    corners[0],
+                    corners[1],
+                    corners[2],
+                    corners[3],
+                );
+                if Self::try_draw_analytic_mask_blur(
+                    target.segment,
+                    state,
+                    &rrect,
+                    crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
+                    color,
+                    mask_filter,
+                ) {
+                    return;
+                }
+            }
             let radii = [
                 corners[0].x as f32,
                 corners[1].x as f32,
@@ -701,6 +746,20 @@ impl DrawBatcher {
             // non-SrcOver blend modes route through tessellation (aliased unless the
             // shape is large and tile-safe enough for the SSAA tile).
             if paint.blend_mode == BlendMode::SrcOver {
+                if let Some(mask_filter) = paint.mask_filter {
+                    let r = f64::from(radius);
+                    let bounds = Rect::from_xywh(center.x - r, center.y - r, r * 2.0, r * 2.0);
+                    if Self::try_draw_analytic_mask_blur(
+                        target.segment,
+                        state,
+                        &RRect::from_rect_circular(bounds, r),
+                        0,
+                        color,
+                        mask_filter,
+                    ) {
+                        return;
+                    }
+                }
                 let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
                 let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
                     Ok(affine) => affine,
@@ -952,6 +1011,18 @@ impl DrawBatcher {
         let color = paint.color;
 
         if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
+            if let Some(mask_filter) = paint.mask_filter
+                && Self::try_draw_analytic_mask_blur(
+                    target.segment,
+                    state,
+                    &RRect::from_rect_elliptical(rect, rx, ry),
+                    0,
+                    color,
+                    mask_filter,
+                )
+            {
+                return;
+            }
             // Instanced affine SDF path: encode the ellipse as a unit circle under
             // M_world * diag(rx, ry) in f64 before f32 packing so extreme opposite
             // scale/extent factors do not prematurely underflow or overflow in f32.

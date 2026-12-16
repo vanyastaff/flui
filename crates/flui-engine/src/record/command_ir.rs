@@ -1128,6 +1128,10 @@ pub(crate) struct PathShadowOp {
     pub(crate) offset: [f32; 2],
     /// The shadow's straight-alpha colour.
     pub(crate) color: [f32; 4],
+    /// How the blurred mask combines with the crisp silhouette (ADR-0455 §2).
+    pub(crate) blur_style: flui_painting::paint::BlurStyle,
+    /// Blend mode used when compositing the blurred tile onto the target.
+    pub(crate) blend_mode: flui_painting::paint::BlendMode,
     /// The scissor active when the shadow was recorded.
     pub(crate) scissor: ScissorRect,
     /// The clip the composite applies, `None` when the shadow was unclipped.

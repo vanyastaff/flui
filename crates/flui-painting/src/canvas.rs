@@ -596,10 +596,12 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
         stroke_width,
         stroke_cap,
         stroke_join,
+        stroke_miter_limit,
         blend_mode,
         anti_alias,
         filter_quality,
         shader,
+        mask_filter,
         dash_pattern,
     } = paint;
     mem::discriminant(style).hash(hasher);
@@ -607,12 +609,20 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
     hasher.write_u64(canonical_f64_bits(*stroke_width));
     mem::discriminant(stroke_cap).hash(hasher);
     mem::discriminant(stroke_join).hash(hasher);
+    hasher.write_u64(canonical_f64_bits(*stroke_miter_limit));
     mem::discriminant(blend_mode).hash(hasher);
     hasher.write_u8(u8::from(*anti_alias));
     mem::discriminant(filter_quality).hash(hasher);
     if let Some(shader) = shader {
         hasher.write_u8(1);
         hash_shader_bucket(hasher, shader);
+    } else {
+        hasher.write_u8(0);
+    }
+    if let Some(mask_filter) = mask_filter {
+        hasher.write_u8(1);
+        mem::discriminant(&mask_filter.style()).hash(hasher);
+        hasher.write_u64(canonical_f64_bits(mask_filter.sigma()));
     } else {
         hasher.write_u8(0);
     }

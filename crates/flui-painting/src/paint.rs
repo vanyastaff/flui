@@ -40,4 +40,4 @@ pub use shader::{
     MAX_FRAGMENT_UNIFORM_BYTES, Shader,
 };
 pub use shapes::{CornerRounding, Morph, RoundedPolygon, ShapeError, material_shapes};
-pub use style::{DashPattern, Paint, PaintBuilder, PaintStyle};
+pub use style::{BlurStyle, DashPattern, MaskFilter, Paint, PaintBuilder, PaintStyle};

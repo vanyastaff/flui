@@ -1983,3 +1983,52 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
         "take_recording shrinks paint pool room to {paints}"
     );
 }
+
+#[test]
+fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
+    use flui_painting::paint::{BlurStyle, MaskFilter};
+
+    assert_eq!(MaskFilter::blur(BlurStyle::Normal, 0.0), None);
+    assert_eq!(MaskFilter::blur(BlurStyle::Normal, -1.0), None);
+    assert_eq!(MaskFilter::blur(BlurStyle::Normal, f64::NAN), None);
+    assert_eq!(MaskFilter::blur(BlurStyle::Normal, f64::INFINITY), None);
+
+    let f_normal = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("positive finite sigma");
+    let f_solid = MaskFilter::blur(BlurStyle::Solid, 4.0).expect("positive finite sigma");
+    assert_eq!(f_normal.style(), BlurStyle::Normal);
+    assert_eq!(f_normal.sigma(), 4.0);
+
+    let rect = Rect::from_xywh(0.0, 0.0, 20.0, 20.0);
+    let record = |paint: &Paint| {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(rect, paint);
+        canvas.finish()
+    };
+
+    let base = Paint::stroke(Color::RED, 4.0);
+    assert_eq!(base.stroke_miter_limit, 4.0);
+    assert_eq!(base.mask_filter, None);
+
+    let fp_base = record(&base).fingerprint();
+    let fp_miter = record(&base.clone().with_stroke_miter_limit(8.0)).fingerprint();
+    let fp_normal = record(&base.clone().with_mask_filter(f_normal)).fingerprint();
+    let fp_solid = record(&base.clone().with_mask_filter(f_solid)).fingerprint();
+
+    assert_ne!(
+        fp_base, fp_miter,
+        "stroke_miter_limit must affect fingerprint"
+    );
+    assert_ne!(fp_base, fp_normal, "mask_filter must affect fingerprint");
+    assert_ne!(fp_normal, fp_solid, "BlurStyle must affect fingerprint");
+
+    let non_finite_miter = record(&base.with_stroke_miter_limit(f64::NAN));
+    assert_eq!(
+        non_finite_miter.non_finite().geometry,
+        1,
+        "non-finite stroke_miter_limit must be refused as non-finite geometry"
+    );
+    assert!(
+        non_finite_miter.is_empty(),
+        "refused draw must be omitted from the display list"
+    );
+}
