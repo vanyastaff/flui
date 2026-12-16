@@ -1044,42 +1044,29 @@ fn every_draw_op_and_layer_kind_is_covered_by_goldens() {
         }
     }
 
-    let mut seen_ops = BTreeSet::new();
-    let mut seen_layers = BTreeSet::new();
-    for scene in &scenes {
-        let tree = scene.version().flatten();
-        for (_, node) in tree.iter() {
-            let layer = node.layer();
-            seen_layers.insert(layer_tag(layer));
-            if let Layer::Picture(picture) = layer {
-                for cmd in picture.picture() {
-                    seen_ops.insert(draw_op_tag(cmd.op));
-                }
-            }
-        }
-    }
+    assert_covered("DrawOp", DRAW_OPS, UNCOVERED_DRAW_OPS, &seen_ops);
+    assert_covered("Layer", LAYERS, UNCOVERED_LAYERS, &seen_layers);
+}
 
-    for (kind, all, uncovered, seen) in [
-        ("DrawOp", DRAW_OPS, UNCOVERED_DRAW_OPS, &seen_ops),
-        ("Layer", LAYERS, UNCOVERED_LAYERS, &seen_layers),
-    ] {
-        let missing: Vec<&str> = all
-            .iter()
-            .copied()
-            .filter(|name| !uncovered.contains(name) && !seen.contains(name))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "{kind} variants no golden scene draws: {missing:?}"
-        );
-        let drawn_but_excluded: Vec<&str> = uncovered
-            .iter()
-            .copied()
-            .filter(|name| seen.contains(name))
-            .collect();
-        assert!(
-            drawn_but_excluded.is_empty(),
-            "{kind} variants named uncovered that a scene draws: {drawn_but_excluded:?}"
-        );
-    }
+/// Every name of `all` is drawn by a scene (`seen`) unless `uncovered` names
+/// it, and no name `uncovered` lists is drawn.
+fn assert_covered(kind: &str, all: &[&str], uncovered: &[&str], seen: &BTreeSet<&str>) {
+    let missing: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|name| !uncovered.contains(name) && !seen.contains(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{kind} variants no golden scene draws: {missing:?}"
+    );
+    let drawn_but_excluded: Vec<&str> = uncovered
+        .iter()
+        .copied()
+        .filter(|name| seen.contains(name))
+        .collect();
+    assert!(
+        drawn_but_excluded.is_empty(),
+        "{kind} variants named uncovered that a scene draws: {drawn_but_excluded:?}"
+    );
 }
