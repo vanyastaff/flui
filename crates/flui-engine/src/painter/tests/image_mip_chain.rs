@@ -267,13 +267,18 @@ fn a_ktx2_images_own_levels_are_read_only_above_low() {
     let whole = Rect::from_xywh(0.0, 0.0, f64::from(SOURCE), f64::from(SOURCE));
     let stripe = |pixel: [u8; 4]| pixel == [255, 255, 255, 255] || pixel == [0, 0, 0, 255];
     let red = |pixel: [u8; 4]| pixel == [255, 0, 0, 255];
-    let rows: [(FilterQuality, &dyn Fn([u8; 4]) -> bool, &str); 4] = [
-        (FilterQuality::None, &stripe, "a level-zero stripe"),
-        (FilterQuality::Low, &stripe, "a level-zero stripe"),
-        (FilterQuality::Medium, &red, "level one's red"),
-        (FilterQuality::High, &red, "level one's red"),
-    ];
-    for (quality, expected, what) in rows {
+    for quality in [
+        FilterQuality::None,
+        FilterQuality::Low,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ] {
+        let above_low = matches!(quality, FilterQuality::Medium | FilterQuality::High);
+        let (expected, what): (&dyn Fn([u8; 4]) -> bool, _) = if above_low {
+            (&red, "level one's red")
+        } else {
+            (&stripe, "a level-zero stripe")
+        };
         if let Some((index, pixel)) = first_refused(&draw(whole, quality), expected) {
             panic!("{quality:?} minified: pixel {index} is {pixel:?}, not {what}");
         }
