@@ -123,7 +123,7 @@ module of that row the table of §1 names for it.
 
 | Move | What moves | Pairs it removes |
 |---|---|---|
-| M1 | `frame::encoder`, `frame::{RenderTarget, FrameDestination}`, `frame::encode_worker` and `headless::{readback_rgba, readback_texels}` to `device`; `GpuWork` and `RasterCounters` named at `flui_foundation`, not through `frame`'s re-export | blit, device, filters, layers, replay, resources, scene3d → frame; gpu_context → headless |
+| M1 | `frame::encoder` with `frame::debug_group` (`DebugGroups`, `GroupDepth`, which the encoder holds), `frame::{RenderTarget, FrameDestination}`, `frame::encode_worker` and `headless::{readback_rgba, readback_texels}` to `device`; `GpuWork` and `RasterCounters` named at `flui_foundation`, not through `frame`'s re-export | blit, device, filters, layers, replay, resources, scene3d → frame; gpu_context → headless |
 | M2 | `frame::protocol::FontSource` to `painter` | painter → frame |
 | M3 | `DeviceRequestId`, `DeviceWaker`, `DeviceHealth`, `DeviceRetryStats`, `DeviceSnapshot`, `GpuFrameTime` from `executor` to `device` | device → executor |
 | M4 | the probe procedure and `DeviceProbe` to `gpu_context` beside `GpuContext::bootstrap`; `DeviceRecipe` to `device`; `surface::factory::instance_descriptor` and `surface::present::dx12_options` to `device` | device → surface, device → gpu_context |
@@ -141,9 +141,13 @@ module of that row the table of §1 names for it.
 | M16 | `RasterExecutor`'s default type parameter to the crate root: `executor::RasterExecutor<B>` has none, and `lib.rs` exports `type RasterExecutor<B = GpuContext>` | executor → gpu_context |
 
 M12 keeps one function for the order that `GpuResources::reclaim` holds today
-(`resources.rs:614-627`): `ReplayResources::reclaim(&mut self, resources: &mut GpuResources)`
-releases the graph's bindings and the 3D textures held live into the layer pool, then trims the
-pool; `ReplayResources::end_frame` carries the 3D end of frame. Every reader of these fields is
+(`resources.rs:603-631`):
+`ReplayResources::reclaim(&mut self, mode: ReclaimMode, resources: &mut GpuResources)` releases
+the graph's bindings and the 3D textures held live into the layer pool and trims the LUT cache at
+the level `mode` gives, then has `resources` trim its pools for that mode. A pressure reclaim
+(`FramePainter::reclaim`) still reclaims the texture cache at its level, and a transient reclaim
+(`FramePainter::reclaim_transient_pools`) still keeps it. `ReplayResources::end_frame` carries
+the 3D end of frame. Every reader of these fields is
 replay code once M11 lands, so the state sits on replay's row and not on `FramePainter`'s.
 
 After these moves `record` cannot name `graph`, `replay`, `painter` or `layers`, so the seam of
