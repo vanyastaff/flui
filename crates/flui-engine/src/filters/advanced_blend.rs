@@ -191,7 +191,7 @@ pub(crate) fn copy_backdrop_region(
 pub(crate) fn flush_advanced_layer(
     mut op: AdvancedBlendOp<'_>,
     surface_texture: &wgpu::Texture,
-    surface_view: &wgpu::TextureView,
+    target: crate::frame::RenderTarget<'_>,
     surface_format: wgpu::TextureFormat,
     viewport_size: (u32, u32),
     pipeline: &AdvancedBlendPipeline,
@@ -301,15 +301,7 @@ pub(crate) fn flush_advanced_layer(
     {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Advanced Blend Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: surface_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -771,10 +763,21 @@ mod synthetic_op_tests {
                     Some("Advanced Blend Test Encoder"),
                 );
 
+                let surface_msaa = resources.layer_texture_pool_mut().acquire_msaa(
+                    TARGET_W,
+                    TARGET_H,
+                    TEST_FORMAT,
+                    false,
+                );
+                let surface_target = crate::frame::RenderTarget::sampleable(
+                    surface_msaa.view(),
+                    &surface_view,
+                    &surface_texture,
+                );
                 flush_advanced_layer(
                     op,
                     &surface_texture,
-                    &surface_view,
+                    surface_target,
                     TEST_FORMAT,
                     (TARGET_W, TARGET_H),
                     &pipeline,
@@ -784,6 +787,7 @@ mod synthetic_op_tests {
                     Some(mask_binding),
                     crate::pixel_space::AttachmentOrigin::ROOT,
                 );
+                resources.layer_texture_pool_mut().release(surface_msaa);
 
                 queue.submit(encoder.finish());
 

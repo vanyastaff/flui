@@ -86,7 +86,7 @@ impl GpuReplay {
         &mut self,
         op: &crate::record::command_ir::AdvancedShapeOp,
         backdrop_texture: &wgpu::Texture,
-        target_view: &wgpu::TextureView,
+        target: RenderTarget<'_>,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -103,11 +103,18 @@ impl GpuReplay {
         let previous_origin = std::mem::replace(&mut self.attachment_origin, tight_origin);
         let previous_size = std::mem::replace(&mut self.uniform_size, tight_dim);
         let previous_binding = self.viewport_bind_group.clone();
-        let frame_graph = resources.frame_graph();
-        let foreground = frame_graph.target(frame_graph.foreground(op.stage));
+        let foreground = resources
+            .frame_graph()
+            .target(resources.frame_graph().foreground(op.stage));
+        let fg_msaa = resources.layer_texture_pool_mut().acquire_msaa(
+            tight_dim.0,
+            tight_dim.1,
+            surface_format,
+            false,
+        );
         let fg_result = self.render_segment_to_offscreen(
             &op.segment,
-            RenderTarget::sampleable(&foreground.view, &foreground.texture),
+            RenderTarget::sampleable(fg_msaa.view(), &foreground.view, &foreground.texture),
             tight_dim,
             surface_format,
             device,
@@ -116,6 +123,7 @@ impl GpuReplay {
             resources,
             encoder,
         );
+        resources.layer_texture_pool_mut().release(fg_msaa);
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;
@@ -154,7 +162,7 @@ impl GpuReplay {
             flush_advanced_layer(
                 blend_op,
                 backdrop_texture,
-                target_view,
+                target,
                 surface_format,
                 viewport_size,
                 &pipelines.advanced_blend,
@@ -208,87 +216,6 @@ impl GpuReplay {
             destination,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         )
-    }
-
-    /// Compose the supersample tile mapping into analytic clips. Foreground
-    /// filters keep geometry and analytic clips in root space and use the
-    /// attachment origin in the viewport binding instead.
-    pub(crate) fn remap_segment_clips(
-        segment: &mut crate::record::command_ir::DrawSegment,
-        origin: (f32, f32),
-        scale: (f32, f32),
-    ) {
-        for entry in segment.clip_table.entries_mut().iter_mut().skip(1) {
-            Self::rebase_clip(
-                &mut entry.device_to_local,
-                &mut entry.local_origin,
-                entry.kind,
-                origin,
-                scale,
-            );
-        }
-        // Tessellated geometry carries its clip on the BATCH, not on instances
-        // — and unlike shadows/gradients/images it IS repositioned into a
-        // shrunken intermediate (`segment_content_aabb` returns `Some` for a
-        // vertices-only segment), so it needs the rebase just as much.
-        for batch in &mut segment.tess_batches {
-            let mut m = [
-                batch.clip.device_to_local[0],
-                batch.clip.device_to_local[1],
-                batch.clip.device_to_local[2],
-                batch.clip.device_to_local[3],
-            ];
-            let mut t = [
-                batch.clip.device_to_local[4],
-                batch.clip.device_to_local[5],
-                0.0,
-                0.0,
-            ];
-            Self::rebase_clip(&mut m, &mut t, batch.clip.kind, origin, scale);
-            batch.clip.device_to_local = [m[0], m[1], m[2], m[3], t[0], t[1]];
-        }
-    }
-
-    /// Compose a framebuffer rebase into a clip's device-to-local mapping.
-    ///
-    /// The intermediate's fragments arrive at `p' = (p − origin) · scale`, so
-    /// the mapping that used to consume `p` must now consume `p'`:
-    ///
-    /// ```text
-    /// p     = p' / scale + origin
-    /// local = M · p + t
-    ///       = (M · diag(1/scale)) · p' + (M · origin + t)
-    /// ```
-    ///
-    /// Composing rather than moving the bounds is what makes this exact under
-    /// rotation: there is no AABB step to lose the orientation in.
-    fn rebase_clip(
-        device_to_local: &mut [f32; 4],
-        local_origin: &mut [f32; 4],
-        clip_kind: [u32; 4],
-        origin: (f32, f32),
-        scale: (f32, f32),
-    ) {
-        if clip_kind[0] == 0 {
-            return;
-        }
-        let (origin_x, origin_y) = origin;
-        let (scale_x, scale_y) = scale;
-        let [a, b, c, d] = *device_to_local;
-
-        // t' = M · origin + t, using the PRE-scale columns.
-        local_origin[0] += a * origin_x + c * origin_y;
-        local_origin[1] += b * origin_x + d * origin_y;
-
-        // M' = M · diag(1/sx, 1/sy) — scale each column by its own axis.
-        if scale_x != 0.0 {
-            device_to_local[0] = a / scale_x;
-            device_to_local[1] = b / scale_x;
-        }
-        if scale_y != 0.0 {
-            device_to_local[2] = c / scale_y;
-            device_to_local[3] = d / scale_y;
-        }
     }
 
     /// Render a pending opacity layer's content into `offscreen_target`.
@@ -412,9 +339,15 @@ impl GpuReplay {
         let previous_binding = self.viewport_bind_group.clone();
         let (content_step, _) = resources.frame_graph().layer(layer.stage);
         let content = resources.frame_graph().target(content_step);
+        let content_msaa = resources.layer_texture_pool_mut().acquire_msaa(
+            tight_dim.0,
+            tight_dim.1,
+            surface_format,
+            false,
+        );
         let content_result = self.render_layer_to_offscreen(
             &mut layer,
-            RenderTarget::sampleable(&content.view, &content.texture),
+            RenderTarget::sampleable(content_msaa.view(), &content.view, &content.texture),
             tight_dim,
             surface_format,
             device,
@@ -424,6 +357,7 @@ impl GpuReplay {
             encoder,
             segment_pool.as_deref_mut(),
         );
+        resources.layer_texture_pool_mut().release(content_msaa);
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;

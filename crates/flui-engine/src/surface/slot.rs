@@ -667,6 +667,22 @@ impl WindowSlot {
             self.latency,
             self.color,
         )?;
+        let validate_real_adapter = {
+            #[cfg(all(test, feature = "testing"))]
+            {
+                self.offered.is_none()
+            }
+            #[cfg(not(all(test, feature = "testing")))]
+            {
+                true
+            }
+        };
+        if validate_real_adapter {
+            crate::surface::color::validate_content_format_multisampled(
+                gpu.adapter,
+                color.working_format(),
+            )?;
+        }
         surface.configure(gpu.device, &config);
         self.configured = Some(Configured {
             config,

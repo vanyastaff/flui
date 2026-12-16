@@ -232,7 +232,6 @@ impl PipelineSet {
             resample: _,
             mode: _,
             gamma: _,
-            ssaa_downsample: _,
             blur: _,
             lut: _,
             surface_format: _,
@@ -279,7 +278,7 @@ mod tests {
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-    const FIRST_SET_PIPELINES: u32 = 37;
+    const FIRST_SET_PIPELINES: u32 = 36;
     const DEFERRED_ENTRIES: usize = 99;
     const DEFERRED_PIPELINES: u32 = 115;
     const TWO_SOURCE_ENTRIES: usize = 21;

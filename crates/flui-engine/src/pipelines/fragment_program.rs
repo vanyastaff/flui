@@ -29,6 +29,8 @@ pub(crate) struct ImageShaderUniforms {
 
 const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 160);
 
+const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
+
 /// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4208 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -42,8 +44,6 @@ pub(crate) struct FragmentProgramHostUniforms {
     pub(crate) flags: [u32; 4],
     pub(crate) user_vec4s: [[f32; 4]; 256],
 }
-
-const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
 
 /// Maximum compiled user `FragmentProgram` pipelines retained before LRU eviction.
 const MAX_FRAGMENT_PIPELINES: usize = 128;
@@ -253,7 +253,11 @@ impl FragmentProgramPipelines {
                 ..Default::default()
             },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: crate::pipelines::variants::Samples::Four.count(),
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
             multiview_mask: None,
             cache: None,
         })

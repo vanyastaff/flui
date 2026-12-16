@@ -332,7 +332,7 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// first frame draws with,
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
-const FIRST_SET_PIPELINES: u32 = 37;
+const FIRST_SET_PIPELINES: u32 = 36;
 const DEFERRED_PIPELINES: u32 = 115;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
