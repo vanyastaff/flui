@@ -4,8 +4,9 @@
 //! Each platform's import goes through `wgpu::hal`: the backend wraps the
 //! producer's memory in its own texture object, and wgpu takes that object
 //! as a `wgpu::Texture` the registry validates and samples like any other.
-//! Linux DMA-BUFs on Vulkan are built; a surface of any other memory, or on a
-//! device without the import, is refused with a typed [`SurfaceRefusal`].
+//! Linux DMA-BUFs on Vulkan and Windows DXGI shared handles on Direct3D 12 are
+//! built; a surface of any other memory, or on a device without the import, is
+//! refused with a typed [`SurfaceRefusal`].
 
 use flui_layer::{SurfaceAccess, SurfaceRefusal};
 
@@ -359,6 +360,9 @@ mod dxgi {
 
     use super::SurfacePlanes;
 
+    /// `D3D12_RESOURCE_DIMENSION_TEXTURE2D`.
+    const D3D12_RESOURCE_DIMENSION_TEXTURE2D: i32 = 3;
+
     /// Imports a Windows DXGI shared NT handle on a Direct3D 12 device via
     /// `ID3D12Device::OpenSharedHandle` and `wgpu::hal::dx12::Device::texture_from_raw`
     /// (ADR-0444 §7).
@@ -451,10 +455,17 @@ mod dxgi {
 
         // SAFETY: `resource` is a live `ID3D12Resource` returned by `OpenSharedHandle`.
         let desc = unsafe { resource.GetDesc() };
-        if desc.Width != u64::from(width)
+        // The producer's handle is untrusted: wgpu wraps the resource as the
+        // declared format with one level and one layer, and tracks the states
+        // of exactly those subresources, so a resource of another layout is
+        // refused here rather than read as texels it does not hold.
+        if desc.Dimension.0 != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || desc.Width != u64::from(width)
             || desc.Height != height
             || desc.DepthOrArraySize != 1
+            || desc.MipLevels != 1
             || desc.SampleDesc.Count != 1
+            || !super::dxgi_formats(format).contains(&desc.Format.0)
         {
             return Err(SurfaceRefusal::Layout);
         }
@@ -465,7 +476,8 @@ mod dxgi {
             depth_or_array_layers: 1,
         };
         // SAFETY: `resource` was opened on this D3D12 device with the validated
-        // 2D extent and sample count above, and ownership of this COM reference
+        // 2D dimension, extent, single level and layer, sample count and format
+        // checked above, and ownership of this COM reference
         // transfers into `hal_texture`.
         let hal_texture = unsafe {
             wgpu::hal::dx12::Device::texture_from_raw(
@@ -479,8 +491,8 @@ mod dxgi {
             )
         };
         // SAFETY: `hal_texture` wraps the D3D12 resource opened on this device
-        // with matching size, format, mip count and sample count. Its texels
-        // are the producer's, so `cleared = true` preserves them, and
+        // with the size, format, mip count and sample count checked above. Its
+        // texels are the producer's, so `cleared = true` preserves them, and
         // `UNINITIALIZED` lets wgpu emit the initial barrier from COMMON.
         let first = unsafe {
             device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
@@ -504,5 +516,64 @@ mod dxgi {
             first,
             chroma: None,
         })
+    }
+}
+
+/// The `DXGI_FORMAT` values a shared resource may carry to be read as
+/// `format`: its typed `UNORM` value, and for the RGB formats their
+/// `TYPELESS` family, which a `UNORM` view reads. An `_SRGB` value is
+/// refused: a fully typed resource is read only in its own format.
+#[cfg(any(windows, test))]
+fn dxgi_formats(format: wgpu::TextureFormat) -> &'static [i32] {
+    /// `DXGI_FORMAT_R8G8B8A8_TYPELESS` and `_UNORM`.
+    const RGBA8: [i32; 2] = [27, 28];
+    /// `DXGI_FORMAT_B8G8R8A8_UNORM` and `_TYPELESS`.
+    const BGRA8: [i32; 2] = [87, 90];
+    /// `DXGI_FORMAT_NV12`.
+    const NV12: [i32; 1] = [103];
+    /// `DXGI_FORMAT_P010`.
+    const P010: [i32; 1] = [104];
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm => &RGBA8,
+        wgpu::TextureFormat::Bgra8Unorm => &BGRA8,
+        wgpu::TextureFormat::NV12 => &NV12,
+        wgpu::TextureFormat::P010 => &P010,
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dxgi_formats;
+
+    /// Each format a surface declares accepts only the `DXGI_FORMAT` values
+    /// whose texels it reads: an `_SRGB` twin, the other byte order, the other
+    /// Y'CbCr depth and a 16-bit float format are refused.
+    #[test]
+    fn a_shared_resource_is_read_only_as_its_own_dxgi_format() {
+        let rows: [(wgpu::TextureFormat, &[i32], &[i32]); 4] = [
+            (wgpu::TextureFormat::Rgba8Unorm, &[27, 28], &[29, 87, 10]),
+            (wgpu::TextureFormat::Bgra8Unorm, &[87, 90], &[91, 28, 10]),
+            (wgpu::TextureFormat::NV12, &[103], &[104, 28]),
+            (wgpu::TextureFormat::P010, &[104], &[103, 105]),
+        ];
+        for (format, accepted, refused) in rows {
+            for value in accepted {
+                assert!(
+                    dxgi_formats(format).contains(value),
+                    "{format:?} reads {value}"
+                );
+            }
+            for value in refused {
+                assert!(
+                    !dxgi_formats(format).contains(value),
+                    "{format:?} refuses {value}"
+                );
+            }
+        }
+        assert_eq!(
+            dxgi_formats(wgpu::TextureFormat::Rgba16Float),
+            &[] as &[i32]
+        );
     }
 }
