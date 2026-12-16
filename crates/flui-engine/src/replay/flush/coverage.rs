@@ -376,6 +376,7 @@ impl GpuReplay {
                         viewport,
                         device,
                         pipelines,
+                        resources,
                         encoder,
                         target,
                         wgpu::LoadOp::Load,
@@ -398,7 +399,7 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.ensure_shape_isolation(device, batch.pipeline_key);
+                pipelines.ensure_shape_isolation(device);
                 let cache = pipelines.shape_cache_mut();
                 let mapping = mapping_binding(
                     device,
@@ -409,7 +410,7 @@ impl GpuReplay {
                 );
                 {
                     let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(cache.isolation(batch.pipeline_key));
+                    pass.set_pipeline(cache.isolation());
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     let clip_slot = tess.batch_clip_slots[index] as usize;
                     pass.set_bind_group(1, &tess.clip_bind_groups[clip_slot], &[]);
@@ -463,15 +464,21 @@ impl GpuReplay {
             // Isolation is per instance: a shared mode does not make overlapping
             // operations one operator. Native runs retain their instancing.
             if !needs_portable(device, run.blend) {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Native gradient between coverage operations"),
-                    color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(pipelines.gradients.get(kind, run.blend));
+                let edges = crate::frame::TessellatedEdges::from_present(run.mesh.is_some());
+                let mut pass = target.begin_pass(
+                    encoder,
+                    crate::frame::PassGpu {
+                        device,
+                        pipelines,
+                        resources,
+                    },
+                    "Native gradient between coverage operations",
+                    edges,
+                    wgpu::LoadOp::Load,
+                );
+                let samples = pass.samples();
+                pipelines.ensure_gradient(device, kind, run.blend, samples);
+                pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 pass.set_bind_group(1, stops, &[]);
                 pass.set_bind_group(2, clip_table_binding, &[]);

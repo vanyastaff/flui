@@ -16,10 +16,7 @@
 //! [`TexelRect::try_new`], and answers itself for the crop lying inside its
 //! attachment.
 //!
-//! Root is the target a segment replays into. The supersampled path replays a
-//! copy of a segment whose geometry and scissors it rewrote into its own
-//! attachment's pixels: for that copy the attachment is the root, at
-//! [`AttachmentOrigin::ROOT`].
+//! Root is the target a segment replays into, at [`AttachmentOrigin::ROOT`].
 
 use flui_foundation::geometry::Rect;
 

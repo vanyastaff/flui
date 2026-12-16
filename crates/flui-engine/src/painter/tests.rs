@@ -223,7 +223,7 @@ fn rounded_rect_route_quality() {
     let rounded = RRect::from_rect_circular(Rect::from_xywh(-12.0, -9.0, 24.0, 18.0), 6.0);
     let hinted = Path::from_rrect(rounded);
     // Reconstruct the same contours through the public command vocabulary,
-    // retaining the former path/SSAA route without changing its geometry.
+    // which takes the tessellated route without changing its geometry.
     let mut contours = Path::with_fill_type(hinted.fill_type());
     for command in hinted.commands() {
         match command {
@@ -287,7 +287,7 @@ fn rounded_rect_route_quality() {
         let mut previous_error = 0.0;
         let mut max_difference = 0_u8;
         // Independent geometric area coverage, rather than reproducing either
-        // the shader's distance approximation or its SSAA sampling lattice.
+        // the shader's distance approximation or the sample pattern.
         for y in 0..SIZE {
             for x in 0..SIZE {
                 let mut inside = 0_u32;
@@ -318,12 +318,12 @@ fn rounded_rect_route_quality() {
         let direct_rmse = (direct_error / f64::from(SIZE * SIZE)).sqrt();
         let previous_rmse = (previous_error / f64::from(SIZE * SIZE)).sqrt();
         eprintln!(
-            "coverage {name}: direct_rmse={direct_rmse:.4}, ssaa_rmse={previous_rmse:.4}, max_route_delta={max_difference}"
+            "coverage {name}: direct_rmse={direct_rmse:.4}, tessellated_rmse={previous_rmse:.4}, max_route_delta={max_difference}"
         );
         if let Some(directory) = std::env::var_os("FLUI_COVERAGE_REPORT_DIR") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).expect("coverage artifact directory");
-            for (suffix, pixels) in [("direct", &direct), ("ssaa", &previous)] {
+            for (suffix, pixels) in [("direct", &direct), ("tessellated", &previous)] {
                 image::save_buffer(
                     directory.join(format!("{name}-{suffix}.png")),
                     pixels,
@@ -336,7 +336,7 @@ fn rounded_rect_route_quality() {
         }
         assert!(
             direct_rmse <= previous_rmse + 1.0,
-            "{name}: direct coverage must be no worse than SSAA within one UNorm code value: direct={direct_rmse}, ssaa={previous_rmse}"
+            "{name}: direct coverage must be no worse than the tessellated route within one UNorm code value: direct={direct_rmse}, tessellated={previous_rmse}"
         );
     }
 }
@@ -1074,7 +1074,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
 }
 
 /// The second draw hits the same local geometry, but must use its current
-/// colour and translation on the normal, SSAA and advanced-blend routes.
+/// colour and translation on the normal, non-SrcOver and advanced-blend routes.
 fn cached_paths_reconstruct_colour_and_transform() {
     use flui_foundation::geometry::Offset;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};

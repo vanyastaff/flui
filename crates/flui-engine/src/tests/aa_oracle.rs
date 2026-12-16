@@ -220,7 +220,7 @@ mod gpu_tests {
             crate::frame::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -361,7 +361,7 @@ mod gpu_tests {
             crate::frame::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -436,7 +436,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some(label));
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");

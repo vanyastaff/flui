@@ -52,8 +52,7 @@ pub(crate) struct FullscreenPipelineSpec<'a> {
 }
 
 /// Compile a vertex-less fullscreen `BlendState::REPLACE` pipeline (`vs_main` ->
-/// `fs_entry`) from an already-created `PipelineLayout` and `ShaderModule` at
-/// one sample.
+/// `fs_entry`) from an already-created `PipelineLayout` and `ShaderModule`.
 pub(crate) fn create_fullscreen_replace_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     layout: &wgpu::PipelineLayout,
@@ -62,34 +61,6 @@ pub(crate) fn create_fullscreen_replace_pipeline_from_module(
     label: &'static str,
     fs_entry: &'static str,
     constants: &[(&str, f64)],
-) -> wgpu::RenderPipeline {
-    create_fullscreen_replace_pipeline_from_module_with_samples(
-        gpu,
-        layout,
-        shader,
-        surface_format,
-        label,
-        fs_entry,
-        constants,
-        crate::pipelines::variants::Samples::One,
-    )
-}
-
-/// Compile a vertex-less fullscreen `BlendState::REPLACE` pipeline (`vs_main` ->
-/// `fs_entry`) at `samples`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors RenderPipelineDescriptor fields"
-)]
-fn create_fullscreen_replace_pipeline_from_module_with_samples(
-    gpu: PipelineDevice<'_>,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    surface_format: wgpu::TextureFormat,
-    label: &'static str,
-    fs_entry: &'static str,
-    constants: &[(&str, f64)],
-    samples: crate::pipelines::variants::Samples,
 ) -> wgpu::RenderPipeline {
     gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -124,7 +95,7 @@ fn create_fullscreen_replace_pipeline_from_module_with_samples(
         },
         depth_stencil: None,
         multisample: wgpu::MultisampleState {
-            count: samples.count(),
+            count: 1,
             mask: !0,
             alpha_to_coverage_enabled: false,
         },
@@ -134,26 +105,10 @@ fn create_fullscreen_replace_pipeline_from_module_with_samples(
 }
 
 /// Create the `PipelineLayout` and `ShaderModule` for `spec` and compile its
-/// `vs_main` -> `fs_main` fullscreen `BlendState::REPLACE` render pipeline at
-/// one sample.
+/// `vs_main` -> `fs_main` fullscreen `BlendState::REPLACE` render pipeline.
 pub(crate) fn create_fullscreen_replace_pipeline(
     gpu: PipelineDevice<'_>,
     spec: FullscreenPipelineSpec<'_>,
-) -> wgpu::RenderPipeline {
-    create_fullscreen_replace_pipeline_with_samples(
-        gpu,
-        spec,
-        crate::pipelines::variants::Samples::One,
-    )
-}
-
-/// Create the `PipelineLayout` and `ShaderModule` for `spec` and compile its
-/// `vs_main` -> `fs_main` fullscreen `BlendState::REPLACE` render pipeline at
-/// `samples`.
-pub(crate) fn create_fullscreen_replace_pipeline_with_samples(
-    gpu: PipelineDevice<'_>,
-    spec: FullscreenPipelineSpec<'_>,
-    samples: crate::pipelines::variants::Samples,
 ) -> wgpu::RenderPipeline {
     let device = gpu.device();
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -165,7 +120,7 @@ pub(crate) fn create_fullscreen_replace_pipeline_with_samples(
         label: Some(spec.label),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(spec.wgsl)),
     });
-    create_fullscreen_replace_pipeline_from_module_with_samples(
+    create_fullscreen_replace_pipeline_from_module(
         gpu,
         &pipeline_layout,
         &shader,
@@ -173,7 +128,6 @@ pub(crate) fn create_fullscreen_replace_pipeline_with_samples(
         spec.label,
         "fs_main",
         spec.constants,
-        samples,
     )
 }
 

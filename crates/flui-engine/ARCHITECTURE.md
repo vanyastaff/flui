@@ -641,8 +641,17 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   and paints keep tessellation
   (`rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
-- **4x MSAA content targets** draw every path fill, stroke, dash and hairline in its content
-  pass and resolve into the single-sample image (ADR-0454; `path_coverage_readback.rs`).
+- **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
+  (`frame/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
+  batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
+  of `SampleAttachments` (`resources/sample_attachments.rs`: shared by size and format, dropped
+  after `IDLE_EVICTION_FRAMES` idle frames, at most `MULTISAMPLE_ATTACHMENT_BYTES`) that clears,
+  resolves into the target's image and is discarded; a pass that loads is seeded from a copy of
+  the image. A format without four samples and resolve, a view-only target asked to load, a seed
+  scratch or an attachment the caches refuse draw the pass at `One` and count
+  `GpuWork::sample_downgrades`. Every other pass draws at `One`, and a pipeline is found by its
+  `PipelineKey` and the pass's `Samples` (ADR-0454; `every_run_kind_draws_in_a_four_sample_pass`,
+  `path_coverage_readback.rs`).
 - **Reflected and scaled bounds stay local.** The baked rectangle route needs a positive
   axis-aligned scale; rounded rectangles bake only translation; the affine route rebases the
   origin in `f64` (`reflected_shapes_and_scaled_radii_match_baked`). Lengths use `hypot`

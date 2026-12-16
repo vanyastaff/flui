@@ -135,13 +135,7 @@ impl GpuReplay {
         let previous_origin = std::mem::replace(&mut self.attachment_origin, op.fb_origin);
         let previous_size = std::mem::replace(&mut self.uniform_size, op.fb_dim);
         let previous_binding = self.viewport_bind_group.clone();
-        let input_msaa = resources.layer_texture_pool_mut().acquire_msaa(
-            op.fb_dim.0,
-            op.fb_dim.1,
-            surface_format,
-            false,
-        );
-        let destination = RenderTarget::sampleable(input_msaa.view(), &input.view, &input.texture);
+        let destination = RenderTarget::sampleable(&input.view, &input.texture);
         let result = if op.items.is_empty() {
             let res = self.render_segment_to_offscreen(
                 &op.input,
@@ -195,7 +189,6 @@ impl GpuReplay {
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;
-        resources.layer_texture_pool_mut().release(input_msaa);
         result
     }
 

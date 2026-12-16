@@ -1,10 +1,9 @@
-//! Pipeline creation for advanced effects (gradients, shadows)
+//! Pipeline creation for gradients
 //!
 //! This module provides:
 //! - [`GradientPipelines`], the per-blend-mode cache behind the linear, radial
 //!   and sweep gradients (plus their shared bind-group layout, stops texture,
 //!   and pipeline layout)
-//! - the analytical shadow pipeline
 //!
 //! All of them are specs over [`crate::pipelines::unit_quad::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
@@ -15,10 +14,10 @@ use flui_painting::paint::BlendMode;
 
 use crate::pipelines::PipelineDevice;
 use crate::pipelines::unit_quad::{
-    ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
-    create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets_from_module,
+    ModuleQuadSpec, create_unit_quad_pipeline_from_module,
+    create_unit_quad_pipeline_with_targets_from_module,
 };
-use crate::pipelines::variants::{CoverageShaderSources, select_coverage_blend};
+use crate::pipelines::variants::{CoverageShaderSources, Samples, select_coverage_blend};
 
 /// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
 /// `shaders/gradients/stops.wgsl`. Its 16 KiB rows are a multiple of the 256
@@ -164,7 +163,7 @@ pub(crate) struct GradientPipelines {
     layout: wgpu::PipelineLayout,
     surface_format: wgpu::TextureFormat,
     shaders: [CompiledGradientShaders; 3],
-    cache: FxHashMap<(GradientKind, BlendMode), wgpu::RenderPipeline>,
+    cache: FxHashMap<(GradientKind, BlendMode, Samples), wgpu::RenderPipeline>,
     isolation_cache: FxHashMap<GradientKind, wgpu::RenderPipeline>,
     isolation_layout: Option<wgpu::PipelineLayout>,
     isolation_bind_group_layout: Option<wgpu::BindGroupLayout>,
@@ -253,8 +252,10 @@ impl GradientPipelines {
         };
 
         for kind in GradientKind::ALL {
-            let p = pipelines.create(gpu, kind, BlendMode::SrcOver);
-            pipelines.cache.insert((kind, BlendMode::SrcOver), p);
+            let p = pipelines.create(gpu, kind, BlendMode::SrcOver, Samples::One);
+            pipelines
+                .cache
+                .insert((kind, BlendMode::SrcOver, Samples::One), p);
         }
 
         pipelines
@@ -268,25 +269,36 @@ impl GradientPipelines {
         }
     }
 
-    /// Ensure the pipeline for `(kind, mode)` exists.
-    pub(crate) fn ensure(&mut self, gpu: PipelineDevice<'_>, kind: GradientKind, mode: BlendMode) {
+    /// Ensure the pipeline for `(kind, mode)` at `samples` exists.
+    pub(crate) fn ensure(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        kind: GradientKind,
+        mode: BlendMode,
+        samples: Samples,
+    ) {
         debug_assert!(
             !mode.is_advanced(),
             "advanced blend mode {mode:?} reached GradientPipelines; advanced \
              gradients must divert to DrawItem::AdvancedShape in dispatch_shader",
         );
-        if self.cache.contains_key(&(kind, mode)) {
+        if self.cache.contains_key(&(kind, mode, samples)) {
             return;
         }
-        let pipeline = self.create(gpu, kind, mode);
-        self.cache.insert((kind, mode), pipeline);
+        let pipeline = self.create(gpu, kind, mode, samples);
+        self.cache.insert((kind, mode, samples), pipeline);
     }
 
-    /// The pipeline for `(kind, mode)`.
-    pub(crate) fn get(&self, kind: GradientKind, mode: BlendMode) -> &wgpu::RenderPipeline {
-        self.cache.get(&(kind, mode)).unwrap_or_else(|| {
+    /// The pipeline for `(kind, mode)` at `samples`.
+    pub(crate) fn get(
+        &self,
+        kind: GradientKind,
+        mode: BlendMode,
+        samples: Samples,
+    ) -> &wgpu::RenderPipeline {
+        self.cache.get(&(kind, mode, samples)).unwrap_or_else(|| {
             panic!(
-                "BUG: no cached {kind:?} gradient pipeline for {mode:?}; call \
+                "BUG: no cached {kind:?} gradient pipeline for {mode:?} at {samples:?}; call \
                  GradientPipelines::ensure before beginning the render pass"
             )
         })
@@ -399,6 +411,7 @@ impl GradientPipelines {
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
         mode: BlendMode,
+        samples: Samples,
     ) -> wgpu::RenderPipeline {
         let compiled = self.shaders_for(kind);
         let selection =
@@ -415,34 +428,7 @@ impl GradientPipelines {
                 instance_layout: kind.instance_layout(),
                 constants: selection.constants,
             },
+            samples,
         )
     }
-}
-
-/// Create shadow rendering pipeline
-pub(crate) fn create_shadow_pipeline(
-    gpu: PipelineDevice<'_>,
-    surface_format: wgpu::TextureFormat,
-    viewport_bind_group_layout: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
-    let device = gpu.device();
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("Shadow Pipeline Layout"),
-        bind_group_layouts: &[Some(viewport_bind_group_layout)],
-        immediate_size: 0,
-    });
-
-    create_unit_quad_pipeline(
-        gpu,
-        surface_format,
-        &pipeline_layout,
-        &QuadPipelineSpec {
-            shader_label: "Shadow Shader",
-            pipeline_label: "Shadow Pipeline",
-            shader_source: crate::shaders::SHADOW,
-            instance_layout: crate::record::instancing::ShadowInstance::layout(),
-            blend: wgpu::BlendState::ALPHA_BLENDING,
-            constants: &[],
-        },
-    )
 }

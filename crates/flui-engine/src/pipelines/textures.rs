@@ -1,10 +1,11 @@
-//! Decoded-image, premultiplied-tile composite, and image-isolation pipelines.
+//! Decoded-image, premultiplied composite and image-isolation pipelines.
 //!
 //! [`TextureCompositePipelines`] owns the per-`BlendMode` caches for
-//! premultiplied offscreen/SSAA tile composition, filtered decoded-image
-//! composition, and dual-target image source/coverage isolation, while keeping
-//! the straight and `SrcOver` premultiplied pipelines and shared bind-group
-//! layouts directly accessible on [`super::set::PipelineSet`] for split-borrow
+//! premultiplied texture composition at either pass sample count, filtered
+//! decoded-image composition (one sample) and dual-target image
+//! source/coverage isolation. The straight and `SrcOver` premultiplied pair
+//! of each count is a member of [`super::runs::RunPipelines`]; the shared
+//! bind-group layouts sit on [`super::set::PipelineSet`] for split-borrow
 //! replay flushes.
 
 use rustc_hash::FxHashMap;
@@ -17,7 +18,7 @@ use crate::pipelines::{
         ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
         create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets,
     },
-    variants::blend_state_for,
+    variants::{Samples, blend_state_for},
 };
 
 /// Eagerly built base texture pipelines and bind-group layouts stored directly
@@ -25,8 +26,6 @@ use crate::pipelines::{
 pub(super) struct TextureBasePipelines {
     pub(super) texture_bind_group_layout: wgpu::BindGroupLayout,
     pub(super) image_filter_layout: wgpu::BindGroupLayout,
-    pub(super) instanced_texture: wgpu::RenderPipeline,
-    pub(super) instanced_texture_premul: wgpu::RenderPipeline,
 }
 
 /// Shared bind-group layouts borrowed when building on-demand filtered or
@@ -44,7 +43,9 @@ pub(super) struct TextureLayouts<'a> {
 #[derive(Clone)]
 pub(super) struct TextureCompositePipelines {
     composite_layout: wgpu::PipelineLayout,
-    composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
+    composite_cache: FxHashMap<(BlendMode, Samples), wgpu::RenderPipeline>,
+    /// The instanced texture shader, kept to build the four-sample base pair.
+    texture_shader: wgpu::ShaderModule,
     filtered_layout: Option<wgpu::PipelineLayout>,
     filtered_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
@@ -74,25 +75,6 @@ impl TextureCompositePipelines {
             label: Some("Instanced Texture Shader"),
             source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_INSTANCED.into()),
         });
-        let instanced_texture = create_instanced_texture_pipeline_from_module(
-            gpu,
-            surface_format,
-            &composite_layout,
-            &texture_shader_module,
-            "Instanced Texture Pipeline",
-            TextureSourceAlpha::Straight,
-        );
-        let instanced_texture_premul = create_instanced_texture_pipeline_from_module(
-            gpu,
-            surface_format,
-            &composite_layout,
-            &texture_shader_module,
-            "Instanced Texture Premultiplied Pipeline",
-            TextureSourceAlpha::Premultiplied {
-                blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-                replaces_destination: false,
-            },
-        );
 
         let image_filter_layout = crate::filters::image_source::layout(device);
         let can_filter_image =
@@ -131,6 +113,7 @@ impl TextureCompositePipelines {
                     instance_layout: crate::record::instancing::TextureInstance::layout(),
                     constants: source.constants(),
                 },
+                Samples::One,
             );
             filtered_composite_cache.insert(BlendMode::SrcOver, pipeline);
             Some(layout)
@@ -142,6 +125,7 @@ impl TextureCompositePipelines {
             Self {
                 composite_layout,
                 composite_cache: FxHashMap::default(),
+                texture_shader: texture_shader_module,
                 filtered_layout,
                 filtered_composite_cache,
                 image_isolation: None,
@@ -150,8 +134,6 @@ impl TextureCompositePipelines {
             TextureBasePipelines {
                 texture_bind_group_layout,
                 image_filter_layout,
-                instanced_texture,
-                instanced_texture_premul,
             },
         )
     }
@@ -161,33 +143,59 @@ impl TextureCompositePipelines {
         self.filtered_layout.is_some()
     }
 
+    /// The straight and premultiplied `SrcOver` texture pipelines for a pass
+    /// at `samples`: the eager pair is `One`, its `Four` twin is built with
+    /// the other four-sample run pipelines (ADR-0454 §1).
+    pub(super) fn instanced_pair(
+        &self,
+        gpu: PipelineDevice<'_>,
+        surface_format: wgpu::TextureFormat,
+        samples: Samples,
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        instanced_texture_pair(
+            gpu,
+            surface_format,
+            &self.composite_layout,
+            &self.texture_shader,
+            samples,
+        )
+    }
+
     pub(super) fn ensure_composite(
         &mut self,
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         mode: BlendMode,
+        samples: Samples,
     ) {
         if mode == BlendMode::SrcOver {
             return;
         }
         let layout = &self.composite_layout;
-        self.composite_cache.entry(mode).or_insert_with(|| {
-            create_instanced_texture_pipeline_for(
-                gpu,
-                surface_format,
-                layout,
-                "SSAA Tile Composite Shader",
-                "SSAA Tile Composite Pipeline",
-                TextureSourceAlpha::Premultiplied {
-                    blend: blend_state_for(mode),
-                    replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                },
-            )
-        });
+        self.composite_cache
+            .entry((mode, samples))
+            .or_insert_with(|| {
+                create_instanced_texture_pipeline_for(
+                    gpu,
+                    surface_format,
+                    layout,
+                    "Texture Composite Shader",
+                    "Texture Composite Pipeline",
+                    TextureSourceAlpha::Premultiplied {
+                        blend: blend_state_for(mode),
+                        replaces_destination: !mode.keeps_destination_under_transparent_source(),
+                    },
+                    samples,
+                )
+            });
     }
 
-    pub(super) fn composite_for(&self, mode: BlendMode) -> Option<&wgpu::RenderPipeline> {
-        self.composite_cache.get(&mode)
+    pub(super) fn composite_for(
+        &self,
+        mode: BlendMode,
+        samples: Samples,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.composite_cache.get(&(mode, samples))
     }
 
     pub(super) fn filtered_composite(
@@ -230,6 +238,7 @@ impl TextureCompositePipelines {
                         blend: source.blend(),
                         constants: source.constants(),
                     },
+                    Samples::One,
                 )
             })
     }
@@ -255,6 +264,7 @@ impl TextureCompositePipelines {
     pub(super) fn absorb(&mut self, other: Self) {
         let Self {
             composite_layout: _,
+            texture_shader: _,
             composite_cache,
             filtered_layout,
             filtered_composite_cache,
@@ -275,8 +285,8 @@ impl TextureCompositePipelines {
                 .entry(mode)
                 .or_insert(pipeline);
         }
-        for (mode, pipeline) in composite_cache {
-            self.composite_cache.entry(mode).or_insert(pipeline);
+        for (key, pipeline) in composite_cache {
+            self.composite_cache.entry(key).or_insert(pipeline);
         }
     }
 }
@@ -426,6 +436,7 @@ fn create_instanced_texture_pipeline_for(
     shader_label: &str,
     pipeline_label: &str,
     source: TextureSourceAlpha,
+    samples: Samples,
 ) -> wgpu::RenderPipeline {
     create_unit_quad_pipeline(
         gpu,
@@ -439,7 +450,41 @@ fn create_instanced_texture_pipeline_for(
             blend: source.blend(),
             constants: source.constants(),
         },
+        samples,
     )
+}
+
+/// The straight and premultiplied `SrcOver` instanced texture pipelines at
+/// `samples`.
+fn instanced_texture_pair(
+    gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: Samples,
+) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    let straight = create_instanced_texture_pipeline_from_module(
+        gpu,
+        surface_format,
+        layout,
+        shader,
+        "Instanced Texture Pipeline",
+        TextureSourceAlpha::Straight,
+        samples,
+    );
+    let premultiplied = create_instanced_texture_pipeline_from_module(
+        gpu,
+        surface_format,
+        layout,
+        shader,
+        "Instanced Texture Premultiplied Pipeline",
+        TextureSourceAlpha::Premultiplied {
+            blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            replaces_destination: false,
+        },
+        samples,
+    );
+    (straight, premultiplied)
 }
 
 pub(super) fn create_instanced_texture_pipeline_from_module(
@@ -449,6 +494,7 @@ pub(super) fn create_instanced_texture_pipeline_from_module(
     shader: &wgpu::ShaderModule,
     pipeline_label: &str,
     source: TextureSourceAlpha,
+    samples: Samples,
 ) -> wgpu::RenderPipeline {
     create_unit_quad_pipeline_from_module(
         gpu,
@@ -462,6 +508,7 @@ pub(super) fn create_instanced_texture_pipeline_from_module(
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: source.constants(),
         },
+        samples,
     )
 }
 
@@ -480,7 +527,7 @@ pub(crate) fn premultiplied_source_override_matches_the_shader() {
 mod tests {
     use flui_painting::paint::BlendMode;
 
-    use crate::pipelines::{PipelineDevice, set::PipelineSet};
+    use crate::pipelines::{PipelineDevice, set::PipelineSet, variants::Samples};
 
     #[test]
     fn texture_composite_caches_non_src_over_and_reuses_src_over_base() {
@@ -490,23 +537,25 @@ mod tests {
             wgpu::TextureFormat::Rgba8Unorm,
         );
 
-        // `SrcOver` uses the pre-baked `instanced_texture_premul` and filtered
+        // `SrcOver` uses the pre-baked one-sample `texture_premul` and filtered
         // `SrcOver` entry with zero mid-frame builds.
-        set.ensure_texture_composite(&device, BlendMode::SrcOver);
+        set.ensure_texture_composite(&device, BlendMode::SrcOver, Samples::One);
         let _ = set.filtered_texture_composite(&device, BlendMode::SrcOver);
         assert_eq!(set.take_pipeline_builds(), 0);
         assert_eq!(
-            set.texture_composite_for(BlendMode::SrcOver),
-            &set.instanced_texture_premul
+            set.texture_composite_for(BlendMode::SrcOver, Samples::One),
+            &set.runs(Samples::One).texture_premul
         );
 
         // Grow a copy with non-`SrcOver` composites and both isolation pairs.
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut grown = set.to_grow();
-            grown.ensure_texture_composite(&device, BlendMode::Plus);
+            grown.ensure_texture_composite(&device, BlendMode::Plus, Samples::One);
             assert_eq!(grown.take_pipeline_builds(), 1);
-            let plus = grown.texture_composite_for(BlendMode::Plus).clone();
+            let plus = grown
+                .texture_composite_for(BlendMode::Plus, Samples::One)
+                .clone();
 
             let filtered_plus = grown
                 .filtered_texture_composite(&device, BlendMode::Plus)
@@ -523,8 +572,11 @@ mod tests {
             let empty_snapshot = set.to_grow();
             set.absorb(grown);
             assert_eq!(set.take_pipeline_builds(), 0);
-            set.ensure_texture_composite(&device, BlendMode::Plus);
-            assert_eq!(set.texture_composite_for(BlendMode::Plus), &plus);
+            set.ensure_texture_composite(&device, BlendMode::Plus, Samples::One);
+            assert_eq!(
+                set.texture_composite_for(BlendMode::Plus, Samples::One),
+                &plus
+            );
             assert_eq!(
                 set.filtered_texture_composite(&device, BlendMode::Plus),
                 &filtered_plus
@@ -536,8 +588,11 @@ mod tests {
             // Absorbing an older/empty snapshot must preserve existing entries
             // rather than overwriting `Some` slots with `None`.
             set.absorb(empty_snapshot);
-            set.ensure_texture_composite(&device, BlendMode::Plus);
-            assert_eq!(set.texture_composite_for(BlendMode::Plus), &plus);
+            set.ensure_texture_composite(&device, BlendMode::Plus, Samples::One);
+            assert_eq!(
+                set.texture_composite_for(BlendMode::Plus, Samples::One),
+                &plus
+            );
             assert_eq!(
                 set.filtered_texture_composite(&device, BlendMode::Plus),
                 &filtered_plus

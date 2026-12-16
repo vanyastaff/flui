@@ -1,14 +1,15 @@
-//! The variants of the tessellated shape pipeline, one per [`PipelineKey`]:
-//! blend enabled or not, MSAA sample count, and the fixed-function blend mode.
+//! The variants of the tessellated shape pipeline, one per [`PipelineKey`] and
+//! pass sample count: blend enabled or not and the fixed-function blend mode,
+//! at the [`Samples`] of the pass the pipeline is set on (ADR-0454 §1).
 //!
-//! [`PipelineVariants`] creates a variant the first time a key is asked for and
-//! keeps it for the life of the device, so a draw never builds a pipeline it
-//! has built before; it also owns the viewport and clip bind-group layouts
-//! every variant is created against. [`PipelineKey::from_paint`] decides which
-//! variant a [`Paint`] needs, and the free functions are the mode tables for how
-//! a mode blends (`blend_state_for`, `coverage_blend_state_for`) and whether it
-//! can draw into a supersampled tile (`is_tile_safe_for_ssaa`,
-//! `is_ssaa_eligible`). The name is `Variants`, not `Cache`, because
+//! [`PipelineVariants`] creates a variant the first time a key and count are
+//! asked for and keeps it for the life of the device, so a draw never builds a
+//! pipeline it has built before; it also owns the viewport and clip bind-group
+//! layouts every variant is created against. [`PipelineKey::from_paint`]
+//! decides which variant a [`Paint`] needs, and the free functions are the mode
+//! tables for how a mode blends (`blend_state_for`, `coverage_blend_state_for`)
+//! and whether its coverage folds into alpha (`coverage_must_not_fold`,
+//! `needs_portable`). The name is `Variants`, not `Cache`, because
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
@@ -21,8 +22,8 @@ use crate::pipelines::PipelineDevice;
 
 /// Multisample count for a pipeline target (ADR-0454 §1).
 ///
-/// Content targets draw at four samples and resolve into their single-sample
-/// image; effect, mask, isolation, and presentation targets stay at one sample.
+/// A pass draws at `Four` when its runs hold tessellated geometry and at `One`
+/// otherwise (ADR-0454 §3); a pipeline set on a pass has the pass's count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Samples {
     One,
@@ -38,11 +39,20 @@ impl Samples {
             Self::Four => 4,
         }
     }
+
+    /// The position of this count in a pair indexed `[One, Four]`.
+    #[inline]
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::One => 0,
+            Self::Four => 1,
+        }
+    }
 }
 
 /// Pipeline key identifying a specific pipeline variant
 ///
-/// Uses bitflags for blend-enable state, a [`Samples`] count, plus a
+/// Uses bitflags for blend-enable state plus a
 /// [`BlendMode`] dimension so the tessellated path produces (and caches) one
 /// pipeline per fixed-function Porter-Duff blend mode.
 ///
@@ -55,8 +65,6 @@ pub(crate) struct PipelineKey {
     /// Fixed-function blend mode for the color target. Only consulted when
     /// [`Self::is_alpha_blended`] is true.
     blend_mode: BlendMode,
-    /// Attachment sample count (content targets draw at `Samples::Four`).
-    samples: Samples,
 }
 
 impl PipelineKey {
@@ -68,7 +76,6 @@ impl PipelineKey {
         Self {
             bits: 0,
             blend_mode: BlendMode::SrcOver,
-            samples: Samples::Four,
         }
     }
 
@@ -77,7 +84,6 @@ impl PipelineKey {
         Self {
             bits: Self::ALPHA_BLEND,
             blend_mode: BlendMode::SrcOver,
-            samples: Samples::Four,
         }
     }
 
@@ -93,7 +99,6 @@ impl PipelineKey {
         Self {
             bits: Self::ALPHA_BLEND,
             blend_mode: mode,
-            samples: Samples::Four,
         }
     }
 
@@ -106,11 +111,6 @@ impl PipelineKey {
     /// [`Self::is_alpha_blended`] is true).
     pub(crate) fn blend_mode(self) -> BlendMode {
         self.blend_mode
-    }
-
-    /// The multisample count this key selects (ADR-0454 §1).
-    pub(crate) const fn samples(self) -> Samples {
-        self.samples
     }
 }
 
@@ -411,9 +411,9 @@ pub(crate) fn select_coverage_blend<S>(
 #[derive(Clone)]
 pub(crate) struct PipelineVariants {
     /// Pipelines created so far, indexed by key
-    cache: FxHashMap<PipelineKey, RenderPipeline>,
-    // Isolation has no blend state; only sample count specializes its pipeline.
-    isolation_cache: FxHashMap<u32, RenderPipeline>,
+    cache: FxHashMap<(PipelineKey, Samples), RenderPipeline>,
+    // Isolation has no blend state and draws into single-sample scratch.
+    isolation: Option<RenderPipeline>,
     isolation_shader: Option<wgpu::ShaderModule>,
     isolation_source: &'static str,
     isolation_bind_group_layout: wgpu::BindGroupLayout,
@@ -507,7 +507,7 @@ impl PipelineVariants {
 
         let mut variants = Self {
             cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
-            isolation_cache: FxHashMap::with_capacity_and_hasher(2, rustc_hash::FxBuildHasher),
+            isolation: None,
             isolation_shader,
             isolation_source: shader_sources.isolation,
             isolation_bind_group_layout: create_isolation_bind_group_layout(device),
@@ -518,58 +518,55 @@ impl PipelineVariants {
             clip_bind_group_layout,
         };
 
-        // Pre-warm opaque and SrcOver 1x tessellated shape variants from the
+        // Pre-warm the opaque and SrcOver one-sample variants from the
         // pre-compiled ShaderModules. The context's worker builds the other
-        // Porter-Duff modes (ADR-0420 §2); a painter that no worker served
-        // builds one on the frame that first draws with it.
-        let opaque_key = PipelineKey::opaque();
-        let opaque_pipeline = variants.create_pipeline(gpu, opaque_key);
-        variants.cache.insert(opaque_key, opaque_pipeline);
-        let src_over_key = PipelineKey::with_blend(BlendMode::SrcOver);
-        let src_over_pipeline = variants.create_pipeline(gpu, src_over_key);
-        variants.cache.insert(src_over_key, src_over_pipeline);
+        // Porter-Duff modes and the four-sample twins (ADR-0420 §2, ADR-0454
+        // §1); a painter that no worker served builds one on the frame that
+        // first draws with it.
+        for key in [
+            PipelineKey::opaque(),
+            PipelineKey::with_blend(BlendMode::SrcOver),
+        ] {
+            let pipeline = variants.create_pipeline(gpu, key, Samples::One);
+            variants.cache.insert((key, Samples::One), pipeline);
+        }
 
         variants
     }
 
-    /// Get or create a pipeline for the given key
-    ///
-    /// Returns cached pipeline if available, otherwise creates and caches new
-    /// one.
+    /// The pipeline of `key` for a pass at `samples`, created on a miss.
     pub(crate) fn get_or_create(
         &mut self,
         gpu: PipelineDevice<'_>,
         key: PipelineKey,
+        samples: Samples,
     ) -> &RenderPipeline {
         // Invariant: advanced (dst-read) modes are NOT fixed-function and must never
-        // build a `PipelineVariants` entry — shape records divert to
+        // build a `PipelineVariants` entry: shape records divert to
         // `DrawItem::AdvancedShape` in `add_tessellated_with_key` before a key is
         // created. A stray advanced key here is a routing logic error; catch it
         // loudly in debug/tests (release degrades to the defensive SrcOver arm in
-        // `blend_state_for`). This guards future producers (e.g. gradient/image
-        // advanced blend) from silently rendering SrcOver.
+        // `blend_state_for`).
         debug_assert!(
             !key.blend_mode().is_advanced(),
             "advanced blend key {:?} reached PipelineVariants; advanced shapes must \
              divert to DrawItem::AdvancedShape via add_tessellated_with_key",
             key.blend_mode()
         );
-        // `entry` needs `&mut self.cache`; `create_pipeline` needs `&self.shader` /
-        // `self.format` / `self.viewport_bind_group_layout` — disjoint fields.
-        // We pre-create on miss, then insert, to keep one logical lookup on hit.
-        if !self.cache.contains_key(&key) {
-            let pipeline = self.create_pipeline(gpu, key);
-            self.cache.insert(key, pipeline);
+        if !self.cache.contains_key(&(key, samples)) {
+            let pipeline = self.create_pipeline(gpu, key, samples);
+            self.cache.insert((key, samples), pipeline);
         }
-        // Safety: just inserted above on miss path.
-        &self.cache[&key]
+        &self.cache[&(key, samples)]
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.isolation_bind_group_layout
     }
 
-    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, key: PipelineKey) {
+    /// Builds the pipeline that draws a tessellated shape into the
+    /// single-sample isolation pair.
+    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>) {
         if self.isolation_shader.is_none() {
             self.isolation_shader = Some(gpu.device().create_shader_module(
                 wgpu::ShaderModuleDescriptor {
@@ -578,15 +575,15 @@ impl PipelineVariants {
                 },
             ));
         }
-        if !self.isolation_cache.contains_key(&key.samples().count()) {
-            let pipeline = self.create_pipeline_inner(gpu, key, true);
-            self.isolation_cache.insert(key.samples().count(), pipeline);
+        if self.isolation.is_none() {
+            self.isolation =
+                Some(self.create_pipeline_inner(gpu, PipelineKey::opaque(), Samples::One, true));
         }
     }
 
-    pub(crate) fn isolation(&self, key: PipelineKey) -> &RenderPipeline {
-        self.isolation_cache
-            .get(&key.samples().count())
+    pub(crate) fn isolation(&self) -> &RenderPipeline {
+        self.isolation
+            .as_ref()
             .expect("BUG: isolation pipeline ensured before replay")
     }
 
@@ -596,7 +593,7 @@ impl PipelineVariants {
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             cache,
-            isolation_cache,
+            isolation,
             isolation_shader,
             // What `new` built, the same objects in both.
             isolation_source: _,
@@ -610,8 +607,8 @@ impl PipelineVariants {
         for (key, pipeline) in cache {
             self.cache.entry(key).or_insert(pipeline);
         }
-        for (samples, pipeline) in isolation_cache {
-            self.isolation_cache.entry(samples).or_insert(pipeline);
+        if self.isolation.is_none() {
+            self.isolation = isolation;
         }
         if self.isolation_shader.is_none() {
             self.isolation_shader = isolation_shader;
@@ -619,14 +616,20 @@ impl PipelineVariants {
     }
 
     /// Create a new specialized pipeline
-    fn create_pipeline(&self, gpu: PipelineDevice<'_>, key: PipelineKey) -> RenderPipeline {
-        self.create_pipeline_inner(gpu, key, false)
+    fn create_pipeline(
+        &self,
+        gpu: PipelineDevice<'_>,
+        key: PipelineKey,
+        samples: Samples,
+    ) -> RenderPipeline {
+        self.create_pipeline_inner(gpu, key, samples, false)
     }
 
     fn create_pipeline_inner(
         &self,
         gpu: PipelineDevice<'_>,
         key: PipelineKey,
+        samples: Samples,
         isolation: bool,
     ) -> RenderPipeline {
         #[cfg(debug_assertions)]
@@ -702,14 +705,6 @@ impl PipelineVariants {
             })]
         };
 
-        // Configure MSAA: isolation writes to single-sample scratch targets;
-        // content draws take the key's sample count (Samples::Four).
-        let msaa_samples = if isolation {
-            Samples::One.count()
-        } else {
-            key.samples().count()
-        };
-
         // Create specialized pipeline
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Specialized Shape Pipeline"),
@@ -740,7 +735,7 @@ impl PipelineVariants {
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: msaa_samples,
+                count: samples.count(),
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },

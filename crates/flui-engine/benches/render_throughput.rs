@@ -20,6 +20,11 @@
 //!
 //! GPU-guarded: skipped when no adapter is present (headless CI).
 //!
+//! ## `path_scene`
+//!
+//! A dense and a sparse frame of paths at 1920 × 1080 and 3840 × 2160 (documented on its
+//! function).
+//!
 //! ## `alloc_micro`
 //!
 //! Pure CPU micro-benchmarks that require no GPU and isolate the hot-path
@@ -323,8 +328,8 @@ fn warm_path_recording(c: &mut Criterion) {
         }
     }
     path.close();
-    // Strokes use the normal tessellated path rather than allocating an SSAA
-    // segment per draw. The benchmark measures the actual cache consumer.
+    // Strokes take the tessellated path and its path cache, which the
+    // benchmark measures.
     let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
     let mut painter = FramePainter::with_shared_device(
         device,
@@ -1016,11 +1021,143 @@ fn external_bindings(c: &mut Criterion) {
     group.finish();
 }
 
+/// The paths of `path_scene`'s dense frame: 200 icon fills under 256 px², 50
+/// large concave fills and 200 strokes from 0.5 to 3 px wide, every tenth
+/// dashed, spread over `width`.
+fn draw_dense_paths(painter: &mut FramePainter, width: f64) {
+    use flui_painting::paint::DashPattern;
+    let step = width / 25.0;
+    for icon in 0..200_u32 {
+        let x = 4.0 + f64::from(icon % 25) * step;
+        let y = 4.0 + f64::from(icon / 25) * 20.0;
+        let mut path = Path::new();
+        path.move_to(Point::new(x, y));
+        path.line_to(Point::new(x + 14.0, y + 3.0));
+        path.line_to(Point::new(x + 4.0, y + 14.0));
+        path.close();
+        painter.draw_path(&path, &Paint::fill(Color::rgb(200, 40, 40)));
+    }
+    for fill in 0..50_u32 {
+        let x = f64::from(fill % 10) * width / 10.0;
+        let y = 170.0 + f64::from(fill / 10) * 120.0;
+        let mut path = Path::new();
+        path.move_to(Point::new(x, y));
+        path.line_to(Point::new(x + 160.0, y + 10.0));
+        path.line_to(Point::new(x + 80.0, y + 40.0));
+        path.line_to(Point::new(x + 150.0, y + 110.0));
+        path.line_to(Point::new(x + 5.0, y + 90.0));
+        path.close();
+        painter.draw_path(&path, &Paint::fill(Color::rgba(40, 160, 40, 128)));
+    }
+    for stroke in 0..200_u32 {
+        let x = f64::from(stroke / 40) * width / 5.0;
+        let y = 800.0 + f64::from(stroke % 40) * 6.0;
+        let mut path = Path::new();
+        path.move_to(Point::new(x, y));
+        path.line_to(Point::new(x + 300.0, y + 9.0));
+        let mut paint = Paint::stroke(Color::rgb(30, 30, 200), 0.5 + f64::from(stroke % 6) * 0.5);
+        if stroke % 10 == 0 {
+            paint.dash_pattern = Some(DashPattern::new(vec![6.0, 4.0], 0.0));
+        }
+        painter.draw_path(&path, &paint);
+    }
+}
+
+/// `path_scene`: a dense frame (rects, a gradient, text and 450 paths) and a
+/// sparse one (the same rects, gradient and text with one 16x16 path icon),
+/// at 1920x1080 and 3840x2160 in `Rgba8Unorm`, into a texture the frame
+/// loads. The measurement ADR-0454's Confirmation asks for runs this group at
+/// the tile, at every content target drawn at four samples and at four
+/// samples per pass.
+fn path_scene(c: &mut Criterion) {
+    let Some((device, queue)) = try_create_gpu() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let spans = [("Frame of paths".to_owned(), None)];
+    let label = Arc::new(
+        flui_painting::TextContext::new(&flui_painting::FontCollection::new())
+            .shape(&flui_painting::parley_text::ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                default_style: None,
+                font_size: 24.0,
+                max_width: None,
+                min_width: 0.0,
+                text_align: flui_painting::typography::TextAlign::Start,
+                line_height: None,
+                direction: flui_foundation::TextDirection::Ltr,
+                max_lines: None,
+                ellipsis: None,
+            })
+            .expect("benchmark text has valid shaping inputs")
+            .to_shaped(None),
+    );
+    let mut group = c.benchmark_group("path_scene");
+    for (width, height) in [(1920_u32, 1080_u32), (3840, 2160)] {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("path scene target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (width, height),
+        );
+        for dense in [true, false] {
+            let frame = |painter: &mut FramePainter| {
+                painter.begin_frame().expect("benchmark frame begins");
+                build_frame(painter, &label);
+                if dense {
+                    draw_dense_paths(painter, f64::from(width));
+                } else {
+                    let mut icon = Path::new();
+                    icon.move_to(Point::new(900.0, 40.0));
+                    icon.line_to(Point::new(916.0, 44.0));
+                    icon.line_to(Point::new(904.0, 56.0));
+                    icon.close();
+                    painter.draw_path(&icon, &Paint::fill(Color::BLACK));
+                }
+                let mut enc = FrameEncoder::new(&device, Some("path scene frame"));
+                painter
+                    .render_to_texture(&texture, &mut enc)
+                    .expect("benchmark frame encodes");
+                queue.submit(enc.finish());
+                painter.finish_frame();
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            };
+            frame(&mut painter);
+            let name = format!(
+                "{}_{width}x{height}",
+                if dense { "dense" } else { "sparse" }
+            );
+            group.bench_function(name, |b| b.iter(|| frame(&mut painter)));
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     render_throughput,
     ordered_primitives,
-    external_bindings
+    external_bindings,
+    path_scene
 );
 criterion_group!(alloc_benches, alloc_micro, warm_path_recording);
 criterion_group!(damage_benches, damage_scissor, damage_retained_target);

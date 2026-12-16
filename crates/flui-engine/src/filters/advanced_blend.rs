@@ -299,14 +299,11 @@ pub(crate) fn flush_advanced_layer(
     // Step 3: render pass over op.device_bounds.
     // LoadOp::Load preserves surface content outside the blend region.
     {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Advanced Blend Render Pass"),
-            color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render_pass = target.begin_single_sample_pass(
+            encoder,
+            "Advanced Blend Render Pass",
+            wgpu::LoadOp::Load,
+        );
 
         render_pass.set_pipeline(&pipeline.pipeline);
         render_pass.set_bind_group(0, &bind_group, &[]);
@@ -763,17 +760,8 @@ mod synthetic_op_tests {
                     Some("Advanced Blend Test Encoder"),
                 );
 
-                let surface_msaa = resources.layer_texture_pool_mut().acquire_msaa(
-                    TARGET_W,
-                    TARGET_H,
-                    TEST_FORMAT,
-                    false,
-                );
-                let surface_target = crate::frame::RenderTarget::sampleable(
-                    surface_msaa.view(),
-                    &surface_view,
-                    &surface_texture,
-                );
+                let surface_target =
+                    crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture);
                 flush_advanced_layer(
                     op,
                     &surface_texture,
@@ -787,7 +775,6 @@ mod synthetic_op_tests {
                     Some(mask_binding),
                     crate::pixel_space::AttachmentOrigin::ROOT,
                 );
-                resources.layer_texture_pool_mut().release(surface_msaa);
 
                 queue.submit(encoder.finish());
 

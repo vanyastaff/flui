@@ -6,7 +6,7 @@ use flui_painting::paint::BlendMode;
 use crate::pipelines::{
     effects::GradientKind,
     set::PipelineSet,
-    variants::{PORTER_DUFF_MODES, PipelineKey},
+    variants::{PORTER_DUFF_MODES, PipelineKey, Samples},
 };
 
 /// A pipeline, or the few one builder makes together, that
@@ -32,12 +32,18 @@ pub(crate) enum DeferredPipeline {
     /// The image-shader and fragment-program layouts, with the image-shader
     /// pipelines their constructor builds.
     ImageShaders,
-    /// The tessellated shape under this blend mode.
-    Shape(BlendMode),
-    /// A premultiplied texture composited under this blend mode.
-    TextureComposite(BlendMode),
-    /// A gradient of this kind under this blend mode.
-    Gradient(GradientKind, BlendMode),
+    /// The run pipelines and the seeding draw of a four-sample pass, with
+    /// the four-sample twins of the shape and gradient pipelines the set
+    /// builds at one sample (ADR-0454 §1).
+    FourSample,
+    /// The tessellated shape under this blend mode, in a pass at this count.
+    Shape(BlendMode, Samples),
+    /// A premultiplied texture composited under this blend mode, in a pass
+    /// at this count.
+    TextureComposite(BlendMode, Samples),
+    /// A gradient of this kind under this blend mode, in a pass at this
+    /// count.
+    Gradient(GradientKind, BlendMode, Samples),
     /// A filtered decoded image under this blend mode.
     FilteredComposite(BlendMode),
     /// An image shader under this blend mode.
@@ -47,8 +53,9 @@ pub(crate) enum DeferredPipeline {
         /// Drawn over a mesh, not a quad.
         mesh: bool,
     },
-    /// The two-plane Y'CbCr pipeline of an external texture.
-    ExternalYuv,
+    /// The two-plane Y'CbCr pipeline of an external texture, in a pass at
+    /// this count.
+    ExternalYuv(Samples),
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
@@ -65,7 +72,13 @@ impl PipelineSet {
             )
             .is_ok();
         let can_filter_image = self.textures.can_filter_image();
-        let mut deferred = vec![DeferredPipeline::ClipMasks, DeferredPipeline::PathShadow];
+        // The four-sample twins of the first set come first: a frame that
+        // draws a path opens a four-sample pass (ADR-0454 §1).
+        let mut deferred = vec![
+            DeferredPipeline::FourSample,
+            DeferredPipeline::ClipMasks,
+            DeferredPipeline::PathShadow,
+        ];
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation);
@@ -82,11 +95,17 @@ impl PipelineSet {
             )
         };
         for mode in modes() {
-            deferred.push(DeferredPipeline::Shape(mode));
-            deferred.push(DeferredPipeline::TextureComposite(mode));
+            for samples in [Samples::One, Samples::Four] {
+                deferred.push(DeferredPipeline::Shape(mode, samples));
+            }
+            for samples in [Samples::One, Samples::Four] {
+                deferred.push(DeferredPipeline::TextureComposite(mode, samples));
+            }
             if !crate::pipelines::variants::needs_portable(device, mode) {
-                deferred
-                    .extend(GradientKind::ALL.map(|kind| DeferredPipeline::Gradient(kind, mode)));
+                deferred.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
+                    [Samples::One, Samples::Four]
+                        .map(|samples| DeferredPipeline::Gradient(kind, mode, samples))
+                }));
             }
             if can_filter_image && mode == BlendMode::Plus {
                 deferred.push(DeferredPipeline::FilteredComposite(mode));
@@ -98,7 +117,8 @@ impl PipelineSet {
                 deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
             }
         }
-        deferred.push(DeferredPipeline::ExternalYuv);
+        deferred.push(DeferredPipeline::ExternalYuv(Samples::One));
+        deferred.push(DeferredPipeline::ExternalYuv(Samples::Four));
         deferred.push(DeferredPipeline::Scene3d);
         if can_isolate && can_filter_image {
             deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
@@ -150,7 +170,7 @@ impl PipelineSet {
                 let _ = self.portable_coverage(device);
             }
             DeferredPipeline::ShapeIsolation => {
-                self.ensure_shape_isolation(device, PipelineKey::opaque());
+                self.ensure_shape_isolation(device);
             }
             DeferredPipeline::ImageIsolation { filtered } => {
                 let _ = self.image_isolation(device, filtered);
@@ -161,13 +181,27 @@ impl PipelineSet {
             DeferredPipeline::ImageShaders => {
                 let _ = self.ensure_fragment_programs(device);
             }
-            DeferredPipeline::Shape(mode) => {
-                let _ = self.shape_pipeline(device, PipelineKey::with_blend(mode));
+            DeferredPipeline::FourSample => {
+                self.ensure_four_sample(device);
+                for key in [
+                    PipelineKey::opaque(),
+                    PipelineKey::with_blend(BlendMode::SrcOver),
+                ] {
+                    let _ = self.shape_pipeline(device, key, Samples::Four);
+                }
+                for kind in GradientKind::ALL {
+                    self.ensure_gradient(device, kind, BlendMode::SrcOver, Samples::Four);
+                }
             }
-            DeferredPipeline::TextureComposite(mode) => {
-                self.ensure_texture_composite(device, mode);
+            DeferredPipeline::Shape(mode, samples) => {
+                let _ = self.shape_pipeline(device, PipelineKey::with_blend(mode), samples);
             }
-            DeferredPipeline::Gradient(kind, mode) => self.ensure_gradient(device, kind, mode),
+            DeferredPipeline::TextureComposite(mode, samples) => {
+                self.ensure_texture_composite(device, mode, samples);
+            }
+            DeferredPipeline::Gradient(kind, mode, samples) => {
+                self.ensure_gradient(device, kind, mode, samples);
+            }
             DeferredPipeline::FilteredComposite(mode) => {
                 let _ = self.filtered_texture_composite(device, mode);
             }
@@ -176,8 +210,8 @@ impl PipelineSet {
                     let _ = programs.get_or_build_image_shader(gpu, mode, mesh);
                 }
             }
-            DeferredPipeline::ExternalYuv => {
-                let _ = self.external_yuv(device);
+            DeferredPipeline::ExternalYuv(samples) => {
+                let _ = self.external_yuv(device, samples);
             }
             DeferredPipeline::Scene3d => {
                 let _ = self.ensure_scene3d(device);
@@ -204,24 +238,16 @@ impl PipelineSet {
             // The warm-up's builds are no frame's: its count is not taken.
             mid_frame_builds: _,
             // What `new` built, the same objects in both.
-            instanced_rect: _,
-            instanced_rect_unclipped: _,
-            instanced_elliptical_rect: _,
+            four_sample,
+            runs: _,
+            run_layouts: _,
             instanced_rect_opaque_z: _,
             instanced_rrect_unclipped_z: _,
             instanced_rrect_clipped_z: _,
-            instanced_circle: _,
-            instanced_circle_unclipped: _,
             instanced_circle_unclipped_z: _,
-            instanced_arc: _,
-            instanced_texture: _,
-            instanced_texture_premul: _,
-            instanced_glyph: _,
-            instanced_glyph_unclipped: _,
             instanced_glyph_unclipped_z: _,
             instanced_glyph_clipped_z: _,
             linear_gradient_unclipped_z: _,
-            shadow: _,
             shadow_z: _,
             texture_bind_group_layout: _,
             glyph_atlas_bind_group_layout: _,
@@ -263,8 +289,13 @@ impl PipelineSet {
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
         }
-        if self.external_yuv.is_none() {
-            self.external_yuv = external_yuv;
+        if self.four_sample.is_none() {
+            self.four_sample = four_sample;
+        }
+        for (mine, theirs) in self.external_yuv.iter_mut().zip(external_yuv) {
+            if mine.is_none() {
+                *mine = theirs;
+            }
         }
     }
 }
@@ -279,9 +310,9 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 99;
-    const DEFERRED_PIPELINES: u32 = 115;
-    const TWO_SOURCE_ENTRIES: usize = 21;
+    const DEFERRED_ENTRIES: usize = 163;
+    const DEFERRED_PIPELINES: u32 = 195;
+    const TWO_SOURCE_ENTRIES: usize = 42;
 
     fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {
         if device
@@ -329,13 +360,13 @@ mod tests {
         assert_eq!(deferred.len(), entries);
         assert_eq!(
             deferred[0],
-            DeferredPipeline::ClipMasks,
-            "a rounded clip is the likeliest of the list"
+            DeferredPipeline::FourSample,
+            "a frame that draws a path opens a four-sample pass (ADR-0454 §1)"
         );
         let first_mode = deferred
             .iter()
             .find_map(|which| match which {
-                DeferredPipeline::Shape(mode) => Some(*mode),
+                DeferredPipeline::Shape(mode, _) => Some(*mode),
                 _ => None,
             })
             .expect("a shape under a blend mode is deferred");

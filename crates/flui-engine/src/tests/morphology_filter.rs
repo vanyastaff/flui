@@ -150,7 +150,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_tex),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("dilate render must succeed");

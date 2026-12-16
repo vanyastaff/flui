@@ -83,24 +83,25 @@ pub(crate) struct ModuleQuadSpec<'a> {
     pub(crate) constants: &'a [(&'static str, f64)],
 }
 
-/// Build a four-sample content-target, depth-free unit-quad instanced pipeline
-/// writing one color target in `surface_format` (ADR-0454 §1).
+/// Build a depth-free unit-quad instanced pipeline writing one color target in
+/// `surface_format`, for a pass at `samples` (ADR-0454 §1).
 pub(crate) fn create_unit_quad_pipeline(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
     spec: &QuadPipelineSpec<'_>,
+    samples: Samples,
 ) -> wgpu::RenderPipeline {
     let targets = [Some(wgpu::ColorTargetState {
         format: surface_format,
         blend: Some(spec.blend),
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    create_unit_quad_pipeline_with_targets(gpu, layout, spec, &targets, "vs_main", Samples::Four)
+    create_unit_quad_pipeline_with_targets(gpu, layout, spec, &targets, "vs_main", samples)
 }
 
-/// Build a four-sample content-target unit-quad instanced pipeline with an
-/// Early-Z `DepthStencilState` (ADR-0454 §1).
+/// Build a one-sample unit-quad instanced pipeline with an Early-Z
+/// `DepthStencilState`: early-Z admits no four-sample pass (ADR-0454 §1).
 pub(crate) fn create_unit_quad_pipeline_with_depth(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
@@ -142,7 +143,7 @@ pub(crate) fn create_unit_quad_pipeline_with_depth(
         }),
         primitive: instanced_quad_primitive_state(),
         depth_stencil: Some(depth_stencil),
-        multisample: multisample_state(Samples::Four),
+        multisample: multisample_state(Samples::One),
         multiview_mask: None,
         cache: None,
     })
@@ -154,13 +155,14 @@ pub(crate) fn create_unit_quad_pipeline_from_module(
     layout: &wgpu::PipelineLayout,
     blend: wgpu::BlendState,
     spec: ModuleQuadSpec<'_>,
+    samples: Samples,
 ) -> wgpu::RenderPipeline {
     let targets = [Some(wgpu::ColorTargetState {
         format: surface_format,
         blend: Some(blend),
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    create_unit_quad_pipeline_with_targets_from_module(gpu, layout, &targets, spec, Samples::Four)
+    create_unit_quad_pipeline_with_targets_from_module(gpu, layout, &targets, spec, samples)
 }
 
 pub(crate) fn create_unit_quad_pipeline_with_targets_from_module(

@@ -342,7 +342,7 @@ impl super::FramePainter {
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
     /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
     /// blend modes the tessellated segment is isolated into a
-    /// `DrawItem::SsaaPath` so `flush_advanced_layer` can dst-read the backdrop.
+    /// `DrawItem::AdvancedShape` so `flush_advanced_layer` can dst-read the backdrop.
     ///
     /// Tessellation quality is governed by the current CTM scale (see
     /// `current_max_scale`).

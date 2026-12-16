@@ -26,6 +26,7 @@ pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
+use crate::pipelines::variants::Samples;
 
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
@@ -206,7 +207,33 @@ impl FrameEncoder {
         CountedPass {
             pass,
             work: &mut self.work,
+            samples: Samples::One,
         }
+    }
+
+    /// Begins a render pass at four samples, which `RenderTarget::begin_pass`
+    /// alone opens (ADR-0454 §3): tallied as a render pass and as a
+    /// multisample pass.
+    pub(super) fn begin_multisample_pass<'e>(
+        &'e mut self,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+    ) -> CountedPass<'e> {
+        bump(&mut self.work.multisample_passes);
+        let mut pass = self.begin_render_pass(desc);
+        pass.samples = Samples::Four;
+        pass
+    }
+
+    /// Counts a pass whose tessellated geometry draws at one sample because
+    /// four could not be served (ADR-0454 §3).
+    pub(super) fn count_sample_downgrade(&mut self) {
+        bump(&mut self.work.sample_downgrades);
+    }
+
+    /// Counts `count` textures created for the frame: by the texture pool,
+    /// the multisample attachment cache or the retained target.
+    pub(crate) fn count_texture_creations(&mut self, count: u64) {
+        self.work.texture_creations = self.work.texture_creations.saturating_add(count);
     }
 
     /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied.
@@ -262,9 +289,16 @@ impl FrameEncoder {
 pub(crate) struct CountedPass<'e> {
     pass: wgpu::RenderPass<'e>,
     work: &'e mut GpuWork,
+    /// The count the pass draws at; pipelines set on it have this count.
+    samples: Samples,
 }
 
 impl CountedPass<'_> {
+    /// The count `RenderTarget::begin_pass` gave this pass (ADR-0454 §1).
+    pub(crate) const fn samples(&self) -> Samples {
+        self.samples
+    }
+
     pub(crate) fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
         bump(&mut self.work.pipeline_binds);
         self.pass.set_pipeline(pipeline);

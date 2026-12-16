@@ -106,15 +106,9 @@ impl GpuReplay {
         let foreground = resources
             .frame_graph()
             .target(resources.frame_graph().foreground(op.stage));
-        let fg_msaa = resources.layer_texture_pool_mut().acquire_msaa(
-            tight_dim.0,
-            tight_dim.1,
-            surface_format,
-            false,
-        );
         let fg_result = self.render_segment_to_offscreen(
             &op.segment,
-            RenderTarget::sampleable(fg_msaa.view(), &foreground.view, &foreground.texture),
+            RenderTarget::sampleable(&foreground.view, &foreground.texture),
             tight_dim,
             surface_format,
             device,
@@ -123,7 +117,6 @@ impl GpuReplay {
             resources,
             encoder,
         );
-        resources.layer_texture_pool_mut().release(fg_msaa);
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;
@@ -339,15 +332,9 @@ impl GpuReplay {
         let previous_binding = self.viewport_bind_group.clone();
         let (content_step, _) = resources.frame_graph().layer(layer.stage);
         let content = resources.frame_graph().target(content_step);
-        let content_msaa = resources.layer_texture_pool_mut().acquire_msaa(
-            tight_dim.0,
-            tight_dim.1,
-            surface_format,
-            false,
-        );
         let content_result = self.render_layer_to_offscreen(
             &mut layer,
-            RenderTarget::sampleable(content_msaa.view(), &content.view, &content.texture),
+            RenderTarget::sampleable(&content.view, &content.texture),
             tight_dim,
             surface_format,
             device,
@@ -357,7 +344,6 @@ impl GpuReplay {
             encoder,
             segment_pool.as_deref_mut(),
         );
-        resources.layer_texture_pool_mut().release(content_msaa);
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;

@@ -369,7 +369,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // and backdrop-filter.  The `view_only` fallback in `flush_opacity_layer`
         // is only reached from benches/tests that construct a bare TextureView
         // without a backing texture — see the reshaped fallback comments there.
-        let frame_target = crate::frame::FrameDestination::sampleable(render_view, render_texture);
+        let frame_target = crate::frame::RenderTarget::sampleable(render_view, render_texture);
         let initial_load = if partial.is_none() {
             wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
         } else {

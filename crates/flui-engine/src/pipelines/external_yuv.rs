@@ -6,6 +6,7 @@ use flui_layer::YuvColor;
 use super::{
     PipelineDevice,
     textures::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module},
+    variants::Samples,
 };
 
 /// The byte size of the conversion uniform: three `vec4<f32>` rows.
@@ -21,7 +22,8 @@ pub(crate) struct ExternalYuvPipeline {
 }
 
 impl ExternalYuvPipeline {
-    /// The pipeline drawing into `surface_format`, between `viewport_layout`
+    /// The pipeline drawing into `surface_format` in a pass at `samples`,
+    /// between `viewport_layout`
     /// at group 0 and `clip_table_layout` at group 2, as the instanced
     /// texture pipeline sits.
     pub(crate) fn new(
@@ -29,6 +31,7 @@ impl ExternalYuvPipeline {
         surface_format: wgpu::TextureFormat,
         viewport_layout: &wgpu::BindGroupLayout,
         clip_table_layout: &wgpu::BindGroupLayout,
+        samples: Samples,
     ) -> Self {
         let device = gpu.device();
         let plane = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -84,6 +87,7 @@ impl ExternalYuvPipeline {
             &shader,
             "External YUV Pipeline",
             TextureSourceAlpha::Straight,
+            samples,
         );
         Self {
             pipeline,

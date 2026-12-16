@@ -9,7 +9,7 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::{HeadlessRenderer, resources::texture_pool::TextureDesc};
+use crate::HeadlessRenderer;
 
 fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let off = ((y * width + x) * 4) as usize;
@@ -63,7 +63,7 @@ fn path_edges_match_the_coverage_oracle() {
             Rect::from_xywh(0.0, 0.0, 128.0, 128.0),
             &Paint::fill(Color::BLACK),
         );
-        // 6x6 fractional fill (previously below 256 px^2 SSAA threshold).
+        // 6x6 fractional fill.
         let mut small = Path::new();
         small.move_to(Point::new(10.5, 10.5));
         small.line_to(Point::new(16.5, 11.2));
@@ -343,33 +343,60 @@ fn a_frames_paths_draw_in_its_content_pass() {
     );
 }
 
-/// A partial frame with a path crossing the damage rect leaves pixels outside
-/// the damage rect byte-for-byte identical to the committed frame (ADR-0454 §3).
+/// A partial frame redraws its damage rect, through which a path's edge and a
+/// backdrop blur's kernel cross: the pixels outside the rect equal the
+/// committed frame byte for byte, and the pixels inside equal a full frame of
+/// the same scene (ADR-0454 §3).
 #[test]
 fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
+    use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, Scene};
+    use flui_painting::paint::ImageFilter;
+
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let size = (96_u32, 96_u32);
-    let mut capture = renderer.retained_capture(size).expect("retained capture");
+    let damage = (40..72, 40..72);
 
-    let build_scene = |color: Color| {
+    // A wedge crossing the rect's border stays; a path inside it changes colour.
+    let build_scene = |inner: Color| {
         let mut canvas = Canvas::new();
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
             &Paint::fill(Color::BLACK),
         );
-        let mut tri = Path::new();
-        tri.move_to(Point::new(16.0, 16.0));
-        tri.line_to(Point::new(80.0, 32.0));
-        tri.line_to(Point::new(32.0, 80.0));
-        tri.close();
-        canvas.draw_path(&tri, &Paint::fill(color));
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        builder.build()
+        for stripe in 0..12 {
+            canvas.draw_rect(
+                Rect::from_xywh(f64::from(stripe) * 8.0, 0.0, 4.0, 96.0),
+                &Paint::fill(Color::rgb(40, 40, 40)),
+            );
+        }
+        let mut wedge = Path::new();
+        wedge.move_to(Point::new(16.0, 16.0));
+        wedge.line_to(Point::new(80.0, 33.0));
+        wedge.line_to(Point::new(31.0, 80.0));
+        wedge.close();
+        canvas.draw_path(&wedge, &Paint::fill(Color::GREEN));
+        let mut inside = Path::new();
+        inside.move_to(Point::new(50.0, 48.0));
+        inside.line_to(Point::new(66.0, 53.0));
+        inside.line_to(Point::new(55.0, 66.0));
+        inside.close();
+        canvas.draw_path(&inside, &Paint::fill(inner));
+        let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
+        let root = tree.root();
+        tree.push_child(
+            root,
+            Layer::from(BackdropFilterLayer::new(
+                ImageFilter::blur(2.0),
+                BlendMode::SrcOver,
+                Rect::from_xywh(34.0, 34.0, 44.0, 44.0),
+            )),
+        );
+        Scene::new(tree)
     };
 
+    let mut capture = renderer.retained_capture(size).expect("retained capture");
     capture.require_intermediate();
     capture
         .render_scene(&build_scene(Color::BLUE))
@@ -380,39 +407,37 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         .render_scene(&build_scene(Color::RED))
         .expect("partial frame");
     let partial = capture.read_rgba().expect("read partial");
+    assert!(
+        capture.counters().gpu.multisample_passes > 0,
+        "precondition: the partial frame draws its paths at four samples"
+    );
 
+    let mut reference = renderer.retained_capture(size).expect("reference capture");
+    reference.require_intermediate();
+    reference
+        .render_scene(&build_scene(Color::RED))
+        .expect("reference frame");
+    let full = reference.read_rgba().expect("read reference");
+
+    let mut changed = 0;
     for y in 0..size.1 {
         for x in 0..size.0 {
-            let inside = (40..72).contains(&x) && (40..72).contains(&y);
-            if !inside {
+            let at = pixel(&partial, size.0, x, y);
+            if damage.0.contains(&x) && damage.1.contains(&y) {
+                changed += usize::from(at != pixel(&committed, size.0, x, y));
                 assert_eq!(
-                    pixel(&partial, size.0, x, y),
+                    at,
+                    pixel(&full, size.0, x, y),
+                    "pixel ({x}, {y}) inside the damage rect differs from a full frame"
+                );
+            } else {
+                assert_eq!(
+                    at,
                     pixel(&committed, size.0, x, y),
-                    "pixel ({x}, {y}) outside damage rect changed"
+                    "pixel ({x}, {y}) outside the damage rect changed"
                 );
             }
         }
     }
-}
-
-/// A 4x MSAA content target's byte size is 4x its single-sample colour target
-/// (ADR-0454 §3).
-#[test]
-fn a_content_targets_multisample_bytes_are_four_colour_targets() {
-    let color = TextureDesc {
-        width: 1920,
-        height: 1080,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 1,
-        transient: false,
-    };
-    let msaa = TextureDesc {
-        width: 1920,
-        height: 1080,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 4,
-        transient: false,
-    };
-    assert_eq!(color.size_bytes(), 8_294_400);
-    assert_eq!(msaa.size_bytes(), 4 * color.size_bytes());
+    assert!(changed > 0, "precondition: the damage rect redraws");
 }

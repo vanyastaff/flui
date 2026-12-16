@@ -39,6 +39,7 @@ pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
 pub(crate) mod mipmap;
+pub(crate) mod sample_attachments;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
@@ -96,6 +97,10 @@ pub(crate) struct GpuResources {
     /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` handle
     /// that callers return via `TexturePool::release`.
     layer_texture_pool: TexturePool,
+
+    /// The four-sample attachments of the passes that draw tessellated
+    /// geometry (ADR-0454 §3), outside the prepared-resource budget.
+    sample_attachments: sample_attachments::SampleAttachments,
 
     /// Registry for externally-managed textures (video, camera, platform).
     ///
@@ -161,6 +166,7 @@ impl GpuResources {
         let pass_profiler = crate::device::pass_profiler::GpuPassProfiler::new(&device, &queue);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
+        let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
         let layer_texture_pool = TexturePool::with_capacity(device, 16);
 
         Self {
@@ -171,6 +177,7 @@ impl GpuResources {
             buffer_pool,
             texture_cache,
             layer_texture_pool,
+            sample_attachments,
             external_texture_registry,
             uniform_pool,
             frame_graph: crate::graph::FrameGraph::default(),
@@ -518,6 +525,21 @@ impl GpuResources {
         &mut self.layer_texture_pool
     }
 
+    /// The four-sample attachments of the passes that draw tessellated
+    /// geometry (ADR-0454 §3).
+    pub(crate) fn sample_attachments_mut(&mut self) -> &mut sample_attachments::SampleAttachments {
+        &mut self.sample_attachments
+    }
+
+    /// The textures the offscreen pool and the attachment cache created
+    /// since the last call, which a frame reports as
+    /// `GpuWork::texture_creations`.
+    pub(crate) fn take_texture_creations(&mut self) -> u64 {
+        self.layer_texture_pool
+            .take_creations()
+            .saturating_add(self.sample_attachments.take_creations())
+    }
+
     // -------------------------------------------------------------------------
     // UniformPool accessor
     // -------------------------------------------------------------------------
@@ -594,6 +616,7 @@ impl GpuResources {
     pub(crate) fn end_frame_caches(&mut self) {
         self.luts.end_frame();
         self.layer_texture_pool.end_frame();
+        self.sample_attachments.end_frame();
         self.scene3d.end_frame();
     }
 
@@ -616,6 +639,7 @@ impl GpuResources {
                 release_replay(&mut self.layer_texture_pool);
                 self.layer_texture_pool.reclaim(level);
                 self.buffer_pool.reclaim(level);
+                self.sample_attachments.clear();
             }
             ReclaimMode::Transient => {
                 self.buffer_pool.reclaim(MemoryPressureLevel::Critical);
@@ -626,6 +650,7 @@ impl GpuResources {
                 release_replay(&mut self.layer_texture_pool);
                 self.layer_texture_pool
                     .reclaim(MemoryPressureLevel::Critical);
+                self.sample_attachments.clear();
             }
         }
     }

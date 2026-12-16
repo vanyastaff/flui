@@ -178,6 +178,7 @@ impl RetainedTarget {
                     cpu_bytes: 0,
                     objects: 2,
                 })?;
+                encoder.count_texture_creations(1);
                 let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
                     label: Some("FLUI Candidate Frame Target"),
                     size: wgpu::Extent3d {
