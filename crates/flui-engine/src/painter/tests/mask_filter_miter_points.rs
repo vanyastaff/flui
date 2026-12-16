@@ -170,9 +170,9 @@ fn mask_filter_readback_arbitrary_path() {
 fn miter_limit_readback() {
     let (device, queue) = test_device_and_queue();
 
-    // Acute V pointing right with vertex at (60, 64): half-angle ~10 deg,
-    // miter ratio 1 / sin(10 deg) ~= 5.76. With stroke width 12, a full miter
-    // tip reaches x ~= 60 + 6 * 5.76 ~= 94.5, while a bevel stops near x = 66.
+    // Acute V pointing right with vertex at (60, 64): half-angle ~10.3 deg,
+    // miter ratio 1 / sin(10.3 deg) ~= 5.6. With stroke width 12, a full miter
+    // tip reaches x ~= 60 + 6 * 5.6 ~= 93.5, while a bevel stops near x = 61.
     let mut acute_v = Path::new();
     acute_v.move_to(Point::new(16.0, 56.0));
     acute_v.line_to(Point::new(60.0, 64.0));
@@ -213,35 +213,56 @@ fn miter_limit_readback() {
     );
 }
 
-/// A miter ratio is never below 1, so a limit below 1 bevels every join, as Skia's stroker
-/// does at a limit of 1 or less; Lyon refuses such a limit with a panic, so the engine hands it
-/// 1, the least limit that bevels the same joins. A negative limit bevels too.
+/// The miter limit is SVG's: a join keeps its miter while the miter's length, inner corner to
+/// outer tip, is at most `limit` stroke widths, `1 / sin(θ / 2)` for the angle `θ` between the
+/// segments. A right angle's ratio is √2, so it bevels at a limit of 1.2 and keeps its miter at
+/// 1.5; a limit of 1 or less, negative and zero included, bevels every join and draws.
 #[test]
-fn a_miter_limit_below_one_bevels_every_join() {
+fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
     let (device, queue) = test_device_and_queue();
-    // The acute V of `miter_limit_readback`: a miter would reach x ~= 94.5, a bevel stops
-    // near x = 66.
+    // A right angle with its outer corner at (88, 32) for a stroke 16 wide: the bevel cuts the
+    // corner along x - 80 + 40 - y = 8, so (86, 34) is past the bevel and inside the miter.
+    let mut right_angle = Path::new();
+    right_angle.move_to(Point::new(20.0, 40.0));
+    right_angle.line_to(Point::new(80.0, 40.0));
+    right_angle.line_to(Point::new(80.0, 100.0));
+    // The acute V of `miter_limit_readback`, ratio about 5.6: a miter reaches x ~= 93.5, a bevel
+    // stops near x = 61.
     let mut acute_v = Path::new();
     acute_v.move_to(Point::new(16.0, 56.0));
     acute_v.line_to(Point::new(60.0, 64.0));
     acute_v.line_to(Point::new(16.0, 72.0));
-    for limit in [0.5, 0.0, -2.0] {
-        let paint = Paint::stroke(Color::RED, 12.0)
+    let cases: [(&Path, f64, f64, (u32, u32), (u32, u32), bool); 5] = [
+        (&right_angle, 16.0, 1.5, (40, 40), (86, 34), true),
+        (&right_angle, 16.0, 1.2, (40, 40), (86, 34), false),
+        (&acute_v, 12.0, 0.5, (30, 59), (80, 64), false),
+        (&acute_v, 12.0, 0.0, (30, 59), (80, 64), false),
+        (&acute_v, 12.0, -2.0, (30, 59), (80, 64), false),
+    ];
+    for (path, width, limit, (body_x, body_y), (tip_x, tip_y), mitred) in cases {
+        let paint = Paint::stroke(Color::RED, width)
             .with_stroke_join(StrokeJoin::Miter)
             .with_stroke_miter_limit(limit);
         let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
-            painter.draw_path(&acute_v, &paint);
+            painter.draw_path(path, &paint);
         });
-        let stroke = pixel_at(&rgba, SIZE, 30, 59);
-        let past_bevel = pixel_at(&rgba, SIZE, 80, 64);
+        let body = pixel_at(&rgba, SIZE, body_x, body_y);
+        let tip = pixel_at(&rgba, SIZE, tip_x, tip_y);
         assert!(
-            stroke[0] > 200,
-            "limit {limit}: the stroke is drawn at (30, 59), got {stroke:?}"
+            body[0] > 200,
+            "limit {limit}: the stroke is drawn at ({body_x}, {body_y}), got {body:?}"
         );
-        assert_eq!(
-            past_bevel[0], 0,
-            "limit {limit}: the join is bevelled before (80, 64), got {past_bevel:?}"
-        );
+        if mitred {
+            assert!(
+                tip[0] > 200,
+                "limit {limit}: the join keeps its miter at ({tip_x}, {tip_y}), got {tip:?}"
+            );
+        } else {
+            assert_eq!(
+                tip[0], 0,
+                "limit {limit}: the join is bevelled before ({tip_x}, {tip_y}), got {tip:?}"
+            );
+        }
     }
 }
 

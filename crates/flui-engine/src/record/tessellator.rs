@@ -476,43 +476,34 @@ impl Tessellator {
         self.tessellate_stroke_events(path.iter(), paint)
     }
 
-    /// The miter limit Lyon is handed for `paint` (ADR-0455 §3). A miter's
-    /// ratio of length to stroke width is never below 1, so a finite limit
-    /// below 1, negative included, bevels every join, as Skia's stroker does at
-    /// a limit of 1 or less; Lyon panics on a limit below 1, so it gets 1, the
-    /// least limit that bevels the same joins.
-    fn stroke_miter_limit(paint: &Paint) -> Result<f32> {
-        let limit = paint.stroke_miter_limit;
-        if !limit.is_finite() {
+    /// Lyon's stroke options for `paint`, whose width is finite; a width of 0
+    /// or less is a hairline one device pixel wide (ADR-0098 §6).
+    ///
+    /// The miter limit is the SVG and Skia one (ADR-0455 §3): a join is
+    /// bevelled when its miter's length, from the inner corner to the outer
+    /// tip, exceeds `limit` stroke widths. That ratio is `1 / sin(θ / 2)` for
+    /// the angle `θ` between the segments, so a right angle keeps its miter
+    /// only from a limit of √2 and a limit of 1 or less bevels every join.
+    /// Lyon measures the miter from the stroke's centre, half that length, so
+    /// it gets half the limit, set on the field because its builder refuses a
+    /// value below 1.
+    fn stroke_options(&self, paint: &Paint) -> Result<StrokeOptions> {
+        use lyon::tessellation::{LineCap, LineJoin};
+
+        let miter_limit = paint.stroke_miter_limit;
+        if !miter_limit.is_finite() {
             return Err(TessellationError::StrokeFailed(
                 "stroke_miter_limit must be finite".to_owned(),
             ));
         }
-        Ok(limit.max(1.0) as f32)
-    }
-
-    fn tessellate_stroke_events(
-        &mut self,
-        events: impl IntoIterator<Item = lyon::path::PathEvent>,
-        paint: &Paint,
-    ) -> Result<(&[Vertex], &[u32])> {
-        use lyon::tessellation::{LineCap, LineJoin};
-
-        self.geometry.vertices.clear();
-        self.geometry.indices.clear();
-
-        // Extract stroke info from Paint; width 0.0 is a 1-device-pixel hairline (ADR-0098 §6).
-        if !paint.stroke_width.is_finite() {
-            return Ok((&[], &[]));
-        }
-        let effective_width = if paint.stroke_width <= 0.0 {
+        let width = if paint.stroke_width <= 0.0 {
             1.0 / self.max_scale.max(f32::EPSILON)
         } else {
             paint.stroke_width as f32
         };
-        let options = StrokeOptions::default()
+        let mut options = StrokeOptions::default()
             .with_tolerance(self.fill_tolerance())
-            .with_line_width(effective_width)
+            .with_line_width(width)
             .with_line_cap(match paint.stroke_cap {
                 StrokeCap::Butt => LineCap::Butt,
                 StrokeCap::Round => LineCap::Round,
@@ -522,8 +513,24 @@ impl Tessellator {
                 StrokeJoin::Miter => LineJoin::Miter,
                 StrokeJoin::Round => LineJoin::Round,
                 StrokeJoin::Bevel => LineJoin::Bevel,
-            })
-            .with_miter_limit(Self::stroke_miter_limit(paint)?);
+            });
+        options.miter_limit = (miter_limit.max(0.0) * 0.5) as f32;
+        Ok(options)
+    }
+
+    fn tessellate_stroke_events(
+        &mut self,
+        events: impl IntoIterator<Item = lyon::path::PathEvent>,
+        paint: &Paint,
+    ) -> Result<(&[Vertex], &[u32])> {
+        self.geometry.vertices.clear();
+        self.geometry.indices.clear();
+
+        // Extract stroke info from Paint; width 0.0 is a 1-device-pixel hairline (ADR-0098 §6).
+        if !paint.stroke_width.is_finite() {
+            return Ok((&[], &[]));
+        }
+        let options = self.stroke_options(paint)?;
 
         #[cfg(test)]
         {
@@ -935,7 +942,6 @@ impl Tessellator {
     {
         use lyon::path::PathEvent;
         use lyon::path::iterator::PathIterator;
-        use lyon::tessellation::{LineCap, LineJoin};
 
         if !paint.stroke_width.is_finite() {
             return Ok((&[], &[]));
@@ -1151,25 +1157,7 @@ impl Tessellator {
             }
         }
 
-        let effective_width = if paint.stroke_width <= 0.0 {
-            1.0 / self.max_scale.max(f32::EPSILON)
-        } else {
-            paint.stroke_width as f32
-        };
-        let options = StrokeOptions::default()
-            .with_tolerance(self.fill_tolerance())
-            .with_line_width(effective_width)
-            .with_line_cap(match paint.stroke_cap {
-                StrokeCap::Butt => LineCap::Butt,
-                StrokeCap::Round => LineCap::Round,
-                StrokeCap::Square => LineCap::Square,
-            })
-            .with_line_join(match paint.stroke_join {
-                StrokeJoin::Miter => LineJoin::Miter,
-                StrokeJoin::Round => LineJoin::Round,
-                StrokeJoin::Bevel => LineJoin::Bevel,
-            })
-            .with_miter_limit(Self::stroke_miter_limit(paint)?);
+        let options = self.stroke_options(paint)?;
 
         self.geometry.vertices.clear();
         self.geometry.indices.clear();

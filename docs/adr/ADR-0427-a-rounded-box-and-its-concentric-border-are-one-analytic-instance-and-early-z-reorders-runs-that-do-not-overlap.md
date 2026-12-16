@@ -119,9 +119,9 @@ unclipped ones, so the common case pays no clip arithmetic.
 
 ### §4 A stroke's miter limit is the paint's
 
-`Paint::stroke_miter_limit` (default 4.0, the Flutter and SVG default) reaches Lyon's
-`StrokeOptions::with_miter_limit`, clamped to Lyon's floor of 1.0; a non-finite value is the
-default.
+`Paint::stroke_miter_limit` (default 4.0, the Flutter and SVG default) reaches Lyon with SVG's
+meaning, as ADR-0455 §3 states: a limit of 1 or less bevels every join and a non-finite limit
+fails the stroke.
 
 ### Consequences
 
