@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-16)
 - **Date:** 2026-12-15
+- **Revised:** 2026-12-16 (§3: the limit keeps SVG's ratio, which Lyon halves; a limit below 1,
+  negative included, bevels every join instead of failing the stroke)
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)

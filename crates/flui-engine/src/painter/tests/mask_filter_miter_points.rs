@@ -216,7 +216,8 @@ fn miter_limit_readback() {
 /// The miter limit is SVG's: a join keeps its miter while the miter's length, inner corner to
 /// outer tip, is at most `limit` stroke widths, `1 / sin(θ / 2)` for the angle `θ` between the
 /// segments. A right angle's ratio is √2, so it bevels at a limit of 1.2 and keeps its miter at
-/// 1.5; a limit of 1 or less, negative and zero included, bevels every join and draws.
+/// exactly √2 and at 1.5; a limit of 1 or less, negative and zero included, bevels every join and
+/// draws. A dashed stroke whose one dash covers the path joins as the solid one does.
 #[test]
 fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
     let (device, queue) = test_device_and_queue();
@@ -258,12 +259,16 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
     };
     let cases = [
         (&right, 1.5, true),
+        (&right, std::f64::consts::SQRT_2, true),
         (&right, 1.2, false),
         (&acute, 0.5, false),
         (&acute, 0.0, false),
         (&acute, -2.0, false),
     ];
-    for (corner, limit, mitred) in cases {
+    let solid_and_dashed = cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)]);
+    for ((corner, limit, mitred), dashed) in solid_and_dashed {
         let Corner {
             path,
             width,
@@ -274,6 +279,11 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
         let paint = Paint::stroke(Color::RED, width)
             .with_stroke_join(StrokeJoin::Miter)
             .with_stroke_miter_limit(limit);
+        let paint = if dashed {
+            paint.with_dash(vec![1000.0, 1.0], 0.0)
+        } else {
+            paint
+        };
         let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
             painter.draw_path(path, &paint);
         });
@@ -282,21 +292,21 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
         let join = pixel_at(&rgba, SIZE, join_x, join_y);
         assert!(
             join[0] > 200,
-            "limit {limit}: the join is filled at ({join_x}, {join_y}), got {join:?}"
+            "limit {limit}, dashed {dashed}: the join is filled at ({join_x}, {join_y}), got {join:?}"
         );
         assert!(
             body[0] > 200,
-            "limit {limit}: the stroke is drawn at ({body_x}, {body_y}), got {body:?}"
+            "limit {limit}, dashed {dashed}: the stroke is drawn at ({body_x}, {body_y}), got {body:?}"
         );
         if mitred {
             assert!(
                 tip[0] > 200,
-                "limit {limit}: the join keeps its miter at ({tip_x}, {tip_y}), got {tip:?}"
+                "limit {limit}, dashed {dashed}: the join keeps its miter at ({tip_x}, {tip_y}), got {tip:?}"
             );
         } else {
             assert_eq!(
                 tip[0], 0,
-                "limit {limit}: the join is bevelled before ({tip_x}, {tip_y}), got {tip:?}"
+                "limit {limit}, dashed {dashed}: the join is bevelled before ({tip_x}, {tip_y}), got {tip:?}"
             );
         }
     }

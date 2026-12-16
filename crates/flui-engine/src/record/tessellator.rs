@@ -95,6 +95,10 @@ const DEVICE_DASH_TOLERANCE: f32 = 0.5;
 const MIN_FLATTEN_TOLERANCE: f32 =
     8.0 * <f32 as lyon::geom::Scalar>::EPSILON * <f32 as lyon::geom::Scalar>::EPSILON;
 
+/// The relative slack on a miter limit, above the `f32` rounding of a
+/// join's ratio in Lyon, so a ratio equal to the limit keeps its miter.
+const MITER_LIMIT_SLACK: f64 = 1e-5;
+
 /// Maximum effective scale for pre-dividing [`DEVICE_FILL_TOLERANCE`], shared by
 /// [`Tessellator::set_max_scale`] and `path_cache` so cache keys and tolerances agree.
 pub(crate) const MAX_TESSELLATION_SCALE: f32 = DEVICE_FILL_TOLERANCE / MIN_FLATTEN_TOLERANCE;
@@ -514,7 +518,10 @@ impl Tessellator {
                 StrokeJoin::Round => LineJoin::Round,
                 StrokeJoin::Bevel => LineJoin::Bevel,
             });
-        options.miter_limit = (miter_limit.max(0.0) * 0.5) as f32;
+        // Lyon compares in `f32`, where a right angle's ratio of √2 and a limit
+        // of √2 round apart; the slack keeps a join whose ratio equals the limit
+        // mitred, as SVG does, and as the analytic rectangle route does.
+        options.miter_limit = (miter_limit.max(0.0) * 0.5 * (1.0 + MITER_LIMIT_SLACK)) as f32;
         Ok(options)
     }
 
