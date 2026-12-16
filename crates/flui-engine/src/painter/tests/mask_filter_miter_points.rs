@@ -232,14 +232,39 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
     acute_v.move_to(Point::new(16.0, 56.0));
     acute_v.line_to(Point::new(60.0, 64.0));
     acute_v.line_to(Point::new(16.0, 72.0));
-    let cases: [(&Path, f64, f64, (u32, u32), (u32, u32), bool); 5] = [
-        (&right_angle, 16.0, 1.5, (40, 40), (86, 34), true),
-        (&right_angle, 16.0, 1.2, (40, 40), (86, 34), false),
-        (&acute_v, 12.0, 0.5, (30, 59), (80, 64), false),
-        (&acute_v, 12.0, 0.0, (30, 59), (80, 64), false),
-        (&acute_v, 12.0, -2.0, (30, 59), (80, 64), false),
+    /// A stroked corner: where its body is drawn and where only its miter reaches.
+    struct Corner<'a> {
+        path: &'a Path,
+        width: f64,
+        body: (u32, u32),
+        tip: (u32, u32),
+    }
+    let right = Corner {
+        path: &right_angle,
+        width: 16.0,
+        body: (40, 40),
+        tip: (86, 34),
+    };
+    let acute = Corner {
+        path: &acute_v,
+        width: 12.0,
+        body: (30, 59),
+        tip: (80, 64),
+    };
+    let cases = [
+        (&right, 1.5, true),
+        (&right, 1.2, false),
+        (&acute, 0.5, false),
+        (&acute, 0.0, false),
+        (&acute, -2.0, false),
     ];
-    for (path, width, limit, (body_x, body_y), (tip_x, tip_y), mitred) in cases {
+    for (corner, limit, mitred) in cases {
+        let Corner {
+            path,
+            width,
+            body: (body_x, body_y),
+            tip: (tip_x, tip_y),
+        } = *corner;
         let paint = Paint::stroke(Color::RED, width)
             .with_stroke_join(StrokeJoin::Miter)
             .with_stroke_miter_limit(limit);
