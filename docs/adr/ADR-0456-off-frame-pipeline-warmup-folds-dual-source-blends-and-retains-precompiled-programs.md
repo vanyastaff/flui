@@ -8,8 +8,8 @@
   between-frame warmup on `wasm32`)
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (one GPU context and its raster executor),
-  [ADR-0454](ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md)
-  (4x MSAA content targets and `Samples::{One, Four}`),
+  [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
+  (four samples on a pass that draws a tessellated edge, `Samples::{One, Four}`),
   [gaps](../gaps.md#a-frame-can-still-build-a-pipeline)
 - **Sources:** `crates/flui-engine/src/pipelines/deferred.rs`,
   `crates/flui-engine/src/pipelines/warmup.rs`,

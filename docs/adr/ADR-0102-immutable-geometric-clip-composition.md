@@ -1,6 +1,7 @@
 # ADR-0102: Immutable geometric clips and effect coverage ownership
 
 - **Status:** Accepted (2026-11-03)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA readbacks its Confirmation keeps green: the tile is deleted, and the transformed path readbacks draw in a four-sample pass, or at one sample where ADR-0454 §3 downgrades the pass
 - **Date:** 2026-10-01
 - **Superseded-by:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md)
   for §5's direct-primitive capability admission only (the refusal of a direct destructive draw

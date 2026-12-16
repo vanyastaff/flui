@@ -1,6 +1,7 @@
 # ADR-0057: Coverage-correct blending is capability-gated, and the fallback is named
 
 - **Status:** Accepted (2026-09-05)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for its example of `is_tile_safe_for_ssaa`: the SSAA tile and its predicate are deleted, and the partition lives in `BlendMode::coverage_class`
 - **Superseded-by:** [ADR-0102](ADR-0102-immutable-geometric-clip-composition.md) §5 for the
   folded fallback only (independent coverage is mandatory, and a direct draw that cannot have it
   is refused with `UnsupportedCoverageBlend` rather than published folded)
