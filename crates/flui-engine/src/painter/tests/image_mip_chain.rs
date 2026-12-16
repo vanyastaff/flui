@@ -56,7 +56,7 @@ fn frame(
     );
     let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("image frame renders");
     painter
         .submit_encoder(encoder)

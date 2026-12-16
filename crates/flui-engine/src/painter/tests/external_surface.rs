@@ -191,6 +191,123 @@ fn nv12_planes_are_drawn_as_the_colours_their_codes_name() {
     );
 }
 
+/// P010 planes (`R16Unorm` luma, `Rg16Unorm` chroma with 10-bit codes in the
+/// upper 10 bits) of a 4x4 surface whose four 2x2 quadrants hold `quadrants`.
+fn p010_planes(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    quadrants: [[u16; 3]; 4],
+) -> SurfacePlanes {
+    let mut luma = [0_u16; 16];
+    for (index, texel) in luma.iter_mut().enumerate() {
+        let quadrant = (index / 8) * 2 + (index % 4) / 2;
+        *texel = quadrants[quadrant][0] << 6;
+    }
+    let chroma: Vec<u16> = quadrants
+        .iter()
+        .flat_map(|code| [code[1] << 6, code[2] << 6])
+        .collect();
+    SurfacePlanes {
+        first: plane(
+            device,
+            queue,
+            wgpu::TextureFormat::R16Unorm,
+            (4, 4),
+            bytemuck::cast_slice(&luma),
+        ),
+        chroma: Some(plane(
+            device,
+            queue,
+            wgpu::TextureFormat::Rg16Unorm,
+            (2, 2),
+            bytemuck::cast_slice(&chroma),
+        )),
+    }
+}
+
+fn p010_access(color: YuvColor, ends: &Ends) -> SurfaceAccess {
+    let log = Arc::clone(ends);
+    SurfaceAccess::begin(
+        ExternalSurface::new((4, 4), SurfaceFormat::P010(color), SurfaceMemory::Unbacked)
+            .ended(move |end| log.lock().push(end)),
+    )
+}
+
+/// A frame drawn from 10-bit P010 planes shows each standard's 10-bit codes
+/// as their colours within two 8-bit codes.
+#[test]
+fn p010_planes_are_drawn_as_the_colours_their_codes_name() {
+    let (device, queue) = test_device_and_queue();
+    if !device
+        .features()
+        .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    {
+        return;
+    }
+    // 10-bit Y, Cb, Cr codes for red, green, blue, and white/black in each standard.
+    let cases: [(YuvColor, [[u16; 3]; 4], Quadrants); 3] = [
+        (
+            BT709_LIMITED,
+            [
+                [250, 409, 960],
+                [690, 167, 102],
+                [127, 960, 471],
+                [940, 512, 512],
+            ],
+            [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]],
+        ),
+        (
+            YuvColor::new(YuvMatrix::Bt601, YuvRange::Full),
+            [
+                [306, 339, 1023],
+                [601, 174, 83],
+                [117, 1023, 429],
+                [0, 512, 512],
+            ],
+            [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]],
+        ),
+        (
+            YuvColor::new(YuvMatrix::Bt2020, YuvRange::Limited),
+            [
+                [294, 387, 960],
+                [658, 189, 100],
+                [116, 960, 477],
+                [64, 512, 512],
+            ],
+            [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]],
+        ),
+    ];
+    let id = TextureId::new(45);
+    for (color, codes, colours) in cases {
+        let planes = p010_planes(&device, &queue, codes);
+        let access = p010_access(color, &Ends::default());
+        let pixels = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+            painter
+                .external_texture_registry_mut()
+                .install(id, planes, &access)
+                .expect("P010 planes that fit their surface");
+            painter.draw_texture(
+                id,
+                Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+                None,
+                FilterQuality::None,
+                1.0,
+            );
+        });
+        for (quadrant, expected) in colours.into_iter().enumerate() {
+            let (x, y) = (
+                8 + 16 * (quadrant as u32 % 2),
+                8 + 16 * (quadrant as u32 / 2),
+            );
+            assert_rgb(
+                pixel_at(&pixels, SIZE, x, y),
+                expected,
+                &format!("P010 {color:?} quadrant {quadrant}"),
+            );
+        }
+    }
+}
+
 /// Planes that do not fit their surface's format are refused, and the
 /// texture keeps the allocation it had.
 #[test]

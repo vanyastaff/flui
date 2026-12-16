@@ -50,17 +50,14 @@ impl GpuReplay {
         let tail = tail.filter(|segment| !segment.is_empty());
         if matches!(run.first_load, wgpu::LoadOp::Clear(_)) && !first_pass_is_a_segment(items, tail)
         {
+            let clear_target = if items.is_empty() && tail.is_none() {
+                run.target
+            } else {
+                run.target.with_ops(wgpu::StoreOp::Store, true)
+            };
             let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Item Run Clear Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: run.target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: run.first_load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[Some(clear_target.color_attachment(run.first_load))],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -157,7 +154,7 @@ impl GpuReplay {
                     self.flush_advanced_shape(
                         &op,
                         backdrop,
-                        target.view,
+                        target,
                         ctx.viewport_size,
                         ctx.surface_format,
                         ctx.device,
@@ -195,32 +192,10 @@ impl GpuReplay {
                     pool.park_segment(op.segment.into_boxed());
                 }
             }
-            DrawItem::SsaaPath(op) => {
-                self.render_ssaa_path(
-                    &op,
-                    ctx.viewport_size,
-                    ctx.surface_format,
-                    ctx.device,
-                    ctx.queue,
-                    ctx.pipelines,
-                    ctx.resources,
-                    ctx.encoder,
-                    target.view,
-                    target.texture,
-                )?;
-                tracing::trace!(
-                    mode = ?op.blend,
-                    bounds = ?op.device_bounds,
-                    "GpuReplay: SSAA path tile composited"
-                );
-                if let Some(pool) = run.pool.as_deref_mut() {
-                    pool.park_ssaa_buffers(op.vertices, op.indices);
-                }
-            }
             DrawItem::PathShadow(op) => {
                 self.render_path_shadow(&op, ctx, target)?;
                 if let Some(pool) = run.pool.as_deref_mut() {
-                    pool.park_ssaa_buffers(op.vertices, op.indices);
+                    pool.park_path_shadow_buffers(op.vertices, op.indices);
                 }
             }
             DrawItem::ShaderFill(op) => self.replay_shader_fill(&op, ctx, target)?,
@@ -256,7 +231,6 @@ enum ItemGroup {
     Backdrop,
     Layer(BlendMode),
     AdvancedBlend(BlendMode),
-    SsaaPath,
     PathShadow,
     ShaderFill,
     Scene3d,
@@ -270,7 +244,6 @@ impl ItemGroup {
             DrawItem::Backdrop(_) => Self::Backdrop,
             DrawItem::OpacityLayer(layer) => Self::Layer(layer.blend),
             DrawItem::AdvancedShape(op) => Self::AdvancedBlend(op.mode),
-            DrawItem::SsaaPath(_) => Self::SsaaPath,
             DrawItem::PathShadow(_) => Self::PathShadow,
             DrawItem::ShaderFill(_) => Self::ShaderFill,
             DrawItem::Spatial(_) => Self::Scene3d,
@@ -286,7 +259,6 @@ impl std::fmt::Display for ItemGroup {
             Self::Backdrop => f.write_str("FLUI Backdrop"),
             Self::Layer(blend) => write!(f, "FLUI Layer {blend:?}"),
             Self::AdvancedBlend(blend) => write!(f, "FLUI Advanced Blend {blend:?}"),
-            Self::SsaaPath => f.write_str("FLUI SSAA Path"),
             Self::PathShadow => f.write_str("FLUI Path Shadow"),
             Self::ShaderFill => f.write_str("FLUI Shader Fill"),
             Self::Scene3d => f.write_str("FLUI 3D Scene"),

@@ -226,6 +226,12 @@ pub enum Error {
         /// The violated attachment requirement.
         reason: &'static str,
     },
+    /// A 2D content format lacks 4x MSAA or multisample resolve support (ADR-0454 §2).
+    #[error("content format {format:?} does not support 4x MSAA and multisample resolve")]
+    ContentFormatNotMultisampled {
+        /// The unsupported content format.
+        format: wgpu::TextureFormat,
+    },
     /// Geometry violated the admitted rendering contract.
     #[error(transparent)]
     InvalidGeometry(#[from] GeometryError),
@@ -540,6 +546,7 @@ impl Error {
             | Self::UnsupportedCoverageBlend { .. }
             | Self::CompositeBackdropUnavailable
             | Self::InvalidRenderTarget { .. }
+            | Self::ContentFormatNotMultisampled { .. }
             | Self::InvalidGeometry(_)
             | Self::ExternalTexture(_)
             | Self::SurfaceValidation

@@ -53,23 +53,13 @@ impl Stage {
     /// One frame over a black target.
     fn frame(&mut self, draw: impl FnOnce(&mut FramePainter)) -> crate::error::Result<Rendered> {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
-        {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
         self.painter.begin_frame()?;
         draw(&mut self.painter);
-        let rendered = self.painter.render_to_view(&self.view, &mut encoder);
+        let rendered = self.painter.render_to_view_with_load(
+            &self.view,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &mut encoder,
+        );
         let work = encoder.work();
         let submitted = rendered.and_then(|()| self.painter.submit_encoder(encoder).map(drop));
         self.painter.finish_frame();

@@ -704,24 +704,6 @@ impl TextureInstance {
         matches!(self.clip_and_mode[1], 2..=4)
     }
 
-    /// Create a simple textured quad instance.
-    #[must_use]
-    pub(crate) fn new(dst_rect: flui_foundation::geometry::Rect<f64>, tint: Color) -> Self {
-        Self {
-            origin_and_x: [
-                (dst_rect.left() as f32),
-                (dst_rect.top() as f32),
-                (dst_rect.width() as f32),
-                0.0,
-            ],
-            src_uv: [0.0, 0.0, 1.0, 1.0],
-            tint: tint.to_rgba_f32_array(),
-            axis_y: [0.0, dst_rect.height() as f32],
-            clip_and_mode: [0; 2],
-            original_image_uv: [0.0, 0.0, 1.0, 1.0],
-        }
-    }
-
     /// Create a textured quad with custom UV coordinates (for texture atlas).
     #[must_use]
     pub(crate) fn with_uv(

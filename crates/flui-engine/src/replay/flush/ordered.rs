@@ -277,7 +277,6 @@ impl super::GpuReplay {
         mut initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<()> {
         segment.recording_result()?;
-        let view = target.view;
         {
             for run in &segment.runs {
                 let check = |mode| -> crate::error::Result<()> {
@@ -339,7 +338,7 @@ impl super::GpuReplay {
             pipelines,
             resources,
             encoder,
-            view,
+            target,
             initial_load,
         )? {
             return Ok(());
@@ -547,17 +546,17 @@ impl super::GpuReplay {
                     }
             });
             if !first_owns_load && matches!(initial_load, wgpu::LoadOp::Clear(_)) {
+                let clear_target = if segment.runs.is_empty() {
+                    target
+                } else {
+                    target.with_ops(
+                        wgpu::StoreOp::Store,
+                        super::coverage::run_needs_portable(device, segment, &segment.runs[0]),
+                    )
+                };
                 let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Ordered destination initialization"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: initial_load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
+                    color_attachments: &[Some(clear_target.color_attachment(initial_load))],
                     ..Default::default()
                 });
                 initial_load = wgpu::LoadOp::Load;
@@ -614,7 +613,7 @@ impl super::GpuReplay {
                             segment,
                             range.clone(),
                             &effective_clip_table,
-                            view,
+                            target,
                             &mut crate::replay::ReplayContext {
                                 viewport_size,
                                 surface_format: pipelines.surface_format(),
@@ -628,21 +627,14 @@ impl super::GpuReplay {
                     }
                     DrawRun::ExternalImage(_) if external_images_buffer.is_none() => {}
                     _ => {
+                        let pass_load = if cursor == 0 {
+                            initial_load
+                        } else {
+                            wgpu::LoadOp::Load
+                        };
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("Ordered Geometry Runs"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view,
-                                resolve_target: None,
-                                depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: if cursor == 0 {
-                                        initial_load
-                                    } else {
-                                        wgpu::LoadOp::Load
-                                    },
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            })],
+                            color_attachments: &[Some(target.color_attachment(pass_load))],
                             depth_stencil_attachment: None,
                             timestamp_writes: None,
                             occlusion_query_set: None,

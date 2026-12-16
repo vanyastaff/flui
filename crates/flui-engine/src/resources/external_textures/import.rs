@@ -49,12 +49,9 @@ pub(crate) fn import_surface(
 /// surface's planes on `device`, made without a queue write.
 ///
 /// # Errors
-/// Never.
+/// [`SurfaceRefusal::Unsupported`] for P010 on a device without
+/// `TEXTURE_FORMAT_16BIT_NORM`.
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the signature is `SurfaceImporter`'s, which a platform import fails through"
-)]
 pub(crate) fn blank_planes(
     device: &wgpu::Device,
     access: &SurfaceAccess,
@@ -92,6 +89,26 @@ pub(crate) fn blank_planes(
                 wgpu::TextureFormat::Rg8Unorm,
             )),
         },
+        SurfaceFormat::P010(_) => {
+            if !device
+                .features()
+                .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+            {
+                return Err(SurfaceRefusal::Unsupported);
+            }
+            SurfacePlanes {
+                first: plane(
+                    "blank P010 luma plane",
+                    (width, height),
+                    wgpu::TextureFormat::R16Unorm,
+                ),
+                chroma: Some(plane(
+                    "blank P010 chroma plane",
+                    (width.div_ceil(2), height.div_ceil(2)),
+                    wgpu::TextureFormat::Rg16Unorm,
+                )),
+            }
+        }
         SurfaceFormat::Bgra8(_) => SurfacePlanes {
             first: plane(
                 "blank surface",
@@ -174,9 +191,37 @@ mod dma_buf {
                     chroma_size,
                 )?),
             }),
-            (SurfaceFormat::Rgba8(_) | SurfaceFormat::Bgra8(_) | SurfaceFormat::Nv12(_), _) => {
-                Err(SurfaceRefusal::Layout)
+            (SurfaceFormat::P010(_), [luma, chroma]) => {
+                if !device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+                {
+                    return Err(SurfaceRefusal::Unsupported);
+                }
+                Ok(SurfacePlanes {
+                    first: import_plane(
+                        device,
+                        luma,
+                        modifier,
+                        wgpu::TextureFormat::R16Unorm,
+                        (width, height),
+                    )?,
+                    chroma: Some(import_plane(
+                        device,
+                        chroma,
+                        modifier,
+                        wgpu::TextureFormat::Rg16Unorm,
+                        chroma_size,
+                    )?),
+                })
             }
+            (
+                SurfaceFormat::Rgba8(_)
+                | SurfaceFormat::Bgra8(_)
+                | SurfaceFormat::Nv12(_)
+                | SurfaceFormat::P010(_),
+                _,
+            ) => Err(SurfaceRefusal::Layout),
             _ => Err(SurfaceRefusal::Unsupported),
         }
     }
@@ -342,6 +387,15 @@ mod dxgi {
                     return Err(SurfaceRefusal::Unsupported);
                 }
                 wgpu::TextureFormat::NV12
+            }
+            SurfaceFormat::P010(_) => {
+                if !device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_FORMAT_P010)
+                {
+                    return Err(SurfaceRefusal::Unsupported);
+                }
+                wgpu::TextureFormat::P010
             }
             _ => return Err(SurfaceRefusal::Unsupported),
         };

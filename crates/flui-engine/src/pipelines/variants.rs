@@ -14,15 +14,35 @@
 
 use rustc_hash::FxHashMap;
 
-use flui_painting::paint::CoverageClass;
-use flui_painting::{paint::BlendMode, paint::Paint};
+use flui_painting::{paint::BlendMode, paint::CoverageClass, paint::Paint};
 use wgpu::RenderPipeline;
 
 use crate::pipelines::PipelineDevice;
 
+/// Multisample count for a pipeline target (ADR-0454 §1).
+///
+/// Content targets draw at four samples and resolve into their single-sample
+/// image; effect, mask, isolation, and presentation targets stay at one sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Samples {
+    One,
+    Four,
+}
+
+impl Samples {
+    /// Sample count passed to `wgpu::MultisampleState::count`.
+    #[inline]
+    pub(crate) const fn count(self) -> u32 {
+        match self {
+            Self::One => 1,
+            Self::Four => 4,
+        }
+    }
+}
+
 /// Pipeline key identifying a specific pipeline variant
 ///
-/// Uses bitflags for compact representation of MSAA / blend-enable state, plus a
+/// Uses bitflags for blend-enable state, a [`Samples`] count, plus a
 /// [`BlendMode`] dimension so the tessellated path produces (and caches) one
 /// pipeline per fixed-function Porter-Duff blend mode.
 ///
@@ -35,19 +55,20 @@ pub(crate) struct PipelineKey {
     /// Fixed-function blend mode for the color target. Only consulted when
     /// [`Self::is_alpha_blended`] is true.
     blend_mode: BlendMode,
+    /// Attachment sample count (content targets draw at `Samples::Four`).
+    samples: Samples,
 }
 
 impl PipelineKey {
     // Feature flags
     const ALPHA_BLEND: u32 = 1 << 0; // Requires alpha blending
-    const MSAA_4X: u32 = 1 << 2; // 4x MSAA enabled
-    const MSAA_8X: u32 = 1 << 3; // 8x MSAA enabled
 
     /// Create opaque pipeline key (no blending, fastest)
     pub(crate) fn opaque() -> Self {
         Self {
             bits: 0,
             blend_mode: BlendMode::SrcOver,
+            samples: Samples::Four,
         }
     }
 
@@ -56,6 +77,7 @@ impl PipelineKey {
         Self {
             bits: Self::ALPHA_BLEND,
             blend_mode: BlendMode::SrcOver,
+            samples: Samples::Four,
         }
     }
 
@@ -71,6 +93,7 @@ impl PipelineKey {
         Self {
             bits: Self::ALPHA_BLEND,
             blend_mode: mode,
+            samples: Samples::Four,
         }
     }
 
@@ -85,15 +108,9 @@ impl PipelineKey {
         self.blend_mode
     }
 
-    /// Get MSAA sample count
-    pub(crate) fn msaa_samples(self) -> u32 {
-        if self.bits & Self::MSAA_8X != 0 {
-            8
-        } else if self.bits & Self::MSAA_4X != 0 {
-            4
-        } else {
-            1
-        }
+    /// The multisample count this key selects (ADR-0454 §1).
+    pub(crate) const fn samples(self) -> Samples {
+        self.samples
     }
 }
 
@@ -310,105 +327,6 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
         color: feathered(folded.color),
         alpha: feathered(folded.alpha),
     }
-}
-
-/// Classify a blend mode as "tile-safe" for SSAA compositing.
-///
-/// A mode is tile-safe iff compositing a **transparent-source** tile (src alpha=0,
-/// src color=0) onto any destination leaves the destination unchanged:
-///
-///   `blend(transparent_src, dst, mode) == dst`   for ALL dst values.
-///
-/// Derivation from `blend_state_for` with src=(0,0,0,0):
-///
-/// | Mode      | src-factor × 0 + dst-factor × dst | tile-safe? |
-/// |-----------|-----------------------------------|-----------|
-/// | SrcOver   | 0 + (1-0)·dst = dst               | ✓         |
-/// | Dst       | 0 + 1·dst = dst                   | ✓         |
-/// | DstOver   | 0 + 1·dst = dst                   | ✓         |
-/// | DstOut    | 0 + (1-0)·dst = dst               | ✓         |
-/// | SrcAtop   | 0 + (1-0)·dst = dst               | ✓         |
-/// | Xor       | 0 + (1-0)·dst = dst               | ✓         |
-/// | Plus      | 0 + 1·dst = dst                   | ✓         |
-/// | Clear     | 0 + 0·dst = 0                     | ✗ (kills dst) |
-/// | Src       | 0 + 0·dst = 0                     | ✗         |
-/// | SrcIn     | dst_a·0 + 0·dst = 0               | ✗         |
-/// | DstIn     | 0 + src_a(=0)·dst = 0             | ✗         |
-/// | SrcOut    | (1-dst_a)·0 + 0·dst = 0           | ✗         |
-/// | DstAtop   | (1-dst_a)·0 + src_a(=0)·dst = 0   | ✗         |
-/// | Modulate  | dst·0 + 0·dst = 0                 | ✗         |
-///
-/// (The `DstIn` and `DstAtop` rows vanish only *because* `src_a = 0` here:
-/// their destination factor is `SrcAlpha`, not the constant `Zero`.) The
-/// tile-safe rows are the `Absorbing` and `Saturating` classes of
-/// [`BlendMode::coverage_class`]; the rest are `Replacing` and `Masking`.
-/// `coverage_class_names_the_destination_factor_blend_state_for_uses` (in this
-/// module) and `every_blend_mode_is_classified_by_its_cpu_blend` (in
-/// `flui-painting`) tie the classes to these factors and to `Color::blend`.
-///
-/// Plus preserves transparent padding, but clamping its full blend before
-/// coverage interpolation requires an independent coverage plane and backdrop
-/// read at SSAA replay; tile-safe does not imply a fixed-function composite.
-///
-/// Advanced modes keep the destination under a transparent source as well,
-/// but no fixed-function blend state composites them, so they answer `false`
-/// here and composite through `flush_advanced_layer`. Use
-/// `blend.is_advanced()` to detect them before calling this function.
-///
-/// ## Coverage-destructive exception set
-///
-/// The `Replacing` and `Masking` modes are neither tile-safe nor advanced:
-/// they destroy the destination where the SSAA tile is transparent.
-///
-///   Clear, Src, SrcIn, DstIn, SrcOut, DstAtop, Modulate
-///
-/// These modes KEEP the existing tessellated (aliased) render path for fills.
-/// This is an explicit, justified exception: routing them through the SSAA tile
-/// would apply the blend to the transparent padding, incorrectly writing zeros
-/// to destination pixels outside the shape's geometric boundary.
-/// The aliased result is COMPLETE and CORRECT in coverage region: only the
-/// 1px edge band is aliased, as on the tessellated path every other mode
-/// leaves below the SSAA area threshold.
-pub(crate) fn is_tile_safe_for_ssaa(mode: BlendMode) -> bool {
-    match mode.coverage_class() {
-        CoverageClass::Absorbing | CoverageClass::Saturating => true,
-        CoverageClass::Replacing | CoverageClass::Masking | CoverageClass::Advanced => false,
-    }
-}
-
-/// Minimum device-pixel² area a shape must have before SSAA is eligible.
-///
-/// A 16×16 px² shape (256 px²) is the crossover below which SSAA overhead
-/// (2× texture allocation + downsample pass) is not worth the quality gain.
-/// Shapes smaller than this fall back to the tessellated (SDF-AA) path.
-///
-/// Previously declared in `batches/paths.rs` (private to that module);
-/// centralised here so all batch modules share one constant.
-pub(crate) const SSAA_AREA_THRESHOLD_PX_SQ: f32 = 256.0;
-
-/// Returns `true` when SSAA tiling is both blend-safe and large enough to
-/// justify the 2× oversample overhead.
-///
-/// A shape is SSAA-eligible when:
-/// 1. `is_tile_safe_for_ssaa(mode)` — transparent padding in the tile cannot
-///    destroy destination pixels (no coverage-destructive Porter-Duff mode).
-/// 2. OR `mode.is_advanced()` — advanced (dst-read) modes are handled via
-///    the GPU compositor path which is inherently tile-aware.
-/// 3. AND `device_area >= SSAA_AREA_THRESHOLD_PX_SQ` — shape is large enough
-///    to amortise the tile's allocation and downsample cost.
-///
-/// ## Shape-specific prefix rules
-///
-/// Most shapes call this directly. Two shapes have additional prefix guards
-/// that must be evaluated BY THE CALLER:
-///
-/// - **arc** (`batches/shapes.rs`): must KEEP an outer `mode != BlendMode::SrcOver &&`
-///   guard — SrcOver arcs reach the non-SrcOver reflection-fallback branch and
-///   must stay on the tessellated path.
-/// - **drrect** (`batches/shapes.rs`): the `mode == BlendMode::SrcOver ||`
-///   prefix was dropped (it is subsumed by `is_tile_safe_for_ssaa(SrcOver)` == `true`).
-pub(crate) fn is_ssaa_eligible(mode: BlendMode, device_area: f32) -> bool {
-    (is_tile_safe_for_ssaa(mode) || mode.is_advanced()) && device_area >= SSAA_AREA_THRESHOLD_PX_SQ
 }
 
 /// The name of the overridable constant `shape_fragment_second_source.wgsl`
@@ -660,15 +578,15 @@ impl PipelineVariants {
                 },
             ));
         }
-        if !self.isolation_cache.contains_key(&key.msaa_samples()) {
+        if !self.isolation_cache.contains_key(&key.samples().count()) {
             let pipeline = self.create_pipeline_inner(gpu, key, true);
-            self.isolation_cache.insert(key.msaa_samples(), pipeline);
+            self.isolation_cache.insert(key.samples().count(), pipeline);
         }
     }
 
     pub(crate) fn isolation(&self, key: PipelineKey) -> &RenderPipeline {
         self.isolation_cache
-            .get(&key.msaa_samples())
+            .get(&key.samples().count())
             .expect("BUG: isolation pipeline ensured before replay")
     }
 
@@ -784,8 +702,13 @@ impl PipelineVariants {
             })]
         };
 
-        // Configure MSAA
-        let msaa_samples = key.msaa_samples();
+        // Configure MSAA: isolation writes to single-sample scratch targets;
+        // content draws take the key's sample count (Samples::Four).
+        let msaa_samples = if isolation {
+            Samples::One.count()
+        } else {
+            key.samples().count()
+        };
 
         // Create specialized pipeline
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1045,11 +968,6 @@ mod blend_logic {
                 }
             }
 
-            assert_eq!(
-                is_tile_safe_for_ssaa(mode),
-                matches!(class, CoverageClass::Absorbing | CoverageClass::Saturating),
-                "{mode:?}"
-            );
             assert_eq!(
                 coverage_must_not_fold(mode),
                 matches!(

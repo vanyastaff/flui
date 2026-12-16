@@ -77,7 +77,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/routing.rs`, `layers/offscreen.rs`, `layers/compositor.rs`, `layers/image_filter.rs` | Iterative traversal; per-variant lowering of `Layer`; `DrawCommand` routing to the painter; offscreen layers and their composite |
 | Recording | `painter.rs`, `painter/`, `record/` | `FramePainter`, `DrawBatcher` (`record/batches/`), the Command IR (`record/command_ir.rs`), the state stack and `Ctm`, clip chains, the recording cache, the path cache and tessellator |
 | Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/`, `shaders.rs`, `shaders/` | Command IR to wgpu encoding; the root and attachment pixel spaces; pipeline variants, the one creation seam, the warm-up worker and the stored pipeline cache (ADR-0420); WGSL |
-| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs`, `replay/path_shadow.rs`, `record/plane_map.rs`, `painter/projective.rs`, `painter/backdrop.rs` | Blur, morphology, resample (`filters/resample/homography.rs` for a projective map, ADR-0437), colour matrices and LUTs, fragment programs, destination-reading blends, supersampled paths, path shadows (ADR-0428) |
+| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/path_shadow.rs`, `record/plane_map.rs`, `painter/projective.rs`, `painter/backdrop.rs` | Blur, morphology, resample (`filters/resample/homography.rs` for a projective map, ADR-0437), colour matrices and LUTs, fragment programs, destination-reading blends, path shadows (ADR-0428) |
 | Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438) |
 | Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
 | GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
@@ -244,7 +244,7 @@ worker records 3D scenes (ADR-0432).
 - **Debug groups.** A capture in RenderDoc, PIX or Xcode shows a frame as a tree: `FLUI Frame`,
   inside it a group per replayed item named for its pass kind (`FLUI Segment`, `FLUI Layer
   <blend>`, `FLUI Filter`, `FLUI Backdrop`, `FLUI Advanced Blend <blend>`, `FLUI Path Shadow`,
-  `FLUI SSAA Path`, `FLUI Shader Fill`, `FLUI 3D Scene`), nested as layers nest, with `FLUI Clip
+  `FLUI Shader Fill`, `FLUI 3D Scene`), nested as layers nest, with `FLUI Clip
   Mask`, `FLUI Mipmaps`, `FLUI Present` and the encode worker's `FLUI 3D Scene Passes` around their
   passes. Groups open only through `FrameEncoder::with_debug_group` and `open_group`/`close_group`,
   which close on every exit; a split closes them in the finished buffer and opens them again in
@@ -332,7 +332,7 @@ Two IRs sit in a producer/consumer chain
 
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
   and items replay in recorded order through one loop (`replay/items.rs`). Sealing consumes the
-  mutable segment into a `SealedSegment`; nested filters, opacity, advanced shapes and SSAA carry
+  mutable segment into a `SealedSegment`; nested filters, opacity and advanced shapes carry
   the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
   flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
   discarded.
@@ -347,7 +347,7 @@ Two IRs sit in a producer/consumer chain
   `SegmentPool::successor`, and an isolated segment hands its charges and first failure back to
   the parent on every exit (`DrawSegment::record_sibling`, `try_record_sibling`). Admission
   precedes growth, and the first failure stays latched until the next frame. It excludes
-  allocator slack, `DrawItem` metadata, Lyon output, caches and the replay copy of a supersampled
+  allocator slack, `DrawItem` metadata, Lyon output and caches
   path (`RecordingBudget::replaying`, which charges nothing). `DeviceDomain` separately admits
   prepared GPU payloads and keeps submission charges until completion; neither is a process or
   VRAM limit.
@@ -474,7 +474,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
   its bounds and keeps its radii. Off the grid a hard clip covers its device bounding box.
 - **Bounds cover** through `GpuStateStack::fit_cover` (floor of the minimum, ceiling of the
   maximum) or, with no stack, `geometry::cover`: the damage scissor, backdrop and advanced-blend
-  copies, filter offscreens and SSAA tiles. None may lose a partly covered pixel
+  copies and filter offscreens. None may lose a partly covered pixel
   (`modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge`).
 
 | Pipeline | On the grid | Between pixels |
@@ -580,7 +580,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   conservative bounds and the scissor, keeping the attachment's 2×2 derivative grid, and each
   logical primitive composites before the next overlapping one.
 - **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
-  `coverage_must_not_fold`, `is_tile_safe_for_ssaa`) matches `BlendMode::coverage_class` from
+  `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
   (`coverage_class_names_the_destination_factor_blend_state_for_uses`). Readbacks:
   `coverage_blend_reads_back_as_specified`, `featureless_direct_aa_refusal_recovers`,
@@ -629,12 +629,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **The direct SDF route** draws circular-cornered rounded rectangles and superellipse path fills
   under antialiased `SrcOver` without a shader; radii must be finite, nonnegative and at most half
   either extent. Other corners, strokes and paints keep tessellation
-  (`closed_form_path_fill_fits_without_ssaa_attachments`, `rounded_rect_route_quality`,
+  (`rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
-- **SSAA tiles** intersect recorded scissors before allocating, clear in their first geometry
-  pass (pool padding included), and an invisible SSAA path is a no-op before backdrop admission
-  (`clipped_out_ssaa_path_needs_no_tile_or_mask_allocation`,
-  `reused_ssaa_tiles_do_not_retain_previous_geometry`).
+- **4x MSAA content targets** draw every path fill, stroke, dash and hairline in its content
+  pass and resolve into the single-sample image (ADR-0454; `path_coverage_readback.rs`).
 - **Reflected and scaled bounds stay local.** The baked rectangle route needs a positive
   axis-aligned scale; rounded rectangles bake only translation; the affine route rebases the
   origin in `f64` (`reflected_shapes_and_scaled_radii_match_baked`). Lengths use `hypot`
@@ -647,7 +645,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant`,
   `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`).
 - **Warm cached paths** stream recoloured, transformed vertices into the arena through one
-  iterator for the normal, advanced and SSAA routes
+  iterator for the normal and advanced routes
   (`warm_path_recording_has_no_per_draw_vertex_allocation`,
   `cached_paths_reconstruct_colour_and_transform`).
 - **Dashes follow contours.** Dashing walks Lyon's flattened events: a closed contour includes
@@ -806,7 +804,7 @@ and a glyph run is a primitive family of the segment.
 - **The render graph** ([ADR-0429](../../docs/adr/ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)):
   `FrameGraph` lowers a frame's image filters, path shadows, layer offscreens and their filter
   chains, advanced-shape foregrounds and backdrop reads onto one `RenderGraph` before replay and
-  hands replay each pass's target by `StageId`. Clip masks, SSAA tiles and an advanced blend's
+  hands replay each pass's target by `StageId`. Clip masks and an advanced blend's
   backdrop copy take pool textures.
 - **Goldens.** The `golden` target holds one frame of each render domain against
   `tests/goldens/`, drawn on the adapter `goldens.toml` names (ADR-0400 §6,
