@@ -246,7 +246,8 @@ statistics has none (`surface::present`).
   `create_texture_from_hal`, with NV12 as one multi-planar resource and two plane views
   (`Plane0` `R8Unorm`, `Plane1` `Rg8Unorm`). The handle is untrusted: the opened resource
   refuses `Layout` unless it is a 2D texture of the surface's size with one level, one layer and
-  one sample, in the declared format's `DXGI_FORMAT` (`dxgi_formats`), since wgpu wraps and
+  one sample, in the declared format's `DXGI_FORMAT` (`dxgi_formats`), in the driver's own layout
+  and not denied to shader resources (`SharedResource::is_sampled_as`), since wgpu wraps and
   tracks it as exactly that. D3D12 has no keyed
   mutex: a producer on D3D11 shares an `ID3D11Fence` and waits for it, per §3.
 - **macOS and iOS, Metal, not built.** An `IoSurface` holds the send right of
