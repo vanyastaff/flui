@@ -14,12 +14,15 @@ use super::{
     DrawBatcher, RecordTarget, ShaderGeometry,
 };
 
-/// The blur, offset and colour of a path shadow, in device pixels.
+/// The blur, offset, style, blend mode and colour of a path shadow or mask
+/// blur, in device pixels.
 #[derive(Clone, Copy)]
 struct PathShadowStyle {
     sigma: f32,
     offset: [f32; 2],
     color: [f32; 4],
+    blur_style: flui_painting::paint::BlurStyle,
+    blend_mode: BlendMode,
 }
 
 struct ShadowAffineFrame {
@@ -53,6 +56,32 @@ impl DrawBatcher {
             .into_iter()
             .all(f64::is_finite)
         {
+            return;
+        }
+
+        if let Some(filter) = paint.mask_filter {
+            self.prime_tessellator_scale(state);
+            let sigma = (filter.sigma() as f32) * state.max_scale();
+            if sigma.is_finite() && sigma > 0.0 {
+                match self.tessellator.tessellate_line(p1, p2, paint) {
+                    Ok((vertices, indices)) => Self::divert_path_shadow(
+                        target,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        PathShadowStyle {
+                            sigma,
+                            offset: [0.0, 0.0],
+                            color: paint.color.to_rgba_f32_array(),
+                            blur_style: filter.style(),
+                            blend_mode: paint.blend_mode,
+                        },
+                    ),
+                    Err(e) => {
+                        tracing::error!("DrawBatcher::line: tessellation failed: {}", e);
+                    }
+                }
+            }
             return;
         }
 
@@ -210,6 +239,8 @@ impl DrawBatcher {
                     sigma,
                     offset,
                     color: shadow_color,
+                    blur_style: flui_painting::paint::BlurStyle::Normal,
+                    blend_mode: BlendMode::SrcOver,
                 },
             ),
             Err(e) => {
@@ -271,6 +302,8 @@ impl DrawBatcher {
             sigma: style.sigma,
             offset: style.offset,
             color: style.color,
+            blur_style: style.blur_style,
+            blend_mode: style.blend_mode,
             scissor: state.current_scissor(),
             clip: (!chain.is_unclipped()).then(|| GroupClip {
                 chain: chain.clone(),
@@ -338,6 +371,89 @@ impl DrawBatcher {
             [0.0, 0.0],
             0.0,
             shape_flag,
+            &params,
+        );
+        let _ = segment
+            .shadow_batch
+            .add_budgeted(&mut segment.budget, instance);
+        segment.record_run(
+            super::super::command_ir::DrawRun::Shadow(
+                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
+            ),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(
+            &mut segment.budget,
+            &mut segment.shadow_scissors,
+            state.current_scissor(),
+        );
+        true
+    }
+
+    /// Emit an analytic `MaskFilter` blur for an SDF shape (`rect`, `rrect`,
+    /// `circle`, `oval`, `rsuperellipse`) through `ShadowInstance` and
+    /// `shadow.wgsl` in zero extra render passes and zero new pipelines
+    /// (ADR-0455 §2).
+    pub(super) fn try_draw_analytic_mask_blur(
+        segment: &mut DrawSegment,
+        state: &GpuStateStack,
+        rrect: &flui_foundation::geometry::RRect,
+        shape_flag: u32,
+        color: Color,
+        filter: flui_painting::paint::MaskFilter,
+    ) -> bool {
+        use crate::record::effects::shadow::{
+            SHADOW_FLAG_MASK_INNER, SHADOW_FLAG_MASK_OUTER, SHADOW_FLAG_MASK_SOLID,
+        };
+        use flui_painting::paint::BlurStyle;
+
+        let sigma = filter.sigma();
+        if !(rrect.rect.width() > 0.0
+            && rrect.rect.height() > 0.0
+            && rrect.rect.is_finite()
+            && sigma.is_finite()
+            && sigma > 0.0)
+        {
+            return false;
+        }
+        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
+            return false;
+        }
+        let scale = f64::from(state.max_scale());
+        if !(scale > 0.0 && scale.is_finite()) {
+            return false;
+        }
+        let Some(fitted) = Self::fit_shadow_rrect(rrect) else {
+            return false;
+        };
+        let sigma_dev = (sigma * scale) as f32;
+        if !sigma_dev.is_finite() {
+            return false;
+        }
+        let Some(frame) =
+            Self::shadow_affine_frame(&matrix, fitted.rect, f64::from(sigma_dev) * 3.0, (0.0, 0.0))
+        else {
+            return false;
+        };
+        let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
+        let mask_flag = match filter.style() {
+            BlurStyle::Normal => 0,
+            BlurStyle::Solid => SHADOW_FLAG_MASK_SOLID,
+            BlurStyle::Outer => SHADOW_FLAG_MASK_OUTER,
+            BlurStyle::Inner => SHADOW_FLAG_MASK_INNER,
+        };
+        let params = crate::record::effects::ShadowParams::new(glam::Vec2::ZERO, sigma_dev, color);
+        let instance = crate::record::instancing::ShadowInstance::with_affine(
+            frame.bounds,
+            frame.outer_center,
+            frame.local_size,
+            frame.inv_linear,
+            outer_radii_x,
+            outer_radii_y,
+            [0.0, 0.0],
+            0.0,
+            shape_flag | mask_flag,
             &params,
         );
         let _ = segment
@@ -853,6 +969,101 @@ impl DrawBatcher {
         // (scale-1 geometry must not be reused at scale 8, which would facet).
         let max_scale = state.max_scale();
         self.tessellator.set_max_scale(max_scale);
+
+        if let Some(filter) = paint.mask_filter {
+            if paint.style == PaintStyle::Fill
+                && paint.blend_mode == BlendMode::SrcOver
+                && !paint.has_shader()
+            {
+                let orient_rect = |rect: Rect<f64>| {
+                    Rect::from_ltrb(
+                        rect.left().min(rect.right()),
+                        rect.top().min(rect.bottom()),
+                        rect.left().max(rect.right()),
+                        rect.top().max(rect.bottom()),
+                    )
+                };
+                let analytic_shape = if let Some(rrect) = path.rrect_hint() {
+                    Some((rrect, 0_u32))
+                } else if let Some(rse) = path.rsuperellipse_hint() {
+                    Some((
+                        flui_foundation::geometry::RRect::from_rect_and_corners(
+                            rse.outer_rect(),
+                            rse.tl_radius(),
+                            rse.tr_radius(),
+                            rse.br_radius(),
+                            rse.bl_radius(),
+                        ),
+                        crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
+                    ))
+                } else if let Some(rect) = path.rect_hint() {
+                    Some((
+                        flui_foundation::geometry::RRect::from_rect_circular(
+                            orient_rect(rect),
+                            0.0,
+                        ),
+                        0_u32,
+                    ))
+                } else {
+                    path.oval_hint().map(|rect| {
+                        let oriented = orient_rect(rect);
+                        (
+                            flui_foundation::geometry::RRect::from_rect_elliptical(
+                                oriented,
+                                oriented.width() * 0.5,
+                                oriented.height() * 0.5,
+                            ),
+                            0_u32,
+                        )
+                    })
+                };
+                if let Some((rrect, shape_flag)) = analytic_shape
+                    && rrect.rect.width() > 0.0
+                    && rrect.rect.height() > 0.0
+                    && Self::try_draw_analytic_mask_blur(
+                        target.segment,
+                        state,
+                        &rrect,
+                        shape_flag,
+                        paint.color,
+                        filter,
+                    )
+                {
+                    return;
+                }
+            }
+
+            let sigma = (filter.sigma() as f32) * max_scale;
+            if sigma.is_finite() && sigma > 0.0 {
+                let result = if paint.style == PaintStyle::Fill {
+                    self.tessellator.tessellate_flui_path_fill(path, paint)
+                } else if let Some(ref dash) = paint.dash_pattern {
+                    self.tessellator
+                        .tessellate_flui_path_dashed_stroke(path, paint, dash)
+                } else {
+                    self.tessellator.tessellate_flui_path_stroke(path, paint)
+                };
+                match result {
+                    Ok((vertices, indices)) => Self::divert_path_shadow(
+                        target,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        PathShadowStyle {
+                            sigma,
+                            offset: [0.0, 0.0],
+                            color: paint.color.to_rgba_f32_array(),
+                            blur_style: filter.style(),
+                            blend_mode: paint.blend_mode,
+                        },
+                    ),
+                    Err(e) => {
+                        tracing::warn!("Failed to tessellate mask-filtered path: {}", e);
+                    }
+                }
+            }
+            return;
+        }
 
         if Self::shades_with_gradient_pipeline(paint) {
             self.draw_shaded_path(target, state, path, paint, max_scale);

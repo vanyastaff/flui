@@ -10,6 +10,10 @@
 const SHADOW_SQRT_2: f32 = 1.41421356237;
 const SHADOW_FLAG_INSET: u32 = 1u;
 const SHADOW_FLAG_SUPERELLIPSE: u32 = 2u;
+const SHADOW_FLAG_MASK_SOLID: u32 = 4u;
+const SHADOW_FLAG_MASK_OUTER: u32 = 8u;
+const SHADOW_FLAG_MASK_INNER: u32 = 12u;
+const SHADOW_FLAG_MASK_STYLE: u32 = 12u;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -290,7 +294,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             in.inv_linear,
             is_superellipse,
         );
-        shadow_alpha = gaussianCoverage(field.x, sigma_dev);
+        let blur_alpha = gaussianCoverage(field.x, sigma_dev);
+        let shape_alpha = 1.0 - smoothstep(-0.5, 0.5, field.x);
+        let mask_style = in.flags & SHADOW_FLAG_MASK_STYLE;
+        if (mask_style == SHADOW_FLAG_MASK_SOLID) {
+            shadow_alpha = shape_alpha + blur_alpha * (1.0 - shape_alpha);
+        } else if (mask_style == SHADOW_FLAG_MASK_OUTER) {
+            shadow_alpha = blur_alpha * (1.0 - shape_alpha);
+        } else if (mask_style == SHADOW_FLAG_MASK_INNER) {
+            shadow_alpha = blur_alpha * shape_alpha;
+        } else {
+            shadow_alpha = blur_alpha;
+        }
     }
 
     return vec4<f32>(

@@ -756,11 +756,24 @@ impl FrameGraphBuilder<'_> {
                 pass: across_pass,
                 texture: across,
             });
-            let down = self.filter_step("Path Shadow Blur Down Pass", across, tile.extent);
+            let format = self.format();
+            let down = self.transient("Path Shadow Blur Down Pass", tile.extent, format);
+            let down_pass =
+                self.frame
+                    .graph
+                    .add_pass("Path Shadow Blur Down Pass", PassKind::Filter, |pass| {
+                        pass.read(across)
+                            .read(mask)
+                            .write_color(down, Some(wgpu::Color::TRANSPARENT));
+                    });
+            self.frame.steps.push(Step {
+                pass: down_pass,
+                texture: down,
+            });
             self.frame
                 .graph
                 .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
-                    pass.read(down.texture).write_color(attachment, None);
+                    pass.read(down).write_color(attachment, None);
                 });
         }
         self.push_plan(StagePlan::PathShadow {

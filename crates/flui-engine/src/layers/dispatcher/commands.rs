@@ -119,9 +119,27 @@ impl LayerDispatcher<'_> {
     ) {
         self.with_transform(transform, |painter| match mode {
             PointMode::Points => {
-                let radius = paint.stroke_width / 2.0;
-                for point in points {
-                    painter.draw_circle(*point, radius as f32, paint);
+                let width = paint.stroke_width;
+                if !(width.is_finite() && width > 0.0) {
+                    return;
+                }
+                let mut fill_paint = paint.clone();
+                fill_paint.style = flui_painting::paint::PaintStyle::Fill;
+                let half = width * 0.5;
+                match paint.stroke_cap {
+                    flui_painting::paint::StrokeCap::Round => {
+                        for point in points {
+                            painter.draw_circle(*point, half as f32, &fill_paint);
+                        }
+                    }
+                    flui_painting::paint::StrokeCap::Butt
+                    | flui_painting::paint::StrokeCap::Square => {
+                        for point in points {
+                            let square =
+                                Rect::from_xywh(point.x - half, point.y - half, width, width);
+                            painter.draw_rect(square, &fill_paint);
+                        }
+                    }
                 }
             }
             PointMode::Lines => {

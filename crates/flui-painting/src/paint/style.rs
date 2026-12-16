@@ -68,6 +68,63 @@ impl DashPattern {
     }
 }
 
+/// How a [`MaskFilter`] combines a shape's blurred alpha mask with its crisp
+/// silhouette (ADR-0455 §1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the four Gaussian mask blur composition modes"
+)]
+pub enum BlurStyle {
+    /// Fuzzy inside and outside.
+    #[default]
+    Normal,
+    /// Solid inside, fuzzy outside.
+    Solid,
+    /// Nothing inside, fuzzy outside.
+    Outer,
+    /// Fuzzy inside, nothing outside.
+    Inner,
+}
+
+/// Gaussian blur applied to a draw's alpha mask before shading (ADR-0455 §1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MaskFilter {
+    style: BlurStyle,
+    sigma: f64,
+}
+
+impl MaskFilter {
+    /// Creates a Gaussian mask blur with `style` and standard deviation `sigma`
+    /// in logical pixels. Returns `None` when `sigma` is not finite or not
+    /// strictly positive (ADR-0447, ADR-0455 §1).
+    #[must_use]
+    #[inline]
+    pub const fn blur(style: BlurStyle, sigma: f64) -> Option<Self> {
+        if sigma.is_finite() && sigma > 0.0 {
+            Some(Self { style, sigma })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the blur composition style.
+    #[must_use]
+    #[inline]
+    pub const fn style(self) -> BlurStyle {
+        self.style
+    }
+
+    /// Returns the Gaussian standard deviation in logical pixels.
+    #[must_use]
+    #[inline]
+    pub const fn sigma(self) -> f64 {
+        self.sigma
+    }
+}
+
 /// Paint style and properties for rendering shapes and paths.
 ///
 /// Contains all the information needed to render a shape, including color,
@@ -90,6 +147,9 @@ pub struct Paint {
     /// Stroke join style.
     pub stroke_join: StrokeJoin,
 
+    /// Miter join length limit (default `4.0`, ADR-0455 §3).
+    pub stroke_miter_limit: f64,
+
     /// Blend mode.
     pub blend_mode: BlendMode,
 
@@ -106,6 +166,9 @@ pub struct Paint {
 
     /// Optional shader (gradient, image pattern, etc.).
     pub shader: Option<Shader>,
+
+    /// Optional mask blur filter applied to the draw's alpha mask (ADR-0455 §1).
+    pub mask_filter: Option<MaskFilter>,
 
     /// Optional dash pattern for stroked paths.
     ///
@@ -125,10 +188,12 @@ impl Paint {
             stroke_width: 0.0,
             stroke_cap: StrokeCap::Butt,
             stroke_join: StrokeJoin::Miter,
+            stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
             filter_quality: FilterQuality::Low,
             shader: None,
+            mask_filter: None,
             dash_pattern: None,
         }
     }
@@ -147,12 +212,30 @@ impl Paint {
             stroke_width: width,
             stroke_cap: StrokeCap::Butt,
             stroke_join: StrokeJoin::Miter,
+            stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
             filter_quality: FilterQuality::Low,
             shader: None,
+            mask_filter: None,
             dash_pattern: None,
         }
+    }
+
+    /// Sets the stroke miter limit (default `4.0`, ADR-0455 §3).
+    #[must_use]
+    #[inline]
+    pub const fn with_stroke_miter_limit(mut self, limit: f64) -> Self {
+        self.stroke_miter_limit = limit;
+        self
+    }
+
+    /// Sets an optional mask blur filter (ADR-0455 §1).
+    #[must_use]
+    #[inline]
+    pub const fn with_mask_filter(mut self, filter: MaskFilter) -> Self {
+        self.mask_filter = Some(filter);
+        self
     }
 
     /// Creates a paint builder for fluent construction.
@@ -390,6 +473,22 @@ impl PaintBuilder {
     #[inline]
     pub const fn stroke_join(mut self, join: StrokeJoin) -> Self {
         self.paint.stroke_join = join;
+        self
+    }
+
+    /// Sets the stroke miter limit.
+    #[must_use]
+    #[inline]
+    pub const fn stroke_miter_limit(mut self, limit: f64) -> Self {
+        self.paint.stroke_miter_limit = limit;
+        self
+    }
+
+    /// Sets the mask filter.
+    #[must_use]
+    #[inline]
+    pub const fn mask_filter(mut self, filter: MaskFilter) -> Self {
+        self.paint.mask_filter = Some(filter);
         self
     }
 

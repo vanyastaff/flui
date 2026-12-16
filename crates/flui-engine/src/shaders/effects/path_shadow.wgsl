@@ -21,11 +21,17 @@ struct BlurUniforms {
     radius: i32,
     // 1 / (2 sigma^2), sigma in texels of the tile.
     inv_two_sigma_sq: f32,
+    // 0 = Normal, 1 = Solid, 2 = Outer, 3 = Inner (BlurStyle).
+    blur_style: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 @group(0) @binding(0) var<uniform> blur: BlurUniforms;
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> mask: MaskUniforms;
+@group(0) @binding(3) var original_mask: texture_2d<f32>;
 
 @vertex
 fn vs_mask(@location(0) position: vec2<f32>) -> @builtin(position) vec4<f32> {
@@ -60,5 +66,17 @@ fn fs_blur(@builtin(position) fragment: vec4<f32>) -> @location(0) vec4<f32> {
             sum += weight * textureLoad(source, at, 0).r;
         }
     }
-    return vec4<f32>(sum / total);
+    let blurred = sum / total;
+    var alpha = blurred;
+    if (blur.blur_style != 0u) {
+        let shape = textureLoad(original_mask, centre, 0).r;
+        if (blur.blur_style == 1u) {
+            alpha = shape + blurred * (1.0 - shape);
+        } else if (blur.blur_style == 2u) {
+            alpha = blurred * (1.0 - shape);
+        } else {
+            alpha = blurred * shape;
+        }
+    }
+    return vec4<f32>(alpha);
 }

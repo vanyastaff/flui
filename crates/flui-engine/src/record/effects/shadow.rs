@@ -10,6 +10,12 @@ pub(crate) const SHADOW_FLAG_INSET: u32 = 1;
 /// Bit 1 of `ShadowInstance::flags_and_depth[0]`: `n = 4` rounded superellipse silhouette.
 pub(crate) const SHADOW_FLAG_SUPERELLIPSE: u32 = 2;
 
+/// Bits 2..=3 of `ShadowInstance::flags_and_depth[0]`: `MaskFilter` `BlurStyle`
+/// composition (`0` = Normal/shadow, `4` = Solid, `8` = Outer, `12` = Inner; ADR-0455 §2).
+pub(crate) const SHADOW_FLAG_MASK_SOLID: u32 = 4;
+pub(crate) const SHADOW_FLAG_MASK_OUTER: u32 = 8;
+pub(crate) const SHADOW_FLAG_MASK_INNER: u32 = 12;
+
 /// A shadow's displacement, device-space Gaussian blur sigma, and colour.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ShadowParams {

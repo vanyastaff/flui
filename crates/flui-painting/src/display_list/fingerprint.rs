@@ -305,10 +305,12 @@ impl<S: Sink> Fingerprint<S> {
             stroke_width,
             stroke_cap,
             stroke_join,
+            stroke_miter_limit,
             blend_mode,
             anti_alias,
             filter_quality,
             shader,
+            mask_filter,
             dash_pattern,
         } = paint;
         self.tag(style);
@@ -316,12 +318,18 @@ impl<S: Sink> Fingerprint<S> {
         self.f64(*stroke_width);
         self.tag(stroke_cap);
         self.tag(stroke_join);
+        self.f64(*stroke_miter_limit);
         self.tag(blend_mode);
         self.bool(*anti_alias);
         self.tag(filter_quality);
         self.tag(shader);
         if let Some(shader) = shader {
             self.shader(shader);
+        }
+        self.tag(mask_filter);
+        if let Some(mask_filter) = mask_filter {
+            self.tag(&mask_filter.style());
+            self.f64(mask_filter.sigma());
         }
         self.tag(dash_pattern);
         if let Some(DashPattern { intervals, phase }) = dash_pattern {

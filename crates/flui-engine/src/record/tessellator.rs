@@ -476,6 +476,17 @@ impl Tessellator {
         self.tessellate_stroke_events(path.iter(), paint)
     }
 
+    /// Validated stroke miter limit from `paint` (ADR-0455 §3).
+    fn stroke_miter_limit(paint: &Paint) -> Result<f32> {
+        let limit = paint.stroke_miter_limit;
+        if !limit.is_finite() || limit < 0.0 {
+            return Err(TessellationError::StrokeFailed(
+                "stroke_miter_limit must be finite and non-negative".to_owned(),
+            ));
+        }
+        Ok(limit as f32)
+    }
+
     fn tessellate_stroke_events(
         &mut self,
         events: impl IntoIterator<Item = lyon::path::PathEvent>,
@@ -508,7 +519,7 @@ impl Tessellator {
                 StrokeJoin::Round => LineJoin::Round,
                 StrokeJoin::Bevel => LineJoin::Bevel,
             })
-            .with_miter_limit(4.0);
+            .with_miter_limit(Self::stroke_miter_limit(paint)?);
 
         #[cfg(test)]
         {
@@ -1154,7 +1165,7 @@ impl Tessellator {
                 StrokeJoin::Round => LineJoin::Round,
                 StrokeJoin::Bevel => LineJoin::Bevel,
             })
-            .with_miter_limit(4.0);
+            .with_miter_limit(Self::stroke_miter_limit(paint)?);
 
         self.geometry.vertices.clear();
         self.geometry.indices.clear();

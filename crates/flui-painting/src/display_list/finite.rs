@@ -215,6 +215,8 @@ impl DrawOp {
 /// phase, and its shader's coordinates, radii, angles and stops.
 pub(crate) fn paint_finite(paint: &Paint) -> bool {
     paint.stroke_width.is_finite()
+        && paint.stroke_miter_limit.is_finite()
+        && paint.mask_filter.is_none_or(|f| f.sigma().is_finite())
         && paint.dash_pattern.as_ref().is_none_or(dash_finite)
         && paint.shader.as_ref().is_none_or(shader_finite)
 }
