@@ -388,6 +388,18 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.gpu.clip_masks = value;
             }
+            "multisample_passes" => {
+                self.has_raster = true;
+                self.raster.gpu.multisample_passes = value;
+            }
+            "sample_downgrades" => {
+                self.has_raster = true;
+                self.raster.gpu.sample_downgrades = value;
+            }
+            "texture_creations" => {
+                self.has_raster = true;
+                self.raster.gpu.texture_creations = value;
+            }
             _ => {}
         }
     }

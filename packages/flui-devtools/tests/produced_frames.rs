@@ -492,7 +492,10 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         .bind_group_binds(15)
         .draws(16)
         .texture_copies(17)
-        .clip_masks(18);
+        .clip_masks(18)
+        .multisample_passes(19)
+        .sample_downgrades(20)
+        .texture_creations(21);
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -536,6 +539,9 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "draws",
         "texture_copies",
         "clip_masks",
+        "multisample_passes",
+        "sample_downgrades",
+        "texture_creations",
     ];
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");

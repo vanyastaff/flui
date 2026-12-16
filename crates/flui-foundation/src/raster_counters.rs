@@ -28,6 +28,17 @@ pub struct GpuWork {
     /// Clip coverage masks resolved; each is also counted in
     /// [`Self::render_passes`].
     pub clip_masks: u64,
+    /// Render passes drawn at four samples, each holding tessellated geometry
+    /// and resolving into its target's image when it ends; each is also
+    /// counted in [`Self::render_passes`].
+    pub multisample_passes: u64,
+    /// Render passes whose tessellated geometry was drawn at one sample
+    /// because the target's format, its seed source or the multisample
+    /// attachment cache could not serve four.
+    pub sample_downgrades: u64,
+    /// Textures the offscreen texture pool, the multisample attachment cache
+    /// and the retained target created for the frame.
+    pub texture_creations: u64,
 }
 
 impl GpuWork {
@@ -72,6 +83,27 @@ impl GpuWork {
         self.clip_masks = count;
         self
     }
+
+    /// Sets [`Self::multisample_passes`].
+    #[must_use]
+    pub const fn multisample_passes(mut self, count: u64) -> Self {
+        self.multisample_passes = count;
+        self
+    }
+
+    /// Sets [`Self::sample_downgrades`].
+    #[must_use]
+    pub const fn sample_downgrades(mut self, count: u64) -> Self {
+        self.sample_downgrades = count;
+        self
+    }
+
+    /// Sets [`Self::texture_creations`].
+    #[must_use]
+    pub const fn texture_creations(mut self, count: u64) -> Self {
+        self.texture_creations = count;
+        self
+    }
 }
 
 impl core::ops::AddAssign for GpuWork {
@@ -82,6 +114,11 @@ impl core::ops::AddAssign for GpuWork {
         self.draws = self.draws.saturating_add(rhs.draws);
         self.texture_copies = self.texture_copies.saturating_add(rhs.texture_copies);
         self.clip_masks = self.clip_masks.saturating_add(rhs.clip_masks);
+        self.multisample_passes = self
+            .multisample_passes
+            .saturating_add(rhs.multisample_passes);
+        self.sample_downgrades = self.sample_downgrades.saturating_add(rhs.sample_downgrades);
+        self.texture_creations = self.texture_creations.saturating_add(rhs.texture_creations);
     }
 }
 

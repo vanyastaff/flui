@@ -1625,6 +1625,9 @@ impl UiRuntime {
             draws = raster.map(|raster| raster.gpu.draws),
             texture_copies = raster.map(|raster| raster.gpu.texture_copies),
             clip_masks = raster.map(|raster| raster.gpu.clip_masks),
+            multisample_passes = raster.map(|raster| raster.gpu.multisample_passes),
+            sample_downgrades = raster.map(|raster| raster.gpu.sample_downgrades),
+            texture_creations = raster.map(|raster| raster.gpu.texture_creations),
             "frame telemetry"
         );
     }

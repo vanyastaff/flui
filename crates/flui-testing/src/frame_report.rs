@@ -515,7 +515,10 @@ mod tests {
                 .bind_group_binds(base + 15)
                 .draws(base + 16)
                 .texture_copies(base + 17)
-                .clip_masks(base + 18);
+                .clip_masks(base + 18)
+                .multisample_passes(base + 19)
+                .sample_downgrades(base + 20)
+                .texture_creations(base + 21);
             counters
         };
 
@@ -560,7 +563,10 @@ mod tests {
             .bind_group_binds(115 + 15)
             .draws(116 + 16)
             .texture_copies(117 + 17)
-            .clip_masks(118 + 18);
+            .clip_masks(118 + 18)
+            .multisample_passes(119 + 19)
+            .sample_downgrades(120 + 20)
+            .texture_creations(121 + 21);
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 
