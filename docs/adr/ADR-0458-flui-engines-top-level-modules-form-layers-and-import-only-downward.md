@@ -8,8 +8,8 @@
   and [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (which rung holds a rule about one crate's sources), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
   (§1, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
-  (whose owner of `FrameGraph` §3 M13 changes: on acceptance this record supersedes that
-  statement, and the change that moves the graph rewrites it)
+  (whose owner of `FrameGraph` §3 M12 changes: the change that accepts this record supersedes
+  that statement, rewrites ADR-0429's line, and lists M12 in `docs/gaps.md` until the graph moves)
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
   `bevyengine/bevy@v0.17.0`, cited inline
 
@@ -112,9 +112,11 @@ Code is a test's when every `cfg` above it can hold only under `test` (`cfg(test
 `cfg` (`feature = "testing"`, `any(test, …)`, a target) is production code and is read.
 
 A `pub use` in a public module (`device`, `executor`, `surface`) forms a public path and is not
-an edge: the compiler accepts it only for a public item, so it cannot carry an internal type up a
-row. The public paths of the crate stay as they are, `device::DeviceProbe` and `device::GpuInit`
-included, though both hold a context and surfaces and so live on row 13.
+an edge of that module. A path that reaches an item through such a re-export (or through any
+`use` alias) is an edge to the module that defines the item, which the test resolves by following
+the re-export: `crate::device::GpuInit` in `resources` is an edge to `gpu_context`. The public
+paths of the crate stay as they are, `device::DeviceProbe` and `device::GpuInit` included, though
+both hold a context and surfaces and so live on row 13.
 
 ### §3. The moves
 
@@ -175,9 +177,9 @@ so every use moves with it. The change that removes the last entry deletes the l
   after T1 (ADR-0454), whose session edits the same files.
 - Bad, because a feature spans modules by design: 3D is `record`'s IR, `replay`'s GPU code and
   `painter`'s recording API, and a filter is `record`'s descriptor and `filters`' pass.
-- Bad, because a test reads paths, not resolved names: a type reached through a `use` alias of a
-  lower module is seen by the module it names, and a cycle the compiler would refuse is found only
-  by the test.
+- Bad, because a test resolves names itself, following re-exports and aliases as §2 says, where
+  the compiler would resolve them; a form of reference the test does not follow is an edge it
+  misses, and a cycle the compiler would refuse is found only by the test.
 - Neutral, because the crate's public paths stay as they are (§2).
 
 ### Confirmation
@@ -194,7 +196,7 @@ of §2, and fails on:
 
 Its reading of a `use` tree follows `crates/flui-platform/tests/area_imports.rs`; it adds what
 that test does not need: module paths per file for `super::`, the `cfg` rule of §2, crate-root
-names and inherent impls. ARCHITECTURE.md's module map states the rows of §1.
+names, re-exports followed to the defining module, and inherent impls. ARCHITECTURE.md's module map states the rows of §1.
 
 ## Pros and cons of the options
 
