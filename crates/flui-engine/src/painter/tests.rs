@@ -1435,7 +1435,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
     );
     painter
-        .render_to_view(&first_view, &mut encoder)
+        .render_to_texture(&first, &mut encoder)
         .expect("first viewport encodes");
     painter.resize(128, 128);
     painter.draw_rect(
@@ -1443,7 +1443,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         &Paint::fill(Color::rgb(0, 0, 255)).with_anti_alias(false),
     );
     painter
-        .render_to_view(&second_view, &mut encoder)
+        .render_to_texture(&second, &mut encoder)
         .expect("second viewport encodes");
     painter
         .submit_encoder(encoder)
@@ -1933,7 +1933,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
     );
     painter.restore_layer();
     painter
-        .render_to_view(&first_view, &mut encoder)
+        .render_to_texture(&first, &mut encoder)
         .expect("first offscreen-only flush encodes");
     painter.resize(128, 128);
     let bounds = Rect::from_xywh(80.0, 16.0, 32.0, 32.0);
@@ -1947,7 +1947,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
     );
     painter.restore_layer();
     painter
-        .render_to_view(&second_view, &mut encoder)
+        .render_to_texture(&second, &mut encoder)
         .expect("resized offscreen-only flush encodes");
     painter
         .submit_encoder(encoder)
@@ -3871,7 +3871,7 @@ fn repeat_refusal(
         encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     }
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_texture(&target, &mut encoder)
         .expect("healthy sibling encodes after omitted repeat or next frame");
     painter
         .submit_encoder(encoder)
