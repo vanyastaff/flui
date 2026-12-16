@@ -822,12 +822,12 @@ impl GpuReplay {
                             },
                         ],
                     }),
-                    Some((chroma, color)) => {
+                    Some((chroma, yuv_key)) => {
                         // Filled where it is created and kept for the
                         // replay's life: a frame of video writes no
                         // conversion to the queue.
-                        let conversion = self.yuv_conversions.entry(color).or_insert_with(|| {
-                            crate::pipelines::external_yuv::conversion_buffer(device, color)
+                        let conversion = self.yuv_conversions.entry(yuv_key).or_insert_with(|| {
+                            crate::pipelines::external_yuv::conversion_buffer(device, yuv_key)
                         });
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("Captured External YUV Binding"),

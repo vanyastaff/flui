@@ -72,6 +72,10 @@ pub enum ExternalColorEncoding {
     /// half its size, converted to nonlinear R'G'B' in the fragment that
     /// samples them (ADR-0444).
     Nv12(YuvColor),
+    /// Two planes of 4:2:0 Y'CbCr, 10-bit luma and interleaved 10-bit chroma in
+    /// the high bits of 16-bit unorm planes (`R16Unorm` and `Rg16Unorm`),
+    /// converted to nonlinear R'G'B' in the fragment that samples them (ADR-0444).
+    P010(YuvColor),
 }
 
 /// Explicit interpretation of an imported allocation. Dimensions and format
@@ -151,10 +155,22 @@ impl ExternalAllocationLease {
     }
     /// The chroma plane's view and the conversion of its samples, for a
     /// two-plane Y'CbCr allocation.
-    pub(crate) fn chroma(&self) -> Option<(&wgpu::TextureView, YuvColor)> {
+    pub(crate) fn chroma(
+        &self,
+    ) -> Option<(
+        &wgpu::TextureView,
+        crate::pipelines::external_yuv::YuvConversionKey,
+    )> {
         let (_, view) = self.0.chroma.as_ref()?;
         match self.0.descriptor.color {
-            ExternalColorEncoding::Nv12(color) => Some((view, color)),
+            ExternalColorEncoding::Nv12(color) => Some((
+                view,
+                crate::pipelines::external_yuv::YuvConversionKey { color, p010: false },
+            )),
+            ExternalColorEncoding::P010(color) => Some((
+                view,
+                crate::pipelines::external_yuv::YuvConversionKey { color, p010: true },
+            )),
             ExternalColorEncoding::EncodedSrgb => None,
         }
     }
@@ -441,6 +457,9 @@ impl ExternalTextureRegistry {
             SurfaceFormat::Nv12(color) => {
                 (ExternalAlpha::Opaque, ExternalColorEncoding::Nv12(color))
             }
+            SurfaceFormat::P010(color) => {
+                (ExternalAlpha::Opaque, ExternalColorEncoding::P010(color))
+            }
             format => {
                 tracing::debug!(target: "flui.gpu", ?format, "no pipeline samples this surface format");
                 return Err(ExternalTextureError::UnsupportedFormat {
@@ -480,12 +499,19 @@ impl ExternalTextureRegistry {
                 format,
                 wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::NV12
             ),
+            ExternalColorEncoding::P010(_) => matches!(
+                format,
+                wgpu::TextureFormat::R16Unorm | wgpu::TextureFormat::P010
+            ),
         };
         if !supported {
             return Err(ExternalTextureError::UnsupportedFormat { format }.into());
         }
-        // Single multi-planar NV12 resource carries both planes in one texture.
-        if format == wgpu::TextureFormat::NV12 {
+        // Single multi-planar NV12 or P010 resource carries both planes in one texture.
+        if matches!(
+            format,
+            wgpu::TextureFormat::NV12 | wgpu::TextureFormat::P010
+        ) {
             if chroma.is_some() {
                 return Err(ExternalTextureError::InvalidChromaPlane {
                     expected: None,
@@ -496,17 +522,21 @@ impl ExternalTextureRegistry {
             return Ok(());
         }
         // 4:2:0 chroma: half the luma plane in each direction, rounded up.
-        let expected = matches!(color, ExternalColorEncoding::Nv12(_))
-            .then(|| (texture.width().div_ceil(2), texture.height().div_ceil(2)));
+        let expected_chroma_format = match color {
+            ExternalColorEncoding::Nv12(_) => Some(wgpu::TextureFormat::Rg8Unorm),
+            ExternalColorEncoding::P010(_) => Some(wgpu::TextureFormat::Rg16Unorm),
+            ExternalColorEncoding::EncodedSrgb => None,
+        };
+        let expected = expected_chroma_format
+            .map(|_| (texture.width().div_ceil(2), texture.height().div_ceil(2)));
         let actual = chroma.map(|plane| (plane.width(), plane.height()));
-        let chroma_fits = match (expected, chroma) {
-            (None, None) => true,
-            (Some(size), Some(plane)) => {
+        let chroma_fits = match (expected, expected_chroma_format, chroma) {
+            (None, None, None) => true,
+            (Some(size), Some(chroma_fmt), Some(plane)) => {
                 self.validate_plane(plane)?;
-                plane.format() == wgpu::TextureFormat::Rg8Unorm
-                    && (plane.width(), plane.height()) == size
+                plane.format() == chroma_fmt && (plane.width(), plane.height()) == size
             }
-            (None, Some(_)) | (Some(_), None) => false,
+            _ => false,
         };
         if !chroma_fits {
             return Err(ExternalTextureError::InvalidChromaPlane { expected, actual }.into());
@@ -595,6 +625,18 @@ impl ExternalTextureRegistry {
             let chroma_view = plane_view(
                 &texture,
                 wgpu::TextureFormat::Rg8Unorm,
+                wgpu::TextureAspect::Plane1,
+            );
+            (luma_view, Some((None, chroma_view)))
+        } else if format == wgpu::TextureFormat::P010 {
+            let luma_view = plane_view(
+                &texture,
+                wgpu::TextureFormat::R16Unorm,
+                wgpu::TextureAspect::Plane0,
+            );
+            let chroma_view = plane_view(
+                &texture,
+                wgpu::TextureFormat::Rg16Unorm,
                 wgpu::TextureAspect::Plane1,
             );
             (luma_view, Some((None, chroma_view)))
