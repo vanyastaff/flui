@@ -276,8 +276,10 @@ pub enum SurfaceRefusal {
     /// A side is zero or past the device's largest texture.
     #[error("the surface's size is outside what the GPU device can sample")]
     Size,
-    /// The planes do not fit the format: their count, a stride or an offset.
-    #[error("the surface's planes do not fit its format")]
+    /// The memory does not fit the format: a plane's count, stride or offset,
+    /// or a shared resource's dimension, size, level, layer or sample count,
+    /// pixel format, layout or usage.
+    #[error("the surface's memory does not fit its format")]
     Layout,
     /// The driver refused the import.
     #[error("the GPU driver refused the surface")]

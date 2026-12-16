@@ -4,8 +4,9 @@
 //! Each platform's import goes through `wgpu::hal`: the backend wraps the
 //! producer's memory in its own texture object, and wgpu takes that object
 //! as a `wgpu::Texture` the registry validates and samples like any other.
-//! Linux DMA-BUFs on Vulkan are built; a surface of any other memory, or on a
-//! device without the import, is refused with a typed [`SurfaceRefusal`].
+//! Linux DMA-BUFs on Vulkan and Windows DXGI shared handles on Direct3D 12 are
+//! built; a surface of any other memory, or on a device without the import, is
+//! refused with a typed [`SurfaceRefusal`].
 
 use flui_layer::{SurfaceAccess, SurfaceRefusal};
 
@@ -27,7 +28,7 @@ pub(crate) type SurfaceImporter =
 ///
 /// # Errors
 /// [`SurfaceRefusal::Unsupported`] where the device's backend has no import
-/// for the memory, [`SurfaceRefusal::Layout`] for planes that do not fit the
+/// for the memory, [`SurfaceRefusal::Layout`] for memory that does not fit the
 /// format, [`SurfaceRefusal::Driver`] when the driver refuses.
 pub(crate) fn import_surface(
     device: &wgpu::Device,
@@ -451,11 +452,18 @@ mod dxgi {
 
         // SAFETY: `resource` is a live `ID3D12Resource` returned by `OpenSharedHandle`.
         let desc = unsafe { resource.GetDesc() };
-        if desc.Width != u64::from(width)
-            || desc.Height != height
-            || desc.DepthOrArraySize != 1
-            || desc.SampleDesc.Count != 1
-        {
+        let shape = super::SharedResource {
+            dimension: desc.Dimension.0,
+            width: desc.Width,
+            height: desc.Height,
+            layers: desc.DepthOrArraySize,
+            levels: desc.MipLevels,
+            samples: desc.SampleDesc.Count,
+            format: desc.Format.0,
+            layout: desc.Layout.0,
+            flags: desc.Flags.0,
+        };
+        if !shape.is_sampled_as(format, (width, height)) {
             return Err(SurfaceRefusal::Layout);
         }
 
@@ -465,7 +473,8 @@ mod dxgi {
             depth_or_array_layers: 1,
         };
         // SAFETY: `resource` was opened on this D3D12 device with the validated
-        // 2D extent and sample count above, and ownership of this COM reference
+        // 2D dimension, extent, single level and layer, sample count and format
+        // checked above, and ownership of this COM reference
         // transfers into `hal_texture`.
         let hal_texture = unsafe {
             wgpu::hal::dx12::Device::texture_from_raw(
@@ -479,8 +488,8 @@ mod dxgi {
             )
         };
         // SAFETY: `hal_texture` wraps the D3D12 resource opened on this device
-        // with matching size, format, mip count and sample count. Its texels
-        // are the producer's, so `cleared = true` preserves them, and
+        // with the size, format, mip count and sample count checked above. Its
+        // texels are the producer's, so `cleared = true` preserves them, and
         // `UNINITIALIZED` lets wgpu emit the initial barrier from COMMON.
         let first = unsafe {
             device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
@@ -504,5 +513,166 @@ mod dxgi {
             first,
             chroma: None,
         })
+    }
+}
+
+/// The fields of a shared resource's `D3D12_RESOURCE_DESC` that decide
+/// whether wgpu may wrap it as a surface's texture, as their raw values so
+/// that the check runs, and is tested, on every host.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug)]
+struct SharedResource {
+    dimension: i32,
+    width: u64,
+    height: u32,
+    layers: u16,
+    levels: u16,
+    samples: u32,
+    format: i32,
+    layout: i32,
+    flags: i32,
+}
+
+#[cfg(any(windows, test))]
+impl SharedResource {
+    /// `D3D12_RESOURCE_DIMENSION_TEXTURE2D`.
+    const TEXTURE_2D: i32 = 3;
+    /// `D3D12_TEXTURE_LAYOUT_UNKNOWN`, the driver's own tiling; a row-major
+    /// or swizzled layout cannot be read through a shader resource view.
+    const DRIVER_LAYOUT: i32 = 0;
+    /// `D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE`.
+    const DENY_SHADER_RESOURCE: i32 = 0x8;
+
+    /// Whether wgpu may wrap the resource as a sampled texture of `format`
+    /// and `size`: the producer's handle is untrusted, and wgpu reads and
+    /// tracks the resource as exactly one 2D level and layer of one sample
+    /// in that format, so anything else would be read as texels it does not
+    /// hold.
+    fn is_sampled_as(self, format: wgpu::TextureFormat, (width, height): (u32, u32)) -> bool {
+        self.dimension == Self::TEXTURE_2D
+            && self.width == u64::from(width)
+            && self.height == height
+            && self.layers == 1
+            && self.levels == 1
+            && self.samples == 1
+            && dxgi_formats(format).contains(&self.format)
+            && self.layout == Self::DRIVER_LAYOUT
+            && self.flags & Self::DENY_SHADER_RESOURCE == 0
+    }
+}
+
+/// The `DXGI_FORMAT` values a shared resource may carry to be read as
+/// `format`: its typed `UNORM` value, and for the RGB formats their
+/// `TYPELESS` family, which a `UNORM` view reads. An `_SRGB` value is
+/// refused: a fully typed resource is read only in its own format.
+#[cfg(any(windows, test))]
+fn dxgi_formats(format: wgpu::TextureFormat) -> &'static [i32] {
+    /// `DXGI_FORMAT_R8G8B8A8_TYPELESS` and `_UNORM`.
+    const RGBA8: [i32; 2] = [27, 28];
+    /// `DXGI_FORMAT_B8G8R8A8_UNORM` and `_TYPELESS`.
+    const BGRA8: [i32; 2] = [87, 90];
+    /// `DXGI_FORMAT_NV12`.
+    const NV12: [i32; 1] = [103];
+    /// `DXGI_FORMAT_P010`.
+    const P010: [i32; 1] = [104];
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm => &RGBA8,
+        wgpu::TextureFormat::Bgra8Unorm => &BGRA8,
+        wgpu::TextureFormat::NV12 => &NV12,
+        wgpu::TextureFormat::P010 => &P010,
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SharedResource, dxgi_formats};
+
+    /// Each format a surface declares accepts only the `DXGI_FORMAT` values
+    /// whose texels it reads: an `_SRGB` twin, the other byte order, the other
+    /// Y'CbCr depth and a 16-bit float format are refused.
+    #[test]
+    fn a_shared_resource_is_read_only_as_its_own_dxgi_format() {
+        let rows: [(wgpu::TextureFormat, &[i32], &[i32]); 4] = [
+            (wgpu::TextureFormat::Rgba8Unorm, &[27, 28], &[29, 87, 10]),
+            (wgpu::TextureFormat::Bgra8Unorm, &[87, 90], &[91, 28, 10]),
+            (wgpu::TextureFormat::NV12, &[103], &[104, 28]),
+            (wgpu::TextureFormat::P010, &[104], &[103, 105]),
+        ];
+        for (format, accepted, refused) in rows {
+            for value in accepted {
+                assert!(
+                    dxgi_formats(format).contains(value),
+                    "{format:?} reads {value}"
+                );
+            }
+            for value in refused {
+                assert!(
+                    !dxgi_formats(format).contains(value),
+                    "{format:?} refuses {value}"
+                );
+            }
+        }
+        assert_eq!(
+            dxgi_formats(wgpu::TextureFormat::Rgba16Float),
+            &[] as &[i32]
+        );
+    }
+
+    /// A shared resource is wrapped only when every field of its descriptor
+    /// is the surface's: each field changed alone is refused.
+    #[test]
+    fn a_shared_resource_of_any_other_shape_is_refused() {
+        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        let fits = SharedResource {
+            dimension: SharedResource::TEXTURE_2D,
+            width: 64,
+            height: 32,
+            layers: 1,
+            levels: 1,
+            samples: 1,
+            format: 28,
+            layout: SharedResource::DRIVER_LAYOUT,
+            flags: 0,
+        };
+        assert!(fits.is_sampled_as(rgba, (64, 32)));
+        let others: [(&str, SharedResource); 10] = [
+            (
+                "a 3D texture",
+                SharedResource {
+                    dimension: 4,
+                    ..fits
+                },
+            ),
+            ("another width", SharedResource { width: 63, ..fits }),
+            ("another height", SharedResource { height: 33, ..fits }),
+            ("two layers", SharedResource { layers: 2, ..fits }),
+            ("two levels", SharedResource { levels: 2, ..fits }),
+            ("four samples", SharedResource { samples: 4, ..fits }),
+            ("an sRGB format", SharedResource { format: 29, ..fits }),
+            ("a row-major layout", SharedResource { layout: 1, ..fits }),
+            (
+                "no shader resource",
+                SharedResource {
+                    flags: SharedResource::DENY_SHADER_RESOURCE,
+                    ..fits
+                },
+            ),
+            (
+                "a render target that denies sampling",
+                SharedResource {
+                    flags: 0x1 | 0x8,
+                    ..fits
+                },
+            ),
+        ];
+        for (what, other) in others {
+            assert!(!other.is_sampled_as(rgba, (64, 32)), "{what} is refused");
+        }
+        let render_target = SharedResource { flags: 0x1, ..fits };
+        assert!(
+            render_target.is_sampled_as(rgba, (64, 32)),
+            "a render target may be sampled"
+        );
     }
 }

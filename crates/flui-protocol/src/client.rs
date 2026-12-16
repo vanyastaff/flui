@@ -90,7 +90,8 @@ pub enum CallError {
     /// input its lease holds; `released` says whether the agent answered that it did, never
     /// assumed.
     Unanswered {
-        /// Whether the call may have reached the application: an acting call is never resent.
+        /// Whether the call may have reached the application and is never resent: one that does
+        /// not repeat ([`Method::repeats`](crate::method::Method::repeats)).
         may_have_run: bool,
         /// Whether the agent answered that it released what the lease holds.
         released: bool,

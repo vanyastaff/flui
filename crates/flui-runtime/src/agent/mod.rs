@@ -33,10 +33,12 @@
 //! the act's effect. A conversation holds at most [`Limits::queue`] requests, those answered and
 //! not yet transmitted included, and one beyond that is answered `busy` at once. An answer the
 //! window has not given within the reply timeout, and as long again as the window may hold the
-//! request (a wait's timeout), answers `timeout`: with retry `soon` for a method that reads or
-//! only annotates, and with the `may_have_run` effect for one that acts, which is still queued
-//! and runs at the owner's next drain. An annotation is still queued too, and a resend shows
-//! what it showed: the window keeps only the last one.
+//! request (a wait's timeout), answers `timeout`. A request not yet sent to its window is not
+//! run and is retried `soon`. One sent is still queued and runs at the owner's next drain: a
+//! call that repeats (`Method::repeats`, ADR-0421 §4: it changes nothing of the app and passes or
+//! sets its hold) is retried `soon`, and any other answers the `may_have_run` effect, so a start
+//! is not made twice and a stop's report is not lost. A build status repeats: the window keeps
+//! only the last report, so a resend shows what the queued one does.
 //!
 //! Events of the conversation's subscriptions are written between answers, a bounded number at a
 //! time; a stream that is not read keeps its own events, and counts the ones it has no room for.

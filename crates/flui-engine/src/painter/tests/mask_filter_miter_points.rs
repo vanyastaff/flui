@@ -170,9 +170,9 @@ fn mask_filter_readback_arbitrary_path() {
 fn miter_limit_readback() {
     let (device, queue) = test_device_and_queue();
 
-    // Acute V pointing right with vertex at (60, 64): half-angle ~10 deg,
-    // miter ratio 1 / sin(10 deg) ~= 5.76. With stroke width 12, a full miter
-    // tip reaches x ~= 60 + 6 * 5.76 ~= 94.5, while a bevel stops near x = 66.
+    // Acute V pointing right with vertex at (60, 64): half-angle ~10.3 deg,
+    // miter ratio 1 / sin(10.3 deg) ~= 5.6. With stroke width 12, a full miter
+    // tip reaches x ~= 60 + 6 * 5.6 ~= 93.5, while a bevel stops near x = 61.
     let mut acute_v = Path::new();
     acute_v.move_to(Point::new(16.0, 56.0));
     acute_v.line_to(Point::new(60.0, 64.0));
@@ -211,6 +211,105 @@ fn miter_limit_readback() {
         bevel_cut[0], 0,
         "miter limit 2.0 must bevel acute corner before (80, 88), got {bevel_cut:?}"
     );
+}
+
+/// The miter limit is SVG's: a join keeps its miter while the miter's length, inner corner to
+/// outer tip, is at most `limit` stroke widths, `1 / sin(θ / 2)` for the angle `θ` between the
+/// segments. A right angle's ratio is √2, so it bevels at a limit of 1.2 and keeps its miter at
+/// exactly √2 and at 1.5; a limit of 1 or less, negative and zero included, bevels every join and
+/// draws. A dashed stroke whose one dash covers the path joins as the solid one does.
+#[test]
+fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
+    let (device, queue) = test_device_and_queue();
+    // A right angle with its outer corner at (88, 32) for a stroke 16 wide: the bevel cuts the
+    // corner along x - 80 + 40 - y = 8, so (83, 37) is inside the bevel and (86, 34) past it,
+    // inside the miter.
+    let mut right_angle = Path::new();
+    right_angle.move_to(Point::new(20.0, 40.0));
+    right_angle.line_to(Point::new(80.0, 40.0));
+    right_angle.line_to(Point::new(80.0, 100.0));
+    // The acute V of `miter_limit_readback`, ratio about 5.6: a miter reaches x ~= 93.5, a bevel
+    // stops near x = 61.
+    let mut acute_v = Path::new();
+    acute_v.move_to(Point::new(16.0, 56.0));
+    acute_v.line_to(Point::new(60.0, 64.0));
+    acute_v.line_to(Point::new(16.0, 72.0));
+    /// A stroked corner: where its body is drawn, where its bevel is, and where only its miter
+    /// reaches.
+    struct Corner<'a> {
+        path: &'a Path,
+        width: f64,
+        body: (u32, u32),
+        join: (u32, u32),
+        tip: (u32, u32),
+    }
+    let right = Corner {
+        path: &right_angle,
+        width: 16.0,
+        body: (40, 40),
+        join: (83, 37),
+        tip: (86, 34),
+    };
+    let acute = Corner {
+        path: &acute_v,
+        width: 12.0,
+        body: (30, 59),
+        join: (60, 64),
+        tip: (80, 64),
+    };
+    let cases = [
+        (&right, 1.5, true),
+        (&right, std::f64::consts::SQRT_2, true),
+        (&right, 1.2, false),
+        (&acute, 0.5, false),
+        (&acute, 0.0, false),
+        (&acute, -2.0, false),
+    ];
+    let solid_and_dashed = cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)]);
+    for ((corner, limit, mitred), dashed) in solid_and_dashed {
+        let Corner {
+            path,
+            width,
+            body: (body_x, body_y),
+            join: (join_x, join_y),
+            tip: (tip_x, tip_y),
+        } = *corner;
+        let paint = Paint::stroke(Color::RED, width)
+            .with_stroke_join(StrokeJoin::Miter)
+            .with_stroke_miter_limit(limit);
+        let paint = if dashed {
+            paint.with_dash(vec![1000.0, 1.0], 0.0)
+        } else {
+            paint
+        };
+        let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+            painter.draw_path(path, &paint);
+        });
+        let body = pixel_at(&rgba, SIZE, body_x, body_y);
+        let tip = pixel_at(&rgba, SIZE, tip_x, tip_y);
+        let join = pixel_at(&rgba, SIZE, join_x, join_y);
+        assert!(
+            join[0] > 200,
+            "limit {limit}, dashed {dashed}: the join is filled at ({join_x}, {join_y}), got {join:?}"
+        );
+        assert!(
+            body[0] > 200,
+            "limit {limit}, dashed {dashed}: the stroke is drawn at ({body_x}, {body_y}), got {body:?}"
+        );
+        if mitred {
+            assert!(
+                tip[0] > 200,
+                "limit {limit}, dashed {dashed}: the join keeps its miter at ({tip_x}, {tip_y}), got {tip:?}"
+            );
+        } else {
+            assert_eq!(
+                tip[0], 0,
+                "limit {limit}, dashed {dashed}: the join is bevelled before ({tip_x}, {tip_y}), got {tip:?}"
+            );
+        }
+    }
 }
 
 /// `PointMode::Points` fills solid discs for `StrokeCap::Round` and solid

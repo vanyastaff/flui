@@ -55,6 +55,7 @@ pub mod testing;
 pub mod trace;
 mod window;
 
+pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
 pub use connection::socket::Endpoint;
 pub use driver::Driver;

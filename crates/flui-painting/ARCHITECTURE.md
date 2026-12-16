@@ -912,12 +912,16 @@ painted paragraph's; `an_empty_paragraph_measures_a_line_of_its_style`
 **Rule:** with `bundled-fonts`, every `FontCollection` holds the bundled
 Roboto and binds sans-serif, serif, cursive, fantasy, monospace and system-ui
 to it. A host feed (decision 17) binds only a generic the collection leaves
-unbound, so it rebinds none of these, and never adds a host face of a family
-the collection holds, so a host "Roboto" never joins the bundled one. Text
-whose style names no family, names "Roboto" or names a generic is measured,
-painted and given carets in the bundled Roboto Regular on every host; paint
-synthesizes a bold weight on it (decisions 10 and 18). Without
-`bundled-fonts` an unbound generic takes the host scan's pick (decision 8).
+unbound, so it rebinds none of these. A host face of "Roboto" joins the
+bundled family only at SemiBold or heavier, with a width, style and weight
+the bundle lacks (ADR-0451), so a host's Roboto Bold joins and its Regular,
+Medium, Light and Italic do not.
+Text whose style names no family, names "Roboto" or names a generic is
+measured, painted and given carets in the bundled Roboto Regular on every host
+below SemiBold; at SemiBold and heavier it takes the host's heavier Roboto
+where one joined, and otherwise paint synthesizes the weight on Regular
+(decisions 10 and 18). Without `bundled-fonts` an unbound generic takes the
+host scan's pick (decision 8).
 
 **Flutter:** the default family is the platform's (Segoe UI on Windows, the
 system font on Apple platforms, Roboto on Android). Recalled, not checked
@@ -933,21 +937,24 @@ default text is the same face on every host and in every collection.
 
 - default text is Roboto; an app that wants the host's face names the family,
   which the fed collection measures in that face (decision 17);
-- a weight from SemiBold up in the default family, in "Roboto" or in a generic paints as
-  Regular synthetically emboldened by the weight it lacks, because only Regular is bundled
-  (decision 10); a medium weight paints as Regular. Those runs are
-  wider than Regular by the advance the bold adds;
+- a weight from SemiBold up in the default family, in "Roboto" or in a generic paints in
+  the host's own heavier Roboto where the host has one, and otherwise as Regular
+  synthetically emboldened by the weight it lacks, wider than Regular by the advance the
+  bold adds (decision 10), so bold text measures differently on a host with Roboto Bold
+  (ADR-0451); a medium weight paints as Regular;
 - `monospace` is the proportional Roboto, so `RenderErrorBox` and
   `flui-material`'s error style lose their fixed pitch.
 
 Locked by the default-family, monospace and bold rows of
 `parley_metrics_round_to_todays_baseline` (`tests/parley_metrics_oracle.rs`),
 which fail when a row measures in another face than the bundled Roboto
-Regular; by `a_host_copy_of_a_bundled_family_is_not_fed`
-(`src/text_layout/context.rs`), which feeds a host "Roboto" at 400 and 700 and
-fails when the feed stops skipping a held family (bold Roboto then measures in
-the host face); and by `a_missing_path_is_skipped_and_the_feed_completes`
-(same file), which fails when the feed rebinds a bound generic.
+Regular; by `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`
+(`src/text_layout/context.rs`), which feeds a host "Roboto" at 300, 400, 500,
+700 twice and as a variable face and fails when 300, 400 or 500 measures in a
+host face or 700 is not shaped on the first host Bold; by
+`only_a_family_this_build_embeds_takes_a_host_face` (same file); and by
+`a_missing_path_is_skipped_and_the_feed_completes` (same file), which fails
+when the feed rebinds a bound generic.
 
 ### 17. The app's collection is fed from one host scan, with FLUI's fallback lists
 
@@ -971,9 +978,11 @@ a file that panics on every read is skipped; a file replaced between that
 read and the registration is not covered. The scan is fontdb's: the platform's font
 directories, and fontconfig's configuration where there is one. The
 collection holds the bundled faces, then every face the scan found whose
-family it does not already hold and that is not "Material Icons" or
-"CupertinoIcons" (ADR-0397 §2: an icon draws the face the build embeds or the
-app registers, never a host copy), read from the same files. A generic it
+family it does not already hold, or whose family is the bundled Roboto and
+which adds a SemiBold or heavier face Roboto lacks (decision 16), and that is
+not "Material Icons" or "CupertinoIcons" (ADR-0397 §2: an icon draws the face
+the build embeds or the app registers, never a host copy), read from the same
+files. A generic it
 leaves unbound takes the scan's pick for it, system-ui taking sans-serif's
 (decision 16). A style's family is resolved by one rule, `resolve_family_name`
 (decision 8), over the families the collection holds, spelled exactly:
@@ -1032,8 +1041,10 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
   sans-serif family alone there; unverified, since Android is clippy-only here.
 - A family name fontdb records in another language only (fontique keeps the
   English or first name) is not found by the family rule's exact match.
-- A host copy of a family the build embeds (Roboto, under `bundled-fonts`) is
-  not fed, so one family never mixes two copies. Material Icons and
+- A host face of the embedded Roboto joins it only with a width, style and
+  weight the bundle lacks, so the bundled Regular is never replaced and bold
+  text takes a host's Roboto Bold (ADR-0451); a family the app registered
+  takes no host face. Material Icons and
   CupertinoIcons are never fed, embedded or not (`EMBEDDED_ICON_FAMILIES`):
   an icon draws the face FLUI pins or the one the app registers, never the
   copy a host happens to have; an app that wants a host's own icon font

@@ -154,7 +154,7 @@ pub(crate) fn greeted_as(
 }
 
 /// The handle of the one window `session` can name, asked for as a client does.
-fn listed_window(
+pub(crate) fn listed_window(
     session: &mut Session,
     host: &mut HeadlessHost,
     now: Instant,

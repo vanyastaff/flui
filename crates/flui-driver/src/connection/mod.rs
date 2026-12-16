@@ -21,9 +21,10 @@ use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine};
 use flui_protocol::error::Retry;
 use flui_protocol::events::Event;
-use flui_protocol::method::MethodEffect;
+use flui_protocol::method::Method;
 use flui_protocol::session::{Hello, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -47,9 +48,9 @@ const EVENT_ROOM: usize = 1024;
 pub(crate) struct Call {
     /// The wire name.
     pub(crate) method: &'static str,
-    /// What the method can change: an acting call that gets no answer is reported
-    /// `may_have_run`, never resent.
-    pub(crate) effect: MethodEffect,
+    /// Whether it may be sent again when its answer does not arrive ([`Method::repeats`]): one
+    /// that does not is reported `may_have_run`, never resent.
+    pub(crate) repeats: bool,
     /// Its parameters.
     pub(crate) params: Value,
     /// How long the answer may take: the agent's reply bound, and as long again as the app may
@@ -138,18 +139,18 @@ pub(crate) fn hear(bytes: &[u8], waiting: Option<u64>) -> Result<Heard> {
     })
 }
 
-/// What a call that got no answer within its budget fails with: a call that changes the app may
-/// have run and is never resent; a read or an annotation is asked again (ADR-0395).
+/// What a call that got no answer within its budget fails with (ADR-0421 §4): one that does not
+/// [repeat](Method::repeats) may have run and is never resent; one that repeats (a read, a build
+/// status) is asked again.
 pub(crate) fn unanswered(call: &Call) -> Error {
-    let effect = call.effect.changes_app().then(|| {
+    let effect = (!call.repeats).then(|| {
         Effect::new(EffectKind::MayHaveRun)
             .detail("the request was accepted and is still queued; read the tree for its effect")
     });
-    // A read or an annotation can be asked again; an act is never resent as it stands.
-    let retry = if effect.is_some() {
-        Retry::Never
-    } else {
+    let retry = if call.repeats {
         Retry::Soon
+    } else {
+        Retry::Never
     };
     Error::Timeout {
         awaited: crate::error::Awaited::Agent,
@@ -161,6 +162,41 @@ pub(crate) fn unanswered(call: &Call) -> Error {
         ),
         retry,
     }
+}
+
+/// Whether a call of the table's `method` with `params` may be sent again when its answer did not
+/// arrive: [`Method::repeats`] of its row, read from the parameters as the wire spells them
+/// (ADR-0421 §4). A method the table does not hold, and parameters its row does not read, do not
+/// repeat.
+#[must_use]
+pub fn call_repeats(method: &str, params: &Value) -> bool {
+    parsed_call_repeats(method, params).unwrap_or(false)
+}
+
+/// [`Method::repeats`] of `method`'s row for `params`, or `None` when the table does not hold
+/// `method` or its row's parameters do not read `params` (a trace of an older protocol).
+pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> {
+    fn repeats<M: Method>(params: &Value) -> Option<bool>
+    where
+        M::Params: serde::de::DeserializeOwned,
+    {
+        M::Params::deserialize(params)
+            .ok()
+            .map(|params| M::repeats(&params))
+    }
+    macro_rules! rows {
+        ($(
+            $(#[$meta:meta])*
+            $ty:ident = $name:literal, $served:ident $(($scope:ident))?, $effect:ident,
+                $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;
+        )+) => {
+            match method {
+                $($name => repeats::<flui_protocol::method::$ty>(params),)+
+                _ => None,
+            }
+        };
+    }
+    flui_protocol::for_each_method!(rows)
 }
 
 /// Events waiting for the caller, the oldest dropped past [`EVENT_ROOM`].
@@ -194,25 +230,70 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::method::{Method as _, MethodEffect, OverlayShowBuildStatus};
+    use serde_json::json;
 
     use super::*;
 
-    /// A call that timed out may be asked again exactly when it leaves the app as it was: a read
-    /// or an annotation (ADR-0395), never an act.
+    /// A call that timed out may be asked again exactly when it repeats (ADR-0421 §4): a read and
+    /// a build status, which sets, go again; a start, a stop and an act are reported
+    /// `may_have_run`.
     #[test]
-    fn a_timed_out_call_is_resent_only_when_it_leaves_the_app_as_it_was() {
-        for effect in MethodEffect::ALL.iter().copied() {
+    fn a_timed_out_call_is_resent_only_when_it_repeats() {
+        let window = json!("w1");
+        let cases = [
+            ("window.snapshot", json!({ "window": window }), true),
+            (
+                "overlay.show_build_status",
+                json!({ "window": window, "state": "building" }),
+                true,
+            ),
+            ("perf.start", json!({ "window": window }), false),
+            ("perf.stop", json!({ "window": window }), false),
+            (
+                "recording.start",
+                json!({ "window": window, "layers": ["input"] }),
+                false,
+            ),
+            (
+                "recording.stop",
+                json!({ "window": window, "recording": 1 }),
+                false,
+            ),
+            (
+                "events.subscribe",
+                json!({ "events": [{ "event": "window.frame", "window": window }] }),
+                false,
+            ),
+            (
+                "events.unsubscribe",
+                json!({ "window": window, "subscription": 1 }),
+                false,
+            ),
+            (
+                "clock.set",
+                json!({ "window": window, "request": { "step_ms": 16 } }),
+                false,
+            ),
+            ("no.such_method", json!({}), false),
+        ];
+        for (method, params, again) in cases {
             let call = Call {
-                method: OverlayShowBuildStatus::NAME,
-                effect,
-                params: Value::Null,
+                method,
+                repeats: call_repeats(method, &params),
+                params,
                 budget: Duration::from_millis(5),
             };
-            let Error::Timeout { effect: ran, .. } = unanswered(&call) else {
+            let Error::Timeout {
+                effect: ran, retry, ..
+            } = unanswered(&call)
+            else {
                 panic!("a timeout answers Error::Timeout");
             };
-            assert_eq!(ran.is_some(), effect.changes_app(), "{effect:?}");
+            assert_eq!(
+                (ran.is_some(), retry),
+                (!again, if again { Retry::Soon } else { Retry::Never }),
+                "{method}"
+            );
         }
     }
 }

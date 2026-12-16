@@ -9,6 +9,8 @@
   [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md) "Decision"
   only (the clause that the embedded faces, each icon family among them, sit behind
   `bundled-fonts`)
+- **Superseded-by:** [ADR-0451](ADR-0451-a-host-face-joins-the-bundled-family-at-a-heavier-weight-it-lacks.md)
+  for §2's "never adds a host face of a family the collection holds", for the bundled Roboto
 - **Related:** [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md) (an official package builds
   on `flui-sdk` alone, so a face reaches it through an SDK feature);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (no process-global state, which rules a
@@ -84,7 +86,8 @@ compile.
 ### §2. Every collection holds the faces the build embeds, and a host never supplies an icon family
 
 `FontCollection::new`, `with_host_fonts` and `with_host_feed` register each embedded face when the
-collection is built. A host feed never adds a host face of a family the collection holds, and
+collection is built. A host feed adds a host face of a family the collection holds only at a
+SemiBold or heavier weight the bundled Roboto lacks (ADR-0451), and
 never adds one of the two icon families (`EMBEDDED_ICON_FAMILIES`), whether or not the build
 embeds that face: with its feature off, the family is the application's to register with
 `register_font`, before the application starts so that the first frame has it.

@@ -86,10 +86,11 @@ pub(crate) struct CachedTexture {
     pub uv_rect: Option<[f32; 4]>,
     pub atlas_slot: Option<AtlasSlotRef>,
     pub mip_count: u32,
-    /// `true` when sampling uses hardware `textureSampleGrad` followed by post-fetch
-    /// straight-to-premultiplied conversion (`source_mode = 3`) rather than `textureLoad`
-    /// mip-0 software bilinear (`source_mode = 2`): true for multi-level mip pyramids
-    /// and hardware block-compressed `KTX2` textures.
+    /// `true` when the texture can be read by the hardware sampler through its levels
+    /// (`textureSampleGrad`, then straight-to-premultiplied conversion, `source_mode = 3`):
+    /// multi-level mip pyramids and block-compressed `KTX2` textures. Only a draw at
+    /// `FilterQuality::Medium` or `High` reads them so; `Low` reads level zero with
+    /// `textureLoad` software bilinear (`source_mode = 2`) and `None` its nearest texel.
     pub hardware_sampled: bool,
 }
 
