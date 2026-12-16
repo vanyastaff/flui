@@ -213,6 +213,38 @@ fn miter_limit_readback() {
     );
 }
 
+/// A miter ratio is never below 1, so a limit below 1 bevels every join, as Skia's stroker
+/// does at a limit of 1 or less; Lyon refuses such a limit with a panic, so the engine hands it
+/// 1, the least limit that bevels the same joins. A negative limit bevels too.
+#[test]
+fn a_miter_limit_below_one_bevels_every_join() {
+    let (device, queue) = test_device_and_queue();
+    // The acute V of `miter_limit_readback`: a miter would reach x ~= 94.5, a bevel stops
+    // near x = 66.
+    let mut acute_v = Path::new();
+    acute_v.move_to(Point::new(16.0, 56.0));
+    acute_v.line_to(Point::new(60.0, 64.0));
+    acute_v.line_to(Point::new(16.0, 72.0));
+    for limit in [0.5, 0.0, -2.0] {
+        let paint = Paint::stroke(Color::RED, 12.0)
+            .with_stroke_join(StrokeJoin::Miter)
+            .with_stroke_miter_limit(limit);
+        let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+            painter.draw_path(&acute_v, &paint);
+        });
+        let stroke = pixel_at(&rgba, SIZE, 30, 59);
+        let past_bevel = pixel_at(&rgba, SIZE, 80, 64);
+        assert!(
+            stroke[0] > 200,
+            "limit {limit}: the stroke is drawn at (30, 59), got {stroke:?}"
+        );
+        assert_eq!(
+            past_bevel[0], 0,
+            "limit {limit}: the join is bevelled before (80, 64), got {past_bevel:?}"
+        );
+    }
+}
+
 /// `PointMode::Points` fills solid discs for `StrokeCap::Round` and solid
 /// centered squares (respecting the active transform) for `StrokeCap::Square`
 /// and `StrokeCap::Butt` (ADR-0455 §4).

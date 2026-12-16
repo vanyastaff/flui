@@ -476,15 +476,19 @@ impl Tessellator {
         self.tessellate_stroke_events(path.iter(), paint)
     }
 
-    /// Validated stroke miter limit from `paint` (ADR-0455 §3).
+    /// The miter limit Lyon is handed for `paint` (ADR-0455 §3). A miter's
+    /// ratio of length to stroke width is never below 1, so a finite limit
+    /// below 1, negative included, bevels every join, as Skia's stroker does at
+    /// a limit of 1 or less; Lyon panics on a limit below 1, so it gets 1, the
+    /// least limit that bevels the same joins.
     fn stroke_miter_limit(paint: &Paint) -> Result<f32> {
         let limit = paint.stroke_miter_limit;
-        if !limit.is_finite() || limit < 0.0 {
+        if !limit.is_finite() {
             return Err(TessellationError::StrokeFailed(
-                "stroke_miter_limit must be finite and non-negative".to_owned(),
+                "stroke_miter_limit must be finite".to_owned(),
             ));
         }
-        Ok(limit as f32)
+        Ok(limit.max(1.0) as f32)
     }
 
     fn tessellate_stroke_events(

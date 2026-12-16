@@ -134,9 +134,12 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
 hashes `stroke_miter_limit.to_bits()`.
 
 Both stroke tessellation sites in `crates/flui-engine/src/record/tessellator.rs` read
-`paint.stroke_miter_limit` instead of `4.0`. A non-finite or negative value records
-`GeometryError::NonFinite` (matching non-finite stroke widths); a finite non-negative value
-passes directly to Lyon's `StrokeOptions::with_miter_limit`.
+`paint.stroke_miter_limit` instead of `4.0`. A non-finite value records `GeometryError::NonFinite`
+(matching non-finite stroke widths). A miter's ratio of length to stroke width is never below 1,
+so a finite limit below 1, negative included, bevels every join, as Skia's stroker does at a
+limit of 1 or less; Lyon's `StrokeOptions::with_miter_limit` panics on a limit below 1, so the
+tessellator hands it `max(limit, 1.0)`, which bevels the same joins
+(`a_miter_limit_below_one_bevels_every_join`).
 
 ### §4 Square points in `PointMode::Points`
 

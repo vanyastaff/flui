@@ -147,7 +147,9 @@ pub struct Paint {
     /// Stroke join style.
     pub stroke_join: StrokeJoin,
 
-    /// Miter join length limit (default `4.0`, ADR-0455 §3).
+    /// The longest a miter join may be, as a multiple of the stroke width,
+    /// before it is bevelled (default `4.0`, ADR-0455 §3); a limit of 1 or
+    /// less bevels every join.
     pub stroke_miter_limit: f64,
 
     /// Blend mode.
