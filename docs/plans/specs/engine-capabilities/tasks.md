@@ -34,7 +34,7 @@
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | новый | не начата | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | новый | не начата | T2 |
 | T10. Цвет источников и дизеринг | EC7 | новый, дополняет ADR-0256 | не начата | нет |
-| T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 §7 | в работе: импорт `DxgiSharedHandle` на Windows Direct3D 12 построен (`import::dxgi`, multi-planar NV12 views, `a_handle_that_is_no_dxgi_surface_is_refused_by_the_device`); остались `IOSurface`, `AHardwareBuffer`, `GPUExternalTexture`, `P010` | нет |
+| T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 §7 | в работе: импорт `DxgiSharedHandle` на Windows Direct3D 12 и формат 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`) построены; остались `IOSurface`, `AHardwareBuffer`, `GPUExternalTexture` | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | новый | не начата | нет |
 | T13. Потолок памяти движка | EC11 | новый | не начата | нет |
 | T14. Оверлеи и Tracy | EC12 | новый | не начата | T5 |

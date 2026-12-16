@@ -91,13 +91,47 @@ impl YuvColor {
     /// undoes the range scaling and the luma weighting, nothing else.
     #[must_use]
     pub fn rgb_rows(self) -> [[f32; 4]; 3] {
-        let (kr, kb) = self.matrix.coefficients();
-        let kg = 1.0 - kr - kb;
-        // Y' = luma_scale * y + luma_bias, C' = chroma_scale * c + chroma_bias.
         let (luma_scale, luma_bias, chroma_scale, chroma_bias) = match self.range {
             YuvRange::Limited => (255.0 / 219.0, -16.0 / 219.0, 255.0 / 224.0, -128.0 / 224.0),
             YuvRange::Full => (1.0, 0.0, 1.0, -128.0 / 255.0),
         };
+        self.build_rgb_rows(luma_scale, luma_bias, chroma_scale, chroma_bias)
+    }
+
+    /// The rows of the affine map from `(y, cb, cr, 1)` for 10-bit P010 samples
+    /// stored in the top 10 bits of 16-bit unorm textures (`code10 << 6`,
+    /// divided by 65535 as `R16Unorm`/`Rg16Unorm` return them).
+    #[must_use]
+    pub fn rgb_rows_p010(self) -> [[f32; 4]; 3] {
+        // 10-bit limited range: luma 64..=940 (4096..=60160 in u16),
+        // chroma 64..=960 (4096..=61440 in u16, zero at 512 << 6 = 32768).
+        // 10-bit full range: 0..=1023 (0..=65472 in u16, chroma zero at 32768).
+        let (luma_scale, luma_bias, chroma_scale, chroma_bias) = match self.range {
+            YuvRange::Limited => (
+                65535.0 / 56064.0,
+                -4096.0 / 56064.0,
+                65535.0 / 57344.0,
+                -32768.0 / 57344.0,
+            ),
+            YuvRange::Full => (
+                65535.0 / 65472.0,
+                0.0,
+                65535.0 / 65472.0,
+                -32768.0 / 65472.0,
+            ),
+        };
+        self.build_rgb_rows(luma_scale, luma_bias, chroma_scale, chroma_bias)
+    }
+
+    fn build_rgb_rows(
+        self,
+        luma_scale: f64,
+        luma_bias: f64,
+        chroma_scale: f64,
+        chroma_bias: f64,
+    ) -> [[f32; 4]; 3] {
+        let (kr, kb) = self.matrix.coefficients();
+        let kg = 1.0 - kr - kb;
         let red_cr = 2.0 * (1.0 - kr);
         let blue_cb = 2.0 * (1.0 - kb);
         let green_cb = -blue_cb * kb / kg;
@@ -126,6 +160,11 @@ pub enum SurfaceFormat {
     /// Cb, Cr at half of it in each direction, rounded up (4:2:0), as a
     /// hardware video decoder or a camera produces.
     Nv12(YuvColor),
+    /// Two planes: 10-bit luma stored in the high bits of 16-bit unorm words
+    /// (`code << 6`) at the surface's size, then interleaved 10-bit Cb, Cr in
+    /// the high bits of 16-bit unorm words at half of it in each direction,
+    /// rounded up (4:2:0), as a 10-bit hardware video decoder produces.
+    P010(YuvColor),
 }
 
 impl SurfaceFormat {
@@ -134,7 +173,7 @@ impl SurfaceFormat {
     pub const fn plane_count(self) -> usize {
         match self {
             Self::Rgba8(_) | Self::Bgra8(_) => 1,
-            Self::Nv12(_) => 2,
+            Self::Nv12(_) | Self::P010(_) => 2,
         }
     }
 }
@@ -522,6 +561,69 @@ mod tests {
                         (got - want).abs() <= 2,
                         "{matrix:?} {range:?} {code:?} decodes to {decoded:?}, not {rgb:?}"
                     );
+                }
+            }
+        }
+    }
+
+    fn encode_p010(color: YuvColor, [r, g, b]: [f64; 3]) -> [u16; 3] {
+        let (kr, kb) = color.matrix.coefficients();
+        let kg = 1.0 - kr - kb;
+        let y_norm = kr * r + kg * g + kb * b;
+        let cb_norm = (b - y_norm) / (2.0 * (1.0 - kb));
+        let cr_norm = (r - y_norm) / (2.0 * (1.0 - kr));
+        let (y10, cb10, cr10) = match color.range {
+            YuvRange::Limited => (
+                (64.0 + 876.0 * y_norm).round(),
+                (512.0 + 896.0 * cb_norm).round(),
+                (512.0 + 896.0 * cr_norm).round(),
+            ),
+            YuvRange::Full => (
+                (1023.0 * y_norm).round(),
+                (512.0 + 1023.0 * cb_norm).round(),
+                (512.0 + 1023.0 * cr_norm).round(),
+            ),
+        };
+        [
+            ((y10.clamp(0.0, 1023.0) as u16) << 6),
+            ((cb10.clamp(0.0, 1023.0) as u16) << 6),
+            ((cr10.clamp(0.0, 1023.0) as u16) << 6),
+        ]
+    }
+
+    #[test]
+    fn each_matrix_and_range_decodes_p010_codes() {
+        let matrices = [YuvMatrix::Bt601, YuvMatrix::Bt709, YuvMatrix::Bt2020];
+        let ranges = [YuvRange::Limited, YuvRange::Full];
+        let colors = [
+            ([0.0, 0.0, 0.0], [0, 0, 0]),
+            ([1.0, 1.0, 1.0], [255, 255, 255]),
+            ([1.0, 0.0, 0.0], [255, 0, 0]),
+            ([0.0, 1.0, 0.0], [0, 255, 0]),
+            ([0.0, 0.0, 1.0], [0, 0, 255]),
+        ];
+        for matrix in matrices {
+            for range in ranges {
+                let yuv_color = YuvColor::new(matrix, range);
+                let rows = yuv_color.rgb_rows_p010();
+                for (rgb_f, want_rgb) in colors {
+                    let [y, cb, cr] = encode_p010(yuv_color, rgb_f);
+                    let sample = [
+                        f32::from(y) / 65535.0,
+                        f32::from(cb) / 65535.0,
+                        f32::from(cr) / 65535.0,
+                        1.0,
+                    ];
+                    let decoded = rows.map(|row| {
+                        let value: f32 = row.iter().zip(sample).map(|(k, s)| k * s).sum();
+                        (value.clamp(0.0, 1.0) * 255.0).round() as i32
+                    });
+                    for (got, want) in decoded.into_iter().zip(want_rgb) {
+                        assert!(
+                            (got - want).abs() <= 1,
+                            "P010 {matrix:?} {range:?} {rgb_f:?} decodes to {decoded:?}, not {want_rgb:?}"
+                        );
+                    }
                 }
             }
         }
