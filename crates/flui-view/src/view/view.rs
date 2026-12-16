@@ -153,57 +153,52 @@ pub trait View: Any + 'static {
         }
     }
 
-    /// Typed memoization short-circuit.
+    /// Whether this view, offered to an element that holds `held`, builds what `held` built.
     ///
-    /// Returns `true` if a same-type, same-position rebuild can be **skipped**
-    /// because `self` is interchangeable with `prev` — i.e. both views would
-    /// produce identical output if built.
+    /// [`ViewComparison::Same`] skips the rebuild; [`ViewComparison::Differs`] and
+    /// [`ViewComparison::Uncompared`] take it. An uncompared rebuild is counted in the build
+    /// report's [`builds_uncompared`](crate::FrameBuildReport::builds_uncompared), the rebuilds a
+    /// comparison could have saved (ADR-0454).
     ///
     /// # Default
     ///
-    /// `false`: the offered view is taken and built. Skipping a rebuild whose
-    /// output would have differed shows stale content, so a view type skips
-    /// only where it states that two of its values are interchangeable.
+    /// `Uncompared { field: None }`: the offered view is taken and built. Skipping a rebuild whose
+    /// output would have differed shows stale content, so a view type answers `Same` only where
+    /// it states that two of its values are interchangeable.
     ///
     /// # Opting in
     ///
-    /// A view type that derives `StatelessView` or `StatefulView` gets this
-    /// method from the derive: the type's own `PartialEq` where it has one
-    /// (ADR-0412), and else its fields compared one by one, each through
-    /// [`crate::ViewValue`] (ADR-0448). A field nothing
-    /// can compare (a callback, a shared cell, a child view) takes the
-    /// rebuild. That comparison has to see everything `build` reads. A
-    /// `PartialEq` that leaves a field out, or a field that is a cell the
-    /// view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over a
-    /// change and the view is not built again: such a type is marked
-    /// `#[view(always_rebuild)]`, which keeps this default, or reads the value
-    /// through a signal. A view that implements `View` by hand overrides the
-    /// method, and [`crate::Memo<V>`] wraps a `PartialEq` view whose type the
-    /// caller does not own. `View` itself carries no `PartialEq` bound (the
-    /// Druid trap).
+    /// A view type that derives `StatelessView` or `StatefulView` gets this method from the
+    /// derive: the type's own `PartialEq` where it has one (ADR-0412), and else its fields
+    /// compared one by one, each through [`crate::ViewValue`] (ADR-0448). A field that differs
+    /// answers `Differs`; else a field nothing can compare (a callback, a shared cell, a child
+    /// view) answers `Uncompared` with its name. That comparison has to see everything `build`
+    /// reads. A `PartialEq` that leaves a field out, or a field that is a cell the view shares
+    /// (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over a change and the view is not built
+    /// again: such a type is marked `#[view(always_rebuild)]`, which keeps this default, or reads
+    /// the value through a signal. A view that implements `View` by hand overrides the method,
+    /// and [`crate::Memo<V>`] wraps a `PartialEq` view whose type the caller does not own.
+    /// `View` itself carries no `PartialEq` bound (the Druid trap).
     ///
-    /// An element that skips still takes the equal view it was offered, so a
-    /// later build of its own reads the latest one.
+    /// An element that skips still takes the equal view it was offered, so a later build of its
+    /// own reads the latest one.
     ///
-    /// # Opposite polarity to `can_update`
+    /// # Beside `can_update`
     ///
-    /// [`View::can_update`] is the *type + key matchability* gate:
-    /// can this element be *reused at all*? `should_skip_rebuild` is a
-    /// *content equality* short-circuit: given that the element **is**
-    /// being reused, can the rebuild be skipped? Do **not** merge them —
-    /// they answer different questions and operate at different points in
-    /// the dispatch pipeline.
+    /// [`View::can_update`] decides whether the element is reused at all, by type and key; this
+    /// method decides, for an element that is reused, whether it builds again. They run at
+    /// different points of the dispatch and stay two methods.
     ///
     /// # Object-safety
     ///
-    /// The `where Self: Sized` bound excludes this method from the `dyn View`
-    /// vtable, keeping `View` object-safe.
-    fn should_skip_rebuild(&self, prev: &Self) -> bool
+    /// The `where Self: Sized` bound excludes this method from the `dyn View` vtable, keeping
+    /// `View` object-safe.
+    fn compare(&self, held: &Self) -> crate::ViewComparison
     where
         Self: Sized,
     {
-        let _ = prev;
-        false
+        let _ = held;
+        crate::ViewComparison::Uncompared { field: None }
     }
 
     /// The key this view is matched by, if it has one: a parent keeps the element of a keyed

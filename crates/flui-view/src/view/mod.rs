@@ -17,6 +17,7 @@
 //! - [`ErrorView`] - View displayed when build fails
 
 mod animated;
+mod comparison;
 pub mod equal;
 mod error;
 mod inherited;
@@ -43,6 +44,7 @@ pub(crate) use error::recovery_view_for;
 // Each derive is exported beside the trait it serves, under the trait's name:
 // importing `StatelessView` brings the trait and `#[derive(StatelessView)]`
 // together, as `Clone` or `serde::Serialize` do.
+pub use comparison::ViewComparison;
 pub use equal::ViewValue;
 pub use flui_macros::{InheritedData, StatefulView, StatelessView, ViewValue};
 pub use inherited::{FieldMask, FieldSet, InheritedData, InheritedView};

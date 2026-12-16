@@ -68,6 +68,7 @@ use super::{
     generic::ElementCore,
     unified::Element,
 };
+use crate::ViewComparison;
 use crate::{
     BoxedView, ElementOwner,
     context::BuildContext,
@@ -456,18 +457,20 @@ impl<R: PersistentHeaderRenderObject> View for PersistentHeaderView<R> {
         )))
     }
 
-    /// Skip when the delegate is the same instance, or when a distinct
-    /// delegate declares the swap unobservable — `should_rebuild`'s contract
+    /// The same when the delegate is the same instance, or when a distinct
+    /// delegate declares the swap unobservable: `should_rebuild`'s contract
     /// obliges it to answer `true` if content *or extents* could differ, so
     /// skipping on `false` also safely skips the extent refresh.
-    fn should_skip_rebuild(&self, previous: &Self) -> bool {
+    fn compare(&self, previous: &Self) -> ViewComparison {
         // A fresh snap command must reach `update_render_object` even when
-        // the delegate is unchanged — skipping here would drop it.
+        // the delegate is unchanged; skipping here would drop it.
         if self.snap_command != previous.snap_command {
-            return false;
+            return ViewComparison::Differs;
         }
-        Rc::ptr_eq(&self.delegate, &previous.delegate)
-            || !self.delegate.should_rebuild(previous.delegate.as_ref())
+        ViewComparison::of_equal(
+            Rc::ptr_eq(&self.delegate, &previous.delegate)
+                || !self.delegate.should_rebuild(previous.delegate.as_ref()),
+        )
     }
 }
 

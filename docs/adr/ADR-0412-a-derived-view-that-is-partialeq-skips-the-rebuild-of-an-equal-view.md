@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-02)
 - **Date:** 2026-12-02
-- **Superseded-by:** [ADR-0448](ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md) for §1 only (a view without `PartialEq` compares field by field)
+- **Superseded-by:** [ADR-0448](ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md) for §1 only (a view without `PartialEq` compares field by field); [ADR-0454](ADR-0454-a-view-comparison-says-when-nothing-could-compare.md) for the method's shape in §1 and §3 (`View::compare -> ViewComparison` replaces `should_skip_rebuild -> bool`)
 - **Related:** [ADR-0245](ADR-0245-a-view-handed-back-unchanged-is-not-built-again.md) (the
   same view handed back is not built again; this record covers an equal view that is another
   value), [ADR-0074](ADR-0074-realm-scoped-signals.md) (§5.7: `build` is a function of the

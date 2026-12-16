@@ -512,7 +512,7 @@ impl SparseChildren {
                     };
                     // Mirrors the dense reconciler's post-update scheduling
                     // (`tree/id_reconcile.rs`): an update that left the child
-                    // clean (its own `should_skip_rebuild` memoization fired)
+                    // clean (its own `View::compare` answered the same)
                     // must not be pushed onto the build heap.
                     if let Some(node) = tree.get(live)
                         && node.element().is_dirty()

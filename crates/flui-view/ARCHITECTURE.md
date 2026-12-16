@@ -171,7 +171,7 @@ as it is visited. A parent that rebuilds for its own reasons (a focus edge, a
 route change) therefore rebuilds what it builds and hands the child it was given back
 as it is. Anything the child reads reaches it by its own schedule (state, an inherited
 value, a signal); a `build` reading something else no longer refreshes when an ancestor
-rebuilds. The identity check runs ahead of `should_skip_rebuild`, which compares
+rebuilds. The identity check runs ahead of `View::compare`, which compares
 equal-but-distinct views: the view derives write it from the type's `PartialEq` when it has one
 ([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md),
 `a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`) and else field by field through
@@ -180,7 +180,11 @@ equal-but-distinct views: the view derives write it from the type's `PartialEq` 
 `a_derived_view_without_partial_eq_compares_field_by_field`) unless the type is
 marked `#[view(always_rebuild)]`, and an element that skips takes the equal view it was offered
 (`a_skipped_row_builds_next_from_the_view_it_was_last_offered`); a hand-written
-`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by
+`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. A rebuild
+the comparison answered `Uncompared` for is counted in `FrameBuildReport::builds_uncompared`, and
+a debug build warns, once per view type, after a pass with many
+([ADR-0454](../../docs/adr/ADR-0454-a-view-comparison-says-when-nothing-could-compare.md),
+`a_rebuild_no_comparison_could_skip_is_counted`). Pinned by
 `flui-widgets` `a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes`
 (unchanged, rebuilt anew, unchanged but dependent) and
 `the_first_focus_gain_does_not_rebuild_the_app_under_a_drag`.

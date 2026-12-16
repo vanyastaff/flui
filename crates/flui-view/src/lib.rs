@@ -186,7 +186,7 @@ pub use view::{
     ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
     IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderView, RenderViewState, StatefulRenderView, StatefulView,
-    StatelessView, View, ViewExt, ViewState, ViewValue,
+    StatelessView, View, ViewComparison, ViewExt, ViewState, ViewValue,
 };
 
 // ============================================================================

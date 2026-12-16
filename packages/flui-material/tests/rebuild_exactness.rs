@@ -10,7 +10,7 @@
 //!
 //! ## Why a `StaticChild` wrapper is load-bearing here, not incidental
 //!
-//! FLUI's rebuild dispatch (`should_skip_rebuild`,
+//! FLUI's rebuild dispatch (`View::compare`,
 //! `crates/flui-view/src/view/view.rs`) rebuilds a view whose type does not
 //! say an equal value may stand for the old one. The derives compare a view
 //! by its `PartialEq` (ADR-0412) or field by field (ADR-0448); the views of
@@ -25,15 +25,15 @@
 //! dependents included, by brute force) and silently fail to catch a
 //! genuinely broken scoped-notify path.
 //!
-//! `StaticChild` (below) opts out explicitly — `should_skip_rebuild` always
-//! returns `true` — so the child subtree is proven inert to `Theme`'s own
+//! `StaticChild` (below) opts out explicitly: `compare` always
+//! answers `Same`, so the child subtree is proven inert to `Theme`'s own
 //! rebuild, and the *only* remaining channel through which a leaf can
 //! rebuild is `InheritedElement`'s dependents-notify path
 //! (`update_should_notify` + the per-element dependents set), which is
 //! exactly the mechanism this test exists to hold accountable. The child
 //! must be a stored value reused verbatim across the swap, not
 //! reconstructed — `StaticChild` is FLUI's explicit, opt-in mechanism for
-//! that (see `View::should_skip_rebuild`'s doc comment on `Memo<V>`, the
+//! that (see `View::compare`'s doc comment on `Memo<V>`, the
 //! general-purpose version of this opt-out).
 //!
 //! ## Falsification evidence (both directions, both restored)
@@ -46,7 +46,7 @@
 //!   (`left: 1, right: 2` on leaf 0) — proving the dependents' counters
 //!   genuinely move on a real pass and this is not a vacuously-passing test
 //!   where nothing ever rebuilds.
-//! - Neutralizing the `should_skip_rebuild` memoization bail in
+//! - Neutralizing the `View::compare` skip in
 //!   `dispatch_view_update` (`crates/flui-view/src/element/dispatch.rs`,
 //!   the exact channel `StaticChild` above relies on) fails the
 //!   *non-dependent* assertion (`left: 2, right: 1` on leaf 1) — proving a
@@ -60,7 +60,7 @@ use flui_material::{Theme, ThemeData};
 use flui_sdk::geometry::Size;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{BoxedView, ProxyView, View};
+use flui_sdk::view::{BoxedView, ProxyView, View, ViewComparison};
 use flui_sdk::widgets::{Column, SizedBox};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
@@ -122,8 +122,8 @@ impl View for StaticChild {
         ElementKind::proxy(self)
     }
 
-    fn should_skip_rebuild(&self, _prev: &Self) -> bool {
-        true
+    fn compare(&self, _held: &Self) -> ViewComparison {
+        ViewComparison::Same
     }
 }
 
@@ -223,7 +223,7 @@ pub fn swapping_theme_data_rebuilds_exactly_the_dependents() {
             1,
             "non-dependent leaf {index} must NOT rebuild from a Theme-only \
              data change — it never depends on Theme, so a changed count here \
-             means the whole tree rebuilt (StaticChild's should_skip_rebuild \
+             means the whole tree rebuilt (StaticChild's compare \
              boundary did not hold)"
         );
     }

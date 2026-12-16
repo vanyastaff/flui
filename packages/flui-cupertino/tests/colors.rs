@@ -13,7 +13,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{BoxedView, ProxyView};
+use flui_sdk::view::{BoxedView, ProxyView, ViewComparison};
 use flui_sdk::widgets::SizedBox;
 use flui_testing::scenario::{TestWindow, Tester};
 
@@ -75,8 +75,8 @@ impl View for RetainedChild {
         flui_sdk::view::element::ElementKind::proxy(self)
     }
 
-    fn should_skip_rebuild(&self, _previous: &Self) -> bool {
-        true
+    fn compare(&self, _held: &Self) -> ViewComparison {
+        ViewComparison::Same
     }
 }
 

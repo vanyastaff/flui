@@ -100,7 +100,7 @@ where
     // rebuilt handed its child back untouched. Nothing about the element's
     // configuration changed, so it is neither cloned, replaced nor marked
     // dirty; what changed for it (a state change, an inherited value) reaches
-    // it by its own schedule. Checked ahead of `should_skip_rebuild`, which
+    // it by its own schedule. Checked ahead of `View::compare`, which
     // compares contents and so costs a comparison this does not.
     if let Some(shared) = shared
         && core.is_taken_from(shared)
@@ -108,9 +108,10 @@ where
         return ViewUpdate::Unchanged;
     }
 
-    // Memoization equality-bail (`should_skip_rebuild`), evaluated on the
+    // The comparison (`View::compare`), evaluated on the
     // borrow before the element takes anything, so a skip costs no clone.
-    if new_ref.should_skip_rebuild(core.view()) {
+    let comparison = new_ref.compare(core.view());
+    if comparison == crate::ViewComparison::Same {
         trace_skipped(TypeId::of::<V>());
         // An equal view offered in a shared allocation is taken in place of
         // the one held: the same value offered again is then answered by
@@ -139,7 +140,10 @@ where
             let previous = core.replace_view_for_dispatch(next);
             core.mark_dirty_for_dispatch();
             trace_replaced(TypeId::of::<V>());
-            ViewUpdate::Replaced { previous }
+            ViewUpdate::Replaced {
+                previous,
+                comparison,
+            }
         }
         None => ViewUpdate::Mismatch,
     }
@@ -179,7 +183,7 @@ pub(crate) enum ViewUpdate<V> {
     /// The element already holds this very view: nothing was touched.
     Unchanged,
     /// The view compares equal to the one held, under
-    /// [`View::should_skip_rebuild`]: the element is not marked dirty, and its
+    /// [`View::compare`]: the element is not marked dirty, and its
     /// behavior still hears of the update.
     Equal {
         /// The view the element held before it took the equal one, when that
@@ -192,6 +196,9 @@ pub(crate) enum ViewUpdate<V> {
     Replaced {
         /// The configuration the element held before the update.
         previous: Rc<V>,
+        /// What the comparison decided: `Differs`, or `Uncompared` for a rebuild no comparison
+        /// could skip, which the caller counts (ADR-0454).
+        comparison: crate::ViewComparison,
     },
 }
 

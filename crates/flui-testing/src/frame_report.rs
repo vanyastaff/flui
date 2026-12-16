@@ -184,6 +184,7 @@ impl std::ops::AddAssign<&FrameReport> for FrameReport {
         self.build.builds_run += rhs.build.builds_run;
         self.build.elements_mounted += rhs.build.elements_mounted;
         self.build.elements_unmounted += rhs.build.elements_unmounted;
+        self.build.builds_uncompared += rhs.build.builds_uncompared;
         for &(reason, count) in &rhs.build.by_reason {
             match self
                 .build
@@ -311,6 +312,7 @@ mod tests {
         first.build.by_reason = vec![(RebuildReason::StateChange, 2)];
         first.build.elements_mounted = 1;
         first.build.elements_unmounted = 2;
+        first.build.builds_uncompared = 1;
         first.pipeline.nodes_laid_out = 1;
         first.probes.hit_test_nodes_visited = 1;
         first.scene = scene(1);
@@ -323,6 +325,7 @@ mod tests {
         ];
         second.build.elements_mounted = 3;
         second.build.elements_unmounted = 4;
+        second.build.builds_uncompared = 5;
         second.pipeline.nodes_laid_out = 2;
         second.probes.hit_test_nodes_visited = 2;
         second.scene = scene(2);
@@ -331,6 +334,7 @@ mod tests {
         assert_eq!(first.build.builds_run, 3);
         assert_eq!(first.build.elements_mounted, 4);
         assert_eq!(first.build.elements_unmounted, 6);
+        assert_eq!(first.build.builds_uncompared, 6);
         assert_eq!(first.probes.hit_test_nodes_visited, 3);
         assert_eq!(
             first.build.by_reason,

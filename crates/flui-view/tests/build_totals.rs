@@ -12,7 +12,7 @@ use flui_view::__runtime::{BuildOwner, BuildTotals, FrameBuildReport, WidgetsBin
 use flui_view::element::ElementKind;
 use flui_view::{
     BoxedView, BuildContext, IntoView, RenderObjectContext, RenderView, StatelessView, View,
-    ViewExt as _,
+    ViewComparison, ViewExt as _,
 };
 
 /// Stacks its children top to bottom.
@@ -207,4 +207,143 @@ fn a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals() {
             "the report of both passes lists {reason:?}: {both:?}"
         );
     }
+}
+
+/// A leaf box that states every two of its values the same.
+#[derive(Clone)]
+struct Still;
+
+impl RenderView for Still {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderSizedBox::fixed(10.0, 10.0)
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for Still {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+
+    fn compare(&self, _held: &Self) -> ViewComparison {
+        ViewComparison::Same
+    }
+}
+
+/// A derived view with no fields: every offer of it compares the same.
+#[derive(Clone, StatelessView)]
+struct Blank;
+
+impl StatelessView for Blank {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Still
+    }
+}
+
+/// A derived view over a callback, which nothing compares.
+#[derive(Clone, StatelessView)]
+struct Tapped {
+    on_tap: Rc<dyn Fn()>,
+}
+
+impl StatelessView for Tapped {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Blank
+    }
+}
+
+/// A derived view over a number that changes with every build of its parent.
+#[derive(Clone, StatelessView)]
+struct Counted {
+    generation: u32,
+}
+
+impl StatelessView for Counted {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Blank
+    }
+}
+
+/// A column of one [`Blank`], two [`Tapped`] and one [`Counted`] that reads `generation`.
+#[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
+struct Panel {
+    generation: Rc<Cell<u32>>,
+    on_tap: Rc<dyn Fn()>,
+}
+
+impl StatelessView for Panel {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let tapped = || {
+            Tapped {
+                on_tap: Rc::clone(&self.on_tap),
+            }
+            .boxed()
+        };
+        Column {
+            children: vec![
+                Blank.boxed(),
+                tapped(),
+                tapped(),
+                Counted {
+                    generation: self.generation.get(),
+                }
+                .boxed(),
+            ],
+        }
+    }
+}
+
+/// A rebuild of the whole tree offers each child again: the column (a hand-written
+/// view that states no comparison) and the two callback views rebuild uncompared, the changed
+/// counter rebuilds because it differs, and the blanks and leaves compare the same. The frame's
+/// report and the owner's totals count the three.
+///
+/// Fails if an uncompared rebuild is not counted, if a differing or skipped one is, or if the
+/// count is kept apart from the totals.
+#[test]
+fn a_rebuild_no_comparison_could_skip_is_counted() {
+    let binding = WidgetsBinding::new();
+    binding.set_pipeline_owner(PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    )));
+    let generation = Rc::new(Cell::new(0));
+    binding
+        .attach_root_widget(&Panel {
+            generation: Rc::clone(&generation),
+            on_tap: Rc::new(|| {}),
+        })
+        .expect("a fresh binding takes a root");
+    binding.draw_frame();
+    let mount = binding.with_build_owner(BuildOwner::last_frame_build_report);
+    assert_eq!(mount.builds_uncompared, 0, "a mount compares nothing");
+
+    let before = binding.with_build_owner(BuildOwner::build_totals);
+    generation.set(1);
+    binding.schedule_root_rebuild();
+    binding.draw_frame();
+    let report = binding.with_build_owner(BuildOwner::last_frame_build_report);
+    assert_eq!(
+        report.builds_uncompared, 3,
+        "the column and the two callback views: {report:?}"
+    );
+    let mut since = FrameBuildReport::default();
+    binding
+        .with_build_owner(BuildOwner::build_totals)
+        .report_since_into(&before, &mut since);
+    assert_eq!(since.builds_uncompared, 3);
+
+    binding.draw_frame();
+    let idle = binding.with_build_owner(BuildOwner::last_frame_build_report);
+    assert_eq!(idle.builds_uncompared, 0, "a frame that builds nothing");
 }

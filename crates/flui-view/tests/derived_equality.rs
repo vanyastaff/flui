@@ -1,16 +1,27 @@
-//! A derived view skips the rebuild of an equal view: by its `PartialEq` where it has one
-//! (ADR-0412), and else field by field, through each field's `ViewValue` (ADR-0448). A field
-//! nothing can compare makes the view take every view it is offered.
+//! A derived view compares itself with the view its element holds: by its `PartialEq` where it
+//! has one (ADR-0412), and else field by field, through each field's `ViewValue` (ADR-0448). A
+//! field that differs decides; else a field nothing can compare leaves the view uncompared, named
+//! by that field, and the view takes every view it is offered (ADR-0454).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_view::ErrorView;
+use flui_view::ViewComparison::{Differs, Same, Uncompared};
 use flui_view::prelude::*;
 
 fn leaf() -> ErrorView {
     ErrorView::new("a compared view's subtree")
 }
+
+/// A constant named as the field of the derive's answer: the expansion binds no such name, so
+/// the views of this file compare as written. A pattern binding it, at any span, would read it
+/// as a constant pattern, and the expansion would not compile.
+#[expect(
+    non_upper_case_globals,
+    reason = "named as the derive's field, which its expansion must not capture"
+)]
+const field: &str = "a constant of the caller's";
 
 #[derive(Clone, PartialEq, StatelessView)]
 struct Compared {
@@ -202,25 +213,40 @@ impl ViewState<Tally> for CounterState {
 #[test]
 fn a_derived_view_skips_an_equal_rebuild_by_its_partial_eq() {
     let a = Compared { label: "a" };
-    assert!(a.should_skip_rebuild(&Compared { label: "a" }));
-    assert!(!a.should_skip_rebuild(&Compared { label: "b" }));
+    assert_eq!(a.compare(&Compared { label: "a" }), Same);
+    assert_eq!(a.compare(&Compared { label: "b" }), Differs);
 
-    assert!(Bounded { value: 1_u8 }.should_skip_rebuild(&Bounded { value: 1_u8 }));
-    assert!(!Bounded { value: 1_u8 }.should_skip_rebuild(&Bounded { value: 2_u8 }));
-    assert!(
-        !Unbounded { value: 1_u8 }.should_skip_rebuild(&Unbounded { value: 1_u8 }),
+    assert_eq!(
+        Bounded { value: 1_u8 }.compare(&Bounded { value: 1_u8 }),
+        Same
+    );
+    assert_eq!(
+        Bounded { value: 1_u8 }.compare(&Bounded { value: 2_u8 }),
+        Differs
+    );
+    assert_eq!(
+        Unbounded { value: 1_u8 }.compare(&Unbounded { value: 1_u8 }),
+        Uncompared {
+            field: Some("value")
+        },
         "a view whose bounds make neither it nor its field comparable is taken each time"
     );
-    assert!(Valued { value: 1_u8 }.should_skip_rebuild(&Valued { value: 1_u8 }));
-    assert!(!Valued { value: 1_u8 }.should_skip_rebuild(&Valued { value: 2_u8 }));
+    assert_eq!(
+        Valued { value: 1_u8 }.compare(&Valued { value: 1_u8 }),
+        Same
+    );
+    assert_eq!(
+        Valued { value: 1_u8 }.compare(&Valued { value: 2_u8 }),
+        Differs
+    );
 
     let counter = Counter { start: 1 };
-    assert!(counter.should_skip_rebuild(&Counter { start: 1 }));
-    assert!(!counter.should_skip_rebuild(&Counter { start: 2 }));
+    assert_eq!(counter.compare(&Counter { start: 1 }), Same);
+    assert_eq!(counter.compare(&Counter { start: 2 }), Differs);
 }
 
 /// Each row: a view whose type states no comparison, the same view built again from equal
-/// values, and whether the element skips it.
+/// values, and what the comparison decides.
 #[test]
 fn a_derived_view_without_partial_eq_compares_field_by_field() {
     let shared: Rc<[u32]> = Rc::from([1, 2]);
@@ -232,22 +258,24 @@ fn a_derived_view_without_partial_eq_compares_field_by_field() {
         point: Point { x: 1.0 },
     };
     let held = fielded("a", 1, &shared);
-    assert!(
-        fielded("a", 1, &shared).should_skip_rebuild(&held),
+    assert_eq!(
+        fielded("a", 1, &shared).compare(&held),
+        Same,
         "a str, a u32, a Vec of String, one Rc handed on and a derived ViewValue"
     );
-    assert!(!fielded("b", 1, &shared).should_skip_rebuild(&held));
-    assert!(!fielded("a", 2, &shared).should_skip_rebuild(&held));
-    assert!(
-        !fielded("a", 1, &Rc::from([1, 2])).should_skip_rebuild(&held),
+    assert_eq!(fielded("b", 1, &shared).compare(&held), Differs);
+    assert_eq!(fielded("a", 2, &shared).compare(&held), Differs);
+    assert_eq!(
+        fielded("a", 1, &Rc::from([1, 2])).compare(&held),
+        Differs,
         "an Rc compares by pointer: another allocation of equal values is another value"
     );
     let mut moved = fielded("a", 1, &shared);
     moved.point = Point { x: 2.0 };
-    assert!(!moved.should_skip_rebuild(&held));
+    assert_eq!(moved.compare(&held), Differs);
     let mut grown = fielded("a", 1, &shared);
     grown.rows.push(String::from("c"));
-    assert!(!grown.should_skip_rebuild(&held));
+    assert_eq!(grown.compare(&held), Differs);
 
     let orders = |customer: &str, filter| Orders {
         orders: vec![Order {
@@ -256,49 +284,53 @@ fn a_derived_view_without_partial_eq_compares_field_by_field() {
         }],
         filter,
     };
-    let held = orders(
-        "Ada",
-        Filter::Named {
-            name: String::from("x"),
-        },
-    );
-    assert!(
-        orders(
-            "Ada",
-            Filter::Named {
-                name: String::from("x")
-            }
-        )
-        .should_skip_rebuild(&held),
+    let named = |name: &str| Filter::Named {
+        name: name.to_owned(),
+    };
+    let held = orders("Ada", named("x"));
+    assert_eq!(
+        orders("Ada", named("x")).compare(&held),
+        Same,
         "a Vec of a record and an enum, both deriving ViewValue"
     );
-    assert!(
-        !orders(
-            "Grace",
-            Filter::Named {
-                name: String::from("x")
-            }
-        )
-        .should_skip_rebuild(&held)
+    assert_eq!(orders("Grace", named("x")).compare(&held), Differs);
+    assert_eq!(orders("Ada", named("y")).compare(&held), Differs);
+    assert_eq!(orders("Ada", Filter::Status(1)).compare(&held), Differs);
+    assert_eq!(
+        orders("Ada", Filter::All).compare(&orders("Ada", Filter::All)),
+        Same
     );
-    assert!(
-        !orders(
-            "Ada",
-            Filter::Named {
-                name: String::from("y")
-            }
-        )
-        .should_skip_rebuild(&held)
-    );
-    assert!(!orders("Ada", Filter::Status(1)).should_skip_rebuild(&held));
-    assert!(orders("Ada", Filter::All).should_skip_rebuild(&orders("Ada", Filter::All)));
-    assert!(
-        orders("Ada", Filter::Status(2)).should_skip_rebuild(&orders("Ada", Filter::Status(2)))
+    assert_eq!(
+        orders("Ada", Filter::Status(2)).compare(&orders("Ada", Filter::Status(2))),
+        Same
     );
 
-    assert!(Tally { start: 1 }.should_skip_rebuild(&Tally { start: 1 }));
-    assert!(!Tally { start: 1 }.should_skip_rebuild(&Tally { start: 2 }));
-    assert!(Unit.should_skip_rebuild(&Unit), "a view with no fields");
+    assert_eq!(Tally { start: 1 }.compare(&Tally { start: 1 }), Same);
+    assert_eq!(Tally { start: 1 }.compare(&Tally { start: 2 }), Differs);
+    assert_eq!(Unit.compare(&Unit), Same, "a view with no fields");
+}
+
+/// A view whose field nothing can compare comes before one that compares, under a raw name.
+#[derive(Clone, StatelessView)]
+struct CallbackFirst {
+    r#type: Rc<dyn Fn()>,
+    label: &'static str,
+}
+
+impl StatelessView for CallbackFirst {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
+/// A tuple view whose second field nothing can compare.
+#[derive(Clone, StatelessView)]
+struct Tupled(u8, Rc<dyn Fn()>);
+
+impl StatelessView for Tupled {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
 }
 
 #[test]
@@ -308,22 +340,65 @@ fn a_field_nothing_can_compare_takes_the_rebuild() {
         label: "a",
         on_tap: Rc::clone(&on_tap),
     };
-    assert!(
-        !with_callback.should_skip_rebuild(&with_callback.clone()),
+    assert_eq!(
+        with_callback.compare(&with_callback.clone()),
+        Uncompared {
+            field: Some("on_tap")
+        },
         "a closure, even the same one"
     );
+    let relabelled = WithCallback {
+        label: "b",
+        on_tap: Rc::clone(&on_tap),
+    };
+    assert_eq!(
+        relabelled.compare(&with_callback),
+        Differs,
+        "a field that differs decides over one nothing compares after it"
+    );
+    let first = CallbackFirst {
+        r#type: Rc::clone(&on_tap),
+        label: "a",
+    };
+    assert_eq!(
+        first.compare(&first.clone()),
+        Uncompared {
+            field: Some("type")
+        },
+        "a raw field name without its `r#`"
+    );
+    assert_eq!(
+        CallbackFirst {
+            r#type: Rc::clone(&on_tap),
+            label: "b",
+        }
+        .compare(&first),
+        Differs,
+        "a field that differs after one nothing compares still decides"
+    );
+    let tupled = Tupled(1, Rc::clone(&on_tap));
+    assert_eq!(
+        tupled.compare(&tupled.clone()),
+        Uncompared { field: Some("1") },
+        "a tuple view's field is named by its index"
+    );
+    assert_eq!(Tupled(2, on_tap).compare(&tupled), Differs);
 
     let cell = WithCell {
         items: Rc::default(),
     };
     let offered = cell.clone();
     offered.items.borrow_mut().push(1);
-    assert!(
-        !offered.should_skip_rebuild(&cell),
+    assert_eq!(
+        offered.compare(&cell),
+        Uncompared {
+            field: Some("items")
+        },
         "a shared cell, written between the two views"
     );
-    assert!(
-        !Choice::One.should_skip_rebuild(&Choice::One),
+    assert_eq!(
+        Choice::One.compare(&Choice::One),
+        Uncompared { field: None },
         "a view enum compares only by its PartialEq"
     );
 }
@@ -350,7 +425,7 @@ fn a_view_marked_always_rebuild_is_taken_though_it_compares_equal() {
     let offered = shared.clone();
     offered.items.borrow_mut().push(1);
     assert!(shared == offered, "both hold the one cell");
-    assert!(!offered.should_skip_rebuild(&shared));
+    assert_eq!(offered.compare(&shared), Uncompared { field: None });
 }
 
 /// What the state of a [`Logged`] saw. It compares equal to every other log, so two views
@@ -412,4 +487,35 @@ fn an_equal_view_offered_reaches_the_state_with_the_view_held_before() {
 
     tree.update(root, &view("a"), &mut owner.element_owner_mut());
     assert_eq!(*log.0.borrow(), ["update a -> a"]);
+}
+
+/// A layout builder handed on is the same view; a new closure is one nothing can compare, named
+/// by its field, so its rebuild is counted.
+#[test]
+fn a_layout_builder_compares_its_builder_by_identity() {
+    let builder = flui_view::element::LayoutBuilder::new(|_ctx, _constraints| leaf());
+    assert_eq!(builder.compare(&builder.clone()), Same);
+    let another = flui_view::element::LayoutBuilder::new(|_ctx, _constraints| leaf());
+    assert_eq!(
+        another.compare(&builder),
+        Uncompared {
+            field: Some("builder")
+        }
+    );
+}
+
+/// As for a layout builder: the same sliver builder handed on is the same view, and a new
+/// closure is one nothing can compare.
+#[test]
+fn a_sliver_layout_builder_compares_its_builder_by_identity() {
+    let builder = flui_view::element::SliverLayoutBuilder::new(|_ctx, _dimensions| leaf());
+    assert_eq!(builder.compare(&builder.clone()), Same);
+    let another = flui_view::element::SliverLayoutBuilder::new(|_ctx, _dimensions| leaf());
+    assert_eq!(
+        another.compare(&builder),
+        Uncompared {
+            field: Some("builder")
+        }
+    );
+    assert_eq!(field, "a constant of the caller's");
 }
