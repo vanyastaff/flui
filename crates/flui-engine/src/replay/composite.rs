@@ -194,7 +194,7 @@ impl GpuReplay {
                 flush_advanced_layer(
                     op,
                     destination,
-                    target.view,
+                    target,
                     surface_format,
                     viewport_size,
                     &pipelines.advanced_blend,
@@ -217,7 +217,7 @@ impl GpuReplay {
             self.flush_texture_batch_premultiplied_with_mode_and_clip(
                 crate::replay::TextureBatchDraw {
                     mode,
-                    view: target.view,
+                    target,
                     texture_view: texture,
                     sampling: foreground_sampling,
                     scissor,

@@ -625,20 +625,20 @@ impl FramePainter {
     #[cfg(feature = "testing")]
     pub(crate) fn render(
         &mut self,
-        target: crate::frame::RenderTarget<'_>,
+        target: crate::frame::FrameDestination<'_>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.render_with_load(target, wgpu::LoadOp::Load, encoder)
     }
 
-    /// Renders all batched geometry to `target`, folding `initial_load` into
-    /// the first main-target render pass when the frame starts with ordinary
-    /// geometry.
+    /// Renders all batched geometry to `destination`, folding `initial_load`
+    /// into the first 4x MSAA content pass and resolving into `destination`
+    /// (ADR-0454 §2–§3).
     #[tracing::instrument(level = "trace", skip_all)]
     #[must_use = "errors must be propagated or handled"]
     pub(crate) fn render_with_load(
         &mut self,
-        target: crate::frame::RenderTarget<'_>,
+        destination: crate::frame::FrameDestination<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
@@ -668,6 +668,61 @@ impl FramePainter {
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         self.resources.uniform_pool_mut().begin_batch();
+        let msaa = self.resources.layer_texture_pool_mut().acquire_msaa(
+            self.size.0,
+            self.size.1,
+            self.surface_format,
+            false,
+        );
+        let target = match destination.texture {
+            Some(tex) => crate::frame::RenderTarget::sampleable(msaa.view(), destination.view, tex),
+            None => crate::frame::RenderTarget::view_only(msaa.view(), destination.view),
+        };
+        let effective_load = match (initial_load, destination.texture) {
+            (wgpu::LoadOp::Clear(color), _) => wgpu::LoadOp::Clear(color),
+            (wgpu::LoadOp::DontCare(token), _) => wgpu::LoadOp::DontCare(token),
+            (wgpu::LoadOp::Load, Some(dest_tex)) => {
+                // Seed the 4x MSAA attachment from the existing single-sample
+                // destination so `LoadOp::Load` preserves prior contents.
+                let seed_copy = self.resources.layer_texture_pool_mut().acquire(
+                    self.size.0,
+                    self.size.1,
+                    self.surface_format,
+                );
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: dest_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: seed_copy.texture(),
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: self.size.0.max(1),
+                        height: self.size.1.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.replay.seed_msaa_from_texture(
+                    &self.device,
+                    &self.queue,
+                    self.pipelines.current(),
+                    &mut self.resources,
+                    self.size,
+                    encoder,
+                    target.intermediate(),
+                    seed_copy.view(),
+                );
+                self.resources.layer_texture_pool_mut().release(seed_copy);
+                wgpu::LoadOp::Load
+            }
+            (wgpu::LoadOp::Load, None) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        };
         let result = encoder.with_debug_group("FLUI Frame", |encoder| {
             self.replay.submit(
                 &mut items,
@@ -681,9 +736,10 @@ impl FramePainter {
                 &self.glyph_atlas,
                 encoder,
                 target,
-                initial_load,
+                effective_load,
             )
         });
+        self.resources.layer_texture_pool_mut().release(msaa);
         // Flush staged uniform writes and unmap active StagingBelt chunks
         // before returning control to the submitter.
         self.resources.uniform_pool_mut().end_batch();
@@ -722,7 +778,23 @@ impl FramePainter {
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
-        self.render(crate::frame::RenderTarget::view_only(view), encoder)
+        self.render(crate::frame::FrameDestination::view_only(view), encoder)
+    }
+
+    /// Encode into a plain `TextureView` with an explicit initial load op.
+    #[must_use = "errors must be propagated or handled"]
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn render_to_view_with_load(
+        &mut self,
+        view: &wgpu::TextureView,
+        initial_load: wgpu::LoadOp<wgpu::Color>,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> crate::error::Result<()> {
+        self.render_with_load(
+            crate::frame::FrameDestination::view_only(view),
+            initial_load,
+            encoder,
+        )
     }
 
     /// Encode into a texture whose previous contents can be read for blending.
@@ -780,7 +852,7 @@ impl FramePainter {
             ..Default::default()
         });
         self.render_with_load(
-            crate::frame::RenderTarget::sampleable(&view, texture),
+            crate::frame::FrameDestination::sampleable(&view, texture),
             initial_load,
             encoder,
         )
@@ -1313,7 +1385,6 @@ impl FramePainter {
                 DrawItem::Backdrop(_)
                 | DrawItem::OpacityLayer(_)
                 | DrawItem::AdvancedShape(_)
-                | DrawItem::SsaaPath(_)
                 | DrawItem::PathShadow(_)
                 | DrawItem::Filter(_)
                 | DrawItem::ShaderFill(_)

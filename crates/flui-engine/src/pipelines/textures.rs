@@ -368,6 +368,7 @@ fn create_image_isolation_pair(
         },
         &targets,
         "vs_isolation",
+        crate::pipelines::variants::Samples::One,
     );
     (mapping, pipeline)
 }

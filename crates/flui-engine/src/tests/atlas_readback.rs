@@ -394,7 +394,11 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     }
     let mut tess_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
     painter
-        .render_to_texture(&target, &mut tess_enc)
+        .render_to_texture_with_load(
+            &target,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &mut tess_enc,
+        )
         .expect("render 8 alternating tessellated batches");
     let tess_work = tess_enc.work();
     painter.submit_encoder(tess_enc).expect("submit tess");

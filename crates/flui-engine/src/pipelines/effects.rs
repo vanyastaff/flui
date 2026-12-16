@@ -347,6 +347,7 @@ impl GradientPipelines {
                 instance_layout: kind.instance_layout(),
                 constants: &[],
             },
+            crate::pipelines::variants::Samples::One,
         );
         self.isolation_cache.insert(kind, pipeline);
     }

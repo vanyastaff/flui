@@ -667,6 +667,10 @@ impl WindowSlot {
             self.latency,
             self.color,
         )?;
+        crate::surface::color::validate_content_format_multisampled(
+            gpu.adapter,
+            color.working_format(),
+        )?;
         surface.configure(gpu.device, &config);
         self.configured = Some(Configured {
             config,

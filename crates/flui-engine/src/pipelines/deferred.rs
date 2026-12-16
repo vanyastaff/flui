@@ -232,7 +232,6 @@ impl PipelineSet {
             resample: _,
             mode: _,
             gamma: _,
-            ssaa_downsample: _,
             blur: _,
             lut: _,
             surface_format: _,

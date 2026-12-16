@@ -247,7 +247,6 @@ fn clear_texture(
 /// render its subtree at the LEADER's resolved position, not at its own
 /// natural (pre-resolution) tree position.
 fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
-    use crate::frame::RenderTarget;
     use crate::layers::dispatcher::LayerDispatcher;
     use crate::painter::FramePainter;
     use flui_foundation::geometry::{Offset, Rect, Size};
@@ -343,7 +342,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 
     let mut encoder =
         crate::frame::encoder::FrameEncoder::new(&device, Some("Follower GPU Test Render Encoder"));
-    let render_target = RenderTarget::sampleable(&render_view, &render_texture);
+    let render_target = crate::frame::FrameDestination::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
@@ -380,7 +379,6 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 // =========================================================================
 
 fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
-    use crate::frame::RenderTarget;
     use crate::layers::dispatcher::LayerDispatcher;
     use crate::painter::FramePainter;
     use flui_foundation::geometry::Rect;
@@ -451,7 +449,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
         &device,
         Some("ShaderMask Root GPU Test Render Encoder"),
     );
-    let render_target = RenderTarget::sampleable(&render_view, &render_texture);
+    let render_target = crate::frame::FrameDestination::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");

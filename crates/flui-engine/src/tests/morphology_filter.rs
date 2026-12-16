@@ -32,7 +32,6 @@ mod gpu_tests {
     use flui_painting::styling::Color;
 
     use crate::{
-        frame::RenderTarget,
         painter::FramePainter,
         record::command_ir::{ImageFilterSpec, MorphOp},
     };
@@ -151,7 +150,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("dilate render must succeed");

@@ -1,6 +1,6 @@
 //! Path, vertices, line, and shadow record methods: draw_path, draw_vertices, line, draw_shadow.
 
-use crate::pipelines::variants::{self, PipelineKey};
+use crate::pipelines::variants::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 use flui_painting::{paint::Path, styling::Color};
@@ -272,8 +272,9 @@ impl DrawBatcher {
             transform.y_axis.y,
         );
         let (tx, ty) = (transform.w_axis.x, transform.w_axis.y);
-        let (mut shadow_vertices, mut shadow_indices) =
-            target.pool.take_ssaa_buffers(&mut target.segment.budget);
+        let (mut shadow_vertices, mut shadow_indices) = target
+            .pool
+            .take_path_shadow_buffers(&mut target.segment.budget);
         shadow_vertices.extend(
             &mut target.segment.budget,
             vertices.into_iter().map(|mut v| {
@@ -290,7 +291,7 @@ impl DrawBatcher {
         {
             target
                 .pool
-                .park_ssaa_buffers(shadow_vertices, shadow_indices);
+                .park_path_shadow_buffers(shadow_vertices, shadow_indices);
             return;
         }
         let record_error = target.segment.budget.error();
@@ -1070,6 +1071,11 @@ impl DrawBatcher {
             return;
         }
 
+        // Sub-pixel strokes widen to 1 device pixel with alpha scaled by
+        // device width on Absorbing/Saturating/Advanced modes (ADR-0454 §5).
+        let paint_cow = effective_stroke_paint(paint, state);
+        let paint = paint_cow.as_ref();
+
         // Dashed strokes cannot use the path cache: the dash pattern affects
         // geometry but is not part of the cache key, so caching would
         // collide a solid and a dashed stroke of the same path.
@@ -1096,38 +1102,6 @@ impl DrawBatcher {
             return;
         }
 
-        // Determine whether this path fill should be SSAA-routed.
-        //
-        // Closed-form shapes (rect/rrect/circle/oval/arc) never reach `draw_path`
-        // — they go through `batches/shapes.rs` → instanced SDF.  So any Fill
-        // arriving here IS an arbitrary path.
-        //
-        // SSAA eligibility:
-        //   1. Fill style (not stroke).
-        //   2. The blend mode must be either:
-        //      - tile-safe (SrcOver, Dst, DstOver, DstOut, SrcAtop, Xor, Plus):
-        //        transparent SSAA padding is a no-op → composite with fixed-function
-        //        premul blend at `blend_state_for(mode)`.
-        //      - advanced (is_advanced()): dst-reading separable/non-separable modes
-        //        → composite via `flush_advanced_layer` with the 1× tile as foreground.
-        //      Coverage-destructive modes (Clear, Src, SrcIn, DstIn, SrcOut, DstAtop,
-        //      Modulate) are kept on the tessellated (aliased) path: routing them
-        //      through the SSAA tile would destroy destination pixels in the
-        //      transparent tile border, corrupting content outside the shape boundary.
-        //   3. Path AABB area ≥ SSAA_AREA_THRESHOLD_PX²: tiny paths yield no
-        //      visible AA benefit and pay 5 render passes + 2 texture acquisitions.
-        //
-        // The AABB is computed lazily (only when style==Fill and the mode qualifies).
-        let ssaa_blend: Option<BlendMode> = if paint.style == PaintStyle::Fill
-            && variants::is_ssaa_eligible(
-                paint.blend_mode,
-                path_aabb_area_device_px_sq(path, state),
-            ) {
-            Some(paint.blend_mode)
-        } else {
-            None
-        };
-
         // Key from path geometry + paint tessellation parameters + the
         // quantized world scale (so a scale-1 entry is not reused at a
         // larger scale with scale-1 chord density).
@@ -1141,30 +1115,19 @@ impl DrawBatcher {
             let vertices = positions
                 .iter()
                 .map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
-            // `cached_indices` is already `&[u32]` — pass it directly; no allocation needed.
 
-            if let Some(blend) = ssaa_blend {
-                Self::submit_transformed_and_divert_to_ssaa(
-                    target,
-                    state,
-                    vertices,
-                    cached_indices,
-                    blend,
-                );
-            } else {
-                // Bake current_transform into vertices: shape.wgsl has no model matrix.
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices,
-                    cached_indices,
-                    PipelineKey::from_paint(paint),
-                );
-            }
+            // Bake current_transform into vertices: shape.wgsl has no model matrix.
+            Self::submit_transformed_geometry(
+                target,
+                state,
+                vertices,
+                cached_indices,
+                PipelineKey::from_paint(paint),
+            );
             return;
         }
 
-        // Cache miss — tessellate and store.
+        // Cache miss: tessellate and store.
         let result = if paint.style == PaintStyle::Fill {
             self.tessellator.tessellate_flui_path_fill(path, paint)
         } else {
@@ -1179,23 +1142,13 @@ impl DrawBatcher {
                 self.path_cache
                     .insert_slices(&key, &self.scratch_positions, indices);
 
-                if let Some(blend) = ssaa_blend {
-                    Self::submit_transformed_and_divert_to_ssaa(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        blend,
-                    );
-                } else {
-                    Self::submit_transformed_geometry(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PipelineKey::from_paint(paint),
-                    );
-                }
+                Self::submit_transformed_geometry(
+                    target,
+                    state,
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(paint),
+                );
             }
             Err(e) => {
                 tracing::warn!("Failed to tessellate path: {}", e);
@@ -1308,44 +1261,6 @@ impl DrawBatcher {
             handled,
             "BUG: dispatch_shader declined a shader shades_with_gradient_pipeline admitted"
         );
-    }
-
-    /// Transform vertices by the current CTM, then divert to SSAA.
-    ///
-    /// Factored out of `draw_path` so the transform+divert sequence is identical
-    /// for cache-hit and cache-miss paths.
-    ///
-    /// `blend` is forwarded to `SsaaPathOp` and determines how the 1× tile is
-    /// composited at replay time: tile-safe → `flush_texture_batch_premultiplied`
-    /// with `blend_state_for(blend)`; advanced → `flush_advanced_layer`.
-    ///
-    /// `pub(super)` so the sibling `shapes` module (e.g. `draw_drrect`) can reuse
-    /// the identical transform+divert sequence for tessellated fills.
-    pub(super) fn submit_transformed_and_divert_to_ssaa(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        vertices: impl IntoIterator<Item = Vertex>,
-        indices: &[u32],
-        blend: BlendMode,
-    ) {
-        if target.segment.recording_result().is_err() {
-            return;
-        }
-
-        let transform = state.current_transform();
-        let m00 = transform.x_axis.x;
-        let m01 = transform.x_axis.y;
-        let m10 = transform.y_axis.x;
-        let m11 = transform.y_axis.y;
-        let tx = transform.w_axis.x;
-        let ty = transform.w_axis.y;
-        let vertices = vertices.into_iter().map(|mut v| {
-            let x = v.position[0];
-            let y = v.position[1];
-            v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
-            v
-        });
-        Self::divert_path_to_ssaa(target, state, vertices, indices, blend);
     }
 
     /// Draw indexed triangle geometry with per-vertex color + uv.
@@ -1488,22 +1403,43 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
 }
 
 /// Compute the device-pixel² area of a path's axis-aligned bounding box,
-/// scaled by the current CTM (so the area reflects actual screen size).
-///
-/// Uses `path.compute_bounds()` — a pure computation over path commands with
-/// no tessellation. The CTM area scale is applied via `state.area_scale()` (the
-/// absolute determinant of the 2D linear part of the CTM), which is correct for
-/// anisotropic transforms. Under uniform scale `s`, `area_scale() == s²`.
-///
-/// Used exclusively by `draw_path` to decide SSAA eligibility.
-fn path_aabb_area_device_px_sq(path: &Path, state: &GpuStateStack) -> f32 {
-    let local_bounds = path.compute_bounds();
-    let w = local_bounds.width().max(0.0) as f32;
-    let h = local_bounds.height().max(0.0) as f32;
-    // area_scale() = |det(M_2d)| maps local area → device-pixel² area correctly
-    // under rotation, shear, and anisotropic scale. max_scale² overestimates for
-    // anisotropic scale (e.g. scale(0.5, 10) → max_scale²=100, area_scale=5).
-    w * h * state.area_scale()
+/// Widen a sub-pixel stroke (`0 < device_width < 1`) to 1 device pixel and
+/// modulate alpha by device width on `Absorbing`/`Saturating`/`Advanced` modes
+/// (ADR-0454 §5). Width-0 hairlines stay 1 device pixel at full alpha.
+pub(super) fn effective_stroke_paint<'a>(
+    paint: &'a Paint,
+    state: &GpuStateStack,
+) -> std::borrow::Cow<'a, Paint> {
+    if paint.style == PaintStyle::Fill
+        || !(paint.stroke_width > 0.0 && paint.stroke_width.is_finite())
+    {
+        return std::borrow::Cow::Borrowed(paint);
+    }
+    let m = state.current_transform();
+    let sx = f64::from(m.x_axis.x.hypot(m.x_axis.y));
+    let sy = f64::from(m.y_axis.x.hypot(m.y_axis.y));
+    let mean_scale = sx.midpoint(sy);
+    if !(mean_scale > 0.0 && mean_scale.is_finite()) {
+        return std::borrow::Cow::Borrowed(paint);
+    }
+    let device_width = paint.stroke_width * mean_scale;
+    if !(device_width > 0.0 && device_width < 1.0) {
+        return std::borrow::Cow::Borrowed(paint);
+    }
+    let mut adjusted = paint.clone();
+    adjusted.stroke_width = 1.0 / mean_scale;
+    match paint.blend_mode.coverage_class() {
+        flui_painting::paint::CoverageClass::Absorbing
+        | flui_painting::paint::CoverageClass::Saturating
+        | flui_painting::paint::CoverageClass::Advanced => {
+            adjusted.color = paint
+                .color
+                .with_opacity((f64::from(paint.color.opacity()) * device_width).clamp(0.0, 1.0));
+        }
+        flui_painting::paint::CoverageClass::Replacing
+        | flui_painting::paint::CoverageClass::Masking => {}
+    }
+    std::borrow::Cow::Owned(adjusted)
 }
 
 #[cfg(test)]
