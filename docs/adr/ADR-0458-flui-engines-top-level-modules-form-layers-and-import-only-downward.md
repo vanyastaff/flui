@@ -2,177 +2,267 @@
 
 - **Status:** Proposed (2026-12-16)
 - **Date:** 2026-12-16
-- **Related:** [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (§5, a crate's top-level
-  modules import in one direction), [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) (the
-  record/replay seam this order makes a boundary), [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
-  (a rule about one crate's modules is that crate's test), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
-  (§1, one creation seam for pipelines)
+- **Related:** [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) (the record/replay seam this order
+  makes a module boundary), [ADR-0217](ADR-0217-interaction-module-layers-and-pointer-assembly.md)
+  (the same rule for `flui-interaction`'s modules), [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
+  and [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
+  (which rung holds a rule about one crate's sources), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  (§1, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
+  (whose owner of `FrameGraph` §3 M13 changes: on acceptance this record supersedes that
+  statement, and the change that moves the graph rewrites it)
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
-  cited inline
+  `bevyengine/bevy@v0.17.0`, cited inline
 
 ## Context and problem statement
 
-AGENTS.md states that a crate's top-level modules import in one direction (ADR-0081 §5). No
-program has held that rule for `flui-engine`, and its 20 top-level modules do not follow it. At
-`70ca2dced6`, counting `crate::<module>` paths outside test files (grouped `use crate::{…}`
-imports, 68 of them, not counted, so these are lower bounds):
+AGENTS.md ("Rules a reader holds") states that a crate's top-level modules import in one
+direction. No program holds that rule for `flui-engine`, and its 20 top-level modules do not
+follow it. The facts below come from a `syn` walk of every source file outside test code at
+`70ca2dced6`, under the rules of §2 (grouped `use crate::{…}` imports, `super::` paths, macro
+bodies, crate-root re-exports and inherent impls included):
 
 | Fact | Evidence |
 |---|---|
-| 146 of the 380 possible directed edges between the 20 modules exist, and 31 pairs of modules name each other: `pipelines`↔`replay`, `frame`↔`painter`, `device`↔`executor`, `resources`↔`graph`, `record`↔`layers` among them | `crate::` paths per module |
-| Under the order this record chooses, 36 module pairs and 266 paths point upward | same count against §1 |
-| 70 of the 96 paths from lower modules into `frame` name `FrameEncoder` or `CountedPass`, a GPU encoding primitive that sits in the same module as the damage protocol | `frame/encoder.rs` |
-| `pipelines` builds instance layouts from `record::instancing` and holds pipeline objects that `replay` and `scene3d` define (`PortableCoveragePipeline`, `PathShadowPipeline`, `ClipMaskPipeline`, `Scene3dPipelines`) | `pipelines/set.rs:99-105` |
-| The Command IR names filter descriptors and graph stage ids (`filters::image_source::ImageSourceFilter`, `filters::resample::Homography`, `graph::frame::StageId`) | `record/command_ir.rs:246,1013`, `record/command_ir/filter.rs:8` |
-| `resources` owns the `FrameGraph` and `Scene3dResources` | `resources.rs:115,121` |
-| `FramePainter` holds record state and replay state in one struct (24 fields), so the seam ADR-0006 draws is a convention inside it | `painter.rs` |
+| 155 of the 380 possible directed edges between the 20 modules exist, and 38 pairs of modules name each other | the walk's edge list |
+| Under the order of §1, 44 module pairs point upward or across a row, through 131 distinct items; §3 names the move that removes each pair | the same list against §1 |
+| 8 inherent impls sit outside the module that defines their type: `impl GpuReplay` in `layers/offscreen.rs:41`, `layers/image_filter.rs:36`, `painter/backdrop.rs:553`, `scene3d.rs:132`, `scene3d/{ahead,cards,pbr}.rs`, and `impl GpuContext` in `device/probe.rs:82` | the walk's impl list |
+| Modules on or below `frame`'s row name it 111 times, and 106 of those name GPU encoding primitives (`FrameEncoder`, `CountedPass`, `RenderTarget`, `FrameDestination`, the encode worker) that share a module with the damage protocol | `frame/encoder.rs`, `frame.rs:22,56`, `frame/encode_worker.rs:83` |
+| `PipelineSet` holds one typed field per pass, so `pipelines` names the pipeline types `filters`, `replay` and `scene3d` define, while those passes build through `pipelines` | `pipelines/set.rs:99-105`, `filters/pass.rs:146-156` |
+| The Command IR names data that other modules define: `graph::frame::StageId`, `scene3d::SpatialOp`, `replay::clip_mask::{MaskNode, MaskEdge}`, `filters::image_source::ImageSourceFilter`, `filters::resample::{ResampleFilter, Homography}`, `layers::compositor::LayerCompositor` | `record/command_ir.rs:246,1013,1089`, `record/clip_chain.rs:4`, `record/batches.rs:224` |
+| The frame lowering computes stage geometry with functions that replay also calls, defined in `painter`, `replay`, `layers` and `filters`, and asserts that the two agree | `graph/frame.rs:26-32,251,313-316,686` |
+| `GpuResources` owns replay's state across frames: `FrameGraph`, `Scene3dResources`, `LutCache` | `resources.rs:115-121` |
+| `FramePainter` holds record state and replay state in one struct (24 fields) | `painter.rs` |
 
-The cause is one shape: modules are grouped by feature (filters, scene3d, frame), and each
-feature holds both the data the recording names and the GPU code that executes it. A feature
-module then sits both below and above the recording. The question: in what order do the
-engine's modules depend on each other, and what holds that order?
+The cause is one shape: modules are grouped by feature (filters, scene3d, frame), and a feature
+module holds the data the recording names, the state its pass keeps and the GPU code that runs
+it. Such a module sits below the recording and above it at once. The question: in what order do
+the engine's modules depend on each other, and what holds that order?
 
 ## Decision drivers
 
-- **A reader opens one file without the conversation.** Which modules a file may name should
-  follow from where the file sits, not from history.
-- **One owner per kind of thing.** Pipelines, GPU encoding, frame protocol and resources each
-  have one home (AGENTS.md, "Code for the next reader"; ARCHITECTURE.md principle 1).
-- **Layers, not micro-crates** (AGENTS.md): a feature inside a layer is a module.
-- **Rules are types** (ADR-0303): the compiler first, then a lint, then a test of the owning crate.
-- **The move must not stall other engine work:** the engine has several branches open at once.
+- **A reader opens one file without the conversation.** Which modules a file may name follows
+  from where the file sits.
+- **One owner per piece of state and per kind of thing** (ARCHITECTURE.md principles 1 and 2):
+  GPU encoding, pipeline creation, IR data and frame protocol each have one home, and an order of
+  operations has one function that holds it.
+- **Rules are types** (ADR-0303): the compiler first, then a lint, then a test of the owning
+  crate; ADR-0371 removed only the `xtask` rung.
+- **A feature added later costs one place per concern**: a new filter or pass adds its IR data
+  to the recording and its GPU code to its pass, and edits no lower module.
+- **The moves must not stall other engine work:** several engine branches are open at once.
 
 ## Considered options
 
 1. Keep feature modules and document the graph as it is.
-2. Horizontal layers in one crate: top-level modules ordered by stage, each importing only lower
-   ones, held by a test of `flui-engine` with an exception list that only shrinks.
-3. One crate per layer (`flui-engine-device`, `-record`, `-replay`, …).
-4. Feature modules kept, each split into a data half below the recording and a GPU half above
-   it, the order held inside each feature.
+2. Write the order down and let readers hold it, as ADR-0371 does for rules no lower rung states.
+3. Horizontal layers in one crate, held by a test of `flui-engine` with an exception list keyed by
+   item that only shrinks; lower rows are generic seams, and a pass's typed state lives with the
+   pass.
+4. One crate per row (`flui-engine-device`, `-record`, `-replay`, …), the compiler holding the
+   order.
+5. Feature modules kept, each split into a data half below the recording and a GPU half above
+   it.
+6. Option 3 with `pipelines` keeping every typed pipeline object (Impeller's `ContentContext`).
 
 ## Decision
 
-Chosen option: 2. It is the shape the three renderers studied take (§ More information), it gives
-each kind of thing one home, and a crate test holds it without the crate split that AGENTS.md
-rules out.
+Chosen option: 3. Every upward pair has a move (§3), so the order is reachable; a test holds it
+on every pull request; and it is the prerequisite of option 4, which can be weighed once the
+order holds (§ Pros and cons).
 
 ### §1. The order
 
 Lowest first. A module imports only modules on a lower row; modules on one row do not import
-each other.
+each other. The crate root (`lib.rs`) sits above every row.
 
 | Row | Modules | What lives there |
 |---|---|---|
-| 0 | `error`, `pixel_space`, `shaders` | the error type, pixel spaces, WGSL sources |
-| 1 | `device` | device, queue, domain and submissions, adapter and backend choice, GPU timers, and the encoding primitives `FrameEncoder`, `CountedPass`, `GpuWork`, `RasterCounters` and `DebugGroups` |
-| 2 | `resources` | pools, the image texture cache and its atlas, mipmaps, KTX2, external textures, the glyph atlas |
-| 3 | `pipelines` | every pipeline object and its creation (ADR-0420 §1), and the vertex and instance formats a pipeline is built over |
-| 4 | `record` | the Command IR and everything it names as data: filter descriptors, graph stage ids, the state stack, batches, tessellation, the recording and path caches |
-| 5 | `graph`, `filters`, `replay`, `scene3d` | the passes that execute a recording |
-| 6 | `painter`, `layers` | `FramePainter`, which owns a recording and its replay and the frame graph and 3D resources they share; the scene walk and dispatch into it |
-| 7 | `frame`, `blit` | the damage protocol, the retained target, the frame plan; the presentation blit |
-| 8 | `surface` | window slots, acquire and present |
-| 9 | `gpu_context`, `executor` | the context every slot shares and the raster protocol |
-| 10 | `headless` | a context with offscreen slots |
-| 11 | `testing` | the test kit |
+| 0 | `error`, `pixel_space` | the error type and `BackendFailure`, pixel spaces |
+| 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `Samples`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `FrameDestination`, `EncodeWorker`, readback) |
+| 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
+| 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |
+| 4 | `pipelines` | the creation seam of ADR-0420 §1 (store, cache, worker queue, counters), the shared library, and the variant builders over `record`'s vertex formats |
+| 5 | `graph` | the frame graph and the lowering of a recording onto it |
+| 6 | `filters` | the filter passes and their pipeline types |
+| 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, the warmup list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |
+| 8 | `painter` | `FramePainter` and its recording API, 3D recording included |
+| 9 | `layers` | the scene walk, the dispatcher, the entry that runs a display list through a painter |
+| 10 | `frame`, `blit` | the damage protocol, the retained target, the frame plan, `PresentOutcome`; the presentation blit and the output colour transform |
+| 11 | `surface` | window slots, acquire and present, `FontReset` |
+| 12 | `executor` | the raster protocol over a `RasterBackend` |
+| 13 | `gpu_context` | the context every slot shares, its bootstrap and the device probe |
+| 14 | `headless` | a context with offscreen slots |
+| 15 | `testing` | the test kit |
+
+`scene3d` leaves the list: its IR is `record`'s, its replay is `replay`'s and its recording API is
+`painter`'s (§3, M9 and M11).
 
 ### §2. What an import is
 
-An import is a path that names a module of the crate (`crate::m`, `super::` paths that reach
-another top-level module, a grouped `use crate::{…}`, a path inside a macro call) in a source
-file that is not a test file and not under `#[cfg(test)]`. A `pub use` in a public module
-(`device`, `executor`, `surface`) that only forms a public path is not an import, so the public
-paths of the crate do not move with this record.
+An edge from module A to module B is any of:
 
-### §3. The moves the order implies
+- a path in A's code that resolves to B: `crate::B`, a `self::` or `super::` path walked from the
+  file's module path (inline `mod` blocks included), a group or glob of a `use`, a path inside a
+  macro's tokens (`crate :: B`), or a crate-root name, resolved through the root's `pub use` to the
+  module it re-exports;
+- an inherent `impl` in A of a type B defines.
 
-- The encoding primitives move from `frame/` to `device/`; `frame/` keeps the damage protocol.
-- Vertex and instance formats (`record::instancing`, `record::vertex`, `CLIP_TABLE_UNIFORM_BYTES`)
-  move to `pipelines`; the pipeline objects `replay` and `scene3d` define move to `pipelines`.
-- Filter descriptors the IR names and `StageId` move into `record`; `filters` and `graph` keep
-  the passes and import them.
-- `FrameGraph` and `Scene3dResources` move from `GpuResources` to `FramePainter`.
-- `BackendFailure` moves to `error`, and `impl From<DomainError> for Error` to `device`.
-- `CoverageShaderSources` moves to `shaders`.
-- The executor's outcome types that `frame` and `device` name (`PresentOutcome`,
-  `GpuFrameTime`) move where the frame-outcome record of the engine program puts them; until
-  then they are exceptions.
+Code is a test's when every `cfg` above it can hold only under `test` (`cfg(test)`,
+`cfg(all(test, …))`), and a file is a test's when the `mod` item that reaches it is. Any other
+`cfg` (`feature = "testing"`, `any(test, …)`, a target) is production code and is read.
 
-With `record` below `replay` and `painter`, record code cannot name replay state: the seam of
-ADR-0006 becomes a boundary between modules. How `FramePainter`'s own fields split between a
-recorder and its replay is left to that work, under this order.
+A `pub use` in a public module (`device`, `executor`, `surface`) forms a public path and is not
+an edge: the compiler accepts it only for a public item, so it cannot carry an internal type up a
+row. The public paths of the crate stay as they are, `device::DeviceProbe` and `device::GpuInit`
+included, though both hold a context and surfaces and so live on row 13.
+
+### §3. The moves
+
+Each move is its own change and removes the pairs it names. "To row N" places the item in the
+module of that row the table of §1 names for it.
+
+| Move | What moves | Pairs it removes |
+|---|---|---|
+| M1 | `frame::encoder`, `frame::{RenderTarget, FrameDestination}`, `frame::encode_worker` and `headless::{readback_rgba, readback_texels}` to `device`; `GpuWork` and `RasterCounters` named at `flui_foundation`, not through `frame`'s re-export | blit, device, filters, layers, replay, resources, scene3d → frame; gpu_context → headless |
+| M2 | `frame::protocol::FontSource` to `painter` | painter → frame |
+| M3 | `DeviceRequestId`, `DeviceWaker`, `DeviceHealth`, `DeviceRetryStats`, `DeviceSnapshot`, `GpuFrameTime` from `executor` to `device` | device → executor |
+| M4 | the probe procedure and `DeviceProbe` to `gpu_context` beside `GpuContext::bootstrap`; `DeviceRecipe` to `device`; `surface::factory::instance_descriptor` and `surface::present::dx12_options` to `device` | device → surface, device → gpu_context |
+| M5 | the domain holds submitted external textures through a keep-alive type of its own that `resources`' lease converts into | device → resources |
+| M6 | `BackendFailure` to `error`; `impl From<DomainError> for Error` to `device` | error → device |
+| M7 | `PipelineKey`, `Samples` and `CoverageShaderSources` to `shaders`; `PipelineDevice` to `device`; `YuvConversionKey` to `resources` | shaders → pipelines, record → pipelines, resources → pipelines |
+| M8 | `PipelineSet`, the warmup list (`pipelines/deferred.rs`) and the pass calls of `pipelines/effects.rs` to `replay`; `Scene3dPipelines` to `replay`; the device-limit checks of `PortableCoveragePipeline` and `clip_mask` to `pipelines`; filter pipeline types stay in `filters` | pipelines → filters, replay, scene3d |
+| M9 | `StageId`, `SpatialOp` with `SpatialPayload` and `IsolatedSurface`, `MaskNode`, `MaskEdge`, `filters::image_source`, the descriptor half of `filters::resample` (`ResampleFilter`, `Homography`, `mapped_bounds`), `MAX_RECYCLED_SEGMENTS`, and `layers::compositor` to `record` | record → graph, scene3d, replay, filters, painter, layers; graph → scene3d |
+| M10 | the stage geometry the lowering and replay share to `record`, one copy: `BackdropPlan`, `BackdropGeometry`, `ShadowTile`, `tight_attachment_bounds` as a function over the op, `blur_target_sizes`, `blur_sampling_work` | graph → painter, replay, filters |
+| M11 | every `impl GpuReplay` block to `replay`, with `backdrop_backing`; the rest of `scene3d` (`Scene3dResources`, cards, PBR, the scenes ahead) to `replay`, and `scene3d/record.rs` to `painter` | replay → layers, painter, scene3d; scene3d → replay, painter |
+| M12 | `FrameGraph`, `Scene3dResources` and `LutCache` from `GpuResources` to `replay::ReplayResources`, an instance `FramePainter` owns beside its `GpuResources`; `lower_frame` moves with the graph; `admit_foreground_filter` stays in `resources` and takes the sizes it charges, not IR passes | resources → graph, scene3d, filters, record |
+| M13 | the display-list entry at `painter.rs:1088-1089` to `layers` | painter → layers |
+| M14 | `surface::color` (`OutputEncoding`, `OutputParams`, `OutputTransform`) to `blit` | blit → surface |
+| M15 | `PresentOutcome` to `frame`, `FontReset` to `surface` | frame → executor, surface → executor |
+| M16 | `RasterExecutor`'s default type parameter to the crate root: `executor::RasterExecutor<B>` has none, and `lib.rs` exports `type RasterExecutor<B = GpuContext>` | executor → gpu_context |
+
+M12 keeps one function for the order that `GpuResources::reclaim` holds today
+(`resources.rs:614-627`): `ReplayResources::reclaim(&mut self, resources: &mut GpuResources)`
+releases the graph's bindings and the 3D textures held live into the layer pool, then trims the
+pool; `ReplayResources::end_frame` carries the 3D end of frame. Every reader of these fields is
+replay code once M11 lands, so the state sits on replay's row and not on `FramePainter`'s.
+
+After these moves `record` cannot name `graph`, `replay`, `painter` or `layers`, so the seam of
+ADR-0006 is a module boundary. How `FramePainter`'s own fields divide between its recording and
+its replay is the record/replay direction's decision, made under this order.
 
 ### §4. The exception list
 
-The test of §Confirmation carries the list of the edges that still point upward, each with the
-move of §3 that removes it. An entry nobody uses fails the test, so the list only shrinks; a new
-upward edge fails the test. The change that removes the last entry deletes the list.
+The test of §Confirmation carries one entry per (from, to, item) that still crosses the order,
+each naming the move of §3 that removes it. A crossing with no entry fails the test, and so does
+an entry that no crossing uses, so the list only shrinks and a move deletes its entries. A new
+use of an item that already has an entry passes until its move lands; the move relocates the item,
+so every use moves with it. The change that removes the last entry deletes the list.
 
 ### Consequences
 
-- Good, because each module's place says what it may name, and a new upward edge fails a test
-  instead of waiting for a reader.
-- Good, because pipelines, GPU encoding, IR data and frame protocol each get one home.
-- Good, because the record/replay seam is held by the module order, not by a convention.
-- Bad, because the moves touch most engine files; they collide with open engine branches unless
-  each runs between them.
-- Bad, because a source-reading test is a slower and weaker rung than the compiler; it reads
-  paths, not resolved names, so a type reached through a re-export of a lower module is not seen.
+- Good, because each module's row says what it may name, and a new crossing fails a test on the
+  branch that adds it.
+- Good, because GPU encoding, pipeline creation, IR data, frame protocol and replay state each get
+  one home, and the reclaim order one function.
+- Good, because a new pass edits `record` for its IR and its own module for its GPU code; no
+  lower row names it.
+- Good, because the record/replay seam is held by the module order.
+- Bad, because the moves touch most engine files; each lands between the open engine branches,
+  after T1 (ADR-0454), whose session edits the same files.
+- Bad, because a feature spans modules by design: 3D is `record`'s IR, `replay`'s GPU code and
+  `painter`'s recording API, and a filter is `record`'s descriptor and `filters`' pass.
+- Bad, because a test reads paths, not resolved names: a type reached through a `use` alias of a
+  lower module is seen by the module it names, and a cycle the compiler would refuse is found only
+  by the test.
 - Neutral, because the crate's public paths stay as they are (§2).
 
 ### Confirmation
 
-A test of `flui-engine`, `top_level_modules_import_downward` in `crates/flui-engine/tests/`, reads
-each source file with `syn`, collects the paths §2 names, and fails on an edge to the same or a
-higher row that is not in the exception list, and on an exception that no edge uses. Its parsing
-follows `crates/flui-platform/tests/area_imports.rs`, which holds ADR-0365's area order the same
-way. ARCHITECTURE.md's module map states the rows of §1.
+A test of `flui-engine`, `top_level_modules_import_downward` in `crates/flui-engine/tests/`, holds
+the rows of §1 and the exception list of §4. It reads each source file with `syn` (a
+dev-dependency on the workspace's `syn` with its `full` and `visit` features), collects the edges
+of §2, and fails on:
+
+- an edge to the same or a higher row with no exception;
+- an exception that no edge uses;
+- a top-level `mod` in `lib.rs` with no row;
+- an inherent `impl` outside the module that defines its type, unless excepted.
+
+Its reading of a `use` tree follows `crates/flui-platform/tests/area_imports.rs`; it adds what
+that test does not need: module paths per file for `super::`, the `cfg` rule of §2, crate-root
+names and inherent impls. ARCHITECTURE.md's module map states the rows of §1.
 
 ## Pros and cons of the options
 
 ### 1. Keep feature modules and document the graph
 
 - Good, because nothing moves and no branch collides.
-- Bad, because it leaves AGENTS.md's rule broken for the largest crate and every new file free to
+- Bad, because AGENTS.md's rule stays broken for the largest crate and every new file is free to
   add a cycle.
-- Bad, because the record/replay seam stays a convention.
 
-### 2. Horizontal layers held by a crate test
+### 2. Readers hold the order
 
-- Good, because it matches how Graphite, Impeller and Vello divide the same work.
-- Good, because the moves can land one at a time, each removing exceptions.
+- Good, because it adds no test and is ADR-0371's default for a rule no rung states.
+- Bad, because readers already hold the rule AGENTS.md states, and 38 pairs of modules name each
+  other: the rung failed here. ADR-0303 leaves a test of the owning crate as a rung, and
+  `area_imports.rs` is one.
+
+### 3. Horizontal layers, generic lower rows, held by a crate test
+
+- Good, because every crossing has a move (§3), and each move lands on its own.
+- Good, because lower rows stay generic: the creation seam is in `pipelines`, and each pass owns
+  its typed pipelines, as Graphite's `PipelineManager` and Bevy's `SpecializedRenderPipeline` do.
 - Bad, because the moves are many and touch busy files.
+- Bad, because a test is a weaker rung than the compiler (Consequences).
 
-### 3. One crate per layer
+### 4. One crate per row
 
-- Good, because the compiler holds the order and the layers build in parallel.
-- Bad, because AGENTS.md rules out micro-crates for a feature inside a layer; most of these rows
-  are not features another crate would use.
-- Bad, because `pub(crate)` items would become public across crates, widening the surface.
+- Good, because the compiler holds the order and the rows build in parallel. Vello holds its
+  layers this way (`vello_common` below `vello_cpu` and `vello_gpu`), and Impeller holds them as
+  GN targets (`impeller/display_list/BUILD.gn:51-58`), so a cycle is a build error in both.
+- Bad, because it needs every move of §3 first: a crate cannot name a crate above it. Option 3 is
+  its first part.
+- Bad, because an item a row hands up becomes `pub` in a published crate. About 390 distinct items
+  are named across top-level modules today, and each crossing a row boundary would join a
+  crate's public surface. ADR-0006 rejected a separate IR crate on the same ground: no second
+  consumer.
+- Neutral, because the build-time gain is not measured; the crate's build time is measured before
+  and after the moves, and option 4 is revisited with those numbers once the order holds.
 
-### 4. Feature modules split into a data half and a GPU half
+### 5. Feature halves
 
 - Good, because a feature stays in one directory.
-- Bad, because the order then holds inside each feature but not between them: `pipelines`,
-  `frame` and `resources` are not features and keep their cycles.
-- Bad, because a test has to know each feature's halves, a rule per feature instead of one order.
+- Bad, because the order holds inside each feature but not between them: `pipelines`, `frame`
+  and `resources` are not features and keep their cycles.
+- Bad, because the test has to know each feature's halves, a rule per feature.
+
+### 6. Typed pipelines in `pipelines`
+
+- Good, because every pipeline object stays in one module.
+- Bad, because `PipelineSet` gains a field and a type for each new pass, so every feature edits
+  the lowest row that builds pipelines, which must then name each pass's types. Impeller's
+  `ContentContext` carries the same pull.
+
+Visibility (`pub(in …)`) cannot state the order: a module sees every item of its ancestors, so a
+nesting that hides a higher row from a lower one also hides it from the rows above.
 
 ## More information
 
-- Skia Graphite: the public `Recorder` snaps an immutable `Recording` that `Context::insertRecording`
-  replays; `DrawList` and `DrawPass` sit above a `Task` graph whose `prepareResources` and
-  `addCommands` are the only seam to `CommandBuffer`; pipelines live in `SharedContext`'s
-  `GlobalCache` and `PipelineManager`. `google/skia@7888148c779c src/gpu/graphite/draw/DrawPass.h:41-47`,
+- Skia Graphite: the public `Recorder` snaps an immutable `Recording` that
+  `Context::insertRecording` replays; `DrawList` and `DrawPass` sit above a `Task` graph whose
+  `prepareResources` and `addCommands` are the only seam to `CommandBuffer`; pipelines are created
+  through `SharedContext`'s generic `GlobalCache` and `PipelineManager`, keyed by descriptor.
+  `google/skia@7888148c779c src/gpu/graphite/draw/DrawPass.h:41-47`,
   `src/gpu/graphite/task/Task.h:61-66`, `src/gpu/graphite/SharedContext.h:62-72`.
-- Flutter Impeller: `display_list` (`Canvas`, `DlDispatcher`) depends on `entity` (`Entity`,
-  `Contents`, `ContentContext`), which depends on the backend-agnostic `renderer` (`Context`,
-  `CommandBuffer`, `RenderPass`, `PipelineLibrary`), which depends on `core`; backends implement
-  `renderer` and `core`. `ContentContext` owning typed pipelines is the one upward pull.
-  `flutter/flutter@3.50.3 engine/src/flutter/impeller/display_list/dl_dispatcher.h:494`,
+- Flutter Impeller: `display_list` depends on `entity` (`Entity`, `Contents`, `ContentContext`),
+  which depends on the backend-agnostic `renderer`, which depends on `core`; backends implement
+  `renderer` and `core`. Each is a GN `impeller_component` target, and `ContentContext` owning
+  typed pipelines is the one pull toward the passes.
+  `flutter/flutter@3.50.3 engine/src/flutter/impeller/display_list/BUILD.gn:51-58`,
   `engine/src/flutter/impeller/entity/contents/content_context.h:373-379`.
-- Vello: `vello_common` (flatten, tiles, strips) below `vello_cpu` and `vello_gpu`;
-  `vello_gpu/src/render/{common,wgpu,webgl}` split the preparer from the backends.
-  `linebender/vello@237b71a3e096 ARCHITECTURE.md`, `vello_gpu/src/render/wgpu/mod.rs:112-125`.
-- Revisit when the moves of §3 are done and the exception list is gone, or if a measured build
-  time of `flui-engine` makes option 3's parallel builds worth the wider surface.
+- Vello: `vello_common` (flatten, tiles, strips) is a crate below `vello_cpu` and `vello_gpu`.
+  `linebender/vello@237b71a3e096 ARCHITECTURE.md`, `vello_gpu/Cargo.toml`.
+- Bevy: a pass declares `SpecializedRenderPipeline { type Key; fn specialize }`, and one generic
+  `PipelineCache` creates every pipeline. `bevyengine/bevy@v0.17.0
+  crates/bevy_render/src/render_resource/pipeline_specializer.rs:28-33`.
+- Revisit option 4 when the exception list is gone, with the build times Option 4 names.
