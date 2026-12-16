@@ -1,6 +1,7 @@
 # ADR-0429: A frame's image filters and path shadows lower onto one render graph before replay
 
 - **Status:** Accepted (2026-12-10)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments of content targets are the graph's (ADR-0454 §3)
 - **Date:** 2026-12-10
 - **Supersedes:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
   §3 for the order of the schedule and for where a 2D filter builds its graph;

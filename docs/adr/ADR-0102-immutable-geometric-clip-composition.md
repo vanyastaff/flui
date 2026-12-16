@@ -1,6 +1,7 @@
 # ADR-0102: Immutable geometric clips and effect coverage ownership
 
 - **Status:** Accepted (2026-11-03)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md) for the SSAA readbacks its Confirmation keeps green: the tile is deleted, and the transformed path readbacks run at four samples
 - **Date:** 2026-10-01
 - **Superseded-by:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md)
   for §5's direct-primitive capability admission only (the refusal of a direct destructive draw

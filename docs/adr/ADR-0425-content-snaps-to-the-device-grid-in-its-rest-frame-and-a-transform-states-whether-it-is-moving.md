@@ -1,6 +1,7 @@
 # ADR-0425: Content snaps to the device grid in its rest frame, and a transform states whether it is moving
 
 - **Status:** Accepted (2026-12-09)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md) for the supersampled tile it names as a target of another density and as a rectangle fill's route: the tile is deleted, and a non-`SrcOver` rectangle fill tessellates into its target's four-sample pass
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
