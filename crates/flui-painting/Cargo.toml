@@ -107,8 +107,9 @@ default = ["bundled-fonts"]
 serde = ["dep:serde", "flui-foundation/serde", "cursor-icon/serde"]
 
 # bundled-fonts: embed Roboto Regular. Every `FontCollection` holds it and
-# binds its generic families to it, and a host feed neither adds a host face
-# of a bundled family nor rebinds a generic, so text naming no family measures
+# binds its generic families to it, and a host feed adds a host face of a
+# bundled family only at a heavier weight it lacks (ADR-0451) and rebinds no
+# generic, so text naming no family below SemiBold measures
 # alike on every host. Off, a collection holds no text face until one is
 # registered on it (or a host feed brings one), so text measures and paints
 # with no face until then.
