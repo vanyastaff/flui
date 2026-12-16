@@ -114,9 +114,12 @@ impl ExternalSurface {
 }
 
 #[non_exhaustive]
-pub enum SurfaceFormat { Rgba8(SurfaceAlpha), Bgra8(SurfaceAlpha), Nv12(YuvColor) }
+pub enum SurfaceFormat { Rgba8(SurfaceAlpha), Bgra8(SurfaceAlpha), Nv12(YuvColor), P010(YuvColor) }
 #[non_exhaustive]
-pub enum SurfaceMemory { #[cfg(target_os = "linux")] DmaBuf(DmaBuf) }
+pub enum SurfaceMemory {
+    #[cfg(target_os = "linux")] DmaBuf(DmaBuf),
+    #[cfg(windows)] DxgiSharedHandle(DxgiSharedHandle),
+}
 #[non_exhaustive]
 pub enum SurfaceEnd { Sampled, Unused, Refused(SurfaceRefusal) }
 #[non_exhaustive]
@@ -134,7 +137,8 @@ pub enum SurfaceRefusal { Unsupported, Size, Layout, Driver }
   or in an integer newtype, so `flui-layer` gains no OS binding and the surface is `Send` by its
   fields. It crosses to the raster side as a `worker-result`, and its callback as a `job`
   (ADR-0323 §2).
-- The format carries what its samples mean: an RGB format its alpha, `Nv12` its matrix and range.
+- The format carries what its samples mean: an RGB format its alpha, `Nv12` and `P010` their
+  matrix and range.
   A conversion cannot be stated for a format that has none.
 
 ### §2. One access, ended by the last reader
@@ -178,8 +182,10 @@ addition to `ExternalSurface` and changes no other section.
 ### §4. Every surface is one or two ordinary textures, converted by one pipeline
 
 An import yields `SurfacePlanes { first, chroma }`, `wgpu::Texture`s the registry validates like
-any trusted import: `Rgba8Unorm` or `Bgra8Unorm` alone, or for `Nv12` an `R8Unorm` luma plane and
-an `Rg8Unorm` chroma plane of half its size in each direction, rounded up. NV12 is imported plane
+any trusted import: `Rgba8Unorm` or `Bgra8Unorm` alone, for `Nv12` an `R8Unorm` luma plane and
+an `Rg8Unorm` chroma plane of half its size in each direction, rounded up, and for `P010` the same
+planes as `R16Unorm` and `Rg16Unorm`, refused `Unsupported` on a device without
+`TEXTURE_FORMAT_16BIT_NORM`. NV12 and P010 are imported plane
 by plane, which every backend can do with what wgpu exposes:
 
 | Backend | The two planes |
@@ -244,7 +250,11 @@ statistics has none (`surface::present`).
   `IDXGIResource1::CreateSharedHandle` as an `OwnedHandle`. The import is
   `ID3D12Device::OpenSharedHandle`, `hal::dx12::Device::texture_from_raw` and
   `create_texture_from_hal`, with NV12 as one multi-planar resource and two plane views
-  (`Plane0` `R8Unorm`, `Plane1` `Rg8Unorm`). D3D12 has no keyed
+  (`Plane0` `R8Unorm`, `Plane1` `Rg8Unorm`). The handle is untrusted: the opened resource
+  refuses `Layout` unless it is a 2D texture of the surface's size with one level, one layer and
+  one sample, in the declared format's `DXGI_FORMAT` (`dxgi_formats`), in the driver's own layout
+  and not denied to shader resources (`SharedResource::is_sampled_as`), since wgpu wraps and
+  tracks it as exactly that. D3D12 has no keyed
   mutex: a producer on D3D11 shares an `ID3D11Fence` and waits for it, per §3.
 - **macOS and iOS, Metal, not built.** An `IoSurface` holds the send right of
   `IOSurfaceCreateMachPort`, an integer the raster thread turns back into the surface

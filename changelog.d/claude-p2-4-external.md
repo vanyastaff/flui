@@ -14,7 +14,7 @@
   `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier` enabled; any other
   device refuses it as `SurfaceRefusal::Unsupported`, and the producer submits a CPU frame. No
   other target has a `SurfaceMemory` variant yet
-  ([what is left](/docs/gaps.md#a-lent-gpu-surface-is-imported-only-from-a-linux-dma-buf-which-no-test-has-sampled)).
+  ([what is left](/docs/gaps.md#a-lent-gpu-surface-is-imported-only-from-a-linux-dma-buf-or-a-dxgi-shared-handle-which-no-test-has-sampled)).
 
 ### Changed
 
