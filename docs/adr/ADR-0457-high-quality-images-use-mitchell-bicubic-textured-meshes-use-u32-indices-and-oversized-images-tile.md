@@ -1,8 +1,8 @@
-# ADR-0457: High-quality images use Mitchell bicubic filtering, textured meshes use `u32` indices, and oversized images tile seamlessly
+# ADR-0457: High-quality images use Mitchell bicubic filtering, textured meshes use `u32` indices, and oversized images tile with an apron
 
 - **Status:** Proposed (2026-12-16)
 - **Date:** 2026-12-16
-- **Related:** [ADR-0422](ADR-0422-mipmaps-for-medium-and-high-filter-quality.md) (mip chains for
+- **Related:** [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (mip chains for
   `FilterQuality::Medium` and `High`),
   [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (closed
   pipeline key space)
@@ -46,9 +46,9 @@ Targets, each held by a test in Confirmation:
   texel fetches in the fragment shader) adds no intermediate texture or render pass.
 - **No silent vertex truncation:** `u32` indices lift the 65 535-vertex cap directly in
   `VertexMesh` and `Canvas::draw_vertices` (pre-1.0).
-- **Seamless tiling for oversized images:** clamping a tile at its edge produces visible bilinear
-  or bicubic seams unless each interior tile carries a 1-texel (2-texel for bicubic) apron of
-  neighboring source texels.
+- **Apron-padded tiling for oversized images:** clamping a tile at its edge produces visible
+  bilinear or bicubic seams unless each interior tile carries a 1-texel (2-texel for bicubic) apron
+  of neighboring source texels.
 
 ## Considered options
 
@@ -97,7 +97,7 @@ Targets, each held by a test in Confirmation:
 - When `paint.shader` is not `Shader::Image`, `draw_vertices` continues to draw colored triangles
   with `wgpu::IndexFormat::Uint32`.
 
-### §3. Seamless tiling for oversized images
+### §3. Apron-padded tiling for oversized images
 
 - When a decoded `Image`'s width or height exceeds `max_texture_dimension_2d` (or a test-injected
   tile limit), `ImageCache` uploads it as a grid of `tile_size = max_dim - 4` logical tiles,
@@ -112,8 +112,8 @@ Targets, each held by a test in Confirmation:
 - **Good:** `FilterQuality::Medium` and `High` match their documented behavior; magnified images
   gain crisp Mitchell-Netravali resampling with no extra render pass.
 - **Good:** `draw_vertices` supports > 65 535 vertices and textured sprite/UI meshes.
-- **Good:** oversized images render seamlessly instead of failing silently or returning an upload
-  error.
+- **Good:** oversized images render without seams instead of failing silently or returning an
+  upload error.
 - **Bad:** `VertexMesh::indices` doubles index buffer memory for small meshes (2 bytes -> 4 bytes
   per index); acceptable because 2D vertex meshes are small and `Mesh3d` already uses `u32`.
 - **Neutral:** `FilterQuality::High` adds 16 texel loads per magnified fragment only when `High`
