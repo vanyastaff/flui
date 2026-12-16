@@ -196,7 +196,8 @@ of §2, and fails on:
 
 Its reading of a `use` tree follows `crates/flui-platform/tests/area_imports.rs`; it adds what
 that test does not need: module paths per file for `super::`, the `cfg` rule of §2, crate-root
-names, re-exports followed to the defining module, and inherent impls. ARCHITECTURE.md's module map states the rows of §1.
+names, re-exports followed to the defining module, and inherent impls. ARCHITECTURE.md's module
+map states the rows of §1.
 
 ## Pros and cons of the options
 
