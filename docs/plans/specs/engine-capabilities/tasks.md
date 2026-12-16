@@ -353,18 +353,21 @@
 
 ### T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи
 
-- **Что:** код ADR-0459: `device::timestamps::GpuTimestamps` вместо `FrameGpuTimer` и
-  `GpuPassProfiler`, разрешение запросов в отдельной отправке, отбрасывание пар с `end <= begin`
-  и нулями; `RasterPhases` в `RasterCounters` и спаны фаз на цели `flui.raster`; фича `tracy`
-  (контекст GPU на Vulkan, Direct3D 12 и OpenGL, отметки кадра); `DebugOverlays` слота
-  (повреждения, перерисовка, границы слоёв) после композиции. `PassTiming`,
-  `HeadlessRenderer::set_pass_profiling` и `take_pass_timings` уходят из публичного API, и
-  запись `changelog.d` о снятии `PassTiming` становится верной. Принятие записи переписывает
-  пункт 9 ADR-0388.
-- **Проверка:** раздел Confirmation ADR-0459: время кадра под эпохой, отброс плохих пар, 0
-  аллокаций и 0 наборов запросов без читателя, сумма фаз не больше `raster_cpu_us`, размер без
-  `tracy` прежний, золотой кадр каждого оверлея, контур оверлея уходит на следующем частичном
-  кадре.
+- **Что:** код ADR-0459:
+  - `device::timestamps::GpuTimestamps` слота вместо `FrameGpuTimer` и `GpuPassProfiler`:
+    раскладка фиксирована при создании, разрешение и копия идут своими командными буферами той
+    же отправки, у записи поколение включения, пары с `end <= begin` и нулями отбрасываются;
+  - `PhaseClock` кадра и `RasterPhases` с `NotRun`, спаны `info` на `flui.raster`;
+  - фича `tracy`: контекст на слот на Vulkan, Direct3D 12 и OpenGL, калибровка без ожидания;
+  - `DebugOverlays` (повреждения, записанное, границы слоёв) после закрывающей метки, долг
+    прямоугольников экрану, `RasterBackend::set_debug_overlays`, `AppConfig::debug_overlays`.
+
+  `PassTiming`, `HeadlessRenderer::set_pass_profiling` и `take_pass_timings` уходят из
+  публичного API; тесты включают проходы через `testing`. Принятие записи переписывает ADR-0388,
+  строку `gpu-frame-time` в `platform-parity.toml` и фрагменты `changelog.d`, которые объявляют
+  снятый API.
+- **Проверка:** раздел Confirmation ADR-0459. Прогоны Apple, драйвера wgpu 6406 и Tracy на
+  Vulkan и Direct3D 12 становятся строками `platform-parity.toml`.
 
 ### T15. Золотые кадры каждого вида
 
