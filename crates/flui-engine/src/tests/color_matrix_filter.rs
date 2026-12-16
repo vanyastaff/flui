@@ -25,7 +25,7 @@ mod gpu_tests {
     use flui_painting::paint::Paint;
     use flui_painting::{paint::ColorMatrix, styling::Color};
 
-    use crate::{frame::RenderTarget, painter::FramePainter, record::command_ir::LayerFilter};
+    use crate::{painter::FramePainter, record::command_ir::LayerFilter};
 
     // ── Harness constants ─────────────────────────────────────────────────────
 
@@ -216,7 +216,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("brightness-on-translucent render must succeed");

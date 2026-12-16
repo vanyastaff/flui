@@ -150,12 +150,6 @@ impl ClipTable {
         current + additional <= MAX_SEGMENT_CLIPS
     }
 
-    /// Mutable slice of all entries (empty when unclipped-only).
-    #[inline]
-    pub(crate) fn entries_mut(&mut self) -> &mut [GpuClipEntry] {
-        &mut self.entries
-    }
-
     /// Returns `true` when every entry is the implicit unclipped slot 0.
     #[inline]
     pub(crate) fn is_unclipped_only(&self) -> bool {

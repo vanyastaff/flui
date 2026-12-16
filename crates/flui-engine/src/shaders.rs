@@ -355,8 +355,6 @@ shader_texts! {
     CLIP_MASK = wgsl_source!("clip_mask.wgsl");
     /// The portable coverage composite (`replay::portable_coverage`).
     PORTABLE_COVERAGE = wgsl_source!("portable_coverage.wgsl");
-    /// Box-filter downsample of the supersampled target (`replay::ssaa`).
-    BOX_DOWNSAMPLE = wgsl_source!("effects/box_downsample.wgsl");
     /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
     /// Premultiplied box/bilinear mipmap downsample (`resources::mipmap`).

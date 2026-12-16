@@ -21,11 +21,11 @@ use crate::{
     resources::GpuResources,
 };
 
-/// Target views, sampling, blend mode, and scissor for a texture-batch flush.
+/// Target, sampling, blend mode, and scissor for a texture-batch flush.
 #[derive(Clone, Copy)]
 pub(crate) struct TextureBatchDraw<'a> {
     pub mode: flui_painting::paint::BlendMode,
-    pub view: &'a wgpu::TextureView,
+    pub target: crate::frame::RenderTarget<'a>,
     pub texture_view: &'a wgpu::TextureView,
     pub sampling: wgpu::FilterMode,
     pub scissor: ScissorRect,
@@ -423,7 +423,7 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
+        target: crate::frame::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let Some(prepared) = prepared else {
@@ -431,15 +431,7 @@ impl GpuReplay {
         };
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Shape Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(target.color_attachment(load))],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -663,7 +655,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
         clip_table_binding: &wgpu::BindGroup,
-        view: &wgpu::TextureView,
+        target: crate::frame::RenderTarget<'_>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let pending_images = &segment.cached_images[range];
@@ -695,7 +687,7 @@ impl GpuReplay {
                     self.flush_cached_texture_batch(
                         TextureBatchDraw {
                             mode: active_mode,
-                            view,
+                            target,
                             texture_view,
                             sampling: wgpu::FilterMode::Linear,
                             scissor: active_scissor,
@@ -722,7 +714,7 @@ impl GpuReplay {
                 self.flush_cached_texture_batch(
                     TextureBatchDraw {
                         mode: active_mode,
-                        view,
+                        target,
                         texture_view,
                         sampling: wgpu::FilterMode::Linear,
                         scissor: active_scissor,
@@ -738,7 +730,7 @@ impl GpuReplay {
             self.flush_cached_texture_batch(
                 TextureBatchDraw {
                     mode: active_mode,
-                    view,
+                    target,
                     texture_view,
                     sampling: wgpu::FilterMode::Linear,
                     scissor: active_scissor,
@@ -1002,7 +994,14 @@ impl GpuReplay {
     /// Routes through `PipelineSet::instanced_texture_premul` (src factor
     /// `One`); the per-channel tint carries group opacity and any ColorFilter
     /// chroma as `(C.r*O, C.g*O, C.b*O, O)`.
-    pub(crate) fn flush_texture_batch_premultiplied(
+    /// Seed a freshly acquired 4x MSAA attachment from a single-sample copy of
+    /// the existing destination so `LoadOp::Load` preserves prior pixels
+    /// (ADR-0454 §2).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "matches flush_texture_batch_premultiplied"
+    )]
+    pub(crate) fn seed_msaa_from_texture(
         &mut self,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,
@@ -1010,10 +1009,30 @@ impl GpuReplay {
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
         encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
-        texture_view: &wgpu::TextureView,
-        scissor: ScissorRect,
+        target: crate::frame::RenderTarget<'_>,
+        source_view: &wgpu::TextureView,
     ) {
+        let prev_origin = std::mem::replace(
+            &mut self.attachment_origin,
+            crate::pixel_space::AttachmentOrigin::ROOT,
+        );
+        let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
+        let prev_binding = self.viewport_bind_group.clone();
+        let _ = self.prepare_viewport_binding(device, pipelines, resources);
+        let bounds = flui_foundation::geometry::Rect::from_xywh(
+            0.0,
+            0.0,
+            f64::from(viewport_size.0),
+            f64::from(viewport_size.1),
+        );
+        self.texture_batch.clear();
+        let _ = self.texture_batch.add(
+            crate::record::instancing::TextureInstance::with_uv_tint_f32(
+                bounds,
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ),
+        );
         self.flush_texture_batch_with_blend(
             device,
             queue,
@@ -1021,19 +1040,24 @@ impl GpuReplay {
             resources,
             viewport_size,
             encoder,
-            view,
-            texture_view,
-            scissor,
+            target,
+            source_view,
+            None,
             true,
             None,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
+        self.attachment_origin = prev_origin;
+        self.uniform_size = prev_size;
+        self.viewport_bind_group = prev_binding;
     }
 
-    /// Shared body for the two public texture-batch flush methods.
+    /// Shared body for texture-batch flush methods.
     ///
     /// `premultiplied` selects the blend pipeline: `false` = straight-alpha
     /// (decoded images), `true` = premultiplied source-over (offscreen-layer
     /// composites).
+    #[expect(clippy::too_many_arguments, reason = "internal flush plumbing")]
     fn flush_texture_batch_with_blend(
         &mut self,
         device: &Arc<wgpu::Device>,
@@ -1042,11 +1066,12 @@ impl GpuReplay {
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
         encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
+        target: crate::frame::RenderTarget<'_>,
         texture_view: &wgpu::TextureView,
         scissor: ScissorRect,
         premultiplied: bool,
         captured_binding: Option<&wgpu::BindGroup>,
+        load: wgpu::LoadOp<wgpu::Color>,
     ) {
         if self.texture_batch.is_empty() {
             return;
@@ -1087,15 +1112,7 @@ impl GpuReplay {
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Instanced Texture Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(target.color_attachment(load))],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -1130,56 +1147,6 @@ impl GpuReplay {
         }
         drop(render_pass);
         self.texture_batch.clear();
-    }
-
-    /// Flush the texture instance batch with the **exact blend mode** specified.
-    ///
-    /// Unlike [`Self::flush_texture_batch_premultiplied`] (which always uses the
-    /// SrcOver premultiplied pipeline), this method uses
-    /// [`PipelineSet::ensure_texture_composite`] /
-    /// [`PipelineSet::texture_composite_for`] to obtain a pipeline whose
-    /// `wgpu::BlendState` matches `mode` exactly.
-    ///
-    /// SSAA tile and group composites share this path. Every source is
-    /// premultiplied, so `src_factor = One` is correct.
-    ///
-    /// Takes `pipelines: &mut PipelineSet` because lazy pipeline creation may
-    /// be needed on the first call for a given mode. `sampling` reads the
-    /// source between its texels.
-    pub(crate) fn flush_texture_batch_premultiplied_with_mode(
-        &mut self,
-        mode: flui_painting::paint::BlendMode,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        viewport_size: (u32, u32),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
-        texture_view: &wgpu::TextureView,
-        sampling: wgpu::FilterMode,
-        scissor: ScissorRect,
-    ) {
-        self.flush_texture_batch_with_filter_binding(
-            TextureBatchDraw {
-                mode,
-                view,
-                texture_view,
-                sampling,
-                scissor,
-            },
-            None,
-            None,
-            &mut crate::replay::ReplayContext {
-                viewport_size,
-                surface_format: pipelines.surface_format(),
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-            },
-        );
     }
 
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
@@ -1232,7 +1199,7 @@ impl GpuReplay {
     ) {
         let TextureBatchDraw {
             mode,
-            view,
+            target,
             texture_view,
             sampling,
             scissor,
@@ -1302,16 +1269,8 @@ impl GpuReplay {
         };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("SSAA Tile Composite Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            label: Some("Texture Composite Render Pass"),
+            color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,

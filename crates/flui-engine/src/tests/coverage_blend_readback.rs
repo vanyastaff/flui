@@ -531,81 +531,6 @@ fn portable_intrinsic_gradient_clear_ignores_source_alpha(
     }
 }
 
-/// SSAA must clamp Plus at full strength before resolving geometric coverage.
-fn ssaa_saturated_plus_clamps_before_coverage(
-    renderer: &HeadlessRenderer,
-    _portable: &HeadlessRenderer,
-) {
-    let render = |mode, source, destination| {
-        let mut canvas = Canvas::new();
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-            &Paint::fill(destination).with_anti_alias(false),
-        );
-        // Invisible AA paths must not prevent the following visible operation
-        // or a subsequent frame, including paths exactly at the target edge.
-        for (x, y) in [
-            (80.0, 8.0),
-            (8.0, 80.0),
-            (64.0, 8.0),
-            (8.0, 64.0),
-            (-80.0, 8.0),
-            (8.0, -80.0),
-        ] {
-            let mut outside = flui_painting::paint::Path::new();
-            outside.add_rect(Rect::from_xywh(x, y, 32.0, 32.0));
-            canvas.draw_path(
-                &outside,
-                &Paint::fill(source)
-                    .with_anti_alias(true)
-                    .with_blend_mode(mode),
-            );
-        }
-        let mut path = flui_painting::paint::Path::new();
-        path.add_rect(Rect::from_xywh(8.5, 8.0, 47.0, 48.0));
-        canvas.draw_path(
-            &path,
-            &Paint::fill(source)
-                .with_anti_alias(true)
-                .with_blend_mode(mode),
-        );
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        renderer
-            .render_scene(&builder.build(), (64, 64))
-            .expect("SSAA Plus witness render")
-    };
-    let reference = render(BlendMode::SrcOver, Color::BLACK, Color::WHITE);
-    let plus = render(
-        BlendMode::Plus,
-        Color::rgb(204, 204, 204),
-        Color::rgb(204, 204, 204),
-    );
-    #[cfg(feature = "testing")]
-    crate::tests::readback_dump::dump_rgba_png("portable-plus-ssaa", 64, 64, &plus);
-    let offset = (32 * 64 + 8) * 4;
-    let coverage = 1.0 - f32::from(reference[offset]) / 255.0;
-    assert!(
-        (0.2..0.8).contains(&coverage),
-        "SSAA edge must be fractional: {coverage}"
-    );
-    let actual = plus[offset..offset + 4].try_into().expect("RGBA pixel");
-    assert_pixel(
-        actual,
-        [
-            0.8 + 0.2 * coverage,
-            0.8 + 0.2 * coverage,
-            0.8 + 0.2 * coverage,
-            1.0,
-        ],
-        "SSAA saturated Plus fringe",
-    );
-    for (x, expected) in [(2, [204, 204, 204, 255]), (32, [255; 4])] {
-        let offset = (32 * 64 + x) * 4;
-        assert_eq!(&plus[offset..offset + 4], &expected);
-    }
-}
-
 /// Two cropped gradient operations keep their order around an ordinary draw.
 fn cropped_gradient_clear_runs_preserve_barrier_and_order(
     _native: &HeadlessRenderer,
@@ -818,7 +743,7 @@ fn coverage_blend_reads_back_as_specified() {
     let portable = pollster::block_on(native.without_dual_source_blending())
         .expect("adapter must answer with fewer features");
     type CoverageCase = fn(&HeadlessRenderer, &HeadlessRenderer);
-    let cases: [(&str, CoverageCase); 9] = [
+    let cases: [(&str, CoverageCase); 8] = [
         (
             "translucent destination Porter-Duff",
             portable_porter_duff_translucent_destination,
@@ -830,10 +755,6 @@ fn coverage_blend_reads_back_as_specified() {
         (
             "cropped gradient ordering",
             cropped_gradient_clear_runs_preserve_barrier_and_order,
-        ),
-        (
-            "SSAA saturated Plus",
-            ssaa_saturated_plus_clamps_before_coverage,
         ),
         (
             "intrinsic gradient transparent Clear",

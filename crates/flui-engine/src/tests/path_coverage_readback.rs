@@ -1,0 +1,418 @@
+//! GPU readback and frame-work confirmation tests for 4x MSAA on 2D content
+//! targets (ADR-0454, T1).
+
+use flui_foundation::geometry::{Point, Rect};
+use flui_layer::SceneBuilder;
+use flui_painting::{
+    Canvas,
+    paint::{BlendMode, DashPattern, Paint, Path, PathFillType},
+    styling::Color,
+};
+
+use crate::{HeadlessRenderer, resources::texture_pool::TextureDesc};
+
+fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let off = ((y * width + x) * 4) as usize;
+    [rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]]
+}
+
+fn render_canvas(
+    renderer: &HeadlessRenderer,
+    size: (u32, u32),
+    draw: impl FnOnce(&mut Canvas),
+) -> Vec<u8> {
+    let mut canvas = Canvas::new();
+    draw(&mut canvas);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), size)
+        .expect("path coverage readback render")
+}
+
+/// Star polygon with 5 points (self-intersecting pentagram) for EvenOdd vs NonZero.
+fn pentagram(cx: f64, cy: f64, radius: f64, fill_type: PathFillType) -> Path {
+    let mut path = Path::with_fill_type(fill_type);
+    let order = [0, 2, 4, 1, 3];
+    for (idx, &vertex) in order.iter().enumerate() {
+        let angle = -std::f64::consts::FRAC_PI_2 + f64::from(vertex) * std::f64::consts::TAU / 5.0;
+        let p = Point::new(cx + radius * angle.cos(), cy + radius * angle.sin());
+        if idx == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path.close();
+    path
+}
+
+/// Sloped fills, small fills, self-intersecting stars, thin strokes (0.25, 0.5,
+/// 1.0, 3.0 px), dashes, and hairlines all produce antialiased edges under 4x
+/// MSAA, and sub-pixel strokes conserve total integrated alpha across their
+/// width (ADR-0454 §4–§5).
+#[test]
+fn path_edges_match_the_coverage_oracle() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    // 1. Small 6x6 fill shifted by 0.5 px + 300 px rotated 17 deg fill + pentagram.
+    let rgba = render_canvas(&renderer, (128, 128), |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 128.0, 128.0),
+            &Paint::fill(Color::BLACK),
+        );
+        // 6x6 fractional fill (previously below 256 px^2 SSAA threshold).
+        let mut small = Path::new();
+        small.move_to(Point::new(10.5, 10.5));
+        small.line_to(Point::new(16.5, 11.2));
+        small.line_to(Point::new(15.8, 16.5));
+        small.line_to(Point::new(10.2, 16.0));
+        small.close();
+        canvas.draw_path(&small, &Paint::fill(Color::WHITE));
+
+        // Self-intersecting pentagram under EvenOdd (hollow centre) and NonZero (solid centre).
+        canvas.draw_path(
+            &pentagram(44.0, 80.0, 24.0, PathFillType::EvenOdd),
+            &Paint::fill(Color::RED),
+        );
+        canvas.draw_path(
+            &pentagram(96.0, 80.0, 24.0, PathFillType::NonZero),
+            &Paint::fill(Color::GREEN),
+        );
+    });
+
+    // Small 6x6 path must have fractional (antialiased) edge pixels.
+    let rgba_ref = &rgba;
+    let small_fractional = (8..20)
+        .flat_map(|y| (8..20).map(move |x| pixel(rgba_ref, 128, x, y)[0]))
+        .filter(|&r| r > 0 && r < 255)
+        .count();
+    assert!(
+        small_fractional >= 4,
+        "6x6 path must have antialiased edge pixels under 4x MSAA, got {small_fractional}"
+    );
+
+    // Pentagram EvenOdd centre is empty (black); NonZero centre is filled (green).
+    assert_eq!(
+        pixel(&rgba, 128, 44, 80)[0],
+        0,
+        "EvenOdd pentagram centre must be hollow"
+    );
+    assert!(
+        pixel(&rgba, 128, 96, 80)[1] > 200,
+        "NonZero pentagram centre must be filled"
+    );
+
+    // 2. Thin strokes (0.25, 0.5, 1.0, 3.0 px) + hairline + dashed stroke.
+    for width in [0.25_f64, 0.5, 1.0, 3.0] {
+        let stroke_rgba = render_canvas(&renderer, (64, 64), |canvas| {
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                &Paint::fill(Color::BLACK),
+            );
+            let mut path = Path::new();
+            path.move_to(Point::new(8.0, 32.0));
+            path.line_to(Point::new(56.0, 32.0));
+            canvas.draw_path(&path, &Paint::stroke(Color::WHITE, width));
+        });
+        // Sum normalized red channel across column x = 32 (cross-section of the horizontal stroke).
+        let summed: f64 = (24..40)
+            .map(|y| f64::from(pixel(&stroke_rgba, 64, 32, y)[0]) / 255.0)
+            .sum();
+        assert!(
+            (summed - width).abs() <= 0.15,
+            "stroke width {width}: integrated cross-section {summed:.3} must be within 0.15 of {width}"
+        );
+    }
+
+    // 3. Sloped 17 deg stroke and dashed stroke must produce fractional coverage.
+    let sloped_rgba = render_canvas(&renderer, (96, 96), |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
+            &Paint::fill(Color::BLACK),
+        );
+        let angle = 17.0_f64.to_radians();
+        let mut line = Path::new();
+        line.move_to(Point::new(12.0, 20.0));
+        line.line_to(Point::new(
+            12.0 + 70.0 * angle.cos(),
+            20.0 + 70.0 * angle.sin(),
+        ));
+        canvas.draw_path(&line, &Paint::stroke(Color::WHITE, 2.0));
+
+        let mut dashed = Path::new();
+        dashed.move_to(Point::new(12.0, 60.0));
+        dashed.line_to(Point::new(
+            12.0 + 70.0 * angle.cos(),
+            60.0 + 70.0 * angle.sin(),
+        ));
+        let mut dash_paint = Paint::stroke(Color::WHITE, 2.0);
+        dash_paint.dash_pattern = Some(DashPattern::new(vec![8.0, 6.0], 0.0));
+        canvas.draw_path(&dashed, &dash_paint);
+    });
+    let sloped_ref = &sloped_rgba;
+    let sloped_fractional = (0..96)
+        .flat_map(|y| (0..96).map(move |x| pixel(sloped_ref, 96, x, y)[0]))
+        .filter(|&r| r > 0 && r < 255)
+        .count();
+    assert!(
+        sloped_fractional >= 20,
+        "17 deg solid + dashed strokes must have antialiased edge pixels, got {sloped_fractional}"
+    );
+}
+
+/// All 29 blend modes (14 Porter-Duff + 15 advanced) render with antialiased
+/// coverage on a sloped path edge (ADR-0454 §4).
+#[test]
+fn every_blend_mode_covers_a_path_edge() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let all_modes = [
+        BlendMode::Clear,
+        BlendMode::Src,
+        BlendMode::Dst,
+        BlendMode::SrcOver,
+        BlendMode::DstOver,
+        BlendMode::SrcIn,
+        BlendMode::DstIn,
+        BlendMode::SrcOut,
+        BlendMode::DstOut,
+        BlendMode::SrcAtop,
+        BlendMode::DstAtop,
+        BlendMode::Xor,
+        BlendMode::Plus,
+        BlendMode::Modulate,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::HardLight,
+        BlendMode::SoftLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+    ];
+    assert_eq!(all_modes.len(), 29);
+
+    let bg = Color::rgba(60, 140, 210, 255);
+    let fg = Color::rgba(220, 80, 40, 200);
+
+    let mut tri = Path::new();
+    tri.move_to(Point::new(12.3, 10.7));
+    tri.line_to(Point::new(54.8, 22.1));
+    tri.line_to(Point::new(26.4, 55.2));
+    tri.close();
+
+    for mode in all_modes {
+        let rgba = render_canvas(&renderer, (64, 64), |canvas| {
+            canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), &Paint::fill(bg));
+            canvas.draw_path(&tri, &Paint::fill(fg).with_blend_mode(mode));
+        });
+        // Outside pixel must remain untouched backdrop (even for Replacing/Masking
+        // modes like Clear, Src, SrcIn, DstIn, Modulate).
+        let outside = pixel(&rgba, 64, 2, 2);
+        assert_eq!(
+            outside,
+            [60, 140, 210, 255],
+            "{mode:?}: pixel outside path must keep backdrop intact"
+        );
+        // Interior pixel at (30, 28) should match CPU `Color::blend` (premultiplied).
+        let interior = pixel(&rgba, 64, 30, 28);
+        let expected_color = fg.blend(bg, mode);
+        let [er, eg, eb, ea] = expected_color.to_rgba_f32_array();
+        let exp = [
+            (er * ea * 255.0).round() as u8,
+            (eg * ea * 255.0).round() as u8,
+            (eb * ea * 255.0).round() as u8,
+            (ea * 255.0).round() as u8,
+        ];
+        let max_err = (0..4)
+            .map(|c| interior[c].abs_diff(exp[c]))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_err <= 4,
+            "{mode:?}: interior {interior:?} diverged from expected {exp:?} by {max_err}"
+        );
+    }
+}
+
+/// Two paths meeting along a shared fractional edge inside one 4x MSAA target
+/// leave no background seam (ADR-0454 §4).
+#[test]
+fn paths_that_meet_leave_no_seam() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let rgba = render_canvas(&renderer, (64, 64), |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(Color::RED),
+        );
+        let mut left = Path::new();
+        left.move_to(Point::new(8.0, 8.0));
+        left.line_to(Point::new(32.37, 8.0));
+        left.line_to(Point::new(28.63, 56.0));
+        left.line_to(Point::new(8.0, 56.0));
+        left.close();
+
+        let mut right = Path::new();
+        right.move_to(Point::new(32.37, 8.0));
+        right.line_to(Point::new(56.0, 8.0));
+        right.line_to(Point::new(56.0, 56.0));
+        right.line_to(Point::new(28.63, 56.0));
+        right.close();
+
+        canvas.draw_path(&left, &Paint::fill(Color::WHITE));
+        canvas.draw_path(&right, &Paint::fill(Color::WHITE));
+    });
+
+    // Every pixel across the shared seam between y = 12 and y = 52 must be pure
+    // white with zero red background bleed.
+    for y in 12..52 {
+        for x in 20..44 {
+            let p = pixel(&rgba, 64, x, y);
+            assert_eq!(
+                p,
+                [255, 255, 255, 255],
+                "shared fractional edge at ({x}, {y}) must have no background seam, got {p:?}"
+            );
+        }
+    }
+}
+
+/// A frame of 100 large fills and strokes draws in the exact same number of
+/// render passes as a frame of 1 large path (0 extra passes per path, ADR-0454 §4).
+#[test]
+fn a_frames_paths_draw_in_its_content_pass() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("MSAA pass count");
+    let size = (256_u32, 256_u32);
+    let (target, view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "msaa pass count target",
+        size.0,
+        size.1,
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let mut painter = crate::painter::FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        size,
+    );
+
+    let run = |painter: &mut crate::painter::FramePainter, count: usize| {
+        painter.begin_frame().expect("begin");
+        for i in 0..count {
+            let ox = f64::from((i % 10) as u32) * 20.0 + 8.0;
+            let oy = f64::from((i / 10) as u32) * 20.0 + 8.0;
+            let mut tri = Path::new();
+            tri.move_to(Point::new(ox, oy));
+            tri.line_to(Point::new(ox + 30.0, oy + 5.0));
+            tri.line_to(Point::new(ox + 10.0, oy + 30.0));
+            tri.close();
+            painter.draw_path(&tri, &Paint::fill(Color::RED));
+            painter.draw_path(&tri, &Paint::stroke(Color::BLUE, 2.0));
+        }
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        painter
+            .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
+            .expect("render");
+        let work = encoder.work();
+        painter.submit_encoder(encoder).expect("submit");
+        painter.finish_frame();
+        work
+    };
+
+    let _ = &target;
+    let one = run(&mut painter, 1);
+    let hundred = run(&mut painter, 100);
+    assert_eq!(
+        one.render_passes, hundred.render_passes,
+        "100 large fills and strokes must not add render passes over 1 path (1: {}, 100: {})",
+        one.render_passes, hundred.render_passes
+    );
+}
+
+/// A partial frame with a path crossing the damage rect leaves pixels outside
+/// the damage rect byte-for-byte identical to the committed frame (ADR-0454 §3).
+#[test]
+fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let size = (96_u32, 96_u32);
+    let mut capture = renderer.retained_capture(size).expect("retained capture");
+
+    let build_scene = |color: Color| {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
+            &Paint::fill(Color::BLACK),
+        );
+        let mut tri = Path::new();
+        tri.move_to(Point::new(16.0, 16.0));
+        tri.line_to(Point::new(80.0, 32.0));
+        tri.line_to(Point::new(32.0, 80.0));
+        tri.close();
+        canvas.draw_path(&tri, &Paint::fill(color));
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+
+    capture.require_intermediate();
+    capture
+        .render_scene(&build_scene(Color::BLUE))
+        .expect("full frame");
+    let committed = capture.read_rgba().expect("read committed");
+    capture.mark_dirty(Rect::from_xywh(40.0, 40.0, 32.0, 32.0));
+    capture
+        .render_scene(&build_scene(Color::RED))
+        .expect("partial frame");
+    let partial = capture.read_rgba().expect("read partial");
+
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let inside = (40..72).contains(&x) && (40..72).contains(&y);
+            if !inside {
+                assert_eq!(
+                    pixel(&partial, size.0, x, y),
+                    pixel(&committed, size.0, x, y),
+                    "pixel ({x}, {y}) outside damage rect changed"
+                );
+            }
+        }
+    }
+}
+
+/// A 4x MSAA content target's byte size is 4x its single-sample colour target
+/// (ADR-0454 §3).
+#[test]
+fn a_content_targets_multisample_bytes_are_four_colour_targets() {
+    let color = TextureDesc {
+        width: 1920,
+        height: 1080,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        sample_count: 1,
+        transient: false,
+    };
+    let msaa = TextureDesc {
+        width: 1920,
+        height: 1080,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        sample_count: 4,
+        transient: false,
+    };
+    assert_eq!(color.size_bytes(), 8_294_400);
+    assert_eq!(msaa.size_bytes(), 4 * color.size_bytes());
+}

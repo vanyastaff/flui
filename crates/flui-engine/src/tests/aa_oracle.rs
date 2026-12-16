@@ -82,7 +82,7 @@ mod gpu_tests {
     use flui_painting::paint::Paint;
     use flui_painting::styling::Color;
 
-    use crate::{frame::RenderTarget, painter::FramePainter};
+    use crate::painter::FramePainter;
 
     use super::{analytic_coverage, inside_rotated_rect};
 
@@ -220,7 +220,7 @@ mod gpu_tests {
             crate::frame::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -361,7 +361,7 @@ mod gpu_tests {
             crate::frame::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -436,7 +436,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some(label));
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");

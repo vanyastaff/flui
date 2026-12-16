@@ -25,13 +25,17 @@ pub(crate) struct TextureDesc {
     pub(crate) height: u32,
     /// wgpu texture format
     pub(crate) format: wgpu::TextureFormat,
+    /// Sample count (`1` for single-sample offscreens, `4` for MSAA content targets).
+    pub(crate) sample_count: u32,
+    /// Whether `TextureUsages::TRANSIENT_ATTACHMENT` is set (tile memory only, ADR-0454 §3).
+    pub(crate) transient: bool,
 }
 
 impl TextureDesc {
     /// Get total size in bytes (approximate)
     pub(crate) fn size_bytes(&self) -> usize {
         let bpp = self.format.block_copy_size(None).unwrap_or(4) as usize;
-        (self.width as usize) * (self.height as usize) * bpp
+        (self.width as usize) * (self.height as usize) * bpp * (self.sample_count as usize)
     }
 }
 
@@ -231,7 +235,7 @@ impl TexturePool {
         }
     }
 
-    /// Acquire a texture from the pool (or create a new one).
+    /// Acquire a single-sample texture from the pool (or create a new one).
     ///
     /// Call [`Self::release`] when the pass finishes reading from the texture.
     #[must_use]
@@ -241,10 +245,40 @@ impl TexturePool {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> PooledTexture {
+        self.acquire_with(width, height, format, 1, false)
+    }
+
+    /// Acquire a 4x MSAA render-attachment texture from the pool (ADR-0454 §2).
+    ///
+    /// When `transient` is true, sets `TextureUsages::TRANSIENT_ATTACHMENT` so
+    /// tile-based GPUs keep samples in tile memory without allocating backing
+    /// RAM (ADR-0454 §3).
+    #[must_use]
+    pub(crate) fn acquire_msaa(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        transient: bool,
+    ) -> PooledTexture {
+        self.acquire_with(width, height, format, 4, transient)
+    }
+
+    #[must_use]
+    fn acquire_with(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        transient: bool,
+    ) -> PooledTexture {
         let desc = TextureDesc {
             width: width.max(1),
             height: height.max(1),
             format,
+            sample_count,
+            transient,
         };
 
         // Try to reuse an existing texture
@@ -272,21 +306,34 @@ impl TexturePool {
 
     /// Create a GPU texture matching the given descriptor
     fn create_gpu_texture(&self, desc: &TextureDesc) -> GpuTexture {
+        let usage = if desc.sample_count > 1 {
+            let mut u = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            if desc.transient {
+                u |= wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+            }
+            u
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
+        };
         let wgpu_desc = wgpu::TextureDescriptor {
-            label: Some("TexturePool Offscreen"),
+            label: Some(if desc.sample_count > 1 {
+                "TexturePool MSAA Attachment"
+            } else {
+                "TexturePool Offscreen"
+            }),
             size: wgpu::Extent3d {
                 width: desc.width,
                 height: desc.height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: desc.sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: desc.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
+            usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         };

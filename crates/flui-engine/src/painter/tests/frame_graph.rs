@@ -462,7 +462,6 @@ fn item_kind(item: &DrawItem) -> &'static str {
         DrawItem::Segment(_) => "Segment",
         DrawItem::OpacityLayer(_) => "OpacityLayer",
         DrawItem::AdvancedShape(_) => "AdvancedShape",
-        DrawItem::SsaaPath(_) => "SsaaPath",
         DrawItem::PathShadow(_) => "PathShadow",
         DrawItem::Filter(_) => "Filter",
         DrawItem::ShaderFill(_) => "ShaderFill",

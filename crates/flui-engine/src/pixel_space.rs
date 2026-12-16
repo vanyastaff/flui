@@ -59,6 +59,7 @@ impl RootRect {
     }
 
     /// Whether it holds no pixel.
+    #[cfg(test)]
     pub(crate) const fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
     }
@@ -86,6 +87,7 @@ impl RootRect {
     /// This rect in the pixels of an attachment that holds `tile` alone at
     /// `scale` texels a pixel: cut to the tile, measured from the tile's
     /// corner and scaled. A rect of no pixels when the two share none.
+    #[cfg(test)]
     pub(crate) fn scaled_into(self, tile: Self, scale: u32) -> Self {
         let cut = self.intersection(tile);
         if cut.is_empty() {

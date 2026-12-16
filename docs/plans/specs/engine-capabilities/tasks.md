@@ -24,7 +24,7 @@
 
 | Задача | Требование | ADR | Состояние | Зависит от |
 |---|---|---|---|---|
-| T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md) | запись принята, код не начат | нет |
+| T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-content-target-draws-at-four-samples-and-resolves-into-its-single-sample-image.md) | сделана (4× MSAA на контентных целях, `Samples::{One, Four}`, тонкие штрихи < 1 px с модуляцией альфы, `replay/ssaa.rs` и `DrawItem::SsaaPath` удалены; 6 тестов в `tests/path_coverage_readback.rs`; запись ADR-0454 удалена из `docs/gaps.md`) | нет |
 | T2. Сборка конвейеров вне кадра | EC2 | новый, частично заменяет ADR-0420 | не начата | нет |
 | T3. Эллиптические углы | EC3 | ADR-0427 | сделана: сплошная заливка (`EllipticalRectInstance`), градиенты, `ImageShader`, `FragmentProgram`, SDF-слот отсечения `clip_rrect` (`RRECT_ELLIPTICAL`, `clip_masks == 0`), обводка и `draw_drrect` проверены в `elliptical_corners.rs`; строка приближения удалена из `docs/gaps.md` | нет |
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
