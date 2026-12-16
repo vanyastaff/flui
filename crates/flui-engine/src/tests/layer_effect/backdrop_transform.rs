@@ -192,7 +192,10 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
         )),
     );
     let [.., alpha] = pixel(&capture(renderer, &fringe), 16, 32);
-    assert!((40..=90).contains(&alpha), "pixel 16 has alpha {alpha}");
+    // Under 4x MSAA, the shifted output edge at x = 16.25 leaves 1 of 4
+    // sub-pixel samples (x = 16.125) on the white backdrop (255) and 3 samples
+    // on the filtered fringe (~64), averaging ~112 (still well below 255).
+    assert!((40..=125).contains(&alpha), "pixel 16 has alpha {alpha}");
 
     // On a target as wide as the device allows, the halo takes the copy past
     // the texture limit: the frame fails with a typed limit, not a wgpu

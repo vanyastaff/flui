@@ -480,7 +480,11 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     }
     let mut ten_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
     painter
-        .render_to_texture(&target, &mut ten_enc)
+        .render_to_texture_with_load(
+            &target,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &mut ten_enc,
+        )
         .expect("render 10 distinct rounded-clip tess batches past CLIP_INDEX_THRESHOLD");
     let ten_work = ten_enc.work();
     painter.submit_encoder(ten_enc).expect("submit 10-clip");

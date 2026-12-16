@@ -1608,8 +1608,13 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     );
     assert_eq!(
         capture.counters().gpu,
-        one_run.render_passes(1).texture_copies(2),
-        "a partial frame seeds and blits its target around one pass"
+        GpuWork::default()
+            .render_passes(2)
+            .pipeline_binds(2)
+            .bind_group_binds(4)
+            .draws(2)
+            .texture_copies(3),
+        "a partial frame seeds the 4x MSAA attachment, draws one pass, and blits its target"
     );
 
     capture

@@ -104,7 +104,7 @@ fn sdr_surface_selection_painter_readback_preserves_swatches_and_blending() {
         }
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
-            .render_to_view(&view, &mut encoder)
+            .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
             .expect("paint swatches");
         queue.submit(encoder.finish());
         let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, size, size);

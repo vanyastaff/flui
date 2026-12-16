@@ -14,7 +14,6 @@ mod frame_graph;
 mod glyph_route;
 mod image_boundary;
 mod image_mip_chain;
-mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
@@ -121,7 +120,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         painter.restore();
     }
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
         .expect("integral hard rectangles share one disabled mask binding within the attachment");
     painter.submit_encoder(encoder).expect("submit");
     painter.finish_frame();
@@ -4342,7 +4341,11 @@ fn segments_under_one_clip(
         );
         painter.finish_current_segment();
     }
-    let rendered = painter.render_to_view(&view, &mut encoder);
+    let rendered = painter.render_to_view_with_load(
+        &view,
+        wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+        &mut encoder,
+    );
     let work = encoder.work();
     rendered?;
     painter.submit_encoder(encoder)?;

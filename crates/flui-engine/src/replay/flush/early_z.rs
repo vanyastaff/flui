@@ -1035,8 +1035,8 @@ mod early_z_state_tests {
             queue,
             PreparedIrLimits {
                 cost: PreparedCost {
-                    // 4x4 (64 B) + 8x8 (256 B) = 320 B fits; 16x16 (1024 B) does not.
-                    gpu_bytes: 350,
+                    // At 4x MSAA: 4x4 (256 B) + 8x8 (1024 B) = 1280 B fits; 16x16 (4096 B) does not.
+                    gpu_bytes: 1400,
                     cpu_bytes: 1024 * 1024,
                     objects: 64,
                 },

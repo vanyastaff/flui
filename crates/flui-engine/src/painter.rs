@@ -668,9 +668,12 @@ impl FramePainter {
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         self.resources.uniform_pool_mut().begin_batch();
+        let msaa_size = destination
+            .texture
+            .map_or(self.size, |tex| (tex.width(), tex.height()));
         let msaa = self.resources.layer_texture_pool_mut().acquire_msaa(
-            self.size.0,
-            self.size.1,
+            msaa_size.0,
+            msaa_size.1,
             self.surface_format,
             false,
         );
@@ -685,8 +688,8 @@ impl FramePainter {
                 // Seed the 4x MSAA attachment from the existing single-sample
                 // destination so `LoadOp::Load` preserves prior contents.
                 let seed_copy = self.resources.layer_texture_pool_mut().acquire(
-                    self.size.0,
-                    self.size.1,
+                    msaa_size.0,
+                    msaa_size.1,
                     self.surface_format,
                 );
                 encoder.copy_texture_to_texture(
@@ -703,8 +706,8 @@ impl FramePainter {
                         aspect: wgpu::TextureAspect::All,
                     },
                     wgpu::Extent3d {
-                        width: self.size.0.max(1),
-                        height: self.size.1.max(1),
+                        width: msaa_size.0.max(1),
+                        height: msaa_size.1.max(1),
                         depth_or_array_layers: 1,
                     },
                 );
@@ -713,7 +716,7 @@ impl FramePainter {
                     &self.queue,
                     self.pipelines.current(),
                     &mut self.resources,
-                    self.size,
+                    msaa_size,
                     encoder,
                     target.intermediate(),
                     seed_copy.view(),
