@@ -546,11 +546,13 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
 - **A draw carries its rounded clip only where its slot is the shape.** The per-draw slot of the
-  clip table holds one radius a corner, and a draw with no mask bound is clipped by its slot
+  clip table holds each corner's radii, and a draw with no mask bound is clipped by its slot
   alone. One function lays a shape out as a slot (`clip_geometry::rrect_slot`,
-  `rsuperellipse_slot`): it answers one where every corner is circular and no wider than half
-  the shorter side, and none for any other shape or for a box without area. The state stack
-  installs what it answers and `ClipChain::is_one_rounded_link` asks it, so early-Z admits the
+  `rsuperellipse_slot`): a rounded rectangle with area takes the circular slot where every corner
+  is circular and no wider than half the shorter side and the elliptical slot otherwise, a
+  superellipse takes the circular slot under that bound, and neither answers for any other
+  superellipse or for a box without area. The state stack installs what it answers
+  and `ClipChain::is_one_rounded_link` asks it, so early-Z admits the
   runs a slot clips. A draw under any other rounded clip reads the chain's mask, or nothing where
   the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
   `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
@@ -626,13 +628,17 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Shapes and paths
 
-- **The direct SDF route** draws rounded rectangles and superellipse path fills
-  under antialiased `SrcOver` without a shader. A rounded rectangle whose corners are circular and at
-  most half its shorter side takes `RectInstance`; one with elliptical corners, or radii up to a
-  whole side, takes `EllipticalRectInstance`, whose four corners are ellipse quarters under any
-  affine (`elliptical_corners_are_ellipse_quarters_under_any_affine`). Radii must be finite and
-  nonnegative, a corner zero on one axis is square, and the radii along each side fit it; other
-  shapes, strokes and paints keep tessellation
+- **The direct SDF route** draws rounded rectangles and superellipse path fills under
+  antialiased `SrcOver` without a shader. A rounded rectangle's corners, fitted by
+  `RRect::normalized` and a corner zero on one axis taken as square, take `RectInstance` when all
+  are circular and at most half the shorter side, and `EllipticalRectInstance` otherwise, whose
+  four corners are ellipse quarters under any affine
+  (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite
+  rounded rectangle this way. `draw_path` takes a rounded-rectangle path whose radii it needs
+  not fit (`BoxCorners::of_unbuilt`: each nonnegative, a corner zero on one axis zero on both,
+  the radii along each side no longer than it), and a superellipse path whose corners are
+  circular and at most half the shorter side (`is_direct_circular_box`). Other paths, strokes
+  and paints keep tessellation
   (`closed_form_path_fill_fits_without_ssaa_attachments`, `rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
 - **SSAA tiles** intersect recorded scissors before allocating, clear in their first geometry
