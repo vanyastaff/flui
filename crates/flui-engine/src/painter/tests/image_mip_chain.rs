@@ -212,3 +212,66 @@ fn a_magnified_image_reads_the_same_at_every_bilinear_quality() {
         }
     }
 }
+
+/// A `KTX2` image that carries its own levels reads them at `Medium` and `High` only: at `Low`
+/// it is filtered bilinearly from level zero, as a decoded image is, and at `None` it reads its
+/// nearest level-zero texel. Level zero is the black and white stripes and level one is red, so
+/// a read of level one shows as red and a read of level zero as a whole stripe.
+#[test]
+fn a_ktx2_images_own_levels_are_read_only_above_low() {
+    use flui_painting::paint::{Ktx2Format, Ktx2Image};
+
+    let level_zero = stripes([255, 255, 255, 255], [0, 0, 0, 255]);
+    let half = SOURCE / 2;
+    let level_one: Vec<u8> = [255, 0, 0, 255].repeat((half * half) as usize);
+    let encoded = Ktx2Image::encode(
+        Ktx2Format::Rgba8Unorm,
+        SOURCE,
+        SOURCE,
+        &[level_zero.data().to_vec(), level_one],
+    )
+    .expect("a two-level RGBA8 KTX2 encodes");
+    let image = Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses");
+    let (device, queue) = test_device_and_queue();
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(SOURCE), f64::from(SOURCE));
+    for quality in [FilterQuality::None, FilterQuality::Low] {
+        let pixels = frame(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            &image,
+            whole,
+            quality,
+        );
+        if let Some((index, pixel)) = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, pixel)| **pixel != [255, 255, 255, 255] && **pixel != [0, 0, 0, 255])
+        {
+            panic!("{quality:?}: pixel {index} is {pixel:?}, not a level-zero stripe");
+        }
+    }
+    for quality in [FilterQuality::Medium, FilterQuality::High] {
+        let pixels = frame(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            &image,
+            whole,
+            quality,
+        );
+        if let Some((index, pixel)) = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, pixel)| **pixel != [255, 0, 0, 255])
+        {
+            panic!("{quality:?}: pixel {index} is {pixel:?}, not level one's red");
+        }
+    }
+}

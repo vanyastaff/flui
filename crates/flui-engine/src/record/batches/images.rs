@@ -215,12 +215,15 @@ fn load_image(
     let quality = paint.map_or(FilterQuality::Low, |paint| paint.filter_quality);
     let mip_chain = matches!(quality, FilterQuality::Medium | FilterQuality::High);
     let cached = cache.load_image_with_options(image, mip_chain)?;
-    let sampling = if quality == FilterQuality::None {
-        ImageSampling::Nearest
-    } else if cached.hardware_sampled {
-        ImageSampling::Hardware
-    } else {
-        ImageSampling::Bilinear
+    // A `KTX2` image carries its own levels whatever the quality, so `Low`
+    // reads level zero through the bilinear taps rather than the trilinear
+    // sampler, as a decoded image's one level is read.
+    let sampling = match quality {
+        FilterQuality::None => ImageSampling::Nearest,
+        FilterQuality::Medium | FilterQuality::High if cached.hardware_sampled => {
+            ImageSampling::Hardware
+        }
+        _ => ImageSampling::Bilinear,
     };
     Ok(LoadedImage {
         key: TextureKey::with_options(image, mip_chain),
