@@ -221,7 +221,8 @@ fn miter_limit_readback() {
 fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
     let (device, queue) = test_device_and_queue();
     // A right angle with its outer corner at (88, 32) for a stroke 16 wide: the bevel cuts the
-    // corner along x - 80 + 40 - y = 8, so (86, 34) is past the bevel and inside the miter.
+    // corner along x - 80 + 40 - y = 8, so (83, 37) is inside the bevel and (86, 34) past it,
+    // inside the miter.
     let mut right_angle = Path::new();
     right_angle.move_to(Point::new(20.0, 40.0));
     right_angle.line_to(Point::new(80.0, 40.0));
@@ -232,23 +233,27 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
     acute_v.move_to(Point::new(16.0, 56.0));
     acute_v.line_to(Point::new(60.0, 64.0));
     acute_v.line_to(Point::new(16.0, 72.0));
-    /// A stroked corner: where its body is drawn and where only its miter reaches.
+    /// A stroked corner: where its body is drawn, where its bevel is, and where only its miter
+    /// reaches.
     struct Corner<'a> {
         path: &'a Path,
         width: f64,
         body: (u32, u32),
+        join: (u32, u32),
         tip: (u32, u32),
     }
     let right = Corner {
         path: &right_angle,
         width: 16.0,
         body: (40, 40),
+        join: (83, 37),
         tip: (86, 34),
     };
     let acute = Corner {
         path: &acute_v,
         width: 12.0,
         body: (30, 59),
+        join: (60, 64),
         tip: (80, 64),
     };
     let cases = [
@@ -263,6 +268,7 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
             path,
             width,
             body: (body_x, body_y),
+            join: (join_x, join_y),
             tip: (tip_x, tip_y),
         } = *corner;
         let paint = Paint::stroke(Color::RED, width)
@@ -273,6 +279,11 @@ fn a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join() {
         });
         let body = pixel_at(&rgba, SIZE, body_x, body_y);
         let tip = pixel_at(&rgba, SIZE, tip_x, tip_y);
+        let join = pixel_at(&rgba, SIZE, join_x, join_y);
+        assert!(
+            join[0] > 200,
+            "limit {limit}: the join is filled at ({join_x}, {join_y}), got {join:?}"
+        );
         assert!(
             body[0] > 200,
             "limit {limit}: the stroke is drawn at ({body_x}, {body_y}), got {body:?}"
