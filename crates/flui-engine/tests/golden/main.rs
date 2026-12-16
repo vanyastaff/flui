@@ -974,73 +974,43 @@ fn damaged_partial_repaint() {
     hold(&renderer, "damaged_partial_repaint", (128, 128), &frame2);
 }
 
-/// Exhaustive tag for every [`DrawOp`] variant. Matching without `_` makes a
-/// new variant a compile error until the golden suite covers it or documents
-/// why it cannot run in `HeadlessRenderer::render_scene`.
-fn draw_op_tag(op: &DrawOp) -> &'static str {
-    match op {
-        DrawOp::ClipRect { .. } => "ClipRect",
-        DrawOp::ClipRRect { .. } => "ClipRRect",
-        DrawOp::ClipRSuperellipse { .. } => "ClipRSuperellipse",
-        DrawOp::ClipPath { .. } => "ClipPath",
-        DrawOp::Line { .. } => "Line",
-        DrawOp::Rect { .. } => "Rect",
-        DrawOp::RRect { .. } => "RRect",
-        DrawOp::RSuperellipse { .. } => "RSuperellipse",
-        DrawOp::Circle { .. } => "Circle",
-        DrawOp::Oval { .. } => "Oval",
-        DrawOp::Path { .. } => "Path",
-        DrawOp::Paragraph { .. } => "Paragraph",
-        DrawOp::ParagraphShadow { .. } => "ParagraphShadow",
-        DrawOp::Image { .. } => "Image",
-        DrawOp::ImageRegion { .. } => "ImageRegion",
-        DrawOp::ImageRepeat { .. } => "ImageRepeat",
-        DrawOp::ImageNineSlice { .. } => "ImageNineSlice",
-        DrawOp::ImageFiltered { .. } => "ImageFiltered",
-        DrawOp::Texture { .. } => "Texture",
-        DrawOp::Shadow { .. } => "Shadow",
-        DrawOp::InsetShadow { .. } => "InsetShadow",
-        DrawOp::Arc { .. } => "Arc",
-        DrawOp::DRRect { .. } => "DRRect",
-        DrawOp::Points { .. } => "Points",
-        DrawOp::Vertices { .. } => "Vertices",
-        DrawOp::Color { .. } => "Color",
-        DrawOp::Paint { .. } => "Paint",
-        DrawOp::Atlas { .. } => "Atlas",
-        DrawOp::Spatial { .. } => "Spatial",
-        DrawOp::SaveLayer { .. } => "SaveLayer",
-        DrawOp::RestoreLayer => "RestoreLayer",
-        DrawOp::Save => "Save",
-        DrawOp::Restore => "Restore",
-    }
+/// Names every variant of an enum once: `$all` lists their names and `$tag`
+/// names a value's variant. The match has no `_` arm, so a new variant is a
+/// compile error until it is named here, and then the coverage test asks a
+/// golden scene for it unless it is also named in the exclusions.
+macro_rules! variant_names {
+    ($ty:ident, $all:ident, $tag:ident: $($variant:ident),+ $(,)?) => {
+        const $all: &[&str] = &[$(stringify!($variant)),+];
+
+        fn $tag(value: &$ty) -> &'static str {
+            match value {
+                $($ty::$variant { .. } => stringify!($variant)),+
+            }
+        }
+    };
 }
 
-/// Exhaustive tag for every [`Layer`] variant.
-fn layer_tag(layer: &Layer) -> &'static str {
-    match layer {
-        Layer::Picture(_) => "Picture",
-        Layer::ClipRect(_) => "ClipRect",
-        Layer::ClipRRect(_) => "ClipRRect",
-        Layer::ClipPath(_) => "ClipPath",
-        Layer::ClipSuperellipse(_) => "ClipSuperellipse",
-        Layer::Offset(_) => "Offset",
-        Layer::Transform(_) => "Transform",
-        Layer::Opacity(_) => "Opacity",
-        Layer::ColorFilter(_) => "ColorFilter",
-        Layer::ImageFilter(_) => "ImageFilter",
-        Layer::ShaderMask(_) => "ShaderMask",
-        Layer::BackdropFilter(_) => "BackdropFilter",
-        Layer::Leader(_) => "Leader",
-        Layer::Follower(_) => "Follower",
-        Layer::AnnotatedRegion(_) => "AnnotatedRegion",
-        Layer::MeshSurface(_) => "MeshSurface",
-    }
-}
+variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
+    ClipRect, ClipRRect, ClipRSuperellipse, ClipPath, Line, Rect, RRect, RSuperellipse, Circle,
+    Oval, Path, Paragraph, ParagraphShadow, Image, ImageRegion, ImageRepeat, ImageNineSlice,
+    ImageFiltered, Texture, Shadow, InsetShadow, Arc, DRRect, Points, Vertices, Color, Paint,
+    Atlas, Spatial, SaveLayer, RestoreLayer, Save, Restore,
+);
 
-/// Verifies that the golden scenes together exercise every renderable `DrawOp`
-/// and `Layer` variant (excluding `DrawOp::Texture`, which requires a window
-/// slot's registered external texture, and `Layer::MeshSurface`, which diverts
-/// a subtree into a 3D mesh material).
+variant_names!(Layer, LAYERS, layer_tag:
+    Picture, ClipRect, ClipRRect, ClipPath, ClipSuperellipse, Offset, Transform, Opacity,
+    ColorFilter, ImageFilter, ShaderMask, BackdropFilter, Leader, Follower, AnnotatedRegion,
+    MeshSurface,
+);
+
+/// The variants no golden scene draws: a `Texture` needs a window slot's
+/// registered external texture, and a `MeshSurface` diverts its subtree
+/// into a 3D mesh material.
+const UNCOVERED_DRAW_OPS: &[&str] = &["Texture"];
+const UNCOVERED_LAYERS: &[&str] = &["MeshSurface"];
+
+/// The golden scenes together draw every variant of `DrawOp` and `Layer`
+/// that `variant_names!` lists, except the ones named as uncovered.
 #[test]
 fn every_draw_op_and_layer_kind_is_covered_by_goldens() {
     let (blend_scene, _) = blend_modes_scene();
@@ -1074,66 +1044,29 @@ fn every_draw_op_and_layer_kind_is_covered_by_goldens() {
         }
     }
 
-    let expected_ops = BTreeSet::from([
-        "ClipRect",
-        "ClipRRect",
-        "ClipRSuperellipse",
-        "ClipPath",
-        "Line",
-        "Rect",
-        "RRect",
-        "RSuperellipse",
-        "Circle",
-        "Oval",
-        "Path",
-        "Paragraph",
-        "ParagraphShadow",
-        "Image",
-        "ImageRegion",
-        "ImageRepeat",
-        "ImageNineSlice",
-        "ImageFiltered",
-        "Shadow",
-        "InsetShadow",
-        "Arc",
-        "DRRect",
-        "Points",
-        "Vertices",
-        "Color",
-        "Paint",
-        "Atlas",
-        "Spatial",
-        "SaveLayer",
-        "RestoreLayer",
-        "Save",
-        "Restore",
-    ]);
-    let missing_ops: Vec<_> = expected_ops.difference(&seen_ops).copied().collect();
-    assert!(
-        missing_ops.is_empty(),
-        "DrawOp variants not covered by golden scenes: {missing_ops:?}"
-    );
+    assert_covered("DrawOp", DRAW_OPS, UNCOVERED_DRAW_OPS, &seen_ops);
+    assert_covered("Layer", LAYERS, UNCOVERED_LAYERS, &seen_layers);
+}
 
-    let expected_layers = BTreeSet::from([
-        "Picture",
-        "ClipRect",
-        "ClipRRect",
-        "ClipPath",
-        "ClipSuperellipse",
-        "Offset",
-        "Transform",
-        "Opacity",
-        "ColorFilter",
-        "ImageFilter",
-        "ShaderMask",
-        "BackdropFilter",
-        "Leader",
-        "Follower",
-        "AnnotatedRegion",
-    ]);
-    let missing_layers: Vec<_> = expected_layers.difference(&seen_layers).copied().collect();
+/// Every name of `all` is drawn by a scene (`seen`) unless `uncovered` names
+/// it, and no name `uncovered` lists is drawn.
+fn assert_covered(kind: &str, all: &[&str], uncovered: &[&str], seen: &BTreeSet<&str>) {
+    let missing: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|name| !uncovered.contains(name) && !seen.contains(name))
+        .collect();
     assert!(
-        missing_layers.is_empty(),
-        "Layer variants not covered by golden scenes: {missing_layers:?}"
+        missing.is_empty(),
+        "{kind} variants no golden scene draws: {missing:?}"
+    );
+    let drawn_but_excluded: Vec<&str> = uncovered
+        .iter()
+        .copied()
+        .filter(|name| seen.contains(name))
+        .collect();
+    assert!(
+        drawn_but_excluded.is_empty(),
+        "{kind} variants named uncovered that a scene draws: {drawn_but_excluded:?}"
     );
 }
