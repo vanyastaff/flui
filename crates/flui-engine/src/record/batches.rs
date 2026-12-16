@@ -40,9 +40,7 @@ use flui_painting::paint::BlendMode;
 use crate::{
     pipelines::variants::PipelineKey,
     record::budget::RecordingBudget,
-    record::command_ir::{
-        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SsaaPathOp, TessellatedBatch,
-    },
+    record::command_ir::{AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, TessellatedBatch},
     record::path_cache::PathCache,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
@@ -63,7 +61,7 @@ mod pixel_edges;
 mod shapes;
 mod text;
 
-/// Pool of pre-allocated `DrawSegment` arenas and `SsaaPathOp` vertex/index
+/// Pool of pre-allocated `DrawSegment` arenas and `PathShadowOp` vertex/index
 /// buffers recycled across flushes and frames with zero heap allocations.
 pub(crate) struct SegmentPool {
     #[expect(
@@ -71,7 +69,7 @@ pub(crate) struct SegmentPool {
         reason = "DrawSegment is > 1 KiB and moves into SealedSegment without re-boxing on warm frames"
     )]
     pub(crate) segments: Vec<Box<DrawSegment>>,
-    pub(crate) ssaa_buffers: Vec<(
+    pub(crate) path_shadow_buffers: Vec<(
         crate::record::budget::BudgetVec<Vertex>,
         crate::record::budget::BudgetVec<u32>,
     )>,
@@ -81,15 +79,15 @@ impl SegmentPool {
     pub(crate) fn new() -> Self {
         Self {
             segments: Vec::with_capacity(4),
-            ssaa_buffers: Vec::with_capacity(4),
+            path_shadow_buffers: Vec::with_capacity(4),
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.segments.clear();
         self.segments.shrink_to_fit();
-        self.ssaa_buffers.clear();
-        self.ssaa_buffers.shrink_to_fit();
+        self.path_shadow_buffers.clear();
+        self.path_shadow_buffers.shrink_to_fit();
     }
 
     pub(crate) fn park_segment(&mut self, mut segment: Box<DrawSegment>) {
@@ -125,14 +123,14 @@ impl SegmentPool {
 
     /// A parked vertex and index buffer pair, emptied onto `budget`, or a new
     /// empty pair when none is parked.
-    pub(crate) fn take_ssaa_buffers(
+    pub(crate) fn take_path_shadow_buffers(
         &mut self,
         budget: &mut crate::record::budget::RecordingBudget,
     ) -> (
         crate::record::budget::BudgetVec<Vertex>,
         crate::record::budget::BudgetVec<u32>,
     ) {
-        if let Some((mut vertices, mut indices)) = self.ssaa_buffers.pop() {
+        if let Some((mut vertices, mut indices)) = self.path_shadow_buffers.pop() {
             vertices.reset_with_budget(budget);
             indices.reset_with_budget(budget);
             (vertices, indices)
@@ -144,16 +142,16 @@ impl SegmentPool {
         }
     }
 
-    pub(crate) fn park_ssaa_buffers(
+    pub(crate) fn park_path_shadow_buffers(
         &mut self,
         mut vertices: crate::record::budget::BudgetVec<Vertex>,
         mut indices: crate::record::budget::BudgetVec<u32>,
     ) {
-        if self.ssaa_buffers.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
+        if self.path_shadow_buffers.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
             let mut parked = crate::record::budget::RecordingBudget::default_frame();
             vertices.reset_with_budget(&mut parked);
             indices.reset_with_budget(&mut parked);
-            self.ssaa_buffers.push((vertices, indices));
+            self.path_shadow_buffers.push((vertices, indices));
         }
     }
 
@@ -408,77 +406,6 @@ impl DrawBatcher {
         }
     }
 
-    /// Divert a geometry fill into a `DrawItem::SsaaPath` for SSAA-based
-    /// anti-aliasing.
-    ///
-    /// Called from:
-    /// - `DrawBatcher::draw_path` (in `batches/paths.rs`) for arbitrary path fills
-    ///   whose blend mode is tile-safe or advanced.
-    /// - `batches/shapes.rs` non-SrcOver branches for rect/rrect/circle/oval/arc
-    ///   fills whose blend mode is tile-safe or advanced.
-    ///
-    /// Closed-form SrcOver shapes (rect/rrect/circle/oval/arc) route to the
-    /// instanced affine-SDF path and must **not** call this method.
-    ///
-    /// Coverage-destructive Porter-Duff modes (Clear, Src, SrcIn, DstIn, SrcOut,
-    /// DstAtop, Modulate) must NOT call this method, they keep the tessellated
-    /// path so transparent tile padding does not destructively write to the
-    /// destination outside the geometry boundary.
-    ///
-    /// ## What this does
-    ///
-    /// 1. Seals the open segment so prior content flushes before the SSAA
-    ///    tile (Z-order correctness, same as the advanced-shape diversion).
-    /// 2. Builds an isolated `DrawSegment` containing only this path's geometry.
-    /// 3. Computes the device-space AABB of the already-transformed vertices.
-    /// 4. Pushes `DrawItem::SsaaPath(SsaaPathOp { segment, device_bounds, blend })`.
-    ///
-    /// All GPU work (2× render + box downsample + composite) happens at replay
-    /// time in `GpuReplay::render_ssaa_path`.
-    pub(crate) fn divert_path_to_ssaa(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        vertices: impl IntoIterator<Item = Vertex>,
-        indices: &[u32],
-        blend: BlendMode,
-    ) {
-        if target.segment.recording_result().is_err() {
-            return;
-        }
-
-        if indices.is_empty() {
-            return;
-        }
-
-        // Step 1: seal prior content using the recycled segment pool so it
-        // appears below the SSAA tile with zero heap allocations.
-        target.seal();
-
-        let clip_for_isolated = state.active_clip();
-        let (mut path_vertices, mut path_indices) =
-            target.pool.take_ssaa_buffers(&mut target.segment.budget);
-        path_vertices.extend(&mut target.segment.budget, vertices);
-        let device_bounds = vertices_aabb(&path_vertices);
-        path_indices.extend_from_slice(&mut target.segment.budget, indices);
-        let record_error = target.segment.budget.error();
-
-        target.order.push(DrawItem::SsaaPath(SsaaPathOp {
-            vertices: path_vertices,
-            indices: path_indices,
-            batch: TessellatedBatch {
-                pipeline_key: PipelineKey::alpha_blend(),
-                scissor: state.current_scissor(),
-                index_start: 0,
-                index_count: indices.len() as u32,
-                clip: clip_for_isolated,
-            },
-            clip: state.clip_chain_ref().clone(),
-            record_error,
-            device_bounds,
-            blend,
-        }));
-    }
-
     /// Apply the current world transform to every vertex position in `vertices`
     /// (already tessellated in local space) and submit to the tessellated batch.
     ///
@@ -603,52 +530,6 @@ fn vertices_aabb(vertices: &[Vertex]) -> Rect<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A path a supersampled tile draws is charged to the frame's budget
-    /// once, as it is recorded: a path that fills the element cap exactly
-    /// records within it and replays within it.
-    ///
-    /// Red-check: build the replay segment on the frame's budget as the
-    /// recording left it, so the replay charges the path's vertices and
-    /// indices again, and the replay is refused at the cap.
-    #[test]
-    fn a_supersampled_path_recorded_at_the_cap_replays_within_it() {
-        let corner = |x: f32, y: f32| Vertex::new([x, y], [1.0; 4], [0.0; 2]);
-        let vertices = [corner(0.0, 0.0), corner(8.0, 0.0), corner(0.0, 8.0)];
-        let indices = [0_u32, 1, 2];
-        let cap = vertices.len() + indices.len();
-        let mut segment = Box::new(DrawSegment::with_budget(RecordingBudget::new(
-            1024 * 1024,
-            cap,
-        )));
-        let mut order = Vec::new();
-        DrawBatcher::divert_path_to_ssaa(
-            &mut RecordTarget {
-                segment: &mut segment,
-                order: &mut order,
-                pool: &mut SegmentPool::new(),
-            },
-            &GpuStateStack::new(),
-            vertices,
-            &indices,
-            BlendMode::SrcOver,
-        );
-        assert!(
-            segment.recording_result().is_ok(),
-            "the path fills the cap and records within it"
-        );
-        let [DrawItem::SsaaPath(op)] = order.as_slice() else {
-            panic!("the path is diverted to one supersampled tile");
-        };
-        let replayed = op
-            .try_to_segment()
-            .expect("a path recorded within the cap replays within it");
-        assert_eq!(
-            (replayed.vertices.len(), replayed.indices.len()),
-            (vertices.len(), indices.len()),
-            "the replay draws the whole path"
-        );
-    }
 
     /// Draws that intern a clip and then record nothing (a paragraph of
     /// spaces, a paragraph culled glyph by glyph) fill the clip table of a

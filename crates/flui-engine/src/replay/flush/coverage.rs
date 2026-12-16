@@ -377,7 +377,7 @@ impl GpuReplay {
                         device,
                         pipelines,
                         encoder,
-                        target.view,
+                        target,
                         wgpu::LoadOp::Load,
                     );
                     continue;
@@ -465,15 +465,7 @@ impl GpuReplay {
             if !needs_portable(device, run.blend) {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Native gradient between coverage operations"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target.view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
+                    color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,

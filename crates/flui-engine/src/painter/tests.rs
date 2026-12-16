@@ -14,7 +14,6 @@ mod frame_graph;
 mod glyph_route;
 mod image_boundary;
 mod image_mip_chain;
-mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
@@ -121,7 +120,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         painter.restore();
     }
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
         .expect("integral hard rectangles share one disabled mask binding within the attachment");
     painter.submit_encoder(encoder).expect("submit");
     painter.finish_frame();
@@ -136,102 +135,6 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
 }
 
 // ===== Color-readback helpers (BUG 1/2/3 regression tests) =====
-
-#[test]
-fn closed_form_path_fill_fits_without_ssaa_attachments() {
-    use flui_foundation::geometry::{RRect, Radius};
-    use flui_painting::{
-        paint::Paint,
-        paint::{Clip, Path},
-        styling::Color,
-    };
-    let (device, queue) = test_device_and_queue();
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 512,
-                cpu_bytes: 1_000_000,
-                objects: 1000,
-            },
-            ..Default::default()
-        },
-    );
-    let (target, view) = crate::tests::support::create_target(
-        &device,
-        "closed form path",
-        64,
-        64,
-        READBACK_FORMAT,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-    }
-    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("closed form path frame");
-    painter.clip_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Clip::HardEdge);
-    let rounded = RRect::from_rect_and_radius(
-        Rect::from_xywh(16.0, 16.0, 32.0, 32.0),
-        Radius::circular(8.0),
-    );
-    let path = Path::from_rrect(rounded);
-    painter.draw_path(&path, &Paint::fill(Color::RED));
-    painter
-        .render_to_view(&view, &mut encoder)
-        .expect("a known rounded rectangle path uses the existing direct shape route");
-    painter
-        .submit_encoder(encoder)
-        .expect("submit closed form path");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
-    assert_eq!(
-        pixel_at(&pixels, 64, 16, 16),
-        [0, 0, 0, 255],
-        "curved corners remain cut out"
-    );
-}
-
-fn reused_ssaa_tiles_do_not_retain_previous_geometry() {
-    use flui_foundation::geometry::Point;
-    use flui_painting::{paint::Paint, paint::Path, styling::Color};
-    let (device, queue) = test_device_and_queue();
-    let mut first = Path::new();
-    first.move_to(Point::new(8.0, 8.0));
-    first.line_to(Point::new(48.0, 8.0));
-    first.line_to(Point::new(8.0, 48.0));
-    first.close();
-    let mut second = Path::new();
-    second.move_to(Point::new(96.0, 48.0));
-    second.line_to(Point::new(56.0, 48.0));
-    second.line_to(Point::new(96.0, 8.0));
-    second.close();
-    let pixels = render_to_rgba(&device, &queue, 128, wgpu::Color::BLACK, |painter| {
-        painter.draw_path(&first, &Paint::fill(Color::BLUE));
-        painter.draw_path(&second, &Paint::fill(Color::RED));
-    });
-    assert_eq!(pixel_at(&pixels, 128, 16, 16), [0, 0, 255, 255]);
-    assert_eq!(pixel_at(&pixels, 128, 88, 40), [255, 0, 0, 255]);
-    assert_eq!(
-        pixel_at(&pixels, 128, 64, 16),
-        [0, 0, 0, 255],
-        "a reused supersample attachment clears geometry outside the next path"
-    );
-}
 
 fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     use flui_foundation::geometry::Point;
@@ -438,73 +341,6 @@ fn rounded_rect_route_quality() {
     }
 }
 
-#[test]
-fn clipped_out_ssaa_path_needs_no_tile_or_mask_allocation() {
-    use flui_painting::{
-        paint::Paint,
-        paint::{Clip, Path},
-        styling::Color,
-    };
-    let (device, queue) = test_device_and_queue();
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 512,
-                cpu_bytes: 1_000_000,
-                objects: 1000,
-            },
-            ..Default::default()
-        },
-    );
-    let (target, view) = crate::tests::support::create_target(
-        &device,
-        "invisible SSAA path",
-        64,
-        64,
-        READBACK_FORMAT,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-    }
-    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("clipped path frame");
-    painter.clip_rect(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), Clip::HardEdge);
-    let mut path = Path::new();
-    path.add_rect(Rect::from_xywh(32.0, 32.0, 24.0, 24.0));
-    painter.draw_path(&path, &Paint::fill(Color::RED));
-    painter
-        .render_to_view(&view, &mut encoder)
-        .expect("a clipped-out AA path requires no GPU tile or clip mask");
-    painter
-        .submit_encoder(encoder)
-        .expect("submit invisible path");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    assert!(
-        pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| *pixel == [0, 0, 0, 255]),
-        "an invisible path leaves every destination pixel intact"
-    );
-}
-
 /// One rounded clip over sixteen segments that reach its corners resolves one
 /// mask, which every segment reads: the mask budget holds one.
 #[test]
@@ -584,29 +420,10 @@ fn render_to_rgba(
     );
 
     let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("readback clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    }
-
     painter.begin_frame().expect("public painter frame begins");
     draw(&mut painter);
     painter
-        .render_to_view(&target_view, &mut encoder)
+        .render_to_view_with_load(&target_view, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("painter.render must succeed for readback");
     painter
         .submit_encoder(encoder)
@@ -861,7 +678,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 /// composites with its own blend mode.
 #[test]
 fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 104] = [
+    let cases: [(&str, fn()); 102] = [
         (
             "degenerate rounded path coverage",
             degenerate_rounded_paths_preserve_contour_coverage,
@@ -869,10 +686,6 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         (
             "retained presentation copy and fallback",
             retained_presentation_preserves_bytes_and_fallbacks,
-        ),
-        (
-            "reused SSAA tile clears geometry",
-            reused_ssaa_tiles_do_not_retain_previous_geometry,
         ),
         (
             "supersampled path under a hard clip",
@@ -1184,10 +997,6 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         (
             "frozen viewport between flushes",
             viewport_bindings_survive_resize_before_submit,
-        ),
-        (
-            "SSAA path within its recording allowance",
-            ssaa_path_renders_within_its_recording_allowance,
         ),
         ("atlas sharpness", atlas_image_is_sharp_at_one_to_one),
         (
@@ -1626,7 +1435,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
     );
     painter
-        .render_to_view(&first_view, &mut encoder)
+        .render_to_texture(&first, &mut encoder)
         .expect("first viewport encodes");
     painter.resize(128, 128);
     painter.draw_rect(
@@ -1634,7 +1443,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         &Paint::fill(Color::rgb(0, 0, 255)).with_anti_alias(false),
     );
     painter
-        .render_to_view(&second_view, &mut encoder)
+        .render_to_texture(&second, &mut encoder)
         .expect("second viewport encodes");
     painter
         .submit_encoder(encoder)
@@ -2082,67 +1891,6 @@ fn foreground_filter_renders_within_recording_allowance() {
     );
 }
 
-/// A path drawn as a supersampled tile is charged to the frame's recording
-/// allowance once, as it is recorded, as a filter's source is: a frame whose
-/// path fills the allowance exactly renders it.
-///
-/// Red-check: build `SsaaPathOp::try_to_segment`'s segment on the frame's
-/// budget as the recording left it, which charges the path's vertices and
-/// indices again, and the render is refused with `PreparedResourceLimit`.
-fn ssaa_path_renders_within_its_recording_allowance() {
-    use flui_painting::{paint::Paint, paint::Path, styling::Color};
-
-    use crate::record::{budget::RecordingBudget, command_ir::DrawSegment};
-
-    let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::tests::support::create_sampleable_target(
-        &device,
-        "ssaa path recording",
-        64,
-        64,
-        READBACK_FORMAT,
-    );
-    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        READBACK_FORMAT,
-        (64, 64),
-    );
-    let path = Path::rectangle(Rect::from_xywh(8.0, 8.0, 48.0, 48.0));
-    let paint = Paint::fill(Color::RED);
-
-    // The path's charge, on a frame with room to spare.
-    painter.begin_frame().expect("the measuring frame begins");
-    *painter.current_segment =
-        DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, 1_000_000));
-    painter.draw_path(&path, &paint);
-    let charge = painter.current_segment.budget.used_elements();
-    assert!(charge > 0, "the path charges the frame budget");
-    painter.finish_frame();
-
-    painter.begin_frame().expect("the frame at the cap begins");
-    *painter.current_segment = DrawSegment::with_budget(RecordingBudget::new(1024 * 1024, charge));
-    painter.draw_path(&path, &paint);
-    painter
-        .current_segment
-        .recording_result()
-        .expect("the path fills the allowance and records within it");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    painter
-        .render_to_texture(&target, &mut encoder)
-        .expect("a path recorded within the allowance renders within it");
-    painter
-        .submit_encoder(encoder)
-        .expect("the frame at the cap submits");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
-    assert_eq!(
-        pixel_at(&pixels, 64, 32, 32),
-        [255, 0, 0, 255],
-        "the supersampled path is drawn"
-    );
-}
 fn offscreen_only_flushes_freeze_viewport_after_resize() {
     use flui_painting::paint::Paint;
     let (device, queue) = test_device_and_queue();
@@ -2185,7 +1933,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
     );
     painter.restore_layer();
     painter
-        .render_to_view(&first_view, &mut encoder)
+        .render_to_texture(&first, &mut encoder)
         .expect("first offscreen-only flush encodes");
     painter.resize(128, 128);
     let bounds = Rect::from_xywh(80.0, 16.0, 32.0, 32.0);
@@ -2199,7 +1947,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
     );
     painter.restore_layer();
     painter
-        .render_to_view(&second_view, &mut encoder)
+        .render_to_texture(&second, &mut encoder)
         .expect("resized offscreen-only flush encodes");
     painter
         .submit_encoder(encoder)
@@ -4123,7 +3871,7 @@ fn repeat_refusal(
         encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     }
     painter
-        .render_to_view(&view, &mut encoder)
+        .render_to_texture(&target, &mut encoder)
         .expect("healthy sibling encodes after omitted repeat or next frame");
     painter
         .submit_encoder(encoder)
@@ -4593,7 +4341,11 @@ fn segments_under_one_clip(
         );
         painter.finish_current_segment();
     }
-    let rendered = painter.render_to_view(&view, &mut encoder);
+    let rendered = painter.render_to_view_with_load(
+        &view,
+        wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+        &mut encoder,
+    );
     let work = encoder.work();
     rendered?;
     painter.submit_encoder(encoder)?;

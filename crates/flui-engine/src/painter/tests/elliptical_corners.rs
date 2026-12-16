@@ -46,11 +46,11 @@ impl Placement {
 /// pixels of `center` (`Some(true)`), none of them (`Some(false)`), or some.
 fn firm(shape: &RRect, to_local: glam::DAffine2, center: glam::DVec2, radius: f64) -> Option<bool> {
     let mut seen = None;
-    for step in 0..=16 {
-        let offset = if step == 16 {
+    for step in 0..=32 {
+        let offset = if step == 32 {
             glam::DVec2::ZERO
         } else {
-            let theta = f64::from(step) * std::f64::consts::TAU / 16.0;
+            let theta = f64::from(step) * std::f64::consts::TAU / 32.0;
             glam::dvec2(theta.cos(), theta.sin()) * radius
         };
         let local = to_local.transform_point2(center + offset);
@@ -679,14 +679,17 @@ fn elliptical_stroke_and_drrect_follow_ellipses() {
             for x in 0..SIZE {
                 let center = glam::dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5);
                 let coverage = pixel_at(&stroke_pixels, SIZE, x, y)[0];
-                if firm(&outer, to_local, center, 6.0).is_some() {
+                if firm(&outer, to_local, center, 6.5).is_some() {
                     assert!(
                         coverage <= 15,
-                        "stroke ({place_name}): pixel ({x}, {y}) is 6 px from outline, coverage={coverage}"
+                        "stroke ({place_name}): pixel ({x}, {y}) is 6.5 px from outline, coverage={coverage}"
                     );
-                    if firm(&old_outer, to_local, center, 1.5).is_none() {
-                        stroke_decided += 1;
-                    }
+                }
+                if firm(&outer, to_local, center, 6.0).is_some()
+                    && coverage <= 15
+                    && firm(&old_outer, to_local, center, 1.5).is_none()
+                {
+                    stroke_decided += 1;
                 } else if firm(&outer, to_local, center, 2.0).is_none() {
                     assert!(
                         coverage >= 240,

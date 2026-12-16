@@ -582,17 +582,6 @@ impl DrawSegment {
         self.budget = crate::record::budget::RecordingBudget::default_frame();
         self.budget.reset_for_new_frame(retained);
     }
-    pub(crate) fn rebase_attachment(&mut self, x: f64, y: f64, sx: f64, sy: f64) {
-        let [xx, yx, xy, yy, tx, ty] = self.attachment_to_root;
-        self.attachment_to_root = [
-            xx * sx,
-            yx * sx,
-            xy * sy,
-            yy * sy,
-            xx * x + xy * y + tx,
-            yx * x + yy * y + ty,
-        ];
-    }
     pub(crate) fn recording_result(&self) -> crate::error::Result<()> {
         match self.record_error.clone().or_else(|| self.budget.error()) {
             Some(error) => Err(error.into_error()),
@@ -1024,96 +1013,12 @@ pub(crate) struct AdvancedShapeOp {
     pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
-// ─── SSAA-path op ────────────────────────────────────────────────────────────
-
-/// A single geometry fill routed to the SSAA offscreen tile for anti-aliased
-/// compositing.
-///
-/// Created by:
-/// - `DrawBatcher::draw_path` (in `batches/paths.rs`) for arbitrary path fills
-///   (SrcOver, tile-safe Porter-Duff, and advanced blend modes).
-/// - `batches/shapes.rs` non-SrcOver branches for rect/rrect/circle/oval/arc fills
-///   when the blend mode is tile-safe or advanced.
-///
-/// Instead of batching the tessellated geometry directly into the main
-/// `DrawSegment` (which renders aliased at `sample_count=1`), the geometry is
-/// isolated here and rendered at replay time into a 2× supersampled pooled
-/// offscreen, box-downsampled to a premultiplied 1× tile, and composited via
-/// one of three paths depending on `blend`:
-///
-/// - **SrcOver / tile-safe Porter-Duff** (`is_tile_safe_for_ssaa(blend)` = true):
-///   premultiplied texture composite with `blend_state_for(blend)` fixed-function
-///   blend.  Transparent-padding pixels are a no-op on the destination.
-/// - **Advanced (dst-read)** (`blend.is_advanced()` = true):
-///   `flush_advanced_layer` with the 1× tile as the foreground texture.
-///   W3C composite with correct coverage.
-/// - **Coverage-destructive Porter-Duff** (all other non-advanced modes):
-///   NOT routed here — these keep the existing tessellated (aliased) path because
-///   the transparent tile padding would destructively modify the destination
-///   outside the geometry boundary.  See the coverage-destructive exception list
-///   in `batches/shapes.rs` and `batches/paths.rs`.
-///
-/// ## Record-side contract
-///
-/// `SsaaPathOp` derives `Clone` like [`AdvancedShapeOp`]: CPU data only.
-/// Holds only the path's tessellated vertices, indices, single batch and clip
-/// chain (~200 B instead of a full 2.5 KB `DrawSegment` with 25 `BudgetVec`s).
-#[derive(Clone)]
-pub(crate) struct SsaaPathOp {
-    /// Device-space vertices for this path.
-    pub(crate) vertices: crate::record::budget::BudgetVec<Vertex>,
-    /// 0-based triangle indices into `vertices`.
-    pub(crate) indices: crate::record::budget::BudgetVec<u32>,
-    /// Single tessellated batch metadata (scissor, SDF clip, SrcOver pipeline).
-    pub(crate) batch: TessellatedBatch,
-    /// Captured clip chain active when the path was recorded.
-    pub(crate) clip: crate::record::clip_chain::ClipChain,
-    /// The frame's first recording failure once the path was recorded, which
-    /// its replay reports. The path's vertices and indices were charged to
-    /// the frame's budget as they were recorded, so the replay charges
-    /// nothing again.
-    pub(crate) record_error: Option<RecordError>,
-    /// Device-space AABB of the path's coverage in device pixels.
-    ///
-    /// Used to size the SSAA tile: `ceil(device_bounds.width) × ceil(device_bounds.height)`,
-    /// clamped to `[1, viewport]`.  Computed as the AABB of
-    /// `vertices[*].position` at record time.
-    pub(crate) device_bounds: Rect<f64>,
-    /// Blend mode to use when compositing the SSAA 1× tile onto the surface.
-    ///
-    /// Determines the composite strategy in `GpuReplay::render_ssaa_path`:
-    /// tile-safe → fixed-function premul blend; advanced → `flush_advanced_layer`.
-    /// Coverage-destructive modes never reach this struct (they stay tessellated).
-    pub(crate) blend: BlendMode,
-}
-
-impl SsaaPathOp {
-    /// Materialize a `DrawSegment` for GPU replay. Its content was charged to
-    /// the frame's budget when the path was recorded, so the segment draws on
-    /// a replay budget that charges nothing and fails only with the
-    /// recording's own failure: a path recorded within the cap replays within
-    /// it.
-    pub(crate) fn try_to_segment(&self) -> crate::error::Result<DrawSegment> {
-        let mut seg = DrawSegment::with_budget(crate::record::budget::RecordingBudget::replaying(
-            self.record_error.clone(),
-        ));
-        seg.vertices
-            .extend_from_slice(&mut seg.budget, &self.vertices);
-        seg.indices
-            .extend_from_slice(&mut seg.budget, &self.indices);
-        seg.tess_batches.push(&mut seg.budget, self.batch.clone());
-        seg.record_run(DrawRun::Tess(0..1), &self.clip);
-        seg.recording_result()?;
-        Ok(seg)
-    }
-}
-
 /// A path's drop shadow: its silhouette blurred by a Gaussian and composited
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
 ///
-/// CPU data only, like [`SsaaPathOp`]: the GPU passes and their textures are
-/// made at replay (`GpuReplay::render_path_shadow`).
+/// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
+/// are made at replay (`GpuReplay::render_path_shadow`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
     /// The silhouette's triangles, in device pixels of the root attachment.
@@ -1165,14 +1070,6 @@ pub(crate) enum DrawItem {
     /// `GpuReplay::submit` can render it to an offscreen foreground and call
     /// `flush_advanced_layer` for the backdrop-compositing pass.
     AdvancedShape(AdvancedShapeOp),
-    /// An arbitrary SrcOver path fill rendered via SSAA (2× supersample →
-    /// box-downsample → premultiplied tile composite).
-    ///
-    /// Isolated from the surrounding `DrawSegment` at record time so that
-    /// `GpuReplay::submit` can execute the 2× render + downsample + composite
-    /// sequence at replay time.  Z-order is the insertion position in
-    /// `draw_order`.
-    SsaaPath(SsaaPathOp),
     /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
     /// of mask, two blur passes and a tinted composite (ADR-0428).
     PathShadow(PathShadowOp),

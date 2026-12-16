@@ -1,6 +1,6 @@
 //! Primitive shape record methods: rect, rrect, circle, oval, drrect, arc.
 
-use crate::pipelines::variants::{self, PipelineKey};
+use crate::pipelines::variants::PipelineKey;
 use flui_foundation::geometry::{Point, RRect, Rect};
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 
@@ -289,24 +289,13 @@ impl DrawBatcher {
                     },
                 ];
                 let indices = [0u32, 1, 2, 0, 2, 3];
-                let mode = paint.blend_mode;
-                let device_area = rect.width() * rect.height() * f64::from(state.area_scale());
-                if variants::is_ssaa_eligible(mode, device_area as f32) {
-                    // Vertices are already in device-pixel space (apply_transform was
-                    // called above). Pass them directly to divert_path_to_ssaa.
-                    Self::divert_path_to_ssaa(target, state, vertices, &indices, mode);
-                } else {
-                    // Coverage-destructive modes or sub-threshold rects: tessellated path.
-                    // Coverage-destructive: Clear/Src/SrcIn/DstIn/SrcOut/DstAtop/Modulate
-                    // — routing through SSAA tile would zero dst pixels in the tile border.
-                    Self::add_tessellated_with_key(
-                        target,
-                        state,
-                        vertices,
-                        &indices,
-                        PipelineKey::from_paint(paint),
-                    );
-                }
+                Self::add_tessellated_with_key(
+                    target,
+                    state,
+                    vertices,
+                    &indices,
+                    PipelineKey::from_paint(paint),
+                );
             }
         } else {
             // A stroke's ink goes through the grid as a ring (ADR-0425 §4); the
@@ -415,28 +404,14 @@ impl DrawBatcher {
                 self.prime_tessellator_scale(state);
                 match self.tessellator.tessellate_rrect(rrect, &fill_paint) {
                     Ok((vertices, indices)) => {
-                        let device_area = rrect.bounding_rect().width()
-                            * rrect.bounding_rect().height()
-                            * f64::from(state.area_scale());
-                        let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
-                        if ssaa_eligible {
-                            Self::submit_transformed_and_divert_to_ssaa(
-                                target,
-                                state,
-                                vertices.iter().copied(),
-                                indices,
-                                mode,
-                            );
-                        } else {
-                            let key = PipelineKey::from_paint(&fill_paint);
-                            Self::submit_transformed_geometry(
-                                target,
-                                state,
-                                vertices.iter().copied(),
-                                indices,
-                                key,
-                            );
-                        }
+                        let key = PipelineKey::from_paint(&fill_paint);
+                        Self::submit_transformed_geometry(
+                            target,
+                            state,
+                            vertices.iter().copied(),
+                            indices,
+                            key,
+                        );
                     }
                     Err(e) => {
                         tracing::warn!("Failed to tessellate blended rrect: {}", e);
@@ -888,27 +863,14 @@ impl DrawBatcher {
                     .tessellate_circle(center, radius, &fill_paint)
                 {
                     Ok((vertices, indices)) => {
-                        let local_area = (radius * 2.0) * (radius * 2.0);
-                        let device_area = local_area * state.area_scale();
-                        let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area);
-                        if ssaa_eligible {
-                            Self::submit_transformed_and_divert_to_ssaa(
-                                target,
-                                state,
-                                vertices.iter().copied(),
-                                indices,
-                                mode,
-                            );
-                        } else {
-                            let key = PipelineKey::from_paint(&fill_paint);
-                            Self::submit_transformed_geometry(
-                                target,
-                                state,
-                                vertices.iter().copied(),
-                                indices,
-                                key,
-                            );
-                        }
+                        let key = PipelineKey::from_paint(&fill_paint);
+                        Self::submit_transformed_geometry(
+                            target,
+                            state,
+                            vertices.iter().copied(),
+                            indices,
+                            key,
+                        );
                     }
                     Err(e) => {
                         tracing::warn!("Failed to tessellate circle: {}", e);
@@ -1094,25 +1056,13 @@ impl DrawBatcher {
                 self.tessellator
                     .tessellate_ellipse(center, radii, &fill_paint)
             {
-                let device_area = 4.0 * rx * ry * f64::from(state.area_scale());
-                let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
-                if ssaa_eligible {
-                    Self::submit_transformed_and_divert_to_ssaa(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        mode,
-                    );
-                } else {
-                    Self::submit_transformed_geometry(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PipelineKey::from_paint(&fill_paint),
-                    );
-                }
+                Self::submit_transformed_geometry(
+                    target,
+                    state,
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(&fill_paint),
+                );
             }
         } else {
             let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
@@ -1190,27 +1140,13 @@ impl DrawBatcher {
             .tessellate_drrect(&outer, &inner, placed, paint)
         {
             Ok((vertices, indices)) => {
-                let mode = paint.blend_mode;
-                let device_area = outer.width() * outer.height() * f64::from(state.area_scale());
-                if paint.style == PaintStyle::Fill
-                    && variants::is_ssaa_eligible(mode, device_area as f32)
-                {
-                    Self::submit_transformed_and_divert_to_ssaa(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        mode,
-                    );
-                } else {
-                    Self::submit_transformed_geometry(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PipelineKey::from_paint(paint),
-                    );
-                }
+                Self::submit_transformed_geometry(
+                    target,
+                    state,
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(paint),
+                );
             }
             Err(e) => {
                 tracing::error!("Failed to tessellate DRRect: {}", e);
@@ -1411,27 +1347,14 @@ impl DrawBatcher {
                     &fill_paint,
                 ) {
                     Ok((vertices, indices)) => {
-                        let device_area = 4.0 * rx * ry * f64::from(state.area_scale());
-                        let ssaa_eligible = mode != BlendMode::SrcOver
-                            && variants::is_ssaa_eligible(mode, device_area as f32);
-                        if ssaa_eligible {
-                            Self::submit_transformed_and_divert_to_ssaa(
-                                target,
-                                state,
-                                vertices.iter().copied(),
-                                indices,
-                                mode,
-                            );
-                        } else {
-                            let key = PipelineKey::from_paint(&fill_paint);
-                            Self::submit_transformed_geometry(
-                                target,
-                                state,
-                                vertices.iter().copied(),
-                                indices,
-                                key,
-                            );
-                        }
+                        let key = PipelineKey::from_paint(&fill_paint);
+                        Self::submit_transformed_geometry(
+                            target,
+                            state,
+                            vertices.iter().copied(),
+                            indices,
+                            key,
+                        );
                     }
                     Err(e) => {
                         tracing::error!("Failed to tessellate filled arc: {}", e);

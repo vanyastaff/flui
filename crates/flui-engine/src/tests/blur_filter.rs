@@ -38,8 +38,7 @@ mod gpu_tests {
     use flui_painting::styling::Color;
 
     use crate::{
-        frame::RenderTarget, painter::FramePainter, record::command_ir::ImageFilterSpec,
-        record::effects::kernel_radius,
+        painter::FramePainter, record::command_ir::ImageFilterSpec, record::effects::kernel_radius,
     };
 
     // ── Harness constants ─────────────────────────────────────────────────────
@@ -402,7 +401,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("B3 oracle-match blur render must succeed");

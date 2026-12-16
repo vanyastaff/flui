@@ -432,21 +432,6 @@ impl GpuStateStack {
         col_x.max(col_y)
     }
 
-    /// Absolute determinant of the CTM's 2D linear part — the device-pixel² area
-    /// scale factor (`area_device = area_local × area_scale`).
-    ///
-    /// Mirrors Impeller `Matrix::GetDeterminant` (upper-left 2×2 only):
-    ///   `|det(M)| = |m.x_axis.x * m.y_axis.y − m.x_axis.y * m.y_axis.x|`
-    ///
-    /// This is rotation- and shear-invariant: a pure rotation has `|det|=1`;
-    /// `diag(sx, sy)` gives `|sx*sy|`. For device-area thresholds this is
-    /// more accurate than `max_scale²`, which overestimates under anisotropic
-    /// scale (e.g. `scale(0.5, 10)` → `area_scale=5`, `max_scale²=100`).
-    pub(crate) fn area_scale(&self) -> f32 {
-        let m = self.current_transform();
-        (m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x).abs()
-    }
-
     // =========================================================================
     // Scissor / SDF clip reads (Copy)
     // =========================================================================

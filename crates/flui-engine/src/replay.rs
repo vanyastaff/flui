@@ -141,7 +141,8 @@ pub(super) struct GpuReplay {
     >,
     /// The conversion rows of each Y'CbCr matrix and range a frame drew, in
     /// a uniform buffer made once (ADR-0444).
-    yuv_conversions: rustc_hash::FxHashMap<flui_layer::YuvColor, wgpu::Buffer>,
+    yuv_conversions:
+        rustc_hash::FxHashMap<crate::pipelines::external_yuv::YuvConversionKey, wgpu::Buffer>,
 
     // ── Per-frame texture-instance scratch batch ─────────────────────────────
     /// Per-frame scratch batch for texture instances.
@@ -649,184 +650,188 @@ impl GpuReplay {
                 });
             };
 
-            let pass_view = offscreen
-                .as_ref()
-                .map_or(target.view, |(tex, _, _)| tex.view());
-            let pass_load = if offscreen.is_some() {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            } else {
-                wgpu::LoadOp::Load
-            };
-
-            if let Some((img_w, img_h, view, atlas_uv, mip_count, is_standalone, img_shader)) =
-                prepared_image
-            {
-                let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
-                let use_mip_lod = !use_nearest && mip_count > 1;
-                let flag_bits = u32::from(use_mip_lod)
-                    | (u32::from(is_standalone) << 1)
-                    | (u32::from(is_mesh) << 2);
-                let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
-                let u = crate::pipelines::fragment_program::ImageShaderUniforms {
-                    bounds: op.bounds,
-                    corner_radii: op.corner_radii,
-                    corner_radii_y: op.corner_radii_y,
-                    transform: op.transform,
-                    transform_translate: op.transform_translate,
-                    inv_row0,
-                    inv_row1,
-                    image_meta: [img_w as f32, img_h as f32, op.opacity, 0.0],
-                    atlas_uv,
-                    flags: [
-                        encode_tile(img_shader.tile_mode_x),
-                        encode_tile(img_shader.tile_mode_y),
-                        0,
-                        flag_bits,
-                    ],
+            let offscreen_msaa = offscreen.as_ref().map(|(tex, _, _)| {
+                resources.layer_texture_pool_mut().acquire_msaa(
+                    tex.width(),
+                    tex.height(),
+                    surface_format,
+                    false,
+                )
+            });
+            let inner_result = (|| -> crate::error::Result<()> {
+                let pass_target = match (&offscreen, &offscreen_msaa) {
+                    (Some((tex, _, _)), Some(msaa)) => {
+                        RenderTarget::sampleable(msaa.view(), tex.view(), tex.texture())
+                    }
+                    _ => target,
                 };
-                let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
-                let sampler = if use_nearest {
-                    &frag_pipes.nearest_sampler
+                let pass_load = if offscreen.is_some() {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
                 } else {
-                    &frag_pipes.linear_sampler
+                    wgpu::LoadOp::Load
                 };
-                let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("FLUI ImageShader BindGroup"),
-                    layout: &frag_pipes.image_shader_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
+
+                if let Some((img_w, img_h, view, atlas_uv, mip_count, is_standalone, img_shader)) =
+                    prepared_image
+                {
+                    let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
+                    let use_mip_lod = !use_nearest && mip_count > 1;
+                    let flag_bits = u32::from(use_mip_lod)
+                        | (u32::from(is_standalone) << 1)
+                        | (u32::from(is_mesh) << 2);
+                    let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
+                    let u = crate::pipelines::fragment_program::ImageShaderUniforms {
+                        bounds: op.bounds,
+                        corner_radii: op.corner_radii,
+                        corner_radii_y: op.corner_radii_y,
+                        transform: op.transform,
+                        transform_translate: op.transform_translate,
+                        inv_row0,
+                        inv_row1,
+                        image_meta: [img_w as f32, img_h as f32, op.opacity, 0.0],
+                        atlas_uv,
+                        flags: [
+                            encode_tile(img_shader.tile_mode_x),
+                            encode_tile(img_shader.tile_mode_y),
+                            0,
+                            flag_bits,
+                        ],
+                    };
+                    let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
+                    let sampler = if use_nearest {
+                        &frag_pipes.nearest_sampler
+                    } else {
+                        &frag_pipes.linear_sampler
+                    };
+                    let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("FLUI ImageShader BindGroup"),
+                        layout: &frag_pipes.image_shader_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_slice.as_binding_resource(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(sampler),
+                            },
+                        ],
+                    });
+                    let render_pipe =
+                        frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, is_mesh);
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("FLUI ImageShader Pass"),
+                        color_attachments: &[Some(pass_target.color_attachment(pass_load))],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    if !flush::set_clamped_scissor(
+                        &mut pass,
+                        pass_scissor,
+                        pass_vp,
+                        if offscreen.is_some() {
+                            AttachmentOrigin::ROOT
+                        } else {
+                            self.attachment_origin
+                        },
+                    ) {
+                        return Ok(());
+                    }
+                    pass.set_pipeline(render_pipe);
+                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                    pass.set_bind_group(1, &bg1, &[]);
+                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
+                    if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..index_count, 0, 0..1);
+                    } else {
+                        pass.draw(0..6, 0..1);
+                    }
+                } else if let crate::record::command_ir::ShaderFillPayload::Fragment(frag) =
+                    &op.payload
+                {
+                    let mut host =
+                        crate::pipelines::fragment_program::FragmentProgramHostUniforms {
+                            bounds: op.bounds,
+                            corner_radii: op.corner_radii,
+                            corner_radii_y: op.corner_radii_y,
+                            transform: op.transform,
+                            transform_translate: op.transform_translate,
+                            paint_meta: [op.opacity, 0.0, 0.0, 0.0],
+                            flags: [
+                                0,
+                                (frag.uniform_bytes().len() / 16) as u32,
+                                u32::from(is_mesh),
+                                0,
+                            ],
+                            user_vec4s: [[0.0; 4]; 256],
+                        };
+                    let user_bytes = frag.uniform_bytes();
+                    if !user_bytes.is_empty() {
+                        let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut host.user_vec4s);
+                        let copy_len = user_bytes.len().min(dst_bytes.len());
+                        dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
+                    }
+                    let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
+                    let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("FLUI FragmentProgram BindGroup"),
+                        layout: &frag_pipes.host_layout,
+                        entries: &[wgpu::BindGroupEntry {
                             binding: 0,
                             resource: u_slice.as_binding_resource(),
+                        }],
+                    });
+                    let render_pipe = frag_pipes.ensure_fragment_program(
+                        gpu_dev,
+                        frag.program(),
+                        draw_mode,
+                        is_mesh,
+                    )?;
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("FLUI FragmentProgram Pass"),
+                        color_attachments: &[Some(pass_target.color_attachment(pass_load))],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    if !flush::set_clamped_scissor(
+                        &mut pass,
+                        pass_scissor,
+                        pass_vp,
+                        if offscreen.is_some() {
+                            AttachmentOrigin::ROOT
+                        } else {
+                            self.attachment_origin
                         },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(sampler),
-                        },
-                    ],
-                });
-                let render_pipe = frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, is_mesh);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("FLUI ImageShader Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: pass_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: pass_load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                if !flush::set_clamped_scissor(
-                    &mut pass,
-                    pass_scissor,
-                    pass_vp,
-                    if offscreen.is_some() {
-                        AttachmentOrigin::ROOT
+                    ) {
+                        return Ok(());
+                    }
+                    pass.set_pipeline(render_pipe);
+                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                    pass.set_bind_group(1, &bg1, &[]);
+                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
+                    if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..index_count, 0, 0..1);
                     } else {
-                        self.attachment_origin
-                    },
-                ) {
-                    return Ok(());
+                        pass.draw(0..6, 0..1);
+                    }
                 }
-                pass.set_pipeline(render_pipe);
-                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                pass.set_bind_group(1, &bg1, &[]);
-                pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
-                if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..index_count, 0, 0..1);
-                } else {
-                    pass.draw(0..6, 0..1);
-                }
-            } else if let crate::record::command_ir::ShaderFillPayload::Fragment(frag) = &op.payload
-            {
-                let mut host = crate::pipelines::fragment_program::FragmentProgramHostUniforms {
-                    bounds: op.bounds,
-                    corner_radii: op.corner_radii,
-                    corner_radii_y: op.corner_radii_y,
-                    transform: op.transform,
-                    transform_translate: op.transform_translate,
-                    paint_meta: [op.opacity, 0.0, 0.0, 0.0],
-                    flags: [
-                        0,
-                        (frag.uniform_bytes().len() / 16) as u32,
-                        u32::from(is_mesh),
-                        0,
-                    ],
-                    user_vec4s: [[0.0; 4]; 256],
-                };
-                let user_bytes = frag.uniform_bytes();
-                if !user_bytes.is_empty() {
-                    let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut host.user_vec4s);
-                    let copy_len = user_bytes.len().min(dst_bytes.len());
-                    dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
-                }
-                let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
-                let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("FLUI FragmentProgram BindGroup"),
-                    layout: &frag_pipes.host_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: u_slice.as_binding_resource(),
-                    }],
-                });
-                let render_pipe = frag_pipes.ensure_fragment_program(
-                    gpu_dev,
-                    frag.program(),
-                    draw_mode,
-                    is_mesh,
-                )?;
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("FLUI FragmentProgram Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: pass_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: pass_load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                if !flush::set_clamped_scissor(
-                    &mut pass,
-                    pass_scissor,
-                    pass_vp,
-                    if offscreen.is_some() {
-                        AttachmentOrigin::ROOT
-                    } else {
-                        self.attachment_origin
-                    },
-                ) {
-                    return Ok(());
-                }
-                pass.set_pipeline(render_pipe);
-                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                pass.set_bind_group(1, &bg1, &[]);
-                pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
-                if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..index_count, 0, 0..1);
-                } else {
-                    pass.draw(0..6, 0..1);
-                }
+                Ok(())
+            })();
+            if let Some(msaa) = offscreen_msaa {
+                resources.layer_texture_pool_mut().release(msaa);
             }
-            Ok(())
+            inner_result
         })();
 
         self.attachment_origin = prev_origin;
@@ -955,7 +960,6 @@ pub(crate) mod items;
 pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
-pub(crate) mod ssaa;
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {

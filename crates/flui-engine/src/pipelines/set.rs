@@ -43,7 +43,6 @@ use crate::{
         },
         variants::PipelineVariants,
     },
-    replay::ssaa::SsaaDownsamplePipeline,
 };
 
 /// Device-scoped collection of `wgpu::RenderPipeline`s for one target texture format.
@@ -91,7 +90,6 @@ pub(crate) struct PipelineSet {
     pub(crate) resample: ResamplePipeline,
     pub(crate) mode: ModePipeline,
     pub(crate) gamma: GammaPipeline,
-    pub(crate) ssaa_downsample: SsaaDownsamplePipeline,
     pub(crate) blur: BlurPipeline,
     pub(crate) lut: LutPipeline,
 
@@ -783,7 +781,6 @@ impl PipelineSet {
         let blur = BlurPipeline::new(gpu, surface_format, &filter_samplers);
         let mode = ModePipeline::new(gpu, surface_format, &filter_samplers);
         let gamma = GammaPipeline::new(gpu, surface_format, &filter_samplers);
-        let ssaa_downsample = SsaaDownsamplePipeline::new(gpu, surface_format);
         let lut = LutPipeline::new(gpu, surface_format, &filter_samplers);
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
             .is_ok()
@@ -823,7 +820,6 @@ impl PipelineSet {
             resample,
             mode,
             gamma,
-            ssaa_downsample,
             blur,
             lut,
             textures,

@@ -100,16 +100,29 @@ impl ExternalYuvPipeline {
     }
 }
 
-/// The conversion rows of `color` in a uniform buffer, filled where it is
+/// Cache key for a Y'CbCr conversion uniform buffer: matrix, range and bit depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct YuvConversionKey {
+    pub(crate) color: YuvColor,
+    /// `true` for 10-bit P010 stored in the high bits of 16-bit unorm planes;
+    /// `false` for 8-bit NV12.
+    pub(crate) p010: bool,
+}
+
+/// The conversion rows of `key` in a uniform buffer, filled where it is
 /// created, so a draw writes nothing to the queue for them.
-pub(crate) fn conversion_buffer(device: &wgpu::Device, color: YuvColor) -> wgpu::Buffer {
+pub(crate) fn conversion_buffer(device: &wgpu::Device, key: YuvConversionKey) -> wgpu::Buffer {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("External YUV Conversion"),
         size: CONVERSION_BYTES,
         usage: wgpu::BufferUsages::UNIFORM,
         mapped_at_creation: true,
     });
-    let rows: [[f32; 4]; 3] = color.rgb_rows();
+    let rows: [[f32; 4]; 3] = if key.p010 {
+        key.color.rgb_rows_p010()
+    } else {
+        key.color.rgb_rows()
+    };
     buffer
         .slice(..)
         .get_mapped_range_mut()

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-target-that-holds-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-single-sample-image.md) for the sentence that counts the key space as kinds times blend modes: a content family is built at two sample counts
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the sentence that counts the key space as kinds times blend modes and for its deferred list's contents and counts: the families a segment's runs bind are built at two sample counts, and their four-sample pipelines join the list (ADR-0454 §1)
 - **Supersedes:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a second
   format and the keyed variants, where a worker's panic lands, what a device rebuild orders, and
