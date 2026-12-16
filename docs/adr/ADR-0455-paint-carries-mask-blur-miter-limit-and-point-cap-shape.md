@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-16)
 - **Date:** 2026-12-15
+- **Revised:** 2026-12-16 (§3: the limit keeps SVG's ratio, which Lyon halves; a limit below 1,
+  negative included, bevels every join instead of failing the stroke)
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
@@ -61,8 +63,8 @@ For `stroke_miter_limit`:
 
 1. **Keep `4.0` hardcoded.** Fails EC14.
 2. **Typed `stroke_miter_limit: f64` on `Paint` (default `4.0`) with finiteness check at the
-   tessellator seam.** Non-finite or negative values fall back to `0.0` (always bevel) or
-   record `GeometryError::NonFinite`, matching Skia and Lyon.
+   tessellator seam.** The limit keeps SVG's and Skia's meaning, so one below 1 bevels every
+   join; a non-finite one fails the stroke.
 
 For `PointMode::Points`:
 
@@ -134,9 +136,13 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
 hashes `stroke_miter_limit.to_bits()`.
 
 Both stroke tessellation sites in `crates/flui-engine/src/record/tessellator.rs` read
-`paint.stroke_miter_limit` instead of `4.0`. A non-finite or negative value records
-`GeometryError::NonFinite` (matching non-finite stroke widths); a finite non-negative value
-passes directly to Lyon's `StrokeOptions::with_miter_limit`.
+`paint.stroke_miter_limit` instead of `4.0`, through one `stroke_options`. The limit is SVG's
+and Skia's: a join keeps its miter while the miter's length, inner corner to outer tip, is at most
+`limit` stroke widths, `1 / sin(θ / 2)` for the angle `θ` between the segments, so a right
+angle keeps its miter from a limit of √2 and a limit of 1 or less, negative included, bevels every
+join. Lyon measures the miter from the stroke's centre, half that length, so it is handed half the
+limit, set on `StrokeOptions::miter_limit` because `with_miter_limit` panics below 1. A
+non-finite limit fails the stroke (`a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join`).
 
 ### §4 Square points in `PointMode::Points`
 
