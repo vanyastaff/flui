@@ -26,6 +26,7 @@ pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
+use crate::pixel_space::TexelRect;
 
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
@@ -203,9 +204,20 @@ impl FrameEncoder {
             reason = "the one place a render pass begins, so its work is tallied"
         )]
         let pass = self.encoder.begin_render_pass(desc);
+        let resolved = desc
+            .color_attachments
+            .iter()
+            .flatten()
+            .find(|attachment| attachment.resolve_target.is_some())
+            .and_then(|attachment| {
+                let texture = attachment.view.texture();
+                TexelRect::whole((texture.width(), texture.height()))
+            });
         CountedPass {
             pass,
             work: &mut self.work,
+            resolved,
+            narrowed: false,
         }
     }
 
@@ -258,10 +270,33 @@ impl FrameEncoder {
 
 /// A render pass begun by [`FrameEncoder::begin_render_pass`]: the state and
 /// draw calls the engine uses, each tallied where it counts.
+///
+/// A pass that resolves a multisample attachment ends with its scissor over
+/// the whole attachment. wgpu 31's OpenGL backend resolves with
+/// `glBlitFramebuffer` at the end of the pass with the pass's last scissor
+/// still enabled, and a blit is scissored, so a pass whose last draw was
+/// clipped would resolve only the clip and leave the rest of the image as it
+/// was before the pass. Vulkan, Metal and Direct3D 12 resolve the whole render
+/// area whatever the scissor.
 #[derive(Debug)]
 pub(crate) struct CountedPass<'e> {
     pass: wgpu::RenderPass<'e>,
     work: &'e mut GpuWork,
+    /// Every texel of the multisample attachment the pass resolves; `None`
+    /// for a pass that resolves nothing.
+    resolved: Option<TexelRect>,
+    /// Whether the scissor last set covers less than `resolved`.
+    narrowed: bool,
+}
+
+impl Drop for CountedPass<'_> {
+    fn drop(&mut self) {
+        if let Some(whole) = self.resolved
+            && self.narrowed
+        {
+            self.set_scissor(whole);
+        }
+    }
 }
 
 impl CountedPass<'_> {
@@ -296,7 +331,8 @@ impl CountedPass<'_> {
         clippy::disallowed_methods,
         reason = "the one call of wgpu's scissor setter: every other takes a `TexelRect` here"
     )]
-    pub(crate) fn set_scissor(&mut self, rect: crate::pixel_space::TexelRect) {
+    pub(crate) fn set_scissor(&mut self, rect: TexelRect) {
+        self.narrowed = self.resolved.is_some_and(|whole| rect != whole);
         self.pass
             .set_scissor_rect(rect.x(), rect.y(), rect.width(), rect.height());
     }
