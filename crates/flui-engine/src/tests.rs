@@ -40,6 +40,10 @@ mod cubic_resample_readback;
 #[cfg(feature = "testing")]
 mod fragment_program_readback;
 #[cfg(feature = "testing")]
+mod glyph_atlas_growth_readback;
+#[cfg(feature = "testing")]
+mod glyph_key_readback;
+#[cfg(feature = "testing")]
 mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod hdr_readback;
