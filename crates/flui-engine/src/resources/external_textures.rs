@@ -286,6 +286,15 @@ impl ExternalTextureRegistry {
             height: frame.height(),
             depth_or_array_layers: 1,
         };
+        // A CPU frame is sampled as encoded-SDR RGBA8, the one one-plane format
+        // `validate` admits for it; a wide image keeps its range through the image
+        // cache, not here.
+        if frame.pixels() != flui_painting::paint::ImagePixels::Rgba8 {
+            return Err(ExternalTextureError::UnsupportedFormat {
+                format: wgpu::TextureFormat::Rgba16Float,
+            }
+            .into());
+        }
         // Refuse before allocating: wgpu rejects these extents itself.
         check_frame_size(self.max_dimension, (frame.width(), frame.height()))?;
         let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
@@ -1002,6 +1011,51 @@ mod tests {
         assert!(
             registry.upload(&domain, id, &larger).is_err(),
             "no generation is left for the new allocation"
+        );
+        assert_eq!(
+            registry.get(id).map(ExternalTextureEntry::size),
+            Some((2, 2)),
+            "the previous image stays registered"
+        );
+    }
+
+    /// A float frame is refused before any allocation with a typed error, and the
+    /// image already registered stays.
+    #[test]
+    fn a_float_frame_is_refused_and_keeps_the_previous_image() {
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
+            "a_float_frame_is_refused_and_keeps_the_previous_image",
+        ) else {
+            return;
+        };
+        let domain = DeviceDomain::new(device, queue);
+        let mut registry = ExternalTextureRegistry::new(&domain);
+        let id = TextureId::new(1);
+        let red = flui_painting::paint::Image::from_rgba8(2, 2, [255, 0, 0, 255].repeat(4));
+        registry
+            .upload(&domain, id, &red)
+            .expect("the first frame is accepted");
+
+        // A 4x4 frame of half-float white: 0x3C00 is 1.0.
+        let white: Vec<u8> = [0x00, 0x3C].repeat(4 * 16);
+        let wide = flui_painting::paint::Image::try_from_pixels(
+            4,
+            4,
+            white,
+            flui_painting::paint::ImagePixels::Rgba16Float,
+        )
+        .expect("finite half floats");
+        let refused = registry.upload(&domain, id, &wide);
+        assert!(
+            matches!(
+                refused,
+                Err(crate::error::Error::ExternalTexture(
+                    ExternalTextureError::UnsupportedFormat {
+                        format: wgpu::TextureFormat::Rgba16Float
+                    }
+                ))
+            ),
+            "{refused:?}"
         );
         assert_eq!(
             registry.get(id).map(ExternalTextureEntry::size),

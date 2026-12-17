@@ -224,6 +224,8 @@ mod hue_lerp;
 mod image_decode;
 #[path = "image_placement.rs"]
 mod image_placement;
+#[path = "image_profile.rs"]
+mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
 #[path = "parley_metrics_oracle.rs"]
@@ -439,6 +441,10 @@ fn color_contract() {
             (
                 "normalized_admission_and_hashing_are_canonical",
                 color_property::normalized_admission_and_hashing_are_canonical,
+            ),
+            (
+                "color_extended_range_is_finite_and_hashable",
+                color_property::color_extended_range_is_finite_and_hashable,
             ),
             #[cfg(feature = "serde")]
             (
@@ -764,6 +770,10 @@ fn recording_contract() {
             (
                 "a_fingerprint_reads_what_the_commands_draw",
                 recording::a_fingerprint_reads_what_the_commands_draw,
+            ),
+            (
+                "paint_fingerprint_distinguishes_extended_colours",
+                recording::paint_fingerprint_distinguishes_extended_colours,
             ),
             (
                 "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
@@ -1354,6 +1364,50 @@ fn image_decode_contract() {
             (
                 "a_request_size_stays_within_the_source",
                 image_decode::a_request_size_stays_within_the_source,
+            ),
+        ],
+    );
+}
+
+/// An image's ICC profile converts into the working encoding at decode, and a
+/// refused one decodes as sRGB (ADR-0470 §3).
+#[test]
+fn image_profile_contract() {
+    run_cases(
+        "image_profile",
+        &[
+            (
+                "an_icc_tagged_png_converts_at_decode",
+                image_profile::an_icc_tagged_png_converts_at_decode,
+            ),
+            (
+                "a_refused_profile_decodes_as_srgb",
+                image_profile::a_refused_profile_decodes_as_srgb,
+            ),
+            (
+                "a_float_image_is_bounded_at_its_stored_depth",
+                image_profile::a_float_image_is_bounded_at_its_stored_depth,
+            ),
+            (
+                "a_float_image_refuses_a_channel_that_is_not_finite",
+                image_profile::a_float_image_refuses_a_channel_that_is_not_finite,
+            ),
+            (
+                "a_reduced_icc_tagged_png_converts_at_its_size",
+                image_profile::a_reduced_icc_tagged_png_converts_at_its_size,
+            ),
+            (
+                "a_grey_profile_converts_at_decode",
+                image_profile::a_grey_profile_converts_at_decode,
+            ),
+            (
+                "a_float_sky_projects_its_own_radiance",
+                image_profile::a_float_sky_projects_its_own_radiance,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "an_image_serde_form_carries_its_pixels",
+                image_profile::an_image_serde_form_carries_its_pixels,
             ),
         ],
     );

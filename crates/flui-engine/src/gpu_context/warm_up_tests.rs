@@ -710,8 +710,8 @@ fn a_frame_that_builds_its_own_library_reports_every_pipeline_of_it() {
     context.refuse_worker_thread();
     assert_eq!(
         builds_of(&mut context, slot, &plain_scene()),
-        FIRST_SET_PIPELINES + 1,
-        "the frame reports the set and the mipmap downsampler it built"
+        FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
+        "the frame reports the set and the RGBA8 mipmap downsampler it built"
     );
     assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
 }

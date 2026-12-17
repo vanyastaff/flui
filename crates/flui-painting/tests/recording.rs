@@ -1367,6 +1367,59 @@ pub(crate) fn a_command_describes_itself_wherever_its_payload_sits() {
     }
 }
 
+/// A paint's fingerprint takes an extended colour as it is (ADR-0470 §1): a Display
+/// P3 red reads apart from the sRGB red its bytes clip to, in a fill and in a
+/// gradient's stops, and two extended colours read apart from each other.
+pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
+    use flui_painting::paint::Shader;
+
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let p3_orange = Color::display_p3(1.0, 0.5, 0.0, 1.0);
+    assert_eq!(
+        p3_red.to_rgba8(),
+        Color::RED.to_rgba8(),
+        "the two reds share their bytes"
+    );
+    let fill = |color: Color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0), &Paint::fill(color));
+        })
+    };
+    let ramp = |color: Color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_rect(
+                Rect::from_ltrb(0.0, 0.0, 4.0, 4.0),
+                &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
+                    Offset::new(0.0, 0.0),
+                    Offset::new(4.0, 0.0),
+                    vec![Color::BLACK, color],
+                )),
+            );
+        })
+    };
+    let mut values = flui_painting::CommandValues::default();
+    let lists: [(&str, &dyn Fn(Color) -> DisplayList); 2] =
+        [("a fill", &fill), ("a gradient stop", &ramp)];
+    for (what, list) in lists {
+        let wide = list(p3_red);
+        assert_eq!(
+            wide.fingerprint(),
+            list(p3_red).fingerprint(),
+            "{what}: one extended colour reads alike"
+        );
+        assert!(wide.draws_as(&list(p3_red), &mut values), "{what}");
+        for (other, name) in [(Color::RED, "sRGB red"), (p3_orange, "P3 orange")] {
+            let other = list(other);
+            assert_ne!(
+                wide.fingerprint(),
+                other.fingerprint(),
+                "{what}: P3 red reads apart from {name}"
+            );
+            assert!(!wide.draws_as(&other, &mut values), "{what} against {name}");
+        }
+    }
+}
+
 /// A list's fingerprint follows what its commands draw: the same drawing
 /// reads alike wherever the list keeps its payloads, and a change of any value
 /// a command draws with, a payload's content included, reads apart.
