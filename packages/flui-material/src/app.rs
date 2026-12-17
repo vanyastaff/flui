@@ -12,12 +12,13 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{Color, OpaqueColor};
 use flui_sdk::painting::typography::{FontWeight, TextStyle};
 use flui_sdk::platform::{Brightness, Locale};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::WindowBackground;
 use flui_sdk::widgets::{
     AppBuilder, BoxedLocalizationsDelegate, DefaultSelectionControls, PageTransitions,
     RefreshIndicatorPhase, RefreshIndicatorStyle, Routable, Router, SizedBox, WidgetsApp,
@@ -433,7 +434,11 @@ impl StatelessView for MaterialApp {
             let routes = DefaultSelectionControls::new(routes)
                 .handles(MaterialHandles)
                 .menu(MaterialSelectionMenu);
-            AnimatedTheme::new(resolved, routes).boxed()
+            // The window clears to the colour a `Scaffold` paints by default,
+            // so no frame shows white under a dark theme (ADR-0469 §1); a
+            // translucent surface leaves the window's colour as it is.
+            let background = OpaqueColor::try_new(resolved.color_scheme.surface).ok();
+            WindowBackground::new(background, AnimatedTheme::new(resolved, routes)).boxed()
         };
 
         match &self.routing {

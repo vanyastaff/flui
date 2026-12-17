@@ -983,38 +983,33 @@ impl GpuReplay {
     // Texture-batch flush methods (shared plumbing now lives on self)
     // =========================================================================
 
-    /// Flush the texture instance batch using **premultiplied** source-over
-    /// blending.
-    ///
-    /// Used to composite offscreen layer textures (opacity / ColorFilter /
-    /// ShaderMask / backdrop results) whose texels are premultiplied
-    /// (`rgb = straight_rgb * a`).  Compositing with the straight pipeline
-    /// would re-multiply rgb by alpha, darkening translucent/AA content.
-    /// Routes through `PipelineSet::instanced_texture_premul` (src factor
-    /// `One`); the per-channel tint carries group opacity and any ColorFilter
-    /// chroma as `(C.r*O, C.g*O, C.b*O, O)`.
-    /// Seed a freshly acquired 4x MSAA attachment from a single-sample copy of
-    /// the existing destination so `LoadOp::Load` preserves prior pixels
-    /// (ADR-0454 §2).
+    /// Opens a freshly acquired 4x MSAA attachment for a frame that loads its
+    /// destination: one pass, cleared to transparent, that draws `source`, a
+    /// single-sample copy of the destination, so `LoadOp::Load` preserves
+    /// prior pixels (ADR-0454 §2), and then the frame's background `clears`
+    /// with blending off (ADR-0469 §2).
     #[expect(
         clippy::too_many_arguments,
         reason = "matches flush_texture_batch_premultiplied"
     )]
-    pub(crate) fn seed_msaa_from_texture(
+    pub(crate) fn seed_msaa(
         &mut self,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,
-        pipelines: &PipelineSet,
+        pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         source_view: &wgpu::TextureView,
+        clears: &[crate::record::command_ir::BackgroundClearOp],
     ) {
         let prev_origin = std::mem::replace(
             &mut self.attachment_origin,
             crate::pixel_space::AttachmentOrigin::ROOT,
         );
+        let clears =
+            self.prepare_background_clears(device, pipelines, resources, viewport_size, clears);
         let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
         let prev_binding = self.viewport_bind_group.clone();
         let _ = self.prepare_viewport_binding(device, pipelines, resources);
@@ -1045,6 +1040,7 @@ impl GpuReplay {
             true,
             None,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            &clears,
         );
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;
@@ -1055,7 +1051,7 @@ impl GpuReplay {
     ///
     /// `premultiplied` selects the blend pipeline: `false` = straight-alpha
     /// (decoded images), `true` = premultiplied source-over (offscreen-layer
-    /// composites).
+    /// composites). `then` is drawn after the batch, in the same pass.
     #[expect(clippy::too_many_arguments, reason = "internal flush plumbing")]
     fn flush_texture_batch_with_blend(
         &mut self,
@@ -1071,6 +1067,7 @@ impl GpuReplay {
         premultiplied: bool,
         captured_binding: Option<&wgpu::BindGroup>,
         load: wgpu::LoadOp<wgpu::Color>,
+        then: &crate::replay::background_clear::PreparedClears,
     ) {
         if self.texture_batch.is_empty() {
             return;
@@ -1144,6 +1141,7 @@ impl GpuReplay {
         ) {
             render_pass.draw_indexed(0..6, 0, 0..self.texture_batch.len() as u32);
         }
+        then.draw(&mut render_pass);
         drop(render_pass);
         self.texture_batch.clear();
     }
@@ -1305,6 +1303,29 @@ impl GpuReplay {
         drop(render_pass);
         self.texture_batch.clear();
     }
+}
+
+/// Whether the pass `items` open first resolves the 4x attachment into the
+/// destination before anything of the frame copies the destination: the
+/// first item is a segment whose first run draws without reading it. A
+/// backdrop, a layer, an advanced shape or a destination-reading first run
+/// copies the destination before any pass of the run resolves.
+pub(crate) fn first_pass_resolves_before_a_read(
+    device: &wgpu::Device,
+    items: &[crate::record::command_ir::DrawItem],
+) -> bool {
+    let Some(crate::record::command_ir::DrawItem::Segment(segment)) = items.first() else {
+        return false;
+    };
+    segment.runs.first().is_some_and(|run| {
+        !coverage::run_needs_portable(device, segment, run)
+            && match &run.kind {
+                DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
+                    .iter()
+                    .all(|draw| draw.filter.is_none()),
+                _ => true,
+            }
+    })
 }
 
 mod coverage;

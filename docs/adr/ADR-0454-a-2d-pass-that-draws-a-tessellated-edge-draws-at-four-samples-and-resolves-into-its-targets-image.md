@@ -246,7 +246,8 @@ pass resolves into the target's image at its end. A `One` pass attaches the imag
 (or clearing it when it is the target's first pass) and storing it. A `Four` pass that is not
 the first on its target is seeded: the image is copied into a single-sample scratch from the
 texture pool and drawn into the cleared attachment by a full-attachment quad, one copy and one
-draw (`seed_msaa_from_texture`, `replay/flush.rs:1004`, does this today for a root that loads).
+draw (`GpuReplay::seed_msaa` does this today for a root that loads, and draws a partial frame's
+background clears in the same pass, ADR-0469 §2).
 An edge drawn before a break therefore keeps its resolved coverage and loses its samples, so a
 later draw that meets it blends against the average, as at one sample. Every `Four` pass holds a
 draw, so no pass resolves without one (gfx-rs/wgpu#11415).
@@ -254,8 +255,9 @@ draw, so no pass resolves without one (gfx-rs/wgpu#11415).
 **A partial frame.** A pass of a damage rect at `Four` takes an attachment of the rect's size,
 rounded up to a multiple of 64 px, at the rect's `AttachmentOrigin`, and resolves into a scratch
 of the same size from the pool, whose rect is copied into the candidate when the pass ends. The
-rect's first pass clears: its first draw is `damage::begin_partial`'s opaque background over the
-whole rect. A later `Four` pass of the rect is seeded from the candidate's rect. The candidate is
+rect's first pass clears: its first draw is the frame's background clear over the whole rect, a
+draw with blending off that writes the background's colour, alpha included (ADR-0469 §2, which
+replaced `damage::begin_partial`'s opaque fill). A later `Four` pass of the rect is seeded from the candidate's rect. The candidate is
 the rect's image, so a reader inside the rect, a backdrop read across its border included, reads
 the candidate: committed pixels outside the rect and this frame's inside it. A `One` pass of the
 rect draws into the candidate under the rect's scissor, as today.

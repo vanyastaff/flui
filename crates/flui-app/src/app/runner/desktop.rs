@@ -145,8 +145,8 @@ pub(super) fn install_desktop_window<V>(
 where
     V: View + Clone + 'static,
 {
-    let presentation_window = super::presentation_window(Rc::clone(&host_window))
-        .with_pointer_resampling(config.pointer_resampling);
+    let presentation_window =
+        super::configured_presentation_window(Rc::clone(&host_window), config);
     let (is_main_window, first_mount) = match installed {
         InstalledWindow::Main => (true, None),
         InstalledWindow::Opened(first_mount) => (false, Some(first_mount)),

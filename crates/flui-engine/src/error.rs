@@ -285,11 +285,14 @@ pub enum Error {
     // ========================================================================
     // Surface/Window errors
     // ========================================================================
-    /// Surface was lost and needs reconfiguration
+    /// The surface was still outdated after the one reconfigure a frame makes.
     ///
-    /// This typically happens when the window is minimized or the GPU driver
-    /// is reset. The surface will be reconfigured automatically on the next
-    /// frame.
+    /// wgpu reports `Outdated` for a surface whose configuration no longer
+    /// fits its window, typically a resize that raced the frame. The frame
+    /// shows nothing. The executor settles it as stale and mints the slot's
+    /// next generation, so the next frame is laid out for the surface's
+    /// current size and acquires again. A surface that stays `Lost` after the
+    /// reconfigure is [`Error::SurfaceReplacementNeeded`] instead.
     #[error("surface was lost")]
     SurfaceLost,
 
@@ -311,10 +314,13 @@ pub enum Error {
     /// Surface texture acquisition failed wgpu validation.
     ///
     /// wgpu's `CurrentSurfaceTexture::Validation` carries no diagnostic
-    /// payload. The renderer reconfigures the surface and retries once before
-    /// returning this error. A repeated validation failure is classified
-    /// [`Recoverability::Unrecoverable`], so the caller logs and drops the
-    /// frame instead of entering an unbounded retry loop.
+    /// payload. The renderer reconfigures the surface and asks again once
+    /// within the frame before returning this error, so a surface no
+    /// configuration satisfies costs one reconfigure a frame and never a loop.
+    /// [`Error::recoverability`] answers [`Recoverability::Unrecoverable`],
+    /// and the executor settles the frame as stale and mints the slot's next
+    /// generation, as it does for [`Error::SurfaceLost`]; the next frame
+    /// acquires again.
     #[error("surface texture validation error")]
     SurfaceValidation,
 

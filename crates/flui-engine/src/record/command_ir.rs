@@ -1087,6 +1087,18 @@ pub(crate) enum DrawItem {
     Spatial(crate::scene3d::SpatialOp),
 }
 
+/// The clear a pass of a partial frame opens with: every texel of `scissor`
+/// written with `color`, whatever the retained image held there. It is no
+/// draw item: the painter keeps a frame's clears apart and draws them in the
+/// pass that seeds the 4x target (ADR-0469 §2).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BackgroundClearOp {
+    /// The damage rect the clear writes, in root device pixels.
+    pub(crate) scissor: ScissorRect,
+    /// The frame's clear colour, premultiplied.
+    pub(crate) color: [f32; 4],
+}
+
 /// Specific shader payload carried by [`ShaderFillOp`].
 pub(crate) enum ShaderFillPayload {
     Image(flui_painting::paint::ImageShader),

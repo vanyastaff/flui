@@ -71,6 +71,9 @@ pub enum FullReason {
     /// A track of the scene moved what the raster side holds: the frame is a sample of the
     /// scene at a later tick, or the first frame after one (ADR-0439 §5).
     TrackSampled,
+    /// The version clears to another background than the version before it
+    /// (ADR-0469 §1): every pixel the content leaves uncovered changes.
+    BackgroundChanged,
     /// The producer and the raster side lost their common base.
     Resync(ResyncReason),
 }

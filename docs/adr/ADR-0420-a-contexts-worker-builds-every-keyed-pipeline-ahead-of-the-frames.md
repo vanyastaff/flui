@@ -204,7 +204,7 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   for, and none is cancelled.
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a frame can
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
-  clip masks, the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
+  partial frame's background clear (ADR-0469), the clip masks, the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
   texture composite and the gradients under each fixed-function blend mode (`PORTER_DUFF_MODES`,
   `Plus` first), an image shader under the modes whose partial coverage folds into the source
   alpha, the Y'CbCr pipeline of an external surface (ADR-0444), the 3D pipelines, and last the
@@ -212,7 +212,7 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   than `SrcOver` and `Plus`, which costs more than half of the list's time and is the rarest
   drawn. A gradient under a mode that needs the portable compositor is drawn isolated, so the list
   holds no pipeline for it. On a device that can isolate, filter and blend from two sources the
-  list is 99 entries and 115 pipelines; where the device blends from one source it is 78 and 94.
+  list is 100 entries and 116 pipelines; where the device blends from one source it is 79 and 95.
   A frame and the worker build an entry through the same builder, so the two cannot disagree on a
   pipeline's state. The order of the list is a judgement: no run of an application has recorded
   which pipelines its first seconds draw (option 4).
@@ -302,7 +302,8 @@ Failure paths:
   nothing lets a keyed pipeline go: a critical memory trim lets go the presentation pipelines
   and an application's program pipelines only (option 8; `docs/gaps.md`).
 - Bad, because a frame that draws a deferred pipeline before the worker reaches it still builds
-  it. The list's order (clip masks, isolation, `Plus`) puts the likeliest first by judgement,
+  it. The list's order (the background clear a window's first partial frame draws, clip masks,
+  isolation, `Plus`) puts the likeliest first by judgement,
   and a draw through the isolated path could stand in for a blend mode not yet built (option 5).
 - Bad, because the first frame of a format waits for all 37 pipelines of its first set, where
   Impeller's waits for the ones it draws with (option 3), and that wait is in no counter.

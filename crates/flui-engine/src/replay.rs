@@ -952,13 +952,14 @@ fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
     )
 }
 
+pub(crate) mod background_clear;
 pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
 pub(crate) mod items;
-pub(crate) use flush::TextureBatchDraw;
+pub(crate) use flush::{TextureBatchDraw, first_pass_resolves_before_a_read};
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 

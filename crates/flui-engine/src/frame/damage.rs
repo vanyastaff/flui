@@ -159,35 +159,28 @@ pub(crate) fn plan_frame(
 }
 
 /// Opens one pass of a partial frame on `painter`: scissors every later draw
-/// to `rect`, and repaints it the frame's
-/// [`BACKGROUND`](crate::frame::protocol::BACKGROUND), the colour the full
-/// clear pass uses. Returns the pixels the pass redraws, which a walk of it
-/// must not skip.
+/// to `rect`, and writes `clear`, the colour the frame's full clear writes,
+/// over it. Returns the pixels the pass redraws, which a walk of it must not
+/// skip.
 ///
 /// The clear has to be a draw inside the scissor rather than the full-frame
 /// clear pass, which would wipe the retained pixels outside the damage; and
 /// it has to come first, because the content inside the damage blends over
-/// the background, not over what the previous frame left there. An opaque
-/// fill under `SrcOver` overwrites exactly as `Src` would, without taking the
-/// coverage-destructive blend path; the rect reaches one pixel past the
-/// scissor on every side, so every scissored pixel is fully covered.
+/// the background, not over what the previous frame left there. It is a draw
+/// in a pipeline of its own with blending off
+/// ([`FramePainter::clear_background`](crate::painter::FramePainter::clear_background)),
+/// not a fill: a fill blends, so a transparent background would leave the
+/// retained pixels under it, and `BlendMode::Src` takes the coverage blend
+/// that needs dual-source blending (ADR-0469 §2).
 #[must_use = "a walk of the frame culls by the pixels it redraws"]
 pub(crate) fn begin_partial(
     painter: &mut crate::painter::FramePainter,
     rect: DamageRect,
+    clear: crate::frame::clear::ClearColor,
 ) -> Rect<f64> {
     let redrawn = rect.to_rect();
     painter.clip_rect_enclosing(redrawn);
-    let covering = Rect::from_ltrb(
-        redrawn.left() - 1.0,
-        redrawn.top() - 1.0,
-        redrawn.right() + 1.0,
-        redrawn.bottom() + 1.0,
-    );
-    painter.draw_rect(
-        covering,
-        &flui_painting::paint::Paint::fill(crate::frame::protocol::BACKGROUND),
-    );
+    painter.clear_background(clear);
     redrawn
 }
 

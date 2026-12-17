@@ -212,6 +212,8 @@ pub(crate) struct VersionInner {
     pub(crate) tracked: Table<NodeKey>,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
+    /// What a frame of this version clears to before content.
+    pub(crate) background: super::SceneBackground,
 }
 
 /// The most emptied version records a [`VersionSpares`] keeps: an apply
@@ -334,6 +336,14 @@ impl SceneVersion {
     #[must_use]
     pub fn retired_count(&self) -> u64 {
         self.0.retired_total
+    }
+
+    /// What a frame of this version clears to before content (ADR-0469 §1):
+    /// the background the last patch set ([`SceneWriter::set_background`](super::SceneWriter::set_background)),
+    /// white for a version no patch gave one.
+    #[must_use]
+    pub fn background(&self) -> super::SceneBackground {
+        self.0.background
     }
 
     /// The node every attached boundary hangs under.

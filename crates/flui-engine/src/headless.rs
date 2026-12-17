@@ -1038,8 +1038,16 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         if std::mem::take(self.fail) {
             return Err(Error::Timeout);
         }
-        let recorded =
-            crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
+        // The capture's texture keeps alpha, so a transparent background
+        // reads as alpha 0 (ADR-0469 §2).
+        let clear = crate::frame::clear::ClearColor::offscreen(self.scene.version().background());
+        let recorded = crate::frame::protocol::record_frame_content(
+            self.painter,
+            self.scene,
+            partial,
+            reads,
+            clear,
+        )?;
         if let Some(ir) = self.ir.as_deref_mut() {
             *ir = Some(self.painter.recorded_ir());
         }
@@ -1051,7 +1059,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             return Err(Error::Timeout);
         }
         let initial_load = if partial.is_none() {
-            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+            wgpu::LoadOp::Clear(clear.wgpu())
         } else {
             wgpu::LoadOp::Load
         };
@@ -1071,7 +1079,10 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             retained,
             surface,
             view,
-            crate::surface::color::OutputEncoding::Identity,
+            (
+                crate::surface::color::OutputEncoding::Identity,
+                crate::frame::clear::ClearColor::offscreen(self.scene.version().background()),
+            ),
             encoder,
         )
     }

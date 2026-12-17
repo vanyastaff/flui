@@ -2027,6 +2027,8 @@ impl IOSWindow {
                 },
                 // The system stacks the scene.
                 level: flui_platform::WindowLevel::Normal,
+                // No material: the system draws nothing behind the content.
+                backdrop: false,
             }
             .onto(state)
         });

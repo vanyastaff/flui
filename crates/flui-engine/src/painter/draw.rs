@@ -352,8 +352,8 @@ impl super::FramePainter {
         paint: &flui_painting::paint::Paint,
     ) {
         // Material surfaces retain their exact rounded-rectangle source in
-        // Path. Keep that geometry on the direct shape route instead of
-        // creating a supersampled attachment, resolve and composite per card.
+        // Path. Keep that geometry on the direct shape route, which draws it as
+        // one instance, instead of a tessellated outline per card.
         // A rounded rectangle whose radii fit its box as given takes it with
         // circular or elliptical corners (`BoxCorners::of_unbuilt`); a rounded
         // superellipse only with circular ones. Strokes and other Paint
@@ -800,11 +800,10 @@ impl super::FramePainter {
 /// The largest device-pixel sigma a text shadow's blur is drawn with
 /// (ADR-0309 §3).
 ///
-/// The blur samples `2·⌈√3·σ⌉ + 1` texels per pixel and pass at full
-/// resolution, over the text's box grown by that radius, against the
-/// frame's effect budget. At 64 a full-width line of a 4K window costs
-/// about 6·10⁸ of the budget's 10⁹; a logical sigma of 32 is exact at a
-/// device pixel ratio of 2. A downsampled blur would lift the cap.
+/// The blur reads at most `2·MAX_BLUR_RADIUS + 1` texels per pixel and pass,
+/// halving its input where the kernel needs more, over the text's box grown
+/// by its reach, against the frame's effect budget. A logical sigma of 32 is
+/// exact at a device pixel ratio of 2.
 const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
 
 /// The layer filter that blurs a text shadow of `sigma` logical pixels under

@@ -52,13 +52,13 @@
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана, кроме защиты глифов по отправке (код ADR-0305 §1, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
-| T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
+| T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
 | T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), предложен | не начата | T10 |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_a_cpu_rasterizer_as_software`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
@@ -71,7 +71,7 @@
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | не начата | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, предложен | не начата | T13 |
-| T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), предложен | не начата | нет |
+| T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
@@ -995,6 +995,26 @@
   - комментарий `the_renderer_kernel_stays_inside_read_closure` называет порог sigma 4, в коде 12
     (`DUAL_KAWASE_MIN_SIGMA`).
 - **Проверка:** `tools/prose-check.sh`; поиск каждого старого имени по `crates/` и `docs/` пуст.
+- **Сделано:** записи сведены с кодом:
+  - `SurfaceLost` и `SurfaceValidation` в `error.rs` описывают разбор `classify`: кадр не показан,
+    слот получает следующее поколение (`SurfaceStale`);
+  - `Critical` в «Idle and memory release» и в `FramePainter::reclaim` перечисляет то, что
+    опустошается, и то, что остаётся (встроенные конвейеры, внешние текстуры, удерживаемая цель);
+  - кэш изображений назван кэшем вытеснения по размеру (`resources.rs`, `texture_cache.rs`,
+    «Frame-aged pools» в `ARCHITECTURE.md`), `LRU` остался за атласом глифов и малыми кэшами;
+  - `docs/gaps.md`: долг импортов внешних поверхностей живёт в записи ADR-0444 §7, запись о
+    DMA-BUF и DXGI называет P010, запись о пределах движка говорит о масках без атласа, запись о
+    сырых замках называет `flui-engine`;
+  - комментарии о плитке SSAA, о модуле `pipeline_cache`, файлах `profiler.rs` и
+    `testing/inspect.rs`, порог сигмы 12 в комментарии теста размытия и «Performance Notes» в
+    `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
+    `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
+    исправила T1.
+- **Не сделано:** запись ADR-0067 (поправка ADR-0305 §1) верна, код нет: `GlyphAtlas::end_frame`
+  идёт раз на показанный кадр, и защита `last_used >= frame` держит только текущий счётчик, так что
+  окно B вытесняет глифы, которые окно A рисовало в последнем кадре. Штамп отправки и защита
+  последнего показанного кадра строятся кодом (`resources/glyph_atlas.rs`, `frame/encode_worker.rs`)
+  остаются открытыми в T23; запись остаётся как есть.
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 
@@ -1168,18 +1188,47 @@
     разрешении, `blur.wgsl:101`, до отказа всего кадра по бюджету, `resources.rs:222-235`);
   - усечённый гауссиан и Kawase рисуют одну сигму (сейчас усечение на √3σ даёт около 0,81σ, и
     анимация сигмы прыгает на 12);
-  - один предел радиуса морфологии в `flui-painting` читают шейдер, `support_radius` и замыкание
-    повреждения (сейчас шейдер режет на 512, `morphology.wgsl:133`, а план и повреждение нет);
+  - один предел радиуса морфологии в `flui-painting` читают `apply_morphology`, `support_radius`
+    и замыкание повреждения (сейчас шейдер режет на 512, `morphology.wgsl:133`, а план и повреждение нет);
   - размытие фона с режимом не Decal даёт замыканию повреждения `Unbounded`
     (`transform_renderer_growth`, `flui-layer/src/damage/closure.rs`), и каждый кадр с любым
     повреждением перерисовывает всю поверхность: дальность такого размытия ограничена областью
     чтения;
   - периодическое размытие (Repeat, Mirror) читает период из своего входа, а не край буфера
     (`image_filter.rs:169-171,216-219`).
-- **Проверка:** размытие sigma 100 на 10 укладывается в предел отсчётов; сигма 11,9 и 12,1
-  рисуют одну ширину в пределах шага 8 бит; морфология радиуса 600 рисует то, что план;
+- **Проверка:** размытие sigma 100 на 10 укладывается в предел отсчётов; сигма по обе стороны
+  каждой смены маршрута рисует одну ширину; морфология радиуса 600 рисует то, что план;
   Repeat по контенту шире области просмотра совпадает со снимком; размытие фона Clamp при
   повреждении вне его дальности даёт частичный кадр.
+- **Сделано:** гауссов проход читает не больше `MAX_BLUR_RADIUS` (36) отсчётов на сторону
+  (`record::effects::kernel_radius`, один радиус прохода для драйвера и CPU-оракула), сигма
+  сверх него идёт маршрутом с уменьшением входа по оси (`blur_downsample_levels`,
+  `blur_reduced_sigma`, `filters/blur.rs`) при любом режиме плитки и анизотропии
+  (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`, `a_blur_of_sigma_100_on_10_draws_both_sigmas`
+  по обеим осям, `a_halved_blur_tiles_at_its_content` для Repeat, Mirror и Clamp,
+  `a_halved_blur_writes_inside_its_damage_footprint`, уменьшенный выход размытия фона сверен с
+  CPU в `layer_effects_capture_as_specified`); проход взвешивает отсчёты сигмой ядра
+  (`blur_kernel_sigma`), Kawase берёт смещение из одной измеренной модели дисперсии
+  (`kawase_tap_offset`) и самую мелкую глубину от 3 до 5, которая рисует сигму
+  (`desired_kawase_levels`, до ≈66,4; дальше маршрут с уменьшением), и все маршруты рисуют данную
+  сигму (`a_gaussian_pass_draws_the_sigma_it_is_given`,
+  `a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it`,
+  `an_animated_sigma_draws_one_width_across_each_route_change`: ширина на сигму по обе стороны
+  смены маршрута меняется меньше чем на один 8-битный уровень края, 1/(255 φ(1)) ≈ 1,6 %: проход
+  без расширения сигмы ядра расходится с пирамидой на 1,7 %, смена глубины на lavapipe на 1,3 %);
+  `MAX_MORPHOLOGY_RADIUS` читают `apply_morphology`,
+  `support_radius` и замыкание (`a_morphology_of_radius_600_draws_what_the_plan_says`,
+  `a_morphology_past_its_limit_reaches_the_limit`); замыкание размытия фона в любом режиме
+  плитки ограничено его чтением, а периодическое размытие слоя заполняет весь спрос
+  (`a_backdrop_blur_reads_its_kernels_reach_in_every_tile_mode`,
+  `a_layers_tiled_blur_fills_its_demand`,
+  `a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame`); периодическое
+  размытие на любом проходе цепочки держит в кадре фильтра ту часть периода входа, которую читают
+  завёрнутые отсчёты, пока кадр не шире двух спросов по оси, а дальше режет период краем кадра
+  (`a_periodic_blur_tiles_the_whole_period_of_its_input`: x и y, Repeat и Mirror, после цветовой
+  матрицы, сверка с CPU-оракулом, потому что золотые кадры пишутся только на lavapipe CI;
+  `a_repeat_blur_over_a_long_strip_still_draws`; `a_wrapped_tap_reads_the_end_its_tile_mode_names`,
+  `the_frame_holds_a_period_only_within_twice_its_demand`).
 
 ### T30. Ленивое декодирование KTX2
 
@@ -1516,10 +1565,42 @@
     `windows/window.rs` в месте применения Mica;
   - цвет окна не входит в `flui-platform`: `WindowControl` не называет типов рисования →
     комментарий у `WindowSource` в `flui-view/src/window_handle.rs`;
-  - предупреждение о понижении один раз на `SurfaceGeneration`, не на каждый `configure` →
-    `downgraded_transparent_clears_to_fallback_once`.
+  - предупреждение о понижении один раз на подключённую поверхность, не на каждый `configure` →
+    `downgraded_transparent_clears_to_fallback_once` и
+    `a_window_clears_its_frames_to_the_background_its_surface_can_show`.
 - **Проверка:** тесты, названные в разделе подтверждения ADR-0469; строки паритета окна с
   материалом на Windows 11 и macOS.
+- **Сделано:** версия сцены несёт `SceneBackground` (`flui-layer`, `scene/background.rs`), смена
+  его даёт `Full(BackgroundChanged)`
+  (`a_background_change_is_a_patch_and_damages_the_whole_frame`); среда UI выводит его из цвета
+  `WindowHandle` и `WindowState::backdrop` и просит кадр при смене любого
+  (`background_change_publishes_and_damages_whole_frame`); хук смены фона идёт после записи
+  состояния, и его паника ничего не теряет (`a_panicking_background_hook_loses_no_state`). Цвет
+  ставят `AppConfig::background` через одну функцию всех раннеров
+  (`a_configured_background_is_the_first_frame_s`), `WindowBackground`
+  (`a_window_clears_to_the_colour_its_view_hands_it`) и темы
+  (`the_window_clears_to_the_theme_surface`, `the_window_clears_to_the_scaffold_background`).
+  Каждая очистка читает `frame::clear::ClearColor` кадра: полная, частичная
+  (`replay::background_clear`, один треугольник под ножницами без смешивания, рисуется в проходе
+  засева 4x-цели, так что частичный кадр остаётся в двух проходах:
+  `a_frame_counts_the_gpu_work_it_encodes`; проход засева разрешается в цель, если первый
+  элемент читает цель до своего разрешения:
+  `a_destination_reading_first_draw_sees_the_damage_cleared`), офскрин, headless и блит показа
+  окна (`transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
+  `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`,
+  `opaque_background_and_headless_default`). Режим альфы выбирается при подключении по
+  `SlotConfig::may_show_material`, который ставит доступность материала окна
+  (`alpha_mode_is_chosen_at_attach`,
+  `a_window_slot_shows_a_material_only_where_the_window_can_draw_one`); прозрачный фон без
+  `PreMultiplied` очищается в `fallback`, предупреждение `background_downgraded` один раз на
+  подключённую поверхность, флаг сбрасывает `WindowSlot::release`
+  (`downgraded_transparent_clears_to_fallback_once`,
+  `a_window_clears_its_frames_to_the_background_its_surface_can_show`). `backdrop` ставят Win32
+  и AppKit чтением того, что рисует система, после каждой записи, headless по своей политике,
+  остальные хосты `false` (`the_backdrop_follows_every_material_the_host_draws`, тесты
+  `windows/backdrop.rs`); запись и повтор его сохраняют
+  (`backdrop_snapshots_keep_their_wire_values_and_replay`). Протокол 0.50. Прозрачный кадр над Mica и материалом AppKit не прогонялся: строка паритета
+  `backdrop-material-transparency-corners`.
 
 ### T41. Кэш текстур на учёте ADR-0461
 

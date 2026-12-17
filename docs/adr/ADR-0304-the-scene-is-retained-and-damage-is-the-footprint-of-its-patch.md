@@ -554,15 +554,19 @@ as the captures are dropped today (`paint.rs:116-120`), and changes the root pla
 `Full(SurfaceChanged)`.
 
 A frame whose paint emits nothing applies no patch and publishes nothing: the version the raster
-side holds is what the window shows, so an idle frame costs no submit. Two frames publish the
+side holds is what the window shows, so an idle frame costs no submit. These frames publish the
 current version again with nothing painted, its damage still counted from the acknowledged base:
-the retry of a version the surface withheld (§7), and a frame of an external texture. A texture
+the retry of a version the surface withheld (§7), a frame of an external texture, the frame a
+window that lost what it showed is owed, and the frame a window whose background changed is owed,
+which publishes a version of its own with the new background and full damage (ADR-0469 §1). The
+last three are one answer, `PresentationState::owes_publication`, which every frame gate reads
+beside tree work. A texture
 frame or retirement waits in the presentation's `TextureRegistry` and wakes the runtime, as
 Flutter's `markTextureFrameAvailable` schedules a frame. The held version owes a publication for
 it when it was applied for the target the pipeline now lays out for, the window has not refused
 it, and a retirement waits or an attached entry of the version draws a texture with a pending
 frame (`PresentationScene::owes_texture_frame` over `TextureRegistry::has_updates_for` and
-`SceneVersion::draws_texture`). That one answer is what the runner's gate counts as tree work
+`SceneVersion::draws_texture`). That answer, through `owes_publication`, is what the runner's gate counts as tree work
 (`UiRuntime::has_pending_tree_work`, under the holds tree work has: not hidden, no dropped-frame
 backoff, not saturated, device not given up), what admits the presentation's segment and what the
 frame republishes for. So a frame fed while the previous one renders, after the host took the
