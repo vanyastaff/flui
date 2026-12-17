@@ -28,7 +28,7 @@ pub(crate) struct GpuMipmapGenerator {
 
 impl GpuMipmapGenerator {
     /// The pipelines a generator builds with its library: the `Rgba8Unorm` one.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) const PIPELINES: u32 = 1;
 
     pub(crate) fn new(gpu: PipelineDevice<'_>) -> Self {
@@ -102,7 +102,7 @@ impl GpuMipmapGenerator {
     }
 
     /// Whether the `Rgba16Float` pipeline has been built.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn has_wide_pipeline(&self) -> bool {
         self.wide.get().is_some()
     }
