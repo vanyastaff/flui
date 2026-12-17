@@ -82,8 +82,13 @@ charge has one class:
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, glyph pages,
   pipelines, LUTs, 3D meshes and materials.
 - **Transient:** what only saves an allocation: the buffer, uniform and layer texture pools, the
-  multisample and early-Z attachments between frames, the spare retained target, and the frame's
+  multisample and early-Z attachments between frames, and the frame's
   `DrawItem` metadata.
+- **Retained:** each slot's one retained image (ADR-0464). It lives in the slot's `FrameProtocol`,
+  out of the painter's reach, so it is counted outside the budget, as pinned bytes are;
+  `GpuContext::reclaim` walks the slots for every reclaim (§4), after the painter's eviction and
+  once the frame that may hold the painter has returned it, the out-of-memory reclaim of ADR-0460
+  §2 included.
 
 `Holder` is a fixed, exhaustive enum, and `MemoryLedger::charge` takes it; whether every holder
 charges what it makes is checked against wgpu's own count (Confirmation). The device ledger keeps
@@ -92,11 +97,16 @@ admitting submissions; its byte fields go, so a retained target is charged once,
 
 ### §2. The clock
 
-The ledger mints a `DrawTick` for each painter frame and each immediate draw, a context-wide
-`u64` that only increases. Every entry records the tick of its last use; holders' own frame
-counters go. Ages are counted in ticks and keep today's values per holder (120 for pools, paths
-and attachments, 60 for 3D attachments and materials); an entry used at the current tick is never
-evicted.
+The ledger keeps a `DrawTick`, a context-wide `u64` that only increases. The executor advances it
+once per turn that draws, before the turn's first frame, so the windows one turn draws share a
+tick and two windows age an entry as fast as one; a headless renderer and a caller's painter,
+which draw one frame at a time, advance it per frame. Every entry records the tick of its last
+use; holders' own frame counters go. Ages are counted in ticks and keep today's values (120 for
+pools, paths and attachments, 60 for 3D attachments and materials), so a window that redraws once
+every few seconds keeps its entries as long as today, and a stall does not age anything. An entry
+used at the current tick is never evicted. Nothing ages while nothing draws: a context whose
+windows stop drawing releases through the executor's idle timer (`executor/idle.rs`, 10 s), as
+today.
 
 ### §3. The budget and one eviction order
 
@@ -141,7 +151,7 @@ here.
 ### §4. One pass, and pressure
 
 `FramePainter::finish_frame` ends every painter frame and runs the ledger's one pass, so a context,
-a headless renderer and a caller's painter share it: the holders' rewinds (buffer and uniform
+a headless renderer and a caller's painter share it. The pass runs the holders' rewinds (buffer and uniform
 pools, the glyph atlas's frame close), then age eviction, then eviction to the budget. It replaces
 `end_frame_maintenance`, `settle_recording_cache`, the recording cache's and the texture pool's
 `end_frame`, and `reclaim_transient_pools`; `ReclaimMode` goes, and a reclaim is a target for the
@@ -151,7 +161,7 @@ same eviction:
 |---|---|
 | idle release, no window shown (`reclaim_transient`) | the transient class |
 | `Moderate` | the transient class, and the cache class down to half the budget |
-| `Critical` | the transient and cache classes, every spare target, the retained target of every slot not shown and every invalidated target |
+| `Critical` | the transient and cache classes, the retained image of every slot not shown and every invalidated one |
 
 A window that is shown keeps its committed target under `Critical`: it is what the screen shows,
 and dropping it would make the next frame allocate the largest object the window holds while the
@@ -196,6 +206,9 @@ any time, after a reclaim included. `RasterCounters::recording_cache_bytes` goes
   the budget.
 - Two runtimes' windows on one context: ages follow `DrawTick`, and neither window's entries age
   by the other's epochs.
+- Two windows drawing at 60 Hz age a pooled texture in the same two seconds as one window; a
+  window whose frames end with no damage still ages its entries; `Critical` through
+  `GpuContext::reclaim` drops a hidden slot's retained target.
 - An atlas whose evictable entries share pages with live ones frees no bytes, and the pass ends.
 - `warm_frame_allocations` and a counting test through `HeadlessRenderer` hold 0 allocations.
 - `rg` finds none of the byte constants of Context, `MULTISAMPLE_ATTACHMENT_BYTES`,
