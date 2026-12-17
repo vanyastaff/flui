@@ -394,8 +394,8 @@ const MIXED_CORNERS: [Corner; 4] = [circular(12.0), SHARP, elliptical(16.0, 6.0)
 ///
 /// Red-check: the frame forced to `(1, 1)` fails the scaled cases; the
 /// quartic arc drawn circular fails the superellipse at sigma 2; the
-/// exchange of the tr and bl corners in `rowIntegratedCoverage`'s
-/// transposition fails the turned four-corner card.
+/// top-right and bottom-right corners exchanged at the rows' ends in
+/// `rowIntegratedCoverage` fails the four-corner cards.
 #[test]
 fn shape_blurs_match_the_convolution_of_each_shape() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -548,8 +548,8 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
 /// convolution of the sheared shape: a 40 by 24 rounded rectangle at sigma 4
 /// sheared by 0.25.
 ///
-/// Red-check: the frame forced to `(1, 1)` moves the sheared sides by more
-/// than the bound.
+/// It holds the figure ADR-0479 §3 measures; the frame forced to `(1, 1)`
+/// moves this shear's frame by 3 percent and still passes.
 #[test]
 fn a_sheared_shape_blurs_within_its_bound() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -615,8 +615,8 @@ fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
 /// every pixel more than 1.5 pixels inside the card, within [`TOLERANCE`],
 /// upright and turned 30 degrees.
 ///
-/// Red-check: the hole's radii left unscaled by the frame fails the turned
-/// card's corners; the hole's offset dropped fails both.
+/// Red-check: the hole's radii not shrunk by the spread, or its offset
+/// dropped, fails the upright card.
 #[test]
 fn an_inset_shadow_lights_its_hole_by_its_convolution() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -681,8 +681,8 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
 /// corners drawn upright match the shapes a quarter turn draws as them,
 /// within [`TURN_TOLERANCE`], and both match the convolution.
 ///
-/// Red-check: the rows integrated across the shape's local y whatever its
-/// sides fails the oval and the four-corner card.
+/// Red-check: the corners left in place when the rows are transposed fails
+/// the four-corner card.
 #[test]
 fn a_quarter_turn_turns_the_shadow() {
     if crate::tests::support::renderer_or_skip().is_none() {

@@ -75,7 +75,7 @@
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
-| T46. Тень формы по свёртке | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | сделана: формула и предел ошибки в ADR-0427 §5; `shape_blurs_match_the_convolution_of_each_shape`, `a_quarter_turn_turns_the_shadow` (`shape_shadow_readback.rs`), `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle` по всем пикселям | нет |
+| T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | не начата | нет |
 | T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
 | T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
@@ -109,7 +109,7 @@
 | 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | E: запись предложена | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: запись предложена | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
-| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: новая запись не нужна | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
+| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
@@ -145,7 +145,7 @@
 | M16 | Фильтры изображения | есть | 18 |
 | M17 | Фильтры в трудных случаях | частично | 18 |
 | M18 | Размытие маски | частично: путь без шейдера; шейдер, текст, изображения теряют размытие (T40) | 18 |
-| M19 | Тени | есть | 15 |
+| M19 | Тени | есть: тень фигуры есть её свёртка с гауссианом (ADR-0479) | 15 |
 | M20 | Фрагментные программы | частично | 17 |
 | M21 | Маска шейдером | частично | 17 |
 | M22 | Загрузка и сжатые форматы | есть | 19 |
@@ -1601,9 +1601,8 @@
 ### T46. Тень формы по свёртке
 
 - **Что:** тень прямоугольника, скругления и суперэллипса (`shaders/effects/shadow.wgsl`)
-  считается по Левиену с членом наименьшей стороны, как `rrect_blur.frag` Impeller и
-  `blurred_rounded_rect.wesl` Vello. Острый угол даёт произведение двух краёв, а не 0,5.
-  Формула и предел ошибки по замеру записываются в ADR-0427.
+  есть свёртка формы с гауссианом. Острый угол даёт произведение двух краёв, а не 0,5.
+  Формула и предел ошибки по замеру в ADR-0479.
 - **Проверка:** readback тени прямоугольника, скругления и суперэллипса против свёртки на CPU:
   - карточка 40×40 при σ = 12;
   - плашка 10×10 при σ = 8;
@@ -1611,26 +1610,15 @@
   - поворот на 90° даёт ту же тень (flutter#192189).
   Допуск называет тест.
 - **Сделано:** `blurredBoxCoverage` в `shadow.wgsl`: острый прямоугольник точно (произведение
-  краёв), круговые углы и суперэллипс по Левиену с параметрами Vello, умноженному на точный
-  прямоугольник долей, которую срезает скругление; эллиптические углы и овал интегрируются по
-  восьми строкам (Уоллес). Тень вставки освещает отверстие той же свёрткой. Формула, источники
-  по коммитам и предел ошибки по замеру в ADR-0427 §5.
-  - `shape_blurs_match_the_convolution_of_each_shape`: карточка 40×40 при σ = 12, плашка 10×10
-    при σ = 8 (прямоугольник, скругление, суперэллипс), острые углы 60×60 при σ = 4 и овал против
-    свёртки в тесте, допуск 9/255. С прежним полем тест падает.
-  - `a_quarter_turn_turns_the_shadow`: скругление, суперэллипс и овал 48×20 стоя и повёрнутые
-    совпадают в пределах 1/255. Тест падает, если формула Левиена берёт ширину вместо длинной
-    стороны или строки овала не следуют за длинной стороной. Подтягивание длинной стороны
-    Vello и Impeller опущено: под отношением оно сдвигает ошибку на 0,1/255, а без него формула
-    симметрична по осям.
+  краёв), любой скруглённый угол интегрируется по восьми строкам (Уоллес) вдоль длинной стороны,
+  их среднее умножено на точную массу протяжённости. Тень вставки освещает отверстие той же
+  свёрткой. Варианты, источники по коммитам, ошибки и замер цены в ADR-0479.
+  - Тесты `shape_shadow_readback.rs` сверяют readback со свёрткой в тесте; случаи, допуски и
+    поломки, на которых каждый тест падает, названы в их документации.
   - `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle` сверяет аналитический
     прямоугольник с тенью контура на всех пикселях, углы включены.
-  - `inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass`: угол больше
-    половины короткой стороны (56 при стороне 64) уходит в строки; формулой Левиена на
-    квадрант тест падал.
-  - `sdf_cards` и `paths_strokes_and_dashes` переписаны с артефакта CI: из сдвинутых пикселей
-    тени к свёртке ближе 5208, дальше 297; средняя ошибка 0,3–1,0 уровня вместо 0,8–4,3.
-  - Перф-сценария тени в `render_throughput` нет; время шейдера мерит T48.
+  - Цена: группа `shadow_fill` в `benches/render_throughput.rs`.
+  - Ловушка: сдвиг приближён (ADR-0479 §3) → `a_sheared_shape_blurs_within_its_bound`.
 
 ### T47. Покрытие формы уже пикселя
 

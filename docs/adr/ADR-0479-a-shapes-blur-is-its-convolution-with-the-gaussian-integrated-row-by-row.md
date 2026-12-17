@@ -165,7 +165,7 @@ The cost is the `shadow_fill` group of `crates/flui-engine/benches/render_throug
 
 ### 2. Levien's formula
 
-- Good, because it is two `erf7` and two `pow`, and the closed form Vello and Impeller ship.
+- Good, because it is three `erf7` and two `pow`, and the closed form Vello and Impeller ship.
 - Bad, because it is 23 levels off on circular corners and has no form for elliptical ones (46
   to 106 levels read per axis).
 - Bad, because its long-side pull, in Impeller's sign, treats a box's width and height apart, so
