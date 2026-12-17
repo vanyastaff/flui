@@ -8,7 +8,7 @@
   (an image filter lowers onto the frame graph: a program filter is one more pass kind),
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) (§5, a filter's
   lengths are the node's and map to the device through one function: a reach is such a length),
-  ADR-0468, proposed beside this record
+  [ADR-0468](ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md)
   (§1, a backdrop runs a layer's filter chain: a program filters the backdrop through it)
 
 ## Context and problem statement
