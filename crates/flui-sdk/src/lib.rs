@@ -452,6 +452,10 @@ pub mod hooks {
     pub use flui_layer::LayerTree;
     pub use flui_layer::Scene;
     pub use flui_layer::SceneError;
+    pub use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
+    pub use flui_rendering::pipeline::PaintPanic;
+    pub use flui_rendering::pipeline::PaintPanicSite;
+    pub use flui_rendering::pipeline::TakenPaintPanics;
     pub use flui_rendering::pipeline::TextContextHandle;
     pub use plugin_pipeline::PluginFrameError;
     pub use plugin_pipeline::PluginPipeline;

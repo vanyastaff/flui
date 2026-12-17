@@ -325,6 +325,7 @@ impl PipelineOwner {
         // the map does not accumulate entries for nodes that no longer
         // exist.
         self.layout_poison.evict(subtree.members());
+        self.paint_poison.evict(subtree.ids().iter().copied());
         self.baseline_reads.evict(subtree.members());
         for &subtree_id in subtree.ids() {
             self.last_child_paint_orders.remove(&subtree_id);

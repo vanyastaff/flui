@@ -1130,8 +1130,9 @@ Three rules follow:
   finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
   (`backdrop_filter_at`, which serves both).
 - **No user code runs.** `paint_effects` stays pure, so a filter effect adds no point where a
-  callback, a `Drop` or a waker runs under the walk. A panic in an object's `paint_effects`
-  poisons the frame, as today (`PoisonPhase::Paint`, `PoisonPhase::LayerUpdate`).
+  callback, a `Drop` or a waker runs under the walk. A panic in an object's `paint_effects` is
+  contained in its node as a paint panic is (ADR-0478): its box is filled, and the panic of a
+  layer update repaints the boundary without it.
 - **Nesting.** A group counts toward the engine's limit of 64 nested effects, past which the
   engine opens no layer and records a typed limit error (`RecordError::Limit`,
   `save_layer_impl`).

@@ -33,6 +33,11 @@
 //! authoritative. A dropped-frame report the UI runtime makes between pumps is
 //! raised by the next pump, before it frames. A lifecycle panic the tree recovered from (an `ErrorView`
 //! substitution) is not raised: the frame it happened in completed.
+//!
+//! A render object whose paint panics drops no frame either: the frame is presented with the
+//! object's box filled and its subtree left out (ADR-0478). The host keeps each such report, and
+//! the next pump raises the first one no test took, before it frames;
+//! [`HeadlessHost::take_paint_panics`] takes them, as a test that expects the panic does.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -71,6 +76,7 @@ mod errors;
 mod frame_report;
 mod input;
 mod os_drag;
+mod paint_panics;
 mod registrations;
 mod scripted_built_ins;
 mod session_end;
@@ -92,6 +98,8 @@ pub use clock::HostClock;
 pub use dev_agent::HeadlessDevAgent;
 pub use errors::{NotSettled, WindowSystemMismatch};
 pub use os_drag::{HeadlessOsDrags, StartedOsDrag};
+pub(crate) use paint_panics::KeptPaintPanics;
+pub use paint_panics::PaintPanicSeen;
 // The kits' doubles this host's API hands out, beside it (ADR-0264 §4):
 // `HeadlessHost::http` returns a `ScriptedHttp`, scripted with
 // `ScriptedResponse`, `HeadlessWindow::haptic_actuator` is a `FakeHaptics`,
@@ -140,6 +148,12 @@ pub struct HeadlessHost {
     /// carries: those of the pump in progress, and any the UI runtime made
     /// between pumps, which the next pump raises before it frames.
     failures: Rc<RefCell<Vec<String>>>,
+    /// The paint panics the UI runtime reported and no test took yet
+    /// ([`Self::take_paint_panics`]).
+    paint_panics: KeptPaintPanics,
+    /// Whether [`Self::pump`] raises a paint panic no test took; the scenario
+    /// tester raises them at its own verbs instead, since its mount pumps twice.
+    raises_paint_panics: bool,
     /// The presentation report the next pump's frame requests carry
     /// ([`Self::report_presented`]).
     presented: Option<flui_platform::FramePresented>,
@@ -457,10 +471,13 @@ impl HeadlessHost {
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
         let recorded = Rc::clone(&failures);
         let mounts = windows.mount_watch();
+        let paint_panics = KeptPaintPanics::default();
+        let kept = paint_panics.clone();
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             if let Some(text) = dropped_frame_text(report) {
                 recorded.borrow_mut().push(text);
             }
+            kept.keep(report);
             mounts.witness(report);
         })));
         let primary = HostWindow {
@@ -480,6 +497,8 @@ impl HeadlessHost {
             window_ids,
             embedded: Vec::new(),
             failures,
+            paint_panics,
+            raises_paint_panics: true,
             presented: None,
             flush,
             flush_writes,
@@ -611,6 +630,28 @@ impl HeadlessHost {
         self.attach_to(self.primary_window(), view)
     }
 
+    /// The render objects whose paint panicked in the host's frames since the
+    /// last take, oldest first, each reported once per streak (ADR-0478 §5):
+    /// at most `PAINT_PANIC_REPORT_BOUND`, and those past it are counted only
+    /// in the message a raise panics with.
+    /// Taken, they are forgotten, and the next [`pump`](Self::pump) does not
+    /// raise them: a test that expects a paint panic takes it.
+    pub fn take_paint_panics(&mut self) -> Vec<PaintPanicSeen> {
+        self.paint_panics.take()
+    }
+
+    /// Leaves a paint panic no test took to the scenario tester, which owns
+    /// this host and raises it at its own verbs and its end: its mount pumps
+    /// twice, and a pump that raised would fail the mount instead.
+    pub(crate) fn raise_paint_panics_elsewhere(&mut self) {
+        self.raises_paint_panics = false;
+    }
+
+    /// The paint panics kept for the scenario tester that owns this host.
+    pub(crate) fn kept_paint_panics(&self) -> &KeptPaintPanics {
+        &self.paint_panics
+    }
+
     /// Advance the clock by `dt`, then run one frame through
     /// `UiRuntime::pump` at the new instant.
     ///
@@ -621,7 +662,9 @@ impl HeadlessHost {
     /// # Panics
     ///
     /// With a dropped-frame report the UI runtime made since the last pump, before
-    /// this one frames or moves the clock; with the first dropped-frame
+    /// this one frames or moves the clock; then with a render object's paint
+    /// panic an earlier frame reported and no test took
+    /// ([`Self::take_paint_panics`]); with the first dropped-frame
     /// report of this pump (a segment panic or a pipeline error the UI runtime
     /// contained), after the pump returned; or with a panic that unwound out
     /// of the pump when nothing was reported before it; after a frame that
@@ -634,6 +677,9 @@ impl HeadlessHost {
         let pending = std::mem::take(&mut *self.failures.borrow_mut());
         if let Some(failure) = pending.into_iter().next() {
             panic!("{failure}");
+        }
+        if self.raises_paint_panics {
+            self.paint_panics.raise_first();
         }
         // The scenario's changes due at the new instant apply before the
         // turn, so their answers settle in this pump.
@@ -831,6 +877,20 @@ impl HeadlessHost {
     /// embedder API, so a test reaches the UI runtime only through this host.
     pub(crate) fn enter<R>(&self, f: impl FnOnce(&UiRuntime) -> R) -> R {
         self.ui_runtime().enter(f)
+    }
+
+    /// Drops every frame of `window` while `fails` is set, as a panic in its
+    /// Scene segment does: the pump raises the dropped frame, and the runtime
+    /// marks the window for a repaint and arms its retry, so each attempt drops
+    /// again without a new mark until `fails` clears. A test of a dropped
+    /// frame's retry and backoff drives it, since a render object's paint
+    /// panic drops no frame (ADR-0478).
+    ///
+    /// # Panics
+    ///
+    /// Once the host's last window closed, which retired its UI runtime.
+    pub fn fail_frames_while(&self, window: HeadlessWindowId, fails: Rc<std::cell::Cell<bool>>) {
+        self.ui_runtime().fail_scene_for_test(window.0, fails);
     }
 
     /// The hosted UI runtime.

@@ -47,7 +47,7 @@
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), предложен | не начата | нет |
-| T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), предложен | не начата | нет |
+| T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
@@ -845,7 +845,8 @@
   - очередь отчётов без предела: 10 000 паникующих узлов дают 10 000 текстов
     → `paint_panic_reports_are_bounded_per_take`;
   - текст полезной нагрузки переживает выборку под `FrameFailureDetail::Redacted`
-    → строка release-политики в `a_paint_panic_fills_its_box_and_presents_the_frame`;
+    → `a_paint_panic_report_keeps_its_text_under_verbatim_only` (строки `Verbatim` и `Redacted`
+    в рантайме, где политика применяется);
   - свидетели первого монтирования сопоставляют только `RecoveredPanic`, и окно с паникой
     покраски на первом кадре открывается на одном хосте и падает на другом
     → `a_window_whose_first_frame_paint_panics_fails_its_open` на `flui-app` и `flui-testing`;
@@ -858,12 +859,16 @@
   - набор тестов отката ADR-0258 §6 теряет драйвер и проходит впустую, когда кадр больше не
     падает: новый драйвер (паника в сегменте Tail или Scene) роняет каждую попытку без новой
     отметки, и тесты проверяют рост серии
-    → `a_repeating_paint_panic_backs_off_but_keeps_retrying` под новым именем и комментарий у
+    → `a_repeating_frame_failure_backs_off_but_keeps_retrying` и комментарий у
     драйвера в `crates/flui-testing/tests/headless_host.rs`;
   - тесты проваленного прохода роняют его паникой подписчика после фиксации и не проверяют
     ничего из отказа
-    → `a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update` и соседи проверяют, что
+    → `a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update` и соседи проверяют, что
     очередь покраски сохранилась.
+- **Сделано:** тесты таблицы Targets ADR-0478 (имена разрешаются на `HEAD`), сценарий
+  `a_counter_beside_a_panicking_painter_keeps_updating`; записи раздела Confirmation переписаны
+  под новое правило. Заливка проверяется в той сборке, где идёт тест: `error_fill()` выбирает
+  цвет по `debug_assertions`, и строки отладочной и релизной заливки в одном прогоне не сойдутся.
 - **Проверка:** таблица Targets ADR-0478 и сценарий `flui-testing` с паникующим художником
   рядом со счётчиком, который анимируется дальше, а тест берёт один отчёт; файлы
   `crates/flui-rendering/perf/baseline/` без поднятых чисел

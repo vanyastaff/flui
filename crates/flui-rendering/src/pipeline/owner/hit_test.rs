@@ -249,6 +249,11 @@ impl PipelineOwner {
 
         // Borrowed, not copied: the walk only reads the tree.
         let children = node.children();
+        // A node whose paint panicked is a filled box in the frame, its
+        // subtree left out (ADR-0478): it is hit itself, and none of its
+        // children is. Its object still sees its children, as its arity
+        // promises, and finds none of them hit.
+        let hole = self.paint_poison.contains(id);
         // The generation this node's last layout stamped onto the children it
         // laid out; anything else was not part of that pass.
         let parent_generation = node.layout_generation();
@@ -351,6 +356,9 @@ impl PipelineOwner {
                                  override_pos: Option<Offset>,
                                  local_transform: Option<Matrix4>|
              -> bool {
+                if hole {
+                    return false;
+                }
                 let Some(&child_id) = children.get(index) else {
                     return false;
                 };
@@ -735,6 +743,9 @@ impl PipelineOwner {
             return false;
         }
         let children = node.children();
+        // A sliver whose paint panicked hits as a box does (ADR-0478): none of
+        // its children is hit.
+        let hole = self.paint_poison.contains(id);
         let parent_generation = node.layout_generation();
         let render_object = entry.render_object();
         // Absolute paint size from RenderState — threaded into
@@ -752,6 +763,9 @@ impl PipelineOwner {
                              // and is always `None`.
                              _local_transform: Option<Matrix4>|
          -> bool {
+            if hole {
+                return false;
+            }
             let Some(&child_id) = children.get(index) else {
                 return false;
             };

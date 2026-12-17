@@ -147,8 +147,9 @@ pub use app::{
 // contained while the frame continues. These types report both outcomes.
 pub use app::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
-    RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook,
+    PaintPanicSite, PanicText, RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage,
+    SegmentPhase,
 };
 // The exit policy, not available on iOS, where the `AppRuntime`/`UiRuntime`
 // hosting machinery itself is not compiled (see `runtime::ExitPolicy`'s own

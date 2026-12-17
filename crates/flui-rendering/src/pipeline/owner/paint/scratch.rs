@@ -14,6 +14,7 @@ use crate::context::FragmentRecorder;
 
 use super::{
     ChildPaintOrder,
+    caught::CaughtPaints,
     composer::BoundaryBuild,
     effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
@@ -73,6 +74,7 @@ impl PaintScratch {
         recycle_set(&mut composer.left_out);
         recycle_set(&mut composer.retaken);
         recycle_vec(&mut composer.reach_moved);
+        composer.caught.clear();
         composer.chunk_index.recycle(KEPT_CAPACITY);
         composer.command_values.shrink_to(KEPT_VALUE_BYTES);
         let peak = std::mem::take(&mut composer.fragment_peak);
@@ -304,6 +306,9 @@ pub(super) struct ComposerScratch {
     /// The boundaries the pass served alone whose reach is not the one their record kept:
     /// the content that slots them placed them by the old one. Empty between passes.
     pub(super) reach_moved: Vec<RenderId>,
+    /// The paints the pass caught panicking and the poisoned nodes it painted without one
+    /// (ADR-0478 §3). Empty between passes.
+    pub(super) caught: CaughtPaints,
 }
 
 /// The recorder a pass reuses from node to node, in place: moving it per node
@@ -351,6 +356,7 @@ impl ComposerScratch {
         self.left_out.clear();
         self.retaken.clear();
         self.reach_moved.clear();
+        self.caught.clear();
         self.chunk_index.recycle(KEPT_CAPACITY);
         self.command_values.shrink_to(KEPT_VALUE_BYTES);
     }

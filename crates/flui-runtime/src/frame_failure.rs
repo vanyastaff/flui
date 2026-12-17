@@ -30,6 +30,7 @@ use std::fmt;
 use flui_foundation::panic::{is_internal_invariant, payload_text};
 use flui_foundation::{PresentationAddress, TreeContext};
 use flui_rendering::RenderError;
+pub use flui_rendering::pipeline::PaintPanicSite;
 use flui_view::__runtime::RecoveredPanic as ViewRecoveredPanic;
 use flui_view::__runtime::{LifecycleHook, RecoveredAt};
 
@@ -187,6 +188,38 @@ impl FrameFailureDetail {
             internal_invariant,
             context,
         }
+    }
+
+    /// Convert the paint panics one take of the pipeline holds, oldest first;
+    /// the count past the take's bound rides on the last (ADR-0478 §5).
+    pub(crate) fn paint_panic_kinds(
+        self,
+        taken: flui_rendering::pipeline::TakenPaintPanics,
+    ) -> impl Iterator<Item = FrameFailureKind> {
+        let flui_rendering::pipeline::TakenPaintPanics {
+            panics, unreported, ..
+        } = taken;
+        let last = panics.len().saturating_sub(1);
+        panics.into_iter().enumerate().map(move |(index, panic)| {
+            let flui_rendering::pipeline::PaintPanic {
+                render_id,
+                render_object,
+                site,
+                payload_text,
+                internal_invariant,
+                context,
+                ..
+            } = panic;
+            FrameFailureKind::PaintPanic {
+                render_object,
+                render_id,
+                site,
+                message: self.recovered_text(payload_text),
+                internal_invariant,
+                context,
+                unreported: if index == last { unreported } else { 0 },
+            }
+        })
     }
 
     /// Apply the retention policy to a recovered panic's tree context, as
@@ -357,7 +390,8 @@ pub enum FrameFailureKind {
     /// Build/Finalize/Pipeline/Tail/Scene segment and was caught at the
     /// UI runtime's frame-transaction boundary — the last-resort seam, reached
     /// only when every narrower containment layer (build-phase `ErrorView`
-    /// substitution, the pipeline's `RenderError::Poisoned` wrapper) did not
+    /// substitution, the pipeline's containment of a render object's layout
+    /// and paint panics) did not
     /// apply, such as framework bookkeeping outside bounded child windows or
     /// scene construction.
     #[non_exhaustive]
@@ -418,6 +452,32 @@ pub enum FrameFailureKind {
         /// Like [`Self::Pipeline`]'s error, the typed value is retained under
         /// every [`FrameFailureDetail`]; only its `tracing` text follows it.
         context: TreeContext,
+    },
+    /// A render object's paint panicked; the frame was presented with its box
+    /// filled and without its subtree (ADR-0478). One report per streak: a
+    /// paint that panics again before it succeeds reports nothing.
+    #[non_exhaustive]
+    PaintPanic {
+        /// `Inspect::kind` of the render object.
+        render_object: &'static str,
+        /// The render object, as its pipeline names it.
+        render_id: flui_foundation::RenderId,
+        /// Where in the paint pass the panic happened.
+        site: PaintPanicSite,
+        /// The payload's text after applying the UI runtime policy. A
+        /// non-string payload is [`PanicText::Redacted`] under every policy.
+        message: PanicText,
+        /// Classification computed from the raw payload at the catch.
+        internal_invariant: bool,
+        /// The render object and its ancestors by kind, outermost last. Like
+        /// [`Self::RecoveredPanic`]'s context, the typed value is retained
+        /// under every [`FrameFailureDetail`]; only its `tracing` text follows
+        /// it.
+        context: TreeContext,
+        /// Paint panics of the same take past its bound
+        /// ([`flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND`]), kept by
+        /// count only; nonzero only on the take's last report.
+        unreported: u32,
     },
     /// The presentation's frame reached the raster backend and could not be
     /// shown because the GPU device is lost. The frame is retried after the
@@ -508,7 +568,7 @@ impl FrameFailureKind {
             Self::SegmentPanic { .. } | Self::Pipeline { .. } | Self::DeviceLost { .. } => {
                 FailureDisposition::FrameDropped
             }
-            Self::RecoveredPanic { .. } | Self::CallbackPanic { .. } => {
+            Self::RecoveredPanic { .. } | Self::PaintPanic { .. } | Self::CallbackPanic { .. } => {
                 FailureDisposition::Contained
             }
         }

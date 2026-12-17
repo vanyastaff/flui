@@ -914,7 +914,7 @@ fn poisoned_by_panic(
         flui_foundation::panic::discard_payload(reporting_payload);
     }
     flui_foundation::panic::discard_payload(payload);
-    crate::error::RenderError::poisoned(kind, crate::error::PoisonPhase::Layout)
+    crate::error::RenderError::poisoned(kind)
 }
 
 // ============================================================================

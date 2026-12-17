@@ -21,13 +21,9 @@ use flui_view::{
     StatefulView, View, ViewState,
 };
 
-/// A 40 × 24 leaf whose paint panics while `armed` is set. A paint panic is
-/// what the pipeline refuses the frame for (`RenderError::Poisoned`); a
-/// layout panic it contains below the root with stand-in geometry.
+/// A 40 × 24 leaf, the root a failing frame is driven over.
 #[derive(Debug)]
-struct TripwireBox {
-    armed: Arc<AtomicBool>,
-}
+struct TripwireBox;
 
 impl flui_foundation::inspect::Inspect for TripwireBox {
     fn kind(&self) -> &'static str {
@@ -48,24 +44,18 @@ impl RenderBox for TripwireBox {
         Ok(Size::new(40.0, 24.0))
     }
 
-    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {
-        assert!(!self.armed.load(Ordering::SeqCst), "tripwire paint fired");
-    }
+    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
 }
 
 #[derive(Clone)]
-struct Tripwire {
-    armed: Arc<AtomicBool>,
-}
+struct Tripwire;
 
 impl RenderView for Tripwire {
     type Protocol = flui_rendering::protocol::BoxProtocol;
     type RenderObject = TripwireBox;
 
     fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> TripwireBox {
-        TripwireBox {
-            armed: Arc::clone(&self.armed),
-        }
+        TripwireBox
     }
 
     fn update_render_object(
@@ -83,15 +73,16 @@ impl View for Tripwire {
     }
 }
 
-/// A UI runtime with a tripwire root, armed as asked, before its first frame.
-fn tripwire_ui_runtime(armed: bool) -> (HeadlessHost, Arc<AtomicBool>) {
-    let armed = Arc::new(AtomicBool::new(armed));
+/// A UI runtime with a tripwire root before its first frame, whose frames drop in their Scene
+/// segment while the returned flag is set (`HeadlessHost::fail_frames_while`): the runtime marks
+/// the window for a repaint before each retry, so every attempt drops again without a new mark.
+fn tripwire_ui_runtime(armed: bool) -> (HeadlessHost, Rc<Cell<bool>>) {
+    let armed = Rc::new(Cell::new(armed));
     let ui_runtime = HeadlessHost::new(HeadlessWindow::new(40, 24));
     ui_runtime
-        .attach(&Tripwire {
-            armed: Arc::clone(&armed),
-        })
+        .attach(&Tripwire)
         .expect("a fresh ui_runtime has no root yet");
+    ui_runtime.fail_frames_while(ui_runtime.primary_window(), Rc::clone(&armed));
     (ui_runtime, armed)
 }
 
@@ -103,8 +94,8 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
-/// A paint panic the UI runtime contains as a dropped frame is raised after the
-/// pump, with the pipeline's report.
+/// A Scene-segment panic the UI runtime contains as a dropped frame is raised after the
+/// pump, with the runtime's report.
 ///
 /// Fails against a driver that returns the pump's outcome as is: the UI runtime
 /// contains the panic, the pump returns normally and nothing is raised.
@@ -113,12 +104,12 @@ fn a_contained_frame_failure_is_raised_after_the_pump() {
     let (mut ui_runtime, _armed) = tripwire_ui_runtime(true);
 
     let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
-        .expect_err("the contained paint panic must be raised");
+        .expect_err("the contained frame failure must be raised");
 
     let text = panic_text(&*raised);
     assert!(
-        text.contains("frame pipeline failed") && text.contains("paint"),
-        "the raised panic carries the ui_runtime's pipeline report, got {text:?}"
+        text.contains("frame segment panicked in Scene"),
+        "the raised panic carries the ui_runtime's segment report, got {text:?}"
     );
     assert_eq!(
         ui_runtime.sink().submits(),
@@ -138,7 +129,7 @@ fn the_ui_runtime_makes_progress_after_a_raised_failure() {
     let _ = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
         .expect_err("the armed tripwire fails the first frame");
 
-    armed.store(false, Ordering::SeqCst);
+    armed.set(false);
     let outcome = ui_runtime
         .pump_next_frame()
         .expect("the dropped frame armed its retry");
@@ -184,7 +175,7 @@ fn assert_progress_after_unwind(ui_runtime: &mut HeadlessHost) -> flui_runtime::
 
 /// An incomplete presentation retains its completion callbacks. Repair makes
 /// them eligible; their later failure belongs to that repaired pump, and does
-/// not replay the original pipeline failure or prevent subsequent completion.
+/// not replay the original frame failure or prevent subsequent completion.
 #[test]
 fn an_incomplete_frame_retains_callbacks_until_repair_and_recovers_after_their_unwind() {
     let (mut ui_runtime, armed) = tripwire_ui_runtime(true);
@@ -199,11 +190,11 @@ fn an_incomplete_frame_retains_callbacks_until_repair_and_recovers_after_their_u
         .expect("the presentation's completion lane is alive");
 
     let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
-        .expect_err("the incomplete pump raises its pipeline failure");
+        .expect_err("the incomplete pump raises its frame failure");
 
     let text = panic_text(&*raised);
     assert!(
-        text.contains("frame pipeline failed"),
+        text.contains("frame segment panicked in Scene"),
         "the incomplete pump's failure is raised, got {text:?}"
     );
     assert!(
@@ -213,7 +204,7 @@ fn an_incomplete_frame_retains_callbacks_until_repair_and_recovers_after_their_u
     assert_eq!(invocations.load(Ordering::SeqCst), 0);
     assert_eq!(ui_runtime.sink().submits(), 0);
 
-    armed.store(false, Ordering::SeqCst);
+    armed.set(false);
     let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump_next_frame()))
         .expect_err("repair delivers the retained callback's own failure");
     assert_eq!(panic_text(&*raised), "post-frame callback panicked");
@@ -736,7 +727,7 @@ fn a_window_command_keeps_the_host_unsettled_until_it_is_observed() {
 
 /// A tripwire host, armed, whose window is on a display refreshing every
 /// `period`.
-fn tripwire_on_display(period: Duration) -> (HeadlessHost, Arc<AtomicBool>) {
+fn tripwire_on_display(period: Duration) -> (HeadlessHost, Rc<Cell<bool>>) {
     use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
 
     let (host, armed) = tripwire_ui_runtime(true);
@@ -779,7 +770,7 @@ fn failures_without_input(host: &mut HeadlessHost, span: Duration) -> Vec<Durati
     panic!("the wakes stopped advancing the clock: {reports:?}");
 }
 
-/// **A paint that panics on every attempt backs off but is never given up
+/// **A frame that fails on every attempt backs off but is never given up
 /// on.** One row per refresh rate (60, 120 and 240 Hz), on the host's virtual
 /// clock, with no input: every interval between two reports is at least one
 /// refresh period, the intervals below
@@ -790,7 +781,7 @@ fn failures_without_input(host: &mut HeadlessHost, span: Duration) -> Vec<Durati
 ///
 /// Fails without the backoff: the frame is retried on every wake, so the
 /// interval is a single period or none.
-pub(crate) fn a_repeating_paint_panic_backs_off_but_keeps_retrying() {
+pub(crate) fn a_repeating_frame_failure_backs_off_but_keeps_retrying() {
     use flui_runtime::frame_failure::FAILURE_RETRY_CAP;
 
     for hz in [60_u64, 120, 240] {
@@ -834,13 +825,13 @@ pub(crate) fn a_repeating_paint_panic_backs_off_but_keeps_retrying() {
     }
 }
 
-/// **A single paint panic is redrawn without input.** The frame fails once,
+/// **A single frame failure is redrawn without input.** The frame fails once,
 /// its retry is armed one refresh period later, and the pump at that wake
 /// paints; then nothing is left to wake for.
 ///
 /// Fails without the retry deadline: a dropped frame leaves no wake, and a host
 /// with no input never comes back to it.
-pub(crate) fn a_single_paint_panic_redraws_without_input() {
+pub(crate) fn a_single_frame_failure_redraws_without_input() {
     use flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD;
 
     let (mut host, armed) = tripwire_ui_runtime(true);
@@ -848,7 +839,7 @@ pub(crate) fn a_single_paint_panic_redraws_without_input() {
         attempt_after(&mut host, Duration::ZERO),
         "the armed frame fails"
     );
-    armed.store(false, Ordering::SeqCst);
+    armed.set(false);
 
     assert_eq!(
         host.time_to_next_frame(),
