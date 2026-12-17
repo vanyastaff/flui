@@ -9,14 +9,21 @@
 
 use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
 
+/// The image texture formats a generator downsamples, one pipeline each.
+const IMAGE_FORMATS: [wgpu::TextureFormat; GpuMipmapGenerator::PIPELINES as usize] =
+    [IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT];
+
 #[derive(Clone)]
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     /// The downsample pipeline of each image texture format.
-    pipelines: [(wgpu::TextureFormat, wgpu::RenderPipeline); 2],
+    pipelines: [(wgpu::TextureFormat, wgpu::RenderPipeline); IMAGE_FORMATS.len()],
 }
 
 impl GpuMipmapGenerator {
+    /// The pipelines a generator builds: one per image texture format.
+    pub(crate) const PIPELINES: u32 = 2;
+
     pub(crate) fn new(gpu: crate::pipelines::PipelineDevice<'_>) -> Self {
         let device = gpu.device();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -72,8 +79,7 @@ impl GpuMipmapGenerator {
         };
         Self {
             layout,
-            pipelines: [IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT]
-                .map(|format| (format, pipeline_for(format))),
+            pipelines: IMAGE_FORMATS.map(|format| (format, pipeline_for(format))),
         }
     }
 

@@ -404,8 +404,8 @@ mod tests {
         let built = PipelineLibrary::on_frame(&device, None, FORMAT);
         assert_eq!(
             built.take_pipeline_builds(),
-            FIRST_SET_PIPELINES + 1,
-            "a library a frame builds whole reports the set and the downsampler"
+            FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
+            "a library a frame builds whole reports the set and the downsampler of each image format"
         );
     }
 
