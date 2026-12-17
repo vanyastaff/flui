@@ -50,7 +50,7 @@
 | T18. Изоляция паники слоя | EC17 | новый | не начата | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
-| T21. LCD-сглаживание текста | EC19 | нужен (ADR-0471 его не решает) | не начата | T20 |
+| T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-lcd-text-draws-where-the-display-reports-a-horizontal-subpixel-order-on-an-opaque-resting-target-through-dual-source-blending.md), предложен | не начата | T20 |
 | T22. SVG-глифы | EC19 | нужен (запасная форма и рендер документа) | не начата | T20 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
@@ -852,12 +852,12 @@
 
 ### T21. LCD-сглаживание текста
 
-- **Что:** запись об LCD (условия: порядок субпикселей, непрозрачная цель, сетка без поворота,
-  размер до 48 px, как `SK_MAX_SIZE_FOR_LCDTEXT` Skia), затем трёхканальная маска. Порядок
-  субпикселей: `DisplayDescription` (`crates/flui-platform/src/display.rs`) поля порядка не
-  имеет, поэтому задача добавляет поле с типизированным отсутствием, чтение его на каждом хосте,
-  строки `platform-parity.toml` и запись `docs/gaps.md`.
-- **Проверка:** золотые кадры RGB и BGR; маска одноканальная там, где LCD отключён.
+- **Что:** код ADR-0475: `SubpixelOrder` в `DisplayDescription` и его чтение на каждом хосте
+  (Win32, Wayland, X11; `None` у AppKit, UIKit, Android и браузера); условия §2; растр в три
+  раза шире с пятиточечным фильтром FreeType; страница атласа `Rgba8Unorm` и поле
+  `GlyphKey::lcd`; второй выход шейдера и смешивание двумя источниками; ключ записи с порядком,
+  прозрачностью фона и возможностью двух источников; строки `platform-parity.toml`.
+- **Проверка:** тесты раздела подтверждения ADR-0475.
 
 ### T22. SVG-глифы
 
