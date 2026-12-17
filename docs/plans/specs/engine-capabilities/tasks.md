@@ -49,7 +49,7 @@
 | T21. LCD-сглаживание текста | EC19 | тот же, что T20 | не начата | T20 |
 | T22. SVG-глифы | EC19 | тот же, что T20 | не начата | T20 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
-| T24. Один исход кадра | EC20 | новый, рядом с ADR-0305 §7 | не начата | нет |
+| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | не начата | нет |
 | T27. Пунктир и сетка контура | EC24 | не нужен | не начата | T1 |
@@ -77,7 +77,7 @@
 |---|---|---|---|---|---|---|---|
 | 1 | Архитектура движка: модули, владельцы, направление зависимостей | 1 | нет | T31, T23 | E: запись предложена; код после слияния T1 | REDESIGN (модули) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) |
 | 2 | Измерение и диагностика | 23 | M50–M54 | T5, T14, T15, T33 | E: запись предложена | IMPROVE | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md) |
-| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | | | |
+| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | E: запись предложена; код после слияния T1 | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | | | |
 | 5 | Бэкенды | 21 | M46 | T32 | | | |
 | 6 | Поверхности и показ | 22 | M43–M45 | T19 | | | |
@@ -195,7 +195,7 @@
 | 21 | Бэкенды | KEEP | понижение лимитов и программный адаптер не сообщаются хосту; причина отказа бэкенда строкой | T32 |
 | 22 | Интеграция с платформой | IMPROVE | `DeviceDomain` держит сырые `parking_lot::Mutex`, а запись `docs/gaps.md` о сырых замках не называет `flui-engine` | T23 |
 | 23 | Диагностика | IMPROVE | два механизма меток времени GPU (`device/timer.rs`, `device/pass_profiler.rs`), два `tracing`-атрибута на весь движок, Tracy нет | T14 |
-| 24 | Ошибки и восстановление | REDESIGN | работа кадра не стоит под `push_error_scope`, `on_uncaptured_error` только пишет в лог (подтверждено: `gpu_context/rebuild.rs:128`): нехватка памяти GPU даёт `FrameStatus::Presented`; исход кадра разложен по семи типам; таймаут и паника дают один `Retry` | T24 |
+| 24 | Ошибки и восстановление | REDESIGN | работа кадра не стоит под окном ошибок, `on_uncaptured_error` только пишет в лог (`gpu_context/rebuild.rs:128`): нехватка памяти GPU даёт `FrameStatus::Presented`, а `run` фиксирует удержанную цель до любой проверки; две классификации ошибки расходятся; таймаут и паника дают один статус `Retry`, но паника несёт свою запись | T24 |
 
 Пересборка устройства проверена: `GpuContext::install` сбрасывает painter, конвейеры, blit,
 прогрев, таймеры слотов и внешние текстуры, ни один кэш не держит старое устройство (KEEP).
@@ -461,20 +461,24 @@
     (`DUAL_KAWASE_MIN_SIGMA`).
 - **Проверка:** `tools/prose-check.sh`; поиск каждого старого имени по `crates/` и `docs/` пуст.
 
-### T24. Один исход кадра
+### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 
-- **Что:** ADR о типизированном исходе кадра: что показано, что с поверхностью, ошибка GPU,
-  паника слоя. Сегодня его несут семь типов (`SurfaceAcquireOutcome`, `Acquired`/`AfterPresent`,
-  `Error` с `Recoverability`, `PresentOutcome`, `Drawn`, `FrameStatus` с `SurfaceLoss`,
-  `SubmitVerdict` хоста), отображение `Shown` в `PresentOutcome` написано дважды
-  (`executor.rs:362`, `draw.rs:72`), а долг полного кадра держат три владельца. Работа кадра
-  встаёт под `push_error_scope` (`OutOfMemory`, `Validation`), и ошибка доходит до исхода;
-  таймаут захвата и паника перестают быть одним `Retry`; `GpuProgress` помечает домен
-  потерянным, если исход говорит `DeviceLost`. T6 (остаток), T12, T18 и T19 строят исход на этом
-  типе.
-- **Проверка:** тест на шве исполнителя: выделение сверх лимита устройства в кадре даёт отказ, а
-  не `Presented`, и хост не считает кадр показанным; таблица исходов по каждому варианту ошибки;
-  цена scope на тёплом кадре в perf-сценарии (0 аллокаций).
+- **Что:** код ADR-0460:
+  - `device::FrameErrors` домена, открытое `begin_frame_scope` на всех путях кадра: первая по
+    времени ошибка потока кадра; вердикт до фиксации, кадр с ошибкой не фиксируется и не
+    показывается и возвращает `Error::Gpu`; `reach()` для Metal; `inject` и `RefusedCalls` в
+    `testing`; на wasm32 три области с ответом, которым владеет слот;
+  - `executor::verdict::status_of` вместо `Recoverability` и `classify`; `FaultStreak` слота:
+    сброс пейнтера и `Retry`, затем `Failed`, затем `DeviceLost`;
+  - `flui_foundation::GpuFault` рядом с `SubmitVerdict` и `FrameFailureKind::GpuFault` в
+    рантайме;
+  - `force_full_next_frame` уходит в `DamageTracker` с `Option<FullReason>`;
+  - `Drawn::Shown` хранит `PresentOutcome` бэкенда.
+
+  Переписываются правило 5 и правило долга в ARCHITECTURE.md движка, документация `error.rs` и
+  `executor/draw.rs`, упоминание `Recoverability` в ADR-0447.
+- **Проверка:** раздел Confirmation ADR-0460. Ошибки исполнения буфера команд на Metal (wgpu
+  9545) становятся строкой `platform-parity.toml`.
 
 ### T25. Одна последовательность кадра
 
