@@ -77,7 +77,7 @@ fn a_plugin_frame_whose_paint_panics_presents_and_hands_the_panic_over_once() {
 ///
 /// Fails against a plugin frame that leaves the reports in the owner's queue.
 #[test]
-fn the_plugin_entrys_frame_takes_its_paint_panics() {
+fn the_plugin_entry_frame_takes_its_paint_panics() {
     let mut pipeline =
         flui_hot_reload::PluginPipeline::mount(Root, TextContextHandle::standalone());
     let _scene = flui_hot_reload::__private_draw_frame(&mut pipeline, 40.0, 30.0);
