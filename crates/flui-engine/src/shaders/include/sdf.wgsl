@@ -1,7 +1,8 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended to both `include/clip.wgsl` and `include/clip_unclipped.wgsl` in `shaders.rs`
-// so every shape, clip, and shadow pipeline evaluates one canonical definition.
+// Prepended in `shaders.rs` to `include/clip.wgsl`, to `include/clip_unclipped.wgsl` and to
+// `circle_compact_z.wgsl`, which takes neither clip include, so every shape, clip and shadow
+// pipeline evaluates one canonical definition.
 
 const CLIP_KIND_MASK: u32 = 3u;
 const CLIP_HARD_BIT: u32 = 4u;
@@ -153,12 +154,11 @@ fn sdfToAlpha(dist: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
     return edgeCoverage(dist, normalPixel(p, normal));
 }
 
-/// The coverage `s` device pixels from its centre line of a band one device
-/// pixel wide between two `edgeCoverage` edges. Its samples at whole-pixel
-/// steps sum to one at every phase (`pixelTent(s) + pixelTent(1 - s) = 1`), so
-/// a shape drawn one pixel wide and scaled by its width covers its area.
-fn pixelTent(s: f32) -> f32 {
-    return 1.0 - smoothstep(0.0, 1.0, abs(s));
+/// The length of the span `|x| <= width / 2` inside the pixel whose centre is
+/// `x = s`, in device pixels. The pixels of a row cover the span exactly once,
+/// so its samples at whole-pixel steps sum to `width` at every phase.
+fn spanInPixel(s: f32, width: f32) -> f32 {
+    return max(min(s + 0.5, width * 0.5) - max(s - 0.5, -width * 0.5), 0.0);
 }
 
 /// The part of an `r` by `r` corner square a circular corner of radius `r`
@@ -174,7 +174,13 @@ const UNIT_DISC_AREA: f32 = 3.14159265;
 /// axes and of area `area` in `p`'s units, is drawn where it is thinner than
 /// one device pixel, so that it covers its area at every phase and not the
 /// half a smoothstep edge gives at its centre line. `subpixelShape` measures
-/// it; `subpixelCoverage` applies it to the coverage of its field.
+/// it; `subpixelCoverage` applies it to the coverage of its field. The
+/// field's one-pixel smoothstep edge, sampled at pixel centres, is off a
+/// straight edge's exact coverage by up to a tenth of a pixel in each row the
+/// edge crosses, so the sum of a shape a pixel or two across moves with the
+/// phase (up to 28% over at two pixels); between one and two pixels the blend
+/// toward the point coverage, exact at every phase, shrinks that error
+/// (`BLEND_SUM_TOLERANCE` in `tests/thin_shape_coverage.rs`).
 struct SubpixelShape {
     /// The half size the shape's field is evaluated at: each axis across which
     /// the shape is thinner than one device pixel grows to one pixel about the
@@ -183,10 +189,11 @@ struct SubpixelShape {
     /// The shape's area over the grown shape's, the factor the grown field's
     /// coverage takes; exactly 1 when no axis grew.
     scale: f32,
-    /// The coverage of the shape as a point of its area at its centre, spread
-    /// by `pixelTent` along each device axis. Unlike a field one pixel across,
-    /// whose round or square ends alias against the pixel grid, its samples
-    /// sum to the area at every phase.
+    /// The coverage of the shape as its area spread evenly over a box about
+    /// its centre: the shape's device bounding box, each side at least one
+    /// pixel (`spanInPixel`). Unlike a field, its samples sum to the area at
+    /// every phase, and none exceeds one, since a shape's area is at most its
+    /// bounding box's.
     point_coverage: f32,
     /// How far the shape is drawn as its `point_coverage`: 1 while it is under
     /// one device pixel across both axes, falling to 0 at two pixels across
@@ -194,12 +201,13 @@ struct SubpixelShape {
     point_weight: f32,
 }
 
-/// Measures the shape `SubpixelShape` describes. The edges `p.x = ±half.x`
-/// lie `2 * half.x / |grad p.x|` device pixels apart under any affine map, so
-/// the shape's own axes measure it whatever the rotation, skew or scale. A
-/// circle is the unit box of its unit coordinates; its grown axes make an
-/// ellipse.
-fn subpixelShape(p: vec2<f32>, half: vec2<f32>, area: f32) -> SubpixelShape {
+/// Measures the shape `SubpixelShape` describes; `round` states that it is
+/// the ellipse inscribed in its box, whose device bounding box is narrower
+/// under a rotation. The edges `p.x = ±half.x` lie `2 * half.x / |grad p.x|`
+/// device pixels apart under any affine map, so the shape's own axes measure
+/// it whatever the rotation, skew or scale. A circle is the unit box of its
+/// unit coordinates; its grown axes make an ellipse.
+fn subpixelShape(p: vec2<f32>, half: vec2<f32>, area: f32, round: bool) -> SubpixelShape {
     let jx = dpdx(p);
     let jy = dpdy(p);
     let pixel = vec2<f32>(length(vec2<f32>(jx.x, jy.x)), length(vec2<f32>(jx.y, jy.y)));
@@ -213,7 +221,19 @@ fn subpixelShape(p: vec2<f32>, half: vec2<f32>, area: f32) -> SubpixelShape {
     let det = jx.x * jy.y - jy.x * jx.y;
     let inv_det = 1.0 / select(det, 1e-30, abs(det) < 1e-30);
     let offset = vec2<f32>(jy.y * p.x - jy.x * p.y, jx.x * p.y - jx.y * p.x) * inv_det;
-    shape.point_coverage = area * abs(inv_det) * pixelTent(offset.x) * pixelTent(offset.y);
+    // The same inverse maps the box `|p| <= half` to its device bounding box
+    // of half size `bound`: each row of the inverse summed over the box's
+    // corners, or measured against the inscribed ellipse.
+    let row_x = vec2<f32>(jy.y * half.x, jy.x * half.y) * inv_det;
+    let row_y = vec2<f32>(jx.y * half.x, jx.x * half.y) * inv_det;
+    let bound = select(
+        vec2<f32>(abs(row_x.x) + abs(row_x.y), abs(row_y.x) + abs(row_y.y)),
+        vec2<f32>(length(row_x), length(row_y)),
+        round,
+    );
+    let spread = max(2.0 * bound, vec2<f32>(1.0));
+    shape.point_coverage = area * abs(inv_det) / (spread.x * spread.y)
+        * spanInPixel(offset.x, spread.x) * spanInPixel(offset.y, spread.y);
     let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
     shape.point_weight = clamp(2.0 - max(extent.x, extent.y), 0.0, 1.0);
     return shape;
@@ -244,8 +264,14 @@ fn roundedBoxArea(half: vec2<f32>, r: vec4<f32>, superellipse: bool) -> f32 {
 /// `-width <= d <= 0` (ADR-0427 §1), where `normal` is the unit normal of
 /// `d`'s level set. A band thinner than one device pixel is drawn one device
 /// pixel wide about its centre line, its coverage scaled by its width over
-/// that pixel, so it covers its area (`pixelTent`). A band at least one device
-/// pixel wide is the `concentricBand` of `d`.
+/// that pixel. Its coverage `s` pixels from the centre line is
+/// `1 - smoothstep(0, 1, |s|)`, whose samples at whole-pixel steps sum to one
+/// at every phase, so it covers its area. Each side of a ring so drawn reaches
+/// one device pixel either side of its centre line, and `d` measures only the
+/// nearer side, so the ring's two sides stay apart only in a box at least
+/// `2 + width` device pixels across: the recorder sends a smaller one to the
+/// tessellated route (`band_sides_stay_apart`, `record/batches/bands.rs`). A
+/// band at least one device pixel wide is the `concentricBand` of `d`.
 fn bandCoverage(d: f32, width: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
     let pixel = normalPixel(p, normal);
     let band = width > 0.0;
@@ -260,7 +286,7 @@ fn bandCoverage(d: f32, width: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
 /// oval is thinner than a device pixel it is drawn as `subpixelShape`
 /// describes; its grown axes make an ellipse in unit space.
 fn ovalCoverage(unit: vec2<f32>) -> f32 {
-    let shape = subpixelShape(unit, vec2<f32>(1.0), UNIT_DISC_AREA);
+    let shape = subpixelShape(unit, vec2<f32>(1.0), UNIT_DISC_AREA, true);
     let d = length(unit / shape.grown) - 1.0;
     let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
     return subpixelCoverage(shape, 1.0 - smoothstep(-aa, aa, d));
@@ -276,7 +302,7 @@ fn ellipticalRoundedBoxCoverage(
     ry: vec4<f32>,
 ) -> f32 {
     let area = 4.0 * half.x * half.y - CIRCLE_CORNER_CUT * dot(rx, ry);
-    let shape = subpixelShape(p, half, area);
+    let shape = subpixelShape(p, half, area, false);
     let field = ellipticalRoundedBoxField(p, shape.grown, rx, ry);
     return subpixelCoverage(shape, sdfToAlpha(field.x, p, field.yz));
 }

@@ -93,6 +93,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         p,
         half,
         4.0 * half.x * half.y - CIRCLE_CORNER_CUT * dot(in.radii_x, in.radii_y),
+        false,
     );
     let field = ellipticalRoundedBoxField(
         p,

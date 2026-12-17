@@ -4,7 +4,7 @@
 //! in a linear 8-bit target, and reads its coverage back as one minus red.
 //! The oracle is the exact area the shape covers in each pixel: the shape as a
 //! polygon (its curves sampled finely), mapped by the same affine map, clipped
-//! to the pixel's square. Two bounds hold every case, at three sub-pixel
+//! to the pixel's square. Two bounds hold every case, at four sub-pixel
 //! phases, upright, turned by 17 degrees and turned with a non-uniform scale:
 //!
 //! - the summed coverage is the shape's area within [`SUM_TOLERANCE`] of it,
@@ -12,16 +12,30 @@
 //! - no pixel is further than [`PIXEL_LEVELS`] 8-bit levels from its exact
 //!   area.
 //!
-//! The shapes: rectangles 0.02 to 0.7 wide, lines 0.05 and 0.3 wide, a
-//! 0.3 square, rounded rectangles 0.7 and 0.6 wide with four independent
-//! circular or elliptical corners, strokes 0.05 to 0.7 wide of a rounded
-//! rectangle with four independent corners, circles of radius 0.1 to 0.5 and
-//! a 0.6 by 0.2 oval.
+//! The shapes:
+//! - rectangles 0.02 to 0.7 wide, also on the grid at half scale, lines 0.05
+//!   and 0.3 wide, a 0.3 square, rounded rectangles 0.7 and 0.6 wide with four
+//!   independent circular or elliptical corners and a superellipse 0.6 wide;
+//! - strokes 0.05 to 0.7 wide of a rounded rectangle with four independent
+//!   corners, and the strokes and a ring of boxes under three pixels across,
+//!   on either side of the band instance's bound;
+//! - circles of radius 0.1 to 0.5 and a 0.6 by 0.2 oval;
+//! - shapes one to two pixels across their longer axis and under one across
+//!   their shorter, where the point coverage blends into the field;
+//! - a thin rounded rectangle and a thin circle filled through a linear,
+//!   radial and sweep gradient, an image and a fragment program.
+//!
+//! On CI the GPU readback step runs this module with `FLUI_REQUIRE_GPU`, so a
+//! missing adapter fails it there instead of skipping it.
 
 use flui_engine::HeadlessRenderer;
-use flui_foundation::geometry::{Matrix4, Point, RRect, Radius, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect};
 use flui_layer::SceneBuilder;
-use flui_painting::{Canvas, paint::Paint, styling::Color};
+use flui_painting::{
+    Canvas,
+    paint::{FragmentProgram, Image, ImageShader, Paint, Shader, TileMode},
+    styling::Color,
+};
 
 /// The target's side in pixels.
 const SIDE: u32 = 64;
@@ -38,9 +52,9 @@ const SUM_TOLERANCE: f64 = 1.0 / 16.0;
 /// `(1 - v)²`; the excess `2v(1 - v)²` peaks at `v = 1/3`, 8/27 of a pixel.
 const PIXEL_LEVELS: f64 = 255.0 * 8.0 / 27.0;
 
-/// The centres the shapes are drawn at: a pixel's centre, a pixel's corner and
-/// a phase that is neither.
-const PHASES: [(f64, f64); 3] = [(32.5, 32.5), (32.0, 32.0), (32.27, 31.61)];
+/// The centres the shapes are drawn at: a pixel's centre, a pixel's corner, a
+/// quarter pixel off both and a phase that is none of these.
+const PHASES: [(f64, f64); 4] = [(32.5, 32.5), (32.0, 32.0), (32.25, 32.75), (32.27, 31.61)];
 
 /// The headless renderer, or `None` on a host without a usable GPU; a run
 /// that sets `FLUI_REQUIRE_GPU` fails instead.
@@ -90,6 +104,9 @@ impl Affine {
 enum Placement {
     /// Moved to the centre only.
     Upright,
+    /// Scaled by one half on the device grid, so a fill's edges fit to the
+    /// grid where it is a pixel across (ADR-0425 §4).
+    Halved,
     /// Turned by 17 degrees.
     Turned,
     /// Turned by 17 degrees, then scaled by 1.5 across and 0.75 down, so its
@@ -102,6 +119,7 @@ impl Placement {
         let (sin, cos) = 17.0_f64.to_radians().sin_cos();
         let (a, b, c, d) = match self {
             Self::Upright => (1.0, 0.0, 0.0, 1.0),
+            Self::Halved => (0.5, 0.0, 0.0, 0.5),
             Self::Turned => (cos, sin, -sin, cos),
             Self::Stretched => (1.5 * cos, 0.75 * sin, -1.5 * sin, 0.75 * cos),
         };
@@ -144,6 +162,36 @@ fn rrect_outline(rect: Rect<f64>, corners: [Radius<f64>; 4]) -> Vec<[f64; 2]> {
         for step in 0..=ARC_STEPS {
             let angle = (start + 90.0 * step as f64 / ARC_STEPS as f64).to_radians();
             outline.push([cx + radius.x * angle.cos(), cy + radius.y * angle.sin()]);
+        }
+    }
+    outline
+}
+
+/// The outline of `rect` with `n = 4` superellipse corners of radius `radius`:
+/// each corner is `|x|⁴ + |y|⁴ = radius⁴` about its centre.
+fn rsuperellipse_outline(rect: Rect<f64>, radius: f64) -> Vec<[f64; 2]> {
+    let corners = [
+        (rect.left() + radius, rect.top() + radius, -1.0, -1.0),
+        (rect.right() - radius, rect.top() + radius, 1.0, -1.0),
+        (rect.right() - radius, rect.bottom() - radius, 1.0, 1.0),
+        (rect.left() + radius, rect.bottom() - radius, -1.0, 1.0),
+    ];
+    let mut outline = Vec::with_capacity(4 * (ARC_STEPS + 1));
+    for (index, (cx, cy, sx, sy)) in corners.into_iter().enumerate() {
+        for step in 0..=ARC_STEPS {
+            // Clockwise, as `rrect_outline`: the top left corner runs from its
+            // left end (`t = 0`) to its top one, the top right from its top
+            // end to its right one, and so on round.
+            let t = step as f64 / ARC_STEPS as f64 * std::f64::consts::FRAC_PI_2;
+            let t = if index % 2 == 1 {
+                std::f64::consts::FRAC_PI_2 - t
+            } else {
+                t
+            };
+            outline.push([
+                cx + sx * radius * t.cos().sqrt(),
+                cy + sy * radius * t.sin().sqrt(),
+            ]);
         }
     }
     outline
@@ -260,11 +308,23 @@ fn drawn_coverage(renderer: &HeadlessRenderer, shape: &Shape, affine: Affine) ->
 }
 
 /// Draws each shape under each placement at each phase and returns a line
-/// for every bound a draw breaks.
+/// for every bound a draw breaks: [`SUM_TOLERANCE`] and [`PIXEL_LEVELS`].
 fn failures(
     renderer: &HeadlessRenderer,
     shapes: &[Shape],
     placements: &[Placement],
+) -> Vec<String> {
+    failures_within(renderer, shapes, placements, SUM_TOLERANCE, PIXEL_LEVELS)
+}
+
+/// [`failures`] against the bounds `sum_tolerance`, a fraction of the area,
+/// and `pixel_levels`.
+fn failures_within(
+    renderer: &HeadlessRenderer,
+    shapes: &[Shape],
+    placements: &[Placement],
+    sum_tolerance: f64,
+    pixel_levels: f64,
 ) -> Vec<String> {
     let mut failures = Vec::new();
     for shape in shapes {
@@ -275,12 +335,15 @@ fn failures(
                 let drawn = drawn_coverage(renderer, shape, affine);
                 let area: f64 = exact.iter().sum();
                 let sum: f64 = drawn.iter().sum();
+                // A shape under a pixel across spreads over up to two by two
+                // pixels, each rounded, though it covers one.
                 let touched = exact
                     .iter()
                     .zip(&drawn)
                     .filter(|&(&e, &d)| e > 0.0 || d > 0.0)
-                    .count();
-                let sum_bound = area * SUM_TOLERANCE + touched as f64 * 0.5 / 255.0;
+                    .count()
+                    .max(4);
+                let sum_bound = area * sum_tolerance + touched as f64 * 0.5 / 255.0;
                 let (worst, worst_at) = exact
                     .iter()
                     .zip(&drawn)
@@ -303,7 +366,7 @@ fn failures(
                         shape.name
                     ));
                 }
-                if worst > PIXEL_LEVELS {
+                if worst > pixel_levels {
                     failures.push(format!(
                         "{} {placement:?} at {phase:?}: pixel ({}, {}) is {worst:.1} levels from its area",
                         shape.name,
@@ -397,12 +460,83 @@ fn a_rectangle_thinner_than_a_pixel_covers_its_area() {
         Rect::from_ltrb(-0.15, -0.15, 0.15, 0.15),
         [Radius::circular(0.0); 4],
     ));
+    shapes.push(thin_rsuperellipse(
+        "superellipse 0.6 by 24",
+        Rect::from_ltrb(-0.3, -12.0, 0.3, 12.0),
+        0.3,
+    ));
     let failures = failures(
         &renderer,
         &shapes,
-        &[Placement::Upright, Placement::Turned, Placement::Stretched],
+        &[
+            Placement::Upright,
+            Placement::Halved,
+            Placement::Turned,
+            Placement::Stretched,
+        ],
     );
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A filled rounded superellipse of `n = 4` corners of radius `radius`.
+fn thin_rsuperellipse(name: &str, rect: Rect<f64>, radius: f64) -> Shape {
+    let shape = RSuperellipse::from_rect_circular(rect, radius);
+    Shape {
+        name: name.to_owned(),
+        draw: Box::new(move |canvas| canvas.draw_rsuperellipse(shape, &ink())),
+        pieces: vec![(1.0, rsuperellipse_outline(rect, radius))],
+        device_pieces: Vec::new(),
+    }
+}
+
+/// A stroke of `width` around `rect` with the circular corners `radii`: its
+/// ink is the band between the box moved out and in by half the width, the
+/// radii following it.
+fn stroked_rrect(name: &str, rect: Rect<f64>, radii: [f64; 4], width: f64) -> Shape {
+    let half = width / 2.0;
+    let rrect = RRect::new(
+        rect,
+        Radius::circular(radii[0]),
+        Radius::circular(radii[1]),
+        Radius::circular(radii[2]),
+        Radius::circular(radii[3]),
+    );
+    let outer = rrect.inflate(half);
+    let inner = rrect.inflate(-half);
+    Shape {
+        name: format!("{name} stroked {width}"),
+        draw: Box::new(move |canvas| canvas.draw_rrect(rrect, &Paint::stroke(Color::BLACK, width))),
+        pieces: vec![
+            (1.0, rrect_outline(outer.rect, corners_of(&outer))),
+            (-1.0, rrect_outline(inner.rect, corners_of(&inner))),
+        ],
+        device_pieces: Vec::new(),
+    }
+}
+
+/// A `draw_drrect` ring of `width` inside `rect` with circular corners of
+/// `radius`.
+fn thin_ring(name: &str, rect: Rect<f64>, radius: f64, width: f64) -> Shape {
+    let outer = RRect::from_rect_circular(rect, radius);
+    let inner = outer.inflate(-width);
+    Shape {
+        name: format!("{name} ring {width}"),
+        draw: Box::new(move |canvas| canvas.draw_drrect(outer, inner, &ink())),
+        pieces: vec![
+            (1.0, rrect_outline(outer.rect, corners_of(&outer))),
+            (-1.0, rrect_outline(inner.rect, corners_of(&inner))),
+        ],
+        device_pieces: Vec::new(),
+    }
+}
+
+fn corners_of(rrect: &RRect) -> [Radius<f64>; 4] {
+    [
+        rrect.top_left,
+        rrect.top_right,
+        rrect.bottom_right,
+        rrect.bottom_left,
+    ]
 }
 
 #[test]
@@ -410,63 +544,83 @@ fn a_band_thinner_than_a_pixel_covers_its_area() {
     let Some(renderer) = renderer_or_skip() else {
         return;
     };
-    // A rounded rectangle whose four corners differ, stroked: its ink is the
-    // band between the box moved out and in by half the width, the radii
-    // following it.
-    let shapes: Vec<Shape> = [0.05, 0.3, 0.7]
+    // A rounded rectangle whose four corners differ, each radius within half
+    // the shorter side: a band's instance takes circular corners no longer
+    // than that.
+    let card = Rect::from_ltrb(-15.0, -10.0, 15.0, 10.0);
+    let mut shapes: Vec<Shape> = [0.05, 0.3, 0.7]
         .into_iter()
-        .map(|width: f64| {
-            // Each radius within half the shorter side: a band's instance
-            // takes circular corners no longer than that.
-            let rect = Rect::from_ltrb(-15.0, -10.0, 15.0, 10.0);
-            let radii = [2.0, 4.0, 6.0, 8.0];
-            let half = width / 2.0;
-            let rrect = RRect::new(
-                rect,
-                Radius::circular(radii[0]),
-                Radius::circular(radii[1]),
-                Radius::circular(radii[2]),
-                Radius::circular(radii[3]),
-            );
-            let outer = Rect::from_ltrb(
-                rect.left() - half,
-                rect.top() - half,
-                rect.right() + half,
-                rect.bottom() + half,
-            );
-            let inner = Rect::from_ltrb(
-                rect.left() + half,
-                rect.top() + half,
-                rect.right() - half,
-                rect.bottom() - half,
-            );
-            Shape {
-                name: format!("rrect stroke {width}"),
-                draw: Box::new(move |canvas| {
-                    canvas.draw_rrect(rrect, &Paint::stroke(Color::BLACK, width));
-                }),
-                pieces: vec![
-                    (
-                        1.0,
-                        rrect_outline(outer, radii.map(|r| Radius::circular(r + half))),
-                    ),
-                    (
-                        -1.0,
-                        rrect_outline(inner, radii.map(|r| Radius::circular(r - half))),
-                    ),
-                ],
-                device_pieces: Vec::new(),
-            }
-        })
+        .map(|width| stroked_rrect("card", card, [2.0, 4.0, 6.0, 8.0], width))
         .collect();
-    // On the grid a band's edges snap to whole pixels (ADR-0425 §4), so only
+    shapes.push(stroked_rrect("box 3", tall(3.0), [0.2; 4], 0.05));
+    // On the grid a ring's edges fit to whole pixels (ADR-0425 §4), so only
     // the placements off it draw a band thinner than a pixel.
-    let failures = failures(
+    let mut found = failures(
         &renderer,
         &shapes,
         &[Placement::Turned, Placement::Stretched],
     );
-    assert!(failures.is_empty(), "{failures:#?}");
+    // Boxes 1.6 and 1.7 across, whose sides the stretch sets 2.25 device
+    // pixels apart: the instance draws them, its sides apart.
+    found.extend(failures(
+        &renderer,
+        &[
+            stroked_rrect("box 1.6", tall(1.6), [0.2; 4], 0.1),
+            thin_ring("box 1.7", tall(1.7), 0.2, 0.1),
+        ],
+        &[Placement::Stretched],
+    ));
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A box `across` wide and 20 tall.
+fn tall(across: f64) -> Rect<f64> {
+    Rect::from_ltrb(-across / 2.0, -10.0, across / 2.0, 10.0)
+}
+
+/// The fraction of its area the tessellated route's sum of a band thinner
+/// than a pixel may miss by, in a box whose sides lie under two device pixels
+/// apart. The route widens the band to one device pixel and scales its alpha
+/// by the width (ADR-0454 §5), so it draws the band's weight; but the widened
+/// stroke folds over itself across a box that narrow, and the triangles
+/// where it folds blend more than once, so the sums alias with the phase:
+/// measured from -27% to +29% at the four phases, a pixel up to 139 levels
+/// off.
+const FOLDED_SUM_TOLERANCE: f64 = 0.4;
+
+/// The most one pixel of a folded band may differ from its exact area, in
+/// 8-bit levels ([`FOLDED_SUM_TOLERANCE`]).
+const FOLDED_PIXEL_LEVELS: f64 = 255.0 * 5.0 / 8.0;
+
+#[test]
+fn a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let mut found = failures_within(
+        &renderer,
+        &[
+            stroked_rrect("box 0.6", tall(0.6), [0.2; 4], 0.1),
+            stroked_rrect("box 0.6", tall(0.6), [0.2; 4], 0.3),
+            thin_ring("box 0.7", tall(0.7), 0.2, 0.1),
+        ],
+        &[Placement::Turned, Placement::Stretched],
+        FOLDED_SUM_TOLERANCE,
+        FOLDED_PIXEL_LEVELS,
+    );
+    // Turned, unscaled, the sides of boxes 1.6 and 1.7 across lie 1.5 and 1.6
+    // device pixels apart, under the instance's two.
+    found.extend(failures_within(
+        &renderer,
+        &[
+            stroked_rrect("box 1.6", tall(1.6), [0.2; 4], 0.1),
+            thin_ring("box 1.7", tall(1.7), 0.2, 0.1),
+        ],
+        &[Placement::Turned],
+        FOLDED_SUM_TOLERANCE,
+        FOLDED_PIXEL_LEVELS,
+    ));
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 #[test]
@@ -492,7 +646,8 @@ fn a_circle_or_oval_thinner_than_a_pixel_covers_its_area() {
     });
     // A circle beside an opaque square on whole device pixels: two runs take
     // the painter's-order early-Z path, whose compact circle shader draws an
-    // upright circle.
+    // upright circle (the route
+    // `a_thin_circle_beside_a_square_takes_the_compact_circle_shader` holds).
     upright_or_turned.push(Shape {
         name: "circle 0.25 beside a square".to_owned(),
         draw: Box::new(|canvas| {
@@ -516,4 +671,154 @@ fn a_circle_or_oval_thinner_than_a_pixel_covers_its_area() {
         &[Placement::Upright, Placement::Turned, Placement::Stretched],
     ));
     assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_shape_one_to_two_pixels_across_covers_its_area() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    // Longer than one device pixel and under two, shorter than one: the
+    // point coverage and the field are blended. Under the stretch, which
+    // scales by 1.5 across, the longer axes reach past two pixels, where the
+    // field alone draws.
+    let mut shapes: Vec<Shape> = [0.6, 0.75]
+        .into_iter()
+        .map(|radius: f64| Shape {
+            name: format!("circle {radius}"),
+            draw: Box::new(move |canvas| canvas.draw_circle(Point::new(0.0, 0.0), radius, &ink())),
+            pieces: vec![(1.0, oval_outline(radius, radius))],
+            device_pieces: Vec::new(),
+        })
+        .collect();
+    shapes.push(Shape {
+        name: "oval 1.4 by 0.4".to_owned(),
+        draw: Box::new(|canvas| canvas.draw_oval(Rect::from_ltrb(-0.7, -0.2, 0.7, 0.2), &ink())),
+        pieces: vec![(1.0, oval_outline(0.7, 0.2))],
+        device_pieces: Vec::new(),
+    });
+    shapes.push(thin_rrect(
+        "rect 1.5 by 0.3",
+        Rect::from_ltrb(-0.75, -0.15, 0.75, 0.15),
+        [Radius::circular(0.0); 4],
+    ));
+    shapes.push(thin_rrect(
+        "rrect 1.6 by 0.6 with four circular corners",
+        Rect::from_ltrb(-0.8, -0.3, 0.8, 0.3),
+        [0.3, 0.2, 0.1, 0.25].map(Radius::circular),
+    ));
+    shapes.push(thin_rsuperellipse(
+        "superellipse 1.6 by 0.6",
+        Rect::from_ltrb(-0.8, -0.3, 0.8, 0.3),
+        0.3,
+    ));
+    let failures = failures_within(
+        &renderer,
+        &shapes,
+        &[Placement::Upright, Placement::Turned, Placement::Stretched],
+        BLEND_SUM_TOLERANCE,
+        PIXEL_LEVELS,
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The fraction of its area the sum of a shape one to three device pixels
+/// across its longer axis may miss by. The field's one-pixel smoothstep edge,
+/// sampled at pixel centres, is off a straight edge's exact coverage by up to
+/// a tenth of a pixel in each row the edge crosses (a quarter pixel inside the
+/// edge it reads 0.84 for 0.75), as for a shape of any size; a shape this
+/// small crosses few rows, so its sum moves with the phase. Where the field
+/// draws alone, past two pixels across, it reads up to 28% over; at 1.5 pixels
+/// across the blend toward the point coverage halves the field's error.
+/// Thinner shapes draw their point coverage, exact at every phase.
+const BLEND_SUM_TOLERANCE: f64 = 1.0 / 3.0;
+
+#[test]
+fn a_shaded_fill_thinner_than_a_pixel_covers_its_area() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    // Each shader paints black or within two levels of it, so one minus red
+    // reads its coverage to within 1%.
+    let ink_stops = || vec![Color::BLACK, Color::rgb(2, 2, 2)];
+    let program = FragmentProgram::try_new(
+        "ink",
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("the program is valid");
+    let image = ImageShader::from_image(
+        Image::from_rgba8(2, 2, [0, 0, 0, 255].repeat(4)),
+        TileMode::Repeat,
+        TileMode::Repeat,
+    );
+    let paints = [
+        (
+            "a linear gradient",
+            Shader::linear_gradient(
+                Offset::new(-1.0, -1.0),
+                Offset::new(1.0, 1.0),
+                ink_stops(),
+                None,
+                TileMode::Clamp,
+            ),
+        ),
+        (
+            "a radial gradient",
+            Shader::radial_gradient(
+                Offset::new(0.0, 0.0),
+                1.0,
+                ink_stops(),
+                None,
+                TileMode::Clamp,
+                None,
+                None,
+            ),
+        ),
+        (
+            "a sweep gradient",
+            Shader::sweep_gradient(
+                Offset::new(0.0, 0.0),
+                ink_stops(),
+                None,
+                TileMode::Clamp,
+                0.0,
+                std::f64::consts::TAU,
+            ),
+        ),
+        ("an image", Shader::image(image)),
+        ("a fragment program", Shader::fragment(program.shader())),
+    ]
+    .map(|(name, shader)| (name, ink().with_shader(shader)));
+    let rrect = RRect::new(
+        Rect::from_ltrb(-0.3, -12.0, 0.3, 12.0),
+        Radius::circular(0.3),
+        Radius::circular(0.2),
+        Radius::circular(0.1),
+        Radius::circular(0.25),
+    );
+    let mut shapes = Vec::new();
+    for (name, paint) in paints {
+        let fill = paint.clone();
+        shapes.push(Shape {
+            name: format!("rrect 0.6 by 24 with {name}"),
+            draw: Box::new(move |canvas| canvas.draw_rrect(rrect, &fill)),
+            pieces: vec![(1.0, rrect_outline(rrect.rect, corners_of(&rrect)))],
+            device_pieces: Vec::new(),
+        });
+        shapes.push(Shape {
+            name: format!("circle 0.25 with {name}"),
+            draw: Box::new(move |canvas| canvas.draw_circle(Point::new(0.0, 0.0), 0.25, &paint)),
+            pieces: vec![(1.0, oval_outline(0.25, 0.25))],
+            device_pieces: Vec::new(),
+        });
+    }
+    let failures = failures(
+        &renderer,
+        &shapes,
+        &[Placement::Upright, Placement::Turned, Placement::Stretched],
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -724,7 +724,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "sdfToAlpha"
             | "normalPixel"
             | "edgeCoverage"
-            | "pixelTent"
+            | "spanInPixel"
             | "CIRCLE_CORNER_CUT"
             | "SQUIRCLE_CORNER_CUT"
             | "UNIT_DISC_AREA"

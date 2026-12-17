@@ -15,8 +15,9 @@
 //   device    = M * local_pos + transform_translate.xy
 //
 // The SDF fragment evaluates distance in LOCAL space (via `uv` / `rect_size`);
-// `sdfToAlpha` carries the local normal through `dpdx(p)`/`dpdy(p)` to measure
-// how fast that local distance moves per device pixel, yielding ~1-device-px AA
+// `bandCoverage` carries the local normal through `dpdx(p)`/`dpdy(p)`
+// (`normalPixel`) to measure how fast that local distance moves per device
+// pixel, yielding ~1-device-px AA
 // under ANY affine (rotation/skew/anisotropic scale); L1/fwidth would
 // overestimate diagonal edges by up to √2.
 //
@@ -141,7 +142,7 @@ fn vs_main(
     // the SDF distance measured to the true rect regardless of quad expansion.
     out.uv = exp_pos;
     // rect_size = local width x height; the SDF evaluates distance in this space.
-    // `sdfToAlpha` scales the local distance to device pixels for a ~1 device-px AA band.
+    // `bandCoverage` scales the local distance to device pixels for a ~1 device-px AA band.
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     // world_pos is the device-pixel position, used by the SDF clip test.
@@ -166,13 +167,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let band = in.stroke_width > 0.0;
     // A box thinner than a device pixel covers its area (`subpixelShape`). An
     // aliased box keeps its size, so a pixel centre is inside it or not, and
-    // so does a band's box, which the recorder admits only when it is a pixel
-    // across both axes (`bands::spans_device_pixel`); a thin band grows in
-    // `bandCoverage`.
+    // so does a band's box, which the recorder admits only when it is wide
+    // enough for the band's two sides to stay apart
+    // (`bands::band_sides_stay_apart`); a thin band grows in `bandCoverage`.
     let shape = subpixelShape(
         p,
         in.rect_size * 0.5,
         roundedBoxArea(in.rect_size * 0.5, in.corner_radii, is_superellipse),
+        false,
     );
     let half = select(shape.grown, in.rect_size * 0.5, aliased || band);
 

@@ -19,6 +19,7 @@ mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
+mod thin_early_z;
 mod vertex_alpha;
 
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =

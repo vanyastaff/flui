@@ -70,12 +70,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = (in.uv - 0.5) * in.rect_size;
     // A box thinner than a device pixel covers its area, as in
-    // `rect_instanced.wgsl`; a band's box is a pixel across and keeps its size.
+    // `rect_instanced.wgsl`; a band's box is wide enough for its two sides to
+    // stay apart and keeps its size.
     let band = in.stroke_width > 0.0;
     let shape = subpixelShape(
         p,
         in.rect_size * 0.5,
         roundedBoxArea(in.rect_size * 0.5, in.corner_radii, false),
+        false,
     );
     let half = select(shape.grown, in.rect_size * 0.5, band);
     let dist = sdRoundedBox(p, half, in.corner_radii);
