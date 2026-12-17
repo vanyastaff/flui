@@ -11,7 +11,7 @@
   `Transparent { fallback }`), set by `SceneWriter::set_background`; a change of it damages the
   whole frame (`FullReason::BackgroundChanged`).
 - **`flui-painting`**: `OpaqueColor`, a colour with full alpha, refused otherwise by `try_new`.
-- **`flui-protocol`**: version 0.49 carries the window state's `backdrop`.
+- **`flui-protocol`**: version 0.50 carries the window state's `backdrop`.
 
 ### Changed
 

@@ -304,7 +304,7 @@ first paint under that scroll),
 `a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings`,
 `ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
 `a_layout_that_fails_below_a_hidden_child_still_owes_its_paint`,
-`a_paint_that_fails_forgets_every_reach`,
+`a_paint_that_unwinds_forgets_every_reach`,
 `a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again` (§2's rule for the cut),
 `a_clip_that_is_an_effect_leaves_no_child_out` (§2's effect clip) and
 `a_clip_under_a_transform_hides_by_the_device_pixel_there` (§3's edge); the unit tests of

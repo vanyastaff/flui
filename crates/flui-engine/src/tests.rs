@@ -50,6 +50,8 @@ mod ktx2_readback;
 #[cfg(feature = "testing")]
 mod mipmap_readback;
 #[cfg(feature = "testing")]
+mod mode_filter_readback;
+#[cfg(feature = "testing")]
 mod morphology_filter;
 #[cfg(feature = "testing")]
 mod path_coverage_readback;

@@ -87,7 +87,8 @@ what exists?
 - Identity is a typed ID with a generation; no counter wraps.
 - No non-finite geometry is published; a rectangle that cannot be computed widens damage, never
   narrows it.
-- A panic in paint changes no published state (ADR-0062).
+- A paint pass that unwinds changes no published state (ADR-0062); a render object's paint panic
+  is contained in its node, and the pass commits with its box filled (ADR-0478).
 - The full comparison stays available as an oracle for the incremental one.
 
 ## Considered options
@@ -706,7 +707,7 @@ a frame whose numbers hold still damages nothing.
 
 | Point | What holds after it |
 |-------|---------------------|
-| A panic in one boundary's paint | The pass commits nothing (ADR-0062): no patch is applied, the version and log are unchanged, the paint queue keeps the boundary, and the next publication's damage still starts at `acked`. Ids and content versions minted for the failed pass stay spent and are never reissued. |
+| A paint pass that unwinds (a render object's own paint panic is contained in its node, ADR-0478) | The pass commits nothing (ADR-0062): no patch is applied, the version and log are unchanged, the paint queue keeps the boundary, and the next publication's damage still starts at `acked`. Ids and content versions minted for the failed pass stay spent and are never reissued. |
 | A refused patch (`SceneError`) | A defect in the producer: a debug build panics with `BUG:`. A release build calls `renew(Rebuilt)`, the pipeline owner drops its boundary records and marks the root for a full paint, the frame is not presented, and a frame is requested; that frame publishes `Full(Resync(Rebuilt))`. A second refusal in a row is a defect the rebuild did not cure: that frame fails without asking for a retry, and the next frame waits for a change (`a_second_refusal_in_a_row_asks_for_no_retry`). |
 | `seq` exhausted | `IdMint` refuses with `IdExhausted` (it never wraps), `apply` returns `VersionsExhausted`, and the refused-patch path renews the lineage, so `seq` starts over where no old version can equal a new one; a renewal with sequence left runs it on. |
 | Owner retirement | Published versions stay valid on the raster side until the presentation's slot detaches; a new owner has a new lineage, so its first publication is `Full(FirstFrame)` and no recording of the old lineage is replayed for it. |
@@ -772,7 +773,7 @@ consecutive versions. The patch damage must cover the diff damage.
   `union_table` and `bounds_round_outward_with_aa_margin` (`scene_snapshot.rs:213`, `:227`) are
   rewritten for `Region`.
 - `flui-rendering` (to be added): `a_clean_boundary_emits_no_operation`,
-  `a_paint_panic_applies_no_patch_and_keeps_the_presented_version`,
+  `a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version`,
   `a_boundary_holding_a_leader_is_retained`,
   `a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it`. The existing
   `retained_frames_match_a_full_repaint_over_random_trees_and_marks`

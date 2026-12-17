@@ -5,6 +5,8 @@
 //! is announced on every exit, an error or a panic included (ADR-0287).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use flui_rendering::testing::unwind::{Trigger, unwinds_under};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
@@ -25,62 +27,6 @@ use flui_rendering::{
     testing::SceneHost,
     traits::{HitTestOutcome, RenderBox, RenderObject},
 };
-
-/// What makes [`PanicsOnce`] panic.
-#[derive(Clone, Copy)]
-enum Trigger {
-    /// A span with this name opens.
-    SpanOpens(&'static str),
-    /// An event at this level comes from this module.
-    Event {
-        target: &'static str,
-        level: tracing::Level,
-    },
-}
-
-/// A subscriber that panics the first time its trigger fires, and never again: a second panic
-/// while the first unwinds would abort.
-struct PanicsOnce {
-    trigger: Trigger,
-    armed: AtomicBool,
-}
-
-impl PanicsOnce {
-    fn fires(&self) -> bool {
-        self.armed.swap(false, Ordering::SeqCst)
-    }
-}
-
-impl tracing::Subscriber for PanicsOnce {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
-        Some(tracing::level_filters::LevelFilter::TRACE)
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        if let Trigger::SpanOpens(name) = self.trigger
-            && attributes.metadata().name() == name
-            && self.fires()
-        {
-            panic!("a subscriber that cannot open {name}");
-        }
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if let Trigger::Event { target, level } = self.trigger
-            && event.metadata().target() == target
-            && *event.metadata().level() == level
-            && self.fires()
-        {
-            panic!("a subscriber that cannot report from {target}");
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
 
 /// [`Rigged::always_needs_compositing`] answers `true`.
 const COMPOSITED: u8 = 0;
@@ -286,27 +232,6 @@ fn wake_panics_once(owner: &mut PipelineOwner) -> Arc<AtomicBool> {
 
 fn tight(side: f64) -> BoxConstraints {
     BoxConstraints::tight(Size::new(side, side))
-}
-
-/// Runs `frame` under a subscriber that panics once on `trigger`, and expects that panic to
-/// reach the caller.
-fn unwinds_under<R>(trigger: Trigger, frame: impl FnOnce() -> R) {
-    let subscriber = PanicsOnce {
-        trigger,
-        armed: AtomicBool::new(true),
-    };
-    // A second dispatcher keeps the callsites' interest from being cached against another
-    // thread's empty default.
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let unwound = tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
-        catch_unwind(AssertUnwindSafe(frame))
-    });
-    tracing::callsite::rebuild_interest_cache();
-    match unwound {
-        Ok(_) => panic!("the subscriber's panic goes on to the caller"),
-        Err(payload) => flui_foundation::panic::discard_payload(payload),
-    }
 }
 
 /// The checks every row ends with: the owner in the cell is the pipeline's own, no phase is

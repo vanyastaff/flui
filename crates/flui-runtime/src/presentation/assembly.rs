@@ -422,7 +422,7 @@ impl PresentationState {
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),
             #[cfg(test)]
             flush_count: Cell::new(0),
@@ -592,7 +592,7 @@ impl PresentationState {
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),
             #[cfg(test)]
             flush_count: Cell::new(0),

@@ -38,6 +38,7 @@ enum ObservedKind {
     },
     Pipeline,
     Callback,
+    Paint,
     DeviceLost(DeviceRecovery),
 }
 
@@ -64,6 +65,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<Observed
             FrameFailureKind::SegmentPanic { phase, .. } => ObservedKind::Segment { phase: *phase },
             FrameFailureKind::Pipeline { .. } => ObservedKind::Pipeline,
             FrameFailureKind::CallbackPanic { .. } => ObservedKind::Callback,
+            FrameFailureKind::PaintPanic { .. } => ObservedKind::Paint,
             FrameFailureKind::DeviceLost { recovery } => ObservedKind::DeviceLost(*recovery),
         };
         handler_observed.borrow_mut().push(ObservedFailure {

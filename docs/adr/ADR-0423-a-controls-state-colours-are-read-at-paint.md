@@ -258,9 +258,9 @@ Option 3.
 ### 2. Resolve at paint
 
 - Good, because it needs no source per control.
-- Bad, because a `Resolver` runs in paint, where a panic discards the whole frame and is retried
-  each frame; every reader repaints on every state bit, changed or not; and a style change with no
-  state change notifies nothing.
+- Bad, because a `Resolver` runs in paint, where a panic leaves its control out of the frame until
+  the control is marked again (ADR-0478); every reader repaints on every state bit, changed or not;
+  and a style change with no state change notifies nothing.
 
 ### 3. Resolve in the owner, paint reads its source
 

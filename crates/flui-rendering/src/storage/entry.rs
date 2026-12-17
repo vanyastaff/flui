@@ -639,10 +639,7 @@ impl<P: Protocol> RenderEntry<P> {
                             }
                             // The reporting borrow has ended (ADR-0281 §2).
                             flui_foundation::panic::discard_payload(payload);
-                            Err(crate::error::RenderError::poisoned(
-                                kind,
-                                crate::error::PoisonPhase::Layout,
-                            ))
+                            Err(crate::error::RenderError::poisoned(kind))
                         }
                     };
                     (result, invalidated, provisional_flag)

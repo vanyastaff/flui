@@ -455,8 +455,9 @@ impl RenderBox for RenderFlow {
         // The new record is built in the spare buffer, so no borrow is held
         // while user code runs, and swapped in only once the delegate has
         // finished. A delegate that panics leaves the last record in place:
-        // the failed frame is discarded, so what it describes is still what
-        // is on screen.
+        // the pipeline fills the flow's box and leaves its children out of the
+        // frame and the hit test (ADR-0478), and a pass that unwinds presents
+        // nothing, so what the record describes is still the last frame's.
         self.bump_replay_epoch();
         let mut record_rc = std::mem::take(&mut *self.spare.borrow_mut());
         {

@@ -52,7 +52,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   as another presentation of the host's one UI runtime, not a runtime of its
   own as a runner opens it; the table hears `installed` after the first frame
   that mounted the root, or `Failed(Panicked)` when that frame recovered a
-  panic of the root (`MountWatch`). A drop's ask joins the queue a widget's
+  panic of the root or caught a render object's paint panic (`MountWatch`,
+  ADR-0478 §5). A drop's ask joins the queue a widget's
   own close request takes (`CloseReason::Owner`), `close_now` closes past the
   guards, every close of a window reaches `WindowTable::closed`, and a quit
   fails the opens still waiting, and a window still mounting, as `Quitting`
@@ -156,6 +157,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   `discard_payload` (ADR-0281 §2). A lifecycle panic the tree recovered from (an
   `ErrorView`) is not raised: its frame completed. A report the UI runtime makes
   between pumps is raised by the next pump before it frames, not erased.
+  A render object's paint panic presents its frame with the object's box
+  filled (ADR-0478), so the host keeps its report, at most
+  `PAINT_PANIC_REPORT_BOUND` of them with a count of the rest, and the next
+  `pump` raises the first before it frames unless the test took them with
+  `HeadlessHost::take_paint_panics`; the scenario `Tester` raises it at its
+  next verb or its end, and `Tester::take_paint_panics` takes them.
   After any raise, including a pump that unwound past its commit anchor, the
   next pump frames and runs the grants the unwound one queued. Pinned by
   `tests/headless_host.rs`, `host::tests` and the failure tests in

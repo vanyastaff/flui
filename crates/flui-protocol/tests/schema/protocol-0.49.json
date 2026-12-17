@@ -5560,6 +5560,10 @@
           "type": "string"
         },
         {
+          "const": "paint_panic",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "type": "string"
         }
@@ -13147,9 +13151,6 @@
         },
         "appearance": {
           "$ref": "#/$defs/Appearance"
-        },
-        "backdrop": {
-          "type": "boolean"
         },
         "capabilities": {
           "$ref": "#/$defs/NativeCapabilities"

@@ -258,6 +258,10 @@ fn runner_windows() {
                 runner_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
             ),
             (
+                "runner_windows::a_window_whose_first_frame_paint_panics_fails_its_open",
+                runner_windows::a_window_whose_first_frame_paint_panics_fails_its_open as fn(),
+            ),
+            (
                 "runner_windows::dropping_an_opening_window_leaves_no_window",
                 runner_windows::dropping_an_opening_window_leaves_no_window as fn(),
             ),

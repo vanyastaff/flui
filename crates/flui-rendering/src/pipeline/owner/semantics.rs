@@ -192,6 +192,7 @@ impl PipelineOwner {
                     &self.frame_arena,
                     &self.built_arena,
                     std::mem::take(&mut self.semantics_regions.visited),
+                    &self.paint_poison,
                 );
                 if !assemble_afresh {
                     // A moved subtree re-assembles the semantics nodes inside it,
@@ -356,6 +357,7 @@ impl PipelineOwner {
                         self.root_id,
                         owner,
                         &mut self.semantics_regions,
+                        &self.paint_poison,
                     ));
                 }
             } else if pending_count > 0 {
@@ -844,7 +846,10 @@ fn build_semantics_fragments_impl<'f>(
         blocks_user_actions,
         regions,
     );
-    if !node.excludes_semantics_subtree() {
+    // A node whose paint panicked keeps its own semantics node, and the frame
+    // drew none of its children: the accessibility tree leaves them out with it
+    // (ADR-0478 §4).
+    if !node.excludes_semantics_subtree() && !regions.paint_poison.contains(id) {
         // The generation this node's last layout stamped onto the children it
         // laid out; anything else was not part of that pass.
         let parent_generation = node.layout_generation();

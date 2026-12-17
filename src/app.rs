@@ -33,8 +33,9 @@ pub use flui_app::{
 // A frame that fails, and the hooks around the application's lifecycle.
 pub use flui_app::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
-    RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook,
+    PaintPanicSite, PanicText, RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage,
+    SegmentPhase,
 };
 
 // Closing windows and ending the application.

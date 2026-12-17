@@ -1742,6 +1742,13 @@ impl LaidOut {
         self.host.ui_runtime_mut().leave_unshown(frames, how);
     }
 
+    /// Drop every frame while `fails` is set; see
+    /// [`HeadlessHost::fail_frames_while`](crate::host::HeadlessHost::fail_frames_while).
+    pub fn fail_frames_while(&self, fails: Rc<std::cell::Cell<bool>>) {
+        let host = self.host.ui_runtime();
+        host.fail_frames_while(host.primary_window(), fails);
+    }
+
     /// The kinds of every layer the most recent pumped frame composited, in
     /// depth-first pre-order from the root.
     ///

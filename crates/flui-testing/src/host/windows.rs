@@ -109,7 +109,8 @@ struct Mounting {
 }
 
 /// The windows whose roots mount in the next frame, and the text of each
-/// panic their trees recovered from meanwhile.
+/// panic their trees recovered from, or their render objects' paint raised,
+/// meanwhile.
 #[derive(Default)]
 pub(super) struct MountWatch {
     mounting: RefCell<Vec<Mounting>>,
@@ -117,10 +118,15 @@ pub(super) struct MountWatch {
 }
 
 impl MountWatch {
-    /// Keep the text of a panic `report` says a tree recovered from, when
+    /// Keep the text of a panic `report` says a tree recovered from, or a
+    /// render object's paint raised (ADR-0478 §5), when
     /// it names a window whose root is mounting: such a root fails its open.
     pub(super) fn witness(&self, report: &FrameFailureReport) {
-        let FrameFailureKind::RecoveredPanic { message, .. } = &report.kind else {
+        // A paint panic of the first frame fails the open as a panic while mounting does: the
+        // opener asked for content that did not mount whole (ADR-0478 §5).
+        let (FrameFailureKind::RecoveredPanic { message, .. }
+        | FrameFailureKind::PaintPanic { message, .. }) = &report.kind
+        else {
             return;
         };
         let presentation = report.address.presentation_id;

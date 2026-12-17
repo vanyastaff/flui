@@ -423,11 +423,11 @@ impl ContentPlacement {
 
 /// What a segment probe runs, handed the presentation whose segment entered
 /// the probed phase.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 type SegmentProbeCallback = Box<dyn Fn(&PresentationState)>;
 
 /// Phase-addressed frame fault injection used by the containment tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 struct SegmentProbe {
     phase: SegmentPhase,
     callback: SegmentProbeCallback,
@@ -779,7 +779,7 @@ pub struct PresentationState {
     /// so a panic reaches the UI runtime's per-presentation `catch` with
     /// accurate attribution. The closure stays installed across retries and
     /// must arrange its own one-shot behavior when a clean retry is expected.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     segment_probe: RefCell<Option<SegmentProbe>>,
     /// Test-only oracle: how many times this presentation's own
     /// build+layout+paint segment actually ran (`UiRuntime::
