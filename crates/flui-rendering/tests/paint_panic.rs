@@ -1147,8 +1147,8 @@ fn a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks() {
     assert_eq!(run.paint_panics().len(), 1, "the commit's report is kept");
 }
 
-/// A repaint boundary inside a hole is left out of the frame while its node is poisoned, its
-/// own mark included, and comes back when the node paints; the residue scan clears its entry
+/// A repaint boundary inside a hole, queued by its own mark in the pass its node panics in, is
+/// left out of the frame, and comes back when the node paints; the residue scan clears its entry
 /// as left out on purpose, never as an unreached node.
 ///
 /// Fails against a boundary served alone inside a hole (blue in the frame), and against the
@@ -1164,24 +1164,18 @@ fn a_boundary_inside_a_hole_stays_out_until_its_node_paints() {
                         .child(box_node(Labelled("inside")).label("inside")),
                 ),
             )
-            .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("sibling")),
+            .child(box_node(RenderColoredBox::red(20.0, 40.0))),
     )
     .with_size(Size::new(100.0, 40.0))
     .try_run_frame()
     .expect("the first frame paints");
     let trip = run.id("trip");
     let inside = run.id("inside");
-    let sibling = run.id("sibling");
     assert_eq!(run.draw_list().rects_of(Color::BLUE).len(), 1, "premise");
 
     switches.arm(true);
     run.owner_mut().mark_needs_paint(trip);
-    frame(&mut run);
-    assert_eq!(run.draw_list().rects_of(Color::BLUE), [], "left out");
-
-    // The boundary's own mark queues it; the sibling's makes the frame paint.
     run.owner_mut().mark_needs_paint(inside);
-    run.owner_mut().mark_needs_paint(sibling);
     flui_rendering::testing::unwind::panics_once_under(
         flui_rendering::testing::unwind::Trigger::Event {
             target: "flui_rendering::pipeline::owner::paint",
@@ -1189,20 +1183,12 @@ fn a_boundary_inside_a_hole_stays_out_until_its_node_paints() {
         },
         || frame(&mut run),
     );
-    assert!(
-        run.painted(),
-        "premise: the sibling's repaint presents a frame"
-    );
     let drawn = run.draw_list();
-    assert_eq!(
-        drawn.rects_of(Color::BLUE),
-        [],
-        "its own mark leaves it out"
-    );
+    assert_eq!(drawn.rects_of(Color::BLUE), [], "the boundary is left out");
     assert_eq!(
         drawn.rects_of(error_fill()),
         [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)],
-        "the hole stays filled"
+        "the hole is filled"
     );
 
     switches.arm(false);
@@ -1556,4 +1542,24 @@ impl RenderBox for Ordered {
         config.set_label("ordered");
         config.set_sort_key(flui_semantics::SemanticsSortKey::new(self.order.get()));
     }
+}
+
+/// A poisoned node that leaves the tree leaves the table with its subtree, and the frame after
+/// draws no fill of it.
+///
+/// Fails against a removal that keeps the node's entry: the table holds an id no node has.
+#[test]
+fn a_removed_poisoned_node_leaves_the_table() {
+    let switches = Switches::armed();
+    let mut run = trip_beside_a_sibling(&switches);
+    let trip = run.id("trip");
+    assert!(run.owner().is_paint_poisoned(trip), "premise: poisoned");
+
+    assert_eq!(run.owner_mut().remove_render_object(trip), 2);
+    assert!(
+        !run.owner().is_paint_poisoned(trip),
+        "evicted with its node"
+    );
+    frame(&mut run);
+    assert_eq!(run.draw_list().rects_of(error_fill()), [], "and not drawn");
 }

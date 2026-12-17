@@ -71,3 +71,19 @@ fn a_plugin_frame_whose_paint_panics_presents_and_hands_the_panic_over_once() {
         "a streak is reported once"
     );
 }
+
+/// The frame `app_plugin!` draws takes the frame's paint panics and writes them where the plugin's
+/// platform shows its errors, so none waits in the pipeline after it.
+///
+/// Fails against a plugin frame that leaves the reports in the owner's queue.
+#[test]
+fn the_plugin_entrys_frame_takes_its_paint_panics() {
+    let mut pipeline =
+        flui_hot_reload::PluginPipeline::mount(Root, TextContextHandle::standalone());
+    let _scene = flui_hot_reload::__private_draw_frame(&mut pipeline, 40.0, 30.0);
+    let left = pipeline.take_paint_panics();
+    assert!(
+        left.panics.is_empty() && left.unreported == 0,
+        "the entry's frame took the report: {left:?}"
+    );
+}

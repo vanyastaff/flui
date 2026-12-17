@@ -154,3 +154,81 @@ fn a_counter_beside_a_panicking_painter_keeps_updating() {
     );
     t.finish();
 }
+
+/// Each verb of the scenario tester raises a paint panic an earlier frame reported and the test
+/// did not take, before it acts: one row per verb that runs a frame or asks the window.
+///
+/// Fails against a verb that acts over a hole the test never took.
+#[test]
+fn every_tester_verb_raises_an_untaken_paint_panic() {
+    type Verb = fn(&mut Tester);
+    let rows: [(&str, Verb); 6] = [
+        ("pump", |t| t.pump()),
+        ("settle", |t| {
+            let _ = t.settle();
+        }),
+        ("snapshot", |t| {
+            let _ = t.snapshot();
+        }),
+        ("perform", |t| {
+            t.perform(&flui_testing::scenario::gesture::tap_at(
+                flui_protocol::geometry::LogicalPoint::new(90.0, 10.0),
+            ));
+        }),
+        ("replace_root", |t| t.replace_root(Text::new("replaced"))),
+        ("resize", |t| {
+            t.resize(120, 40, std::num::NonZeroU32::new(1).expect("one frame"));
+        }),
+    ];
+    for (row, verb) in rows {
+        let mut t = Tester::mount(Beside {
+            number: SharedSignal::new(0),
+        });
+        let text = raised_text(catch_unwind(AssertUnwindSafe(|| verb(&mut t))));
+        assert!(
+            text.contains("RenderCustomPaint") && text.contains("the painter panics"),
+            "{row}: the verb raises the report: {text}"
+        );
+        t.finish_unchecked("the row ended at its raise");
+    }
+}
+
+/// Twenty painters that panic in one frame: a take returns `PAINT_PANIC_REPORT_BOUND` reports,
+/// and a raise of the untaken ones names the first and counts the other nineteen.
+///
+/// Fails against a host that keeps every report of a frame, or one whose raise counts only the
+/// reports it kept.
+#[test]
+fn a_frame_past_the_report_bound_keeps_sixteen_and_counts_the_rest() {
+    use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
+    let painters = || {
+        flui_widgets::Column::new(
+            (0..20)
+                .map(|_| {
+                    CustomPaint::new()
+                        .painter(PanickingPainter)
+                        .size(Size::new(1.0, 1.0))
+                        .boxed()
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    for takes in [true, false] {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(100, 40));
+        host.attach(&painters())
+            .expect("a fresh host has no root yet");
+        let _ = host.pump(Duration::ZERO);
+        if takes {
+            assert_eq!(host.take_paint_panics().len(), PAINT_PANIC_REPORT_BOUND);
+            let _ = host.pump(Duration::ZERO);
+        } else {
+            let text = raised_text(catch_unwind(AssertUnwindSafe(|| {
+                let _ = host.pump(Duration::ZERO);
+            })));
+            assert!(
+                text.contains("(and 19 more render objects"),
+                "the raise counts every other report: {text}"
+            );
+        }
+    }
+}

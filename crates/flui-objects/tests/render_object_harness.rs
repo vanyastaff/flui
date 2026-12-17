@@ -13078,6 +13078,112 @@ fn harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound() 
     );
 }
 
+/// Paints child `i` at `(20 * i, 0)`; while `fail` is set it paints the first child at
+/// `(20, 0)` and panics before the rest.
+#[derive(Debug)]
+struct FailingFlowDelegate {
+    fail: Rc<Cell<bool>>,
+}
+
+impl FlowDelegate for FailingFlowDelegate {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        constraints.biggest()
+    }
+
+    fn constraints_for_child(&self, _index: usize, constraints: BoxConstraints) -> BoxConstraints {
+        BoxConstraints::loose(constraints.biggest())
+    }
+
+    fn paint_children(&self, context: &mut FlowPaintingContext<'_, '_>) {
+        if self.fail.get() {
+            context.paint_child(0, Matrix4::translation(20.0, 0.0, 0.0));
+            panic!("flow delegate paint failed");
+        }
+        for i in 0..context.child_count() {
+            context.paint_child(i, Matrix4::translation(i as f64 * 20.0, 0.0, 0.0));
+        }
+    }
+
+    fn should_relayout(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        false
+    }
+
+    fn should_repaint(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        true
+    }
+}
+
+/// A flow whose delegate panics partway through its paint is filled with `error_fill`, and
+/// none of its children is drawn or hit, the one the delegate placed before it panicked
+/// included; once the delegate paints again the flow presents and hits its children where the
+/// delegate puts them, as a repaint that never failed does.
+fn harness_flow_whose_delegate_panics_is_a_hole_until_it_paints() {
+    let fail = Rc::new(Cell::new(false));
+    let mut run = RenderTester::mount(
+        box_node(RenderFlow::new(Rc::new(FailingFlowDelegate {
+            fail: Rc::clone(&fail),
+        })))
+        .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("first"))
+        .child(box_node(RenderColoredBox::blue(20.0, 40.0)).label("second")),
+    )
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
+    let first = run.id("first");
+    let second = run.id("second");
+    assert!(
+        run.hit(25.0, 20.0).contains(&second),
+        "premise: painted at x = 20"
+    );
+
+    fail.set(true);
+    let root = run.root();
+    run.mark_needs_paint(root);
+    run.try_pump()
+        .expect("a delegate's paint panic is contained in the flow");
+    let [panic] = run.paint_panics() else {
+        panic!("one report, got {:?}", run.paint_panics());
+    };
+    assert_eq!(
+        panic.payload_text.as_deref(),
+        Some("flow delegate paint failed")
+    );
+    let drawn = run.draw_list();
+    assert_eq!(
+        drawn.rects_of(flui_rendering::error::error_fill()),
+        [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)],
+        "the flow's box is filled"
+    );
+    assert_eq!(
+        drawn.rects().len(),
+        1,
+        "and no child is drawn: {:?}",
+        drawn.rects()
+    );
+    let hit = run.hit(25.0, 20.0);
+    assert!(
+        !hit.contains(&first) && !hit.contains(&second),
+        "no child is hit: {hit:?}"
+    );
+
+    fail.set(false);
+    run.mark_needs_paint(root);
+    run.pump();
+    assert!(
+        run.hit(5.0, 20.0).contains(&first),
+        "the first child is back at x = 0"
+    );
+    assert!(
+        run.hit(25.0, 20.0).contains(&second),
+        "the second at x = 20"
+    );
+    assert_eq!(
+        run.draw_list()
+            .rects_of(flui_rendering::error::error_fill()),
+        [],
+        "no fill is left"
+    );
+}
+
 fn harness_flow_only_announces_presented_children_after_repaint_and_replacement() {
     use flui_semantics::{ActionCall, SemanticsActionRequest};
     let delegate = SemanticFlowDelegate {
@@ -18323,6 +18429,10 @@ fn family_wrap_flow_table() {
             (
                 "flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound",
                 harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound,
+            ),
+            (
+                "flow_whose_delegate_panics_is_a_hole_until_it_paints",
+                harness_flow_whose_delegate_panics_is_a_hole_until_it_paints,
             ),
             (
                 "table_grid_lays_out_each_cell_at_its_exact_offset_and_size",

@@ -180,3 +180,66 @@ pub(crate) fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
         seen.borrow()
     );
 }
+
+/// A 1 by 1 leaf whose paint always panics.
+#[derive(Debug)]
+struct TinyPanics;
+
+impl flui_foundation::inspect::Inspect for TinyPanics {
+    fn kind(&self) -> &'static str {
+        "TinyPanics"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for TinyPanics {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx
+            .constraints()
+            .constrain(flui_foundation::geometry::Size::new(1.0, 1.0)))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {
+        panic!("{PANIC_TEXT}");
+    }
+}
+
+/// A frame in which more render objects panic than a take returns reports the first
+/// `PAINT_PANIC_REPORT_BOUND`, the last of them carrying the count of the rest and none of the
+/// others carrying one.
+pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report() {
+    use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
+    let panicking = 20_u32;
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(10.0, 10.0))
+        .expect("root attaches");
+    let unreported = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&unreported);
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        if let FrameFailureKind::PaintPanic { unreported, .. } = &report.kind {
+            sink.borrow_mut().push(*unreported);
+        }
+    })));
+    ui_runtime.pipeline_for_test().with_mut(|owner| {
+        let mut column = flui_rendering::testing::box_node(flui_objects::RenderFlex::column());
+        for _ in 0..panicking {
+            column = column.child(flui_rendering::testing::box_node(TinyPanics));
+        }
+        let (root, _) = flui_rendering::testing::tree::mount(owner, column);
+        owner.set_root_id(Some(root));
+    });
+    let mut backend = ScriptedSink::always_presents();
+    assert!(quietly(|| ui_runtime.render_frame(&mut backend)));
+    let mut expected = vec![0; PAINT_PANIC_REPORT_BOUND];
+    *expected.last_mut().expect("the bound is not zero") =
+        panicking - u32::try_from(PAINT_PANIC_REPORT_BOUND).expect("a small bound");
+    assert_eq!(*unreported.borrow(), expected);
+}

@@ -206,6 +206,12 @@ destroys the payload there, where its vtable lives. The entry answers null,
 which the host treats as a skipped frame for both families. An `app_plugin!`
 pipeline that a panic left unmounted mounts again on the next build.
 
+A render object whose paint panics does not reach the guard: the pipeline fills
+its box and presents the frame (ADR-0478). The frame `app_plugin!` draws takes
+the pipeline's paint panics after each attempt and writes each to the same
+stderr or logcat, once per failure streak
+(`the_plugin_entrys_frame_takes_its_paint_panics`).
+
 `a_panicking_scene_function_answers_null_and_the_next_build_works` (an
 in-process expansion), `a_panicking_app_root_skips_the_frame_and_the_next_build_mounts`
 (the cargo-built fixture) and `a_scene_plugin_answering_null_skips_the_frame`
