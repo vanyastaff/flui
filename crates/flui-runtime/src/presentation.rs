@@ -883,8 +883,8 @@ impl PresentationState {
     /// so a frame that never reached the host leaves it for the next. A
     /// target change owes nothing here: the repaint it causes carries the
     /// update, and a repaint that fails leaves no texture work to spin on.
-    /// The one predicate the runner's gate, sampling admission and the
-    /// frame's republish read; `false` while a frame holds the scene.
+    /// The frame gates read it through [`Self::owes_publication`]; `false`
+    /// while a frame holds the scene.
     pub(crate) fn owes_texture_frame(&self) -> bool {
         let target = self.pipeline.with(|owner| {
             owner.root_constraints().map(|constraints| {

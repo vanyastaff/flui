@@ -76,7 +76,11 @@ impl RasterHost {
                 redraw,
             },
             address,
-            slot_config(config, display).may_show_material(may_show_material(window)),
+            slot_config(
+                window,
+                (config.surface_color, config.frame_latency),
+                display,
+            ),
             textures,
             display,
             None,
@@ -102,7 +106,7 @@ impl RasterHost {
                 redraw,
             },
             address,
-            slot_config(config, display),
+            surface_config((config.surface_color, config.frame_latency), display),
             textures,
             display,
             None,
@@ -633,20 +637,38 @@ impl RasterHost {
     }
 }
 
-/// The slot configuration `config` asks for on a display reporting `display`.
+/// The slot configuration of `window` for an application asking for
+/// `surface_color` and `frame_latency`, on a display reporting `display`:
+/// every runner's window slot, the web's included, is configured here.
 pub(crate) fn slot_config(
-    config: &crate::app::AppConfig,
+    window: &dyn PlatformWindow,
+    (surface_color, frame_latency): (flui_engine::SurfaceColor, flui_engine::FrameLatency),
+    display: Option<DisplayColor>,
+) -> SlotConfig {
+    surface_config((surface_color, frame_latency), display)
+        .may_show_material(may_show_material(window))
+}
+
+/// What a slot asks of its surface for an application asking for
+/// `surface_color` and `frame_latency` on a display reporting `display`.
+fn surface_config(
+    (surface_color, frame_latency): (flui_engine::SurfaceColor, flui_engine::FrameLatency),
     display: Option<DisplayColor>,
 ) -> SlotConfig {
     SlotConfig::new()
-        .surface_color(config.surface_color)
+        .surface_color(surface_color)
         .display_color(display)
-        .frame_latency(config.frame_latency)
+        .frame_latency(frame_latency)
 }
 
-/// Whether `window` can draw a material behind its content: its slot then
-/// asks the surface for premultiplied alpha, once at attach, since DX12
-/// cannot change it on a held swapchain (ADR-0469 §3).
-pub(crate) fn may_show_material(window: &dyn PlatformWindow) -> bool {
-    window.state().capabilities.material() != flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM
+/// Whether `window` can draw a material behind its content: its material
+/// capability is available here, as [`WindowState::backdrop`] can then be
+/// true. Its slot then asks the surface for premultiplied alpha, once at
+/// attach, since DX12 cannot change it on a held swapchain (ADR-0469 §3).
+/// A window whose material is absent, for this platform, this device or this
+/// host, keeps an opaque surface.
+///
+/// [`WindowState::backdrop`]: flui_platform::WindowState::backdrop
+fn may_show_material(window: &dyn PlatformWindow) -> bool {
+    window.state().capabilities.material().is_available()
 }

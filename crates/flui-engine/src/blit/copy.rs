@@ -16,6 +16,8 @@ impl SurfaceBlitter {
     /// Presents a retained image into the allocation backing its default view.
     /// Equal color formats and extents can copy their bytes directly; the
     /// shader route retains format conversion and scaling for other targets.
+    /// A test's present with no scene: a blit clears to
+    /// [`ClearColor::default`], white.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn present_to_surface(
         &mut self,
@@ -218,19 +220,12 @@ impl SurfaceBlitter {
             .expect("BUG: the pipeline of this format was inserted above")
     }
 
-    /// Blit the intermediate texture 1:1 onto the swapchain surface view.
-    ///
-    /// Used by every retained frame (a partial one, and every frame on a
-    /// surface without COPY_SRC): after all frame passes have rendered into
-    /// the retained target, this method copies it onto the real surface
-    /// without any blend equation (Replace/Copy semantics).
-    ///
-    /// # Arguments
-    ///
-    /// * `intermediate_texture` — the retained target holding the
-    ///   fully-rendered frame.
-    /// * `surface_view` — the swapchain view to write into.
-    /// * `surface_format` — the swapchain surface format.
+    /// Blit `intermediate_texture`, a retained target holding a whole frame,
+    /// 1:1 onto `surface_view` of `surface_format` with no blend equation:
+    /// the blit a window's retained frame presents through
+    /// (`encode_presentation`), run alone for a bench. It has no scene, so
+    /// it clears the surface to [`ClearColor::default`], white, where a
+    /// window's blit clears to its frame's background.
     // `pub` under `testing`: the `render_throughput` bench measures the
     // retained-target blit. Private otherwise.
     #[cfg_attr(

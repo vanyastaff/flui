@@ -504,13 +504,11 @@ impl WebFrameDriver {
             // Read now: the page's screen may have changed while the device
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());
-            let config = flui_engine::executor::SlotConfig::new()
-                .surface_color(surface_color)
-                .display_color(display)
-                .frame_latency(frame_latency)
-                .may_show_material(super::raster_host::slot_lifecycle::may_show_material(
-                    window.as_ref(),
-                ));
+            let config = super::raster_host::slot_lifecycle::slot_config(
+                window.as_ref(),
+                (surface_color, frame_latency),
+                display,
+            );
             let attached = host
                 .try_with(|host| {
                     host.attach_bootstrapped(

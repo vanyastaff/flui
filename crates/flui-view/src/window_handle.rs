@@ -41,6 +41,9 @@ struct Shared {
     /// What the source runs when the background its frames clear to changes:
     /// the UI runtime's request for a frame.
     on_background_change: RefCell<Option<Rc<dyn Fn()>>>,
+    /// A published state changed the backdrop and the hook has not run for
+    /// it yet: [`WindowSource::drain`] runs it, after the host's bookkeeping.
+    background_owed: Cell<bool>,
 }
 
 impl Shared {
@@ -57,7 +60,8 @@ impl Shared {
     }
 
     /// Runs the change hook with no borrow held: it is the runtime's, and may
-    /// reach this window again.
+    /// reach this window again. Every caller has committed the change first,
+    /// so a hook that panics leaves the background it asked a frame for.
     fn background_changed(&self) {
         let hook = self.on_background_change.borrow().clone();
         if let Some(hook) = hook {
@@ -238,14 +242,6 @@ impl WindowHandle {
         Ok(())
     }
 
-    /// The colour [`set_background`](Self::set_background) last set.
-    ///
-    /// # Errors
-    /// [`WindowClosed`] once the window has closed.
-    pub fn background(&self) -> Result<OpaqueColor, WindowClosed> {
-        Ok(self.open()?.background.get())
-    }
-
     /// Hold the pointer inside the window, hold it in place (its motion then
     /// arrives as `PointerEvent::RawMotion`), or let it go. Only a window
     /// with the keyboard focus takes a grab, and it ends with the focus: the
@@ -412,6 +408,7 @@ impl WindowSource {
                 background: Cell::new(OpaqueColor::WHITE),
                 backdrop: Cell::new(None),
                 on_background_change: RefCell::new(None),
+                background_owed: Cell::new(false),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -430,12 +427,13 @@ impl WindowSource {
     /// Queue a newly published state for the subscribers. A closed source
     /// ignores it. A state whose [`backdrop`](WindowState::backdrop) differs
     /// from the last one known changes the
-    /// [scene background](Self::scene_background); before one is known no
-    /// frame has read it, so none is redrawn.
+    /// [scene background](Self::scene_background), and the next
+    /// [`drain`](Self::drain) runs the change hook; before one is known no
+    /// frame has read it, so none is redrawn. Runs no code it does not own.
     pub fn publish(&self, state: WindowState) {
         let seen = self.shared.backdrop.replace(Some(state.backdrop));
-        if !self.shared.closed.get() && seen.is_some_and(|seen| seen != state.backdrop) {
-            self.shared.background_changed();
+        if seen.is_some_and(|seen| seen != state.backdrop) {
+            self.shared.background_owed.set(true);
         }
         let _ = self.states.commit(state, Phase::Open, |_| true);
     }
@@ -483,10 +481,17 @@ impl WindowSource {
         drop(replaced);
     }
 
-    /// Deliver queued states in FIFO order. Nested drains defer to the active
-    /// walk; the first callback panic resumes after every eligible callback ran.
+    /// Run the change hook a published backdrop owes, then deliver queued
+    /// states in FIFO order. Nested drains defer to the active walk; the first
+    /// panic, the hook's included, resumes after every eligible callback ran.
+    /// A closed source runs no hook.
     pub fn drain(&self) {
-        self.states.drain().resume();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        if self.shared.background_owed.replace(false) && !self.shared.closed.get() {
+            first.contain(|| self.shared.background_changed());
+        }
+        first.absorb(self.states.drain());
+        first.resume();
     }
 
     /// Close the window's handles: later calls answer closed and every

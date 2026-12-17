@@ -983,24 +983,11 @@ impl GpuReplay {
     // Texture-batch flush methods (shared plumbing now lives on self)
     // =========================================================================
 
-    /// Flush the texture instance batch using **premultiplied** source-over
-    /// blending.
-    ///
-    /// Used to composite offscreen layer textures (opacity / ColorFilter /
-    /// ShaderMask / backdrop results) whose texels are premultiplied
-    /// (`rgb = straight_rgb * a`).  Compositing with the straight pipeline
-    /// would re-multiply rgb by alpha, darkening translucent/AA content.
-    /// Routes through `PipelineSet::instanced_texture_premul` (src factor
-    /// `One`); the per-channel tint carries group opacity and any ColorFilter
-    /// chroma as `(C.r*O, C.g*O, C.b*O, O)`.
     /// Opens a freshly acquired 4x MSAA attachment for a frame that loads its
     /// destination: one pass, cleared to transparent, that draws `source`, a
     /// single-sample copy of the destination, so `LoadOp::Load` preserves
     /// prior pixels (ADR-0454 §2), and then the frame's background `clears`
-    /// with blending off (ADR-0469 §2). A destination with no copy to seed
-    /// from opens the pass for the clears alone, and with no clear either
-    /// opens none. Answers whether it opened the attachment, so the frame's
-    /// first pass loads it rather than clearing it again.
+    /// with blending off (ADR-0469 §2).
     #[expect(
         clippy::too_many_arguments,
         reason = "matches flush_texture_batch_premultiplied"
@@ -1014,32 +1001,15 @@ impl GpuReplay {
         viewport_size: (u32, u32),
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
-        source: Option<&wgpu::TextureView>,
+        source_view: &wgpu::TextureView,
         clears: &[crate::record::command_ir::BackgroundClearOp],
-    ) -> bool {
+    ) {
         let prev_origin = std::mem::replace(
             &mut self.attachment_origin,
             crate::pixel_space::AttachmentOrigin::ROOT,
         );
         let clears =
             self.prepare_background_clears(device, pipelines, resources, viewport_size, clears);
-        let Some(source_view) = source else {
-            if !clears.is_empty() {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("FLUI Background Clear Pass"),
-                    color_attachments: &[Some(
-                        target.color_attachment(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
-                    )],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                clears.draw(&mut pass);
-            }
-            self.attachment_origin = prev_origin;
-            return !clears.is_empty();
-        };
         let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
         let prev_binding = self.viewport_bind_group.clone();
         let _ = self.prepare_viewport_binding(device, pipelines, resources);
@@ -1075,7 +1045,6 @@ impl GpuReplay {
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;
         self.viewport_bind_group = prev_binding;
-        true
     }
 
     /// Shared body for texture-batch flush methods.
@@ -1334,6 +1303,29 @@ impl GpuReplay {
         drop(render_pass);
         self.texture_batch.clear();
     }
+}
+
+/// Whether the pass `items` open first resolves the 4x attachment into the
+/// destination before anything of the frame copies the destination: the
+/// first item is a segment whose first run draws without reading it. A
+/// backdrop, a layer, an advanced shape or a destination-reading first run
+/// copies the destination before any pass of the run resolves.
+pub(crate) fn first_pass_resolves_before_a_read(
+    device: &wgpu::Device,
+    items: &[crate::record::command_ir::DrawItem],
+) -> bool {
+    let Some(crate::record::command_ir::DrawItem::Segment(segment)) = items.first() else {
+        return false;
+    };
+    segment.runs.first().is_some_and(|run| {
+        !coverage::run_needs_portable(device, segment, run)
+            && match &run.kind {
+                DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
+                    .iter()
+                    .all(|draw| draw.filter.is_none()),
+                _ => true,
+            }
+    })
 }
 
 mod coverage;

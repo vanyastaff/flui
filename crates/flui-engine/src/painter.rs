@@ -688,11 +688,18 @@ impl FramePainter {
             Some(tex) => crate::frame::RenderTarget::sampleable(msaa.view(), destination.view, tex),
             None => crate::frame::RenderTarget::view_only(msaa.view(), destination.view),
         };
-        // The seed pass resolves into the destination when no item follows
-        // it: a partial frame whose damage holds nothing but its clear has no
-        // other pass to resolve the clear.
+        // The seed pass resolves into the destination when no item follows it,
+        // or when its clears must be in the destination before the first item
+        // copies it: a backdrop or a blend that reads the destination inside a
+        // cleared rect blends over the background, not the retained pixels.
+        // Otherwise the first item's pass resolves them, so the seed pass
+        // stores its samples only.
         let seed_target = if items.is_empty() {
             target
+        } else if !self.background_clears.is_empty()
+            && !crate::replay::first_pass_resolves_before_a_read(&self.device, &items)
+        {
+            target.with_ops(wgpu::StoreOp::Store, true)
         } else {
             target.intermediate()
         };
@@ -728,7 +735,7 @@ impl FramePainter {
                 );
                 // The seed pass also draws the partial frame's clears, so
                 // they open no pass of their own.
-                let _ = self.replay.seed_msaa(
+                self.replay.seed_msaa(
                     &self.device,
                     &self.queue,
                     self.pipelines.current_mut(),
@@ -736,28 +743,20 @@ impl FramePainter {
                     msaa_size,
                     encoder,
                     seed_target,
-                    Some(seed_copy.view()),
+                    seed_copy.view(),
                     &self.background_clears,
                 );
                 self.resources.layer_texture_pool_mut().release(seed_copy);
                 wgpu::LoadOp::Load
             }
             (wgpu::LoadOp::Load, None) => {
-                if self.replay.seed_msaa(
-                    &self.device,
-                    &self.queue,
-                    self.pipelines.current_mut(),
-                    &mut self.resources,
-                    msaa_size,
-                    encoder,
-                    seed_target,
-                    None,
-                    &self.background_clears,
-                ) {
-                    wgpu::LoadOp::Load
-                } else {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                }
+                // Only the frame protocol records clears, and it hands every
+                // partial frame a sampleable destination (`FramePresenter`).
+                debug_assert!(
+                    self.background_clears.is_empty(),
+                    "BUG: a partial frame's clears reached a destination with no texture"
+                );
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
             }
         };
         // A cleared attachment already holds the frame's background, which

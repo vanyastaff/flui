@@ -39,12 +39,6 @@ impl OpaqueColor {
         }
     }
 
-    /// The opaque colour of `r`, `g` and `b`, in sRGB bytes.
-    #[must_use]
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self(Color::rgb(r, g, b))
-    }
-
     /// The colour, alpha 1.
     #[must_use]
     pub const fn color(self) -> Color {
@@ -74,6 +68,5 @@ mod tests {
             Err(TranslucentColor(translucent))
         );
         assert!(OpaqueColor::try_new(Color::TRANSPARENT).is_err());
-        assert_eq!(OpaqueColor::rgb(9, 8, 7).color(), Color::rgb(9, 8, 7));
     }
 }

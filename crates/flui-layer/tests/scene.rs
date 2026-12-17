@@ -164,13 +164,26 @@ pub(crate) fn a_background_change_is_a_patch_and_damages_the_whole_frame() {
         transparent,
         "a refused patch changes no background"
     );
-    assert!(owner.writer().is_empty(), "nor leaves one buffered");
+    // Applied with no writer between, so nothing but the refusal drops it.
+    owner.apply(SURFACE).expect("an empty patch applies");
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a refused patch leaves no background buffered"
+    );
 
+    owner.writer().set_background(SceneBackground::default());
     let _released = owner.renew(ResyncReason::Rebuilt);
     assert_eq!(
         owner.current().background(),
         transparent,
         "a renewal keeps the window's background"
+    );
+    owner.apply(SURFACE).expect("an empty patch applies");
+    assert_eq!(
+        owner.current().background(),
+        transparent,
+        "a renewal drops the background the abandoned patch buffered"
     );
 }
 

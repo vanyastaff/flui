@@ -371,19 +371,25 @@ fn the_scene_background_follows_the_colour_and_the_backdrop_known_last() {
     assert_eq!(changes.get(), 0, "the colour it has is no change");
     handle.set_background(OpaqueColor::BLACK).expect("open");
     assert_eq!(changes.get(), 1);
-    assert_eq!(handle.background(), Ok(OpaqueColor::BLACK));
 
     source.publish(BackdropControl::state_with(false));
+    assert_eq!(
+        changes.get(),
+        1,
+        "a published state runs no code the source does not own"
+    );
+    source.drain();
     assert_eq!(changes.get(), 2, "a backdrop that goes asks for a frame");
     assert_eq!(
         source.scene_background(),
         SceneBackground::Opaque(OpaqueColor::BLACK)
     );
     source.publish(BackdropControl::state_with(false));
+    source.drain();
     assert_eq!(changes.get(), 2, "the backdrop it had is no change");
 
-    source.close();
     source.publish(BackdropControl::state_with(true));
+    source.close();
     assert_eq!(changes.get(), 2, "a closed window asks for no frame");
     assert_eq!(handle.set_background(OpaqueColor::WHITE), Err(WindowClosed));
 
@@ -394,6 +400,108 @@ fn the_scene_background_follows_the_colour_and_the_backdrop_known_last() {
             fallback: OpaqueColor::WHITE
         },
         "a state published while the control answered is newer than its answer"
+    );
+}
+
+/// A change hook that panics loses nothing (ADR-0287): the state that changed
+/// the backdrop reaches the subscribers and the frames clear to it, the panic
+/// resumes after them, and the next change runs the hook again.
+/// Fails if `publish` runs the hook before it commits the state, or if the
+/// hook's panic skips the subscribers.
+#[test]
+fn a_panicking_background_hook_loses_no_state() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    let source = BackdropControl::source(true, None);
+    let handle = source.handle();
+    let _ = source.scene_background();
+    let heard = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&heard);
+    let (_, _subscription) = handle
+        .subscribe(move |state| seen.set(Some(state.backdrop)))
+        .expect("open");
+    let runs = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&runs);
+    source.on_background_change(move || {
+        counted.set(counted.get() + 1);
+        panic!("the host's wake panics");
+    });
+
+    source.publish(BackdropControl::state_with(false));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.drain()));
+    assert!(caught.is_err(), "the hook's panic resumes");
+    assert_eq!(runs.get(), 1);
+    assert_eq!(heard.get(), Some(false), "the subscribers had the state");
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Opaque(OpaqueColor::WHITE)
+    );
+
+    source.publish(BackdropControl::state_with(true));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.drain()));
+    assert!(caught.is_err());
+    assert_eq!(runs.get(), 2, "the next change runs the hook again");
+    assert_eq!(heard.get(), Some(true));
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle.set_background(OpaqueColor::BLACK)
+    }));
+    assert!(caught.is_err());
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Transparent {
+            fallback: OpaqueColor::BLACK
+        },
+        "the colour is set before the hook runs"
+    );
+}
+
+/// The hook runs with no borrow of the source held: it may read the
+/// background, set the colour and replace itself, and a replaced hook is
+/// dropped with no borrow held, so its captures may reach the source too.
+/// Fails with a `BorrowMutError` if either runs inside the hook's borrow.
+#[test]
+fn the_background_hook_may_reach_its_source() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    /// Runs its call when it is dropped.
+    struct OnDrop(Option<Box<dyn FnOnce()>>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            if let Some(call) = self.0.take() {
+                call();
+            }
+        }
+    }
+
+    let source = BackdropControl::source(false, None);
+    let handle = source.handle();
+    let read = Rc::new(Cell::new(None));
+    let reader = Rc::clone(&read);
+    let weak = Rc::downgrade(&source);
+    let installs_reader = OnDrop(Some(Box::new(move || {
+        let source = weak.upgrade().expect("the source is open");
+        let again = Rc::downgrade(&source);
+        source.on_background_change(move || {
+            let source = again.upgrade().expect("the source is open");
+            reader.set(Some(source.scene_background()));
+            source.handle().set_background(OpaqueColor::BLACK).expect("open");
+            source.on_background_change(|| {});
+        });
+    })));
+    source.on_background_change(move || {
+        let _held = &installs_reader;
+    });
+    // Dropping the first hook installs the reader through the source.
+    source.on_background_change(|| {});
+
+    handle.set_background(OpaqueColor::BLACK).expect("open");
+    assert_eq!(
+        read.get(),
+        Some(SceneBackground::Opaque(OpaqueColor::BLACK)),
+        "the hook read the source"
     );
 }
 

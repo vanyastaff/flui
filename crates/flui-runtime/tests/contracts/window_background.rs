@@ -123,6 +123,7 @@ fn background_change_publishes_and_damages_whole_frame() {
     );
     pump(&mut runtime);
     let settled = frames.borrow().len();
+    assert!(!runtime.has_pending_tree_work(), "the window is idle");
 
     // The backdrop turns on: the published snapshot asks for a frame.
     let asked = window.redraw_requests();
@@ -131,6 +132,10 @@ fn background_change_publishes_and_damages_whole_frame() {
     assert!(
         window.redraw_requests() > asked,
         "a backdrop that turns on asks for a frame"
+    );
+    assert!(
+        runtime.has_pending_tree_work(),
+        "a runner that gates on tree work runs the frame the background owes"
     );
     pump(&mut runtime);
     assert_eq!(
@@ -153,7 +158,12 @@ fn background_change_publishes_and_damages_whole_frame() {
         window.redraw_requests() > asked,
         "a colour change asks for a frame"
     );
+    assert!(runtime.has_pending_tree_work());
     pump(&mut runtime);
+    assert!(
+        !runtime.has_pending_tree_work(),
+        "the frame that published the background owes nothing more"
+    );
     assert_eq!(
         frames.borrow().last().copied(),
         Some((

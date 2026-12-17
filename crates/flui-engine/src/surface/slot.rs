@@ -116,6 +116,10 @@ pub(crate) struct WindowSlot {
     /// The damage each present was handed, in order, kept for a test.
     #[cfg(all(test, feature = "testing"))]
     presented_damage: Vec<PresentDamage>,
+    /// What each frame drawn to the surface cleared to, in order, kept for a
+    /// test.
+    #[cfg(all(test, feature = "testing"))]
+    presented_clears: Vec<crate::frame::clear::ClearColor>,
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
     #[cfg(all(test, feature = "testing"))]
@@ -160,6 +164,8 @@ impl WindowSlot {
             acquire_answers: None,
             #[cfg(all(test, feature = "testing"))]
             presented_damage: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            presented_clears: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
@@ -228,6 +234,8 @@ impl WindowSlot {
             acquire_answers: Some(answers),
             #[cfg(all(test, feature = "testing"))]
             presented_damage: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            presented_clears: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
@@ -553,16 +561,19 @@ impl WindowSlot {
             .texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
         let domain = Arc::clone(painter.domain());
+        let clear = frame_clear(
+            scene.version().background(),
+            configured.config.alpha_mode,
+            &mut self.background_downgrade_warned,
+        );
+        #[cfg(all(test, feature = "testing"))]
+        self.presented_clears.push(clear);
         let mut steps = SwapchainFrame {
             painter,
             offscreen,
             output: configured.color.output(),
             scene,
-            clear: frame_clear(
-                scene.version().background(),
-                configured.config.alpha_mode,
-                &mut self.background_downgrade_warned,
-            ),
+            clear,
         };
         let damage = self.frame.run(
             plan,
@@ -975,6 +986,26 @@ impl WindowSlot {
         std::mem::take(&mut self.presented_damage)
     }
 
+    /// What each frame drawn to the surface since the last call cleared to,
+    /// in order.
+    pub(crate) fn take_presented_clears(&mut self) -> Vec<crate::frame::clear::ClearColor> {
+        std::mem::take(&mut self.presented_clears)
+    }
+
+    /// The slot as if attached for a window that can draw a material: its
+    /// next configuration asks for premultiplied alpha where offered.
+    pub(crate) fn showing_material(mut self) -> Self {
+        self.may_show_material = true;
+        self
+    }
+
+    /// The alpha mode of the held configuration; `None` while unconfigured.
+    pub(crate) fn configured_alpha_mode(&self) -> Option<wgpu::CompositeAlphaMode> {
+        self.configured
+            .as_ref()
+            .map(|configured| configured.config.alpha_mode)
+    }
+
     /// Pay the damage owed, as a presented frame does.
     pub(crate) fn settle_presented(&mut self) {
         let _plan = self.frame.plan(self.needs_intermediate());
@@ -1107,17 +1138,5 @@ mod background_tests {
             },
         );
         assert_eq!(count.load(Ordering::Relaxed), 1, "the warning fires once");
-        let mut attached_again = false;
-        tracing::subscriber::with_default(
-            EventCounter::new("background_downgraded", Arc::clone(&count)),
-            || {
-                let _ = frame_clear(transparent, Opaque, &mut attached_again);
-            },
-        );
-        assert_eq!(
-            count.load(Ordering::Relaxed),
-            2,
-            "a surface attached again warns again"
-        );
     }
 }

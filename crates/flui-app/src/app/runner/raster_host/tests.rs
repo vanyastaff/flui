@@ -3498,3 +3498,45 @@ fn an_inline_executors_idle_release_is_the_owners_turns_and_no_frames() {
         "the backend gave its transient pools back"
     );
 }
+
+/// A window slot asks its surface for premultiplied alpha only where the
+/// window can draw a material (ADR-0469 §3): its material capability is
+/// available. A window whose material is absent on this platform, this
+/// device or this host keeps an opaque surface.
+///
+/// Red-check: compare the capability with `NOT_ON_THIS_PLATFORM` alone and
+/// the windows below the device's or the host's gate show a material; drop
+/// `may_show_material` from `slot_config` and no window does.
+#[test]
+fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
+    use flui_platform::{
+        CapabilityAbsence, PlatformWindow, WindowCapabilities, WindowCommand, WindowMaterial,
+        WindowOptions,
+    };
+
+    let material = WindowCommand::SetMaterial(WindowMaterial::System);
+    for (absence, shows) in [
+        (None, true),
+        (Some(CapabilityAbsence::NOT_ON_THIS_DEVICE), false),
+        (Some(CapabilityAbsence::NOT_YET_ON_THIS_HOST), false),
+        (Some(CapabilityAbsence::NOT_ON_THIS_PLATFORM), false),
+    ] {
+        let parts = match absence {
+            Some(absence) => WindowCapabilities::ALL.unavailable(&material, absence),
+            None => WindowCapabilities::ALL,
+        };
+        let window: std::rc::Rc<dyn PlatformWindow> = flui_native::testing::HeadlessPlatform::new()
+            .with_window_capabilities(parts.publish().expect("a publication is left"))
+            .open_routed(WindowOptions::default())
+            .expect("a headless window opens");
+        let config = super::slot_lifecycle::slot_config(
+            window.as_ref(),
+            (
+                flui_engine::SurfaceColor::default(),
+                flui_engine::FrameLatency::default(),
+            ),
+            None,
+        );
+        assert_eq!(config.may_show_material, shows, "material {absence:?}");
+    }
+}

@@ -45,9 +45,9 @@ impl ClearColor {
 }
 
 impl Default for ClearColor {
-    /// An offscreen frame with no scene's background: white, the colour
-    /// every frame cleared to before a scene carried one, so the readback
-    /// oracles keep their pixels.
+    /// An offscreen frame with no scene's background: white, the colour of
+    /// [`SceneBackground::default`]. Only test and bench paths that draw no
+    /// scene's version take it; a window's frame clears to its version's.
     fn default() -> Self {
         Self::offscreen(SceneBackground::default())
     }

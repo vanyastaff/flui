@@ -959,7 +959,7 @@ mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
 pub(crate) mod items;
-pub(crate) use flush::TextureBatchDraw;
+pub(crate) use flush::{TextureBatchDraw, first_pass_resolves_before_a_read};
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 
