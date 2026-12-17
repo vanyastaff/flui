@@ -137,7 +137,8 @@ pub struct GpuContext {
 - **What is keyed by content is shared; what is keyed by the presentation is the slot's.** The
   context holds pipelines, rasterised glyphs, decoded images and tessellated paths. Their keys
   hold everything the value depends on: a `GlyphKey` names the face by a font blob id, the glyph,
-  the size rounded to a quarter pixel, the variation, the subpixel bin, hinting and synthesis
+  the size rounded to a quarter pixel, the variation, the subpixel bin, hinting, the MSDF flag,
+  synthesis and a `COLR` glyph's foreground
   (`crates/flui-painting/src/glyphs/key.rs:213-223`), blob ids come from a process-wide counter
   that never repeats (`linebender_resource_handle`, its src/blob.rs line 90), and the atlas's registry
   holds each blob while an entry names it (`crates/flui-engine/src/resources/glyph_atlas.rs:7-11`); a

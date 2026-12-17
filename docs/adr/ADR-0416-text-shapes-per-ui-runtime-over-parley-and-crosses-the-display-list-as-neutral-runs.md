@@ -226,16 +226,17 @@ glyphs (id and logical position). Nothing in it names Parley, fontique, `skrifa`
 ### §5. A glyph key carries font identity; rasterization is a raster-side trait
 
 `flui_painting::glyphs::GlyphKey` is the face (`FaceKey`: blob id and face index), the glyph id,
-the size rounded to a quarter device pixel (`GlyphKey::SIZE_STEP`), an interned variation instance
-(`VariationId`, which carries the identity of
-the `FontRegistry` that minted it), a horizontal quarter-pixel bin, hinting, the MSDF flag and
-synthesis. It has no vertical bin, since placement floors the row before binning.
+the size rounded to a quarter device pixel (`GlyphKey::rounded_size`), an interned variation
+instance (`VariationId`, which carries the identity of the `FontRegistry` that minted it), a
+horizontal quarter-pixel bin, hinting, the MSDF flag, synthesis, and the foreground of a `COLR`
+glyph whose paint reads one (ADR-0413 §2). It has no vertical bin, since placement floors the row
+before binning. A size under half a step rounds to zero, which no rasterizer draws.
 
 `GlyphRasterizer { type Key; fn rasterize(&mut self, key) -> Option<GlyphImage>; }` turns a key into
 a bitmap; `None` means "not placed", and the atlas asks again at the next use. A rasterizer is
 deterministic per key. The `GlyphImage` it returns is admitted by `GlyphImage::try_new`, which
-checks its byte length; the atlas trusts that invariant and still rejects a replay whose dimensions
-or content differ from the slot (ADR-0122).
+checks its byte length, and the atlas trusts that invariant; a page that grows copies the texels
+it holds and asks the rasterizer for nothing (ADR-0122).
 
 The implementation is `FontRasterizer` over `skrifa` and `zeno`, which draws outlines with cached
 hinting instances, `COLRv0`/`COLRv1` paint graphs, `CBDT`/`sbix` bitmap strikes and 3-channel MSDF

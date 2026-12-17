@@ -26,7 +26,8 @@ pub(super) const MASK_MAX_DEVICE_SIZE: f32 = 64.0;
 /// The path one run's glyphs take.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum GlyphRoute {
-    /// Hinted masks at `font_size × scale` on the device grid. The
+    /// Hinted masks at `font_size × scale`, rounded to
+    /// `GlyphKey::SIZE_STEP`, on the device grid. The
     /// paragraph's top-left lands on `whole + offset` device pixels:
     /// `whole` the frame's whole pixels, `offset` the rest frame's fraction
     /// plus the scaled position, the same bits in every frame of a carried

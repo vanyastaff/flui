@@ -255,6 +255,9 @@ struct Page {
     shadow: Vec<u8>,
     /// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` awaiting upload.
     dirty: DirtyRects,
+    /// How many times the page has grown.
+    #[cfg(test)]
+    grows: u64,
 }
 
 impl Page {
@@ -290,6 +293,8 @@ impl Page {
             lru_tail: None,
             shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
             dirty: DirtyRects::default(),
+            #[cfg(test)]
+            grows: 0,
         }
     }
 
@@ -464,11 +469,12 @@ impl Page {
 
     /// Doubles the page, keeping every slot at the texels it holds: the
     /// packer grows in place, the shadow's rows move to the wider stride, and
-    /// the old page's square goes to the new texture from the shadow. No
-    /// glyph is rasterized again and none is dropped, so an instance recorded
-    /// before the grow still samples its glyph. `false` when the page is
-    /// already at the device limit.
-    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+    /// the old page's square is staged for the new texture, which
+    /// [`GlyphAtlas::flush_uploads`] writes from the shadow before the frame
+    /// draws. No glyph is rasterized again and none is dropped, so an
+    /// instance recorded before the grow still samples its glyph. `false`
+    /// when the page is already at the device limit.
+    fn grow(&mut self, device: &wgpu::Device) -> bool {
         let max = max_page_dimension(device);
         if self.size >= max {
             return false;
@@ -493,11 +499,15 @@ impl Page {
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
         self.shadow = shadow;
-        // The old square holds every slot and every texel staged but not yet
-        // uploaded; it replaces the dirty rectangles that named them.
+        // The new texture holds nothing yet. The old square holds every slot
+        // and every texel staged but not yet uploaded; it replaces the dirty
+        // rectangles that named them.
         self.dirty = DirtyRects::default();
         self.dirty.insert([0, 0, old_size, old_size]);
-        self.flush(queue);
+        #[cfg(test)]
+        {
+            self.grows += 1;
+        }
         true
     }
 }
@@ -570,12 +580,14 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
 
 /// What an atlas has had to place and give up since it was made: every
 /// [`GlyphAtlas::slot`] that missed and rasterized, and every glyph a full
-/// page evicted or a reset dropped.
+/// page evicted or a reset dropped, and how often each page grew.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlyphChurn {
     pub(crate) misses: u64,
     pub(crate) evictions: u64,
+    pub(crate) mask_grows: u64,
+    pub(crate) color_grows: u64,
 }
 
 /// The glyphs a recording placed, kept while a log is open.
@@ -842,7 +854,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if let Some(allocation) = lru_alloc {
                 return Some((allocation, pad));
             }
-            if page.grow(&self.device, &self.queue) {
+            if page.grow(&self.device) {
                 self.bind_group = create_bind_group(
                     &self.device,
                     &self.layout,
@@ -869,10 +881,14 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         None
     }
 
-    /// The misses and evictions since the atlas was made.
+    /// The misses, evictions and grows since the atlas was made.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn churn(&self) -> GlyphChurn {
-        self.churn
+        GlyphChurn {
+            mask_grows: self.mask.grows,
+            color_grows: self.color.grows,
+            ..self.churn
+        }
     }
 
     /// Answers every later placement that needs room as a full page at the
@@ -1318,10 +1334,11 @@ mod rasterizer_tests {
         let mut atlas = atlas(Tiles {
             calls: vec![0; TILES],
         });
-        assert!(
-            super::max_page_dimension(&atlas.device) >= 4096,
-            "precondition: the device allows a 4096-texel page"
-        );
+        let limit = super::max_page_dimension(&atlas.device);
+        if limit < 4096 {
+            eprintln!("skipped: the device caps a glyph page at {limit} texels, under 4096");
+            return;
+        }
 
         // One frame, so no slot is evicted: the page grows until it holds them.
         let mut slots = Vec::new();

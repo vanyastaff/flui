@@ -239,24 +239,29 @@ impl GlyphKey {
     /// value.
     pub const SIZE_STEP: f32 = 0.25;
 
-    /// Hinted, default instance, no synthesis. `size` is in device pixels,
-    /// rounded to the nearest multiple of [`Self::SIZE_STEP`]; a positive size
-    /// below half a step rounds up to one step, so a glyph that asked for ink
-    /// keeps it. `-0.0` is stored as `0.0`; a size that is not finite is
-    /// kept as given, and the rasterizer refuses it.
+    /// The size a key made with `size` holds: the nearest multiple of
+    /// [`Self::SIZE_STEP`], a half step rounded away from zero.
+    ///
+    /// A size under half a step, of either sign, rounds to `0.0`, which the
+    /// rasterizer refuses, so a glyph that small draws nothing, as one keyed
+    /// at its exact size inked nothing visible. A negative size from half a
+    /// step down stays negative and is refused too. `-0.0` is held as
+    /// `0.0`, and a size that is not finite is kept as given.
     #[must_use]
-    pub fn new(face: FaceKey, glyph_id: u16, size: f32, x_bin: SubpixelBin) -> Self {
-        let size = if size.is_finite() {
-            let steps = (size / Self::SIZE_STEP).round();
-            if size > 0.0 {
-                steps.max(1.0) * Self::SIZE_STEP
-            } else {
-                // `-0.0 + 0.0` is `+0.0`; a negative size stays negative.
-                steps * Self::SIZE_STEP + 0.0
-            }
+    pub fn rounded_size(size: f32) -> f32 {
+        if size.is_finite() {
+            // `-0.0 + 0.0` is `+0.0`; every other value is unchanged.
+            (size / Self::SIZE_STEP).round() * Self::SIZE_STEP + 0.0
         } else {
             size
-        };
+        }
+    }
+
+    /// Hinted, default instance, no synthesis. `size` is in device pixels,
+    /// held as [`Self::rounded_size`] gives it.
+    #[must_use]
+    pub fn new(face: FaceKey, glyph_id: u16, size: f32, x_bin: SubpixelBin) -> Self {
+        let size = Self::rounded_size(size);
         Self {
             face,
             glyph_id,

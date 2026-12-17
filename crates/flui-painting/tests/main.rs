@@ -159,12 +159,35 @@ fn caret_contract() {
 }
 #[path = "bitmap_strike.rs"]
 mod bitmap_strike;
+#[path = "glyph_key.rs"]
+mod glyph_key;
 
-/// A colour bitmap strike drawn smaller than its size is area-filtered
-/// (ADR-0471 §2).
+/// What a glyph key holds and how the rasterizer draws it: a key's size
+/// step and `COLR` foreground, and a bitmap strike drawn at another size
+/// than its own (ADR-0413 §2, ADR-0416 §5).
 #[test]
-fn a_strike_drawn_smaller_averages_the_texels_each_pixel_covers() {
-    bitmap_strike::a_strike_drawn_smaller_averages_the_texels_each_pixel_covers();
+fn glyph_raster_contract() {
+    run_cases(
+        "glyph_raster",
+        &[
+            (
+                "a_strike_drawn_smaller_averages_the_texels_each_pixel_covers",
+                bitmap_strike::a_strike_drawn_smaller_averages_the_texels_each_pixel_covers,
+            ),
+            (
+                "a_strike_drawn_larger_interpolates_between_its_texels",
+                bitmap_strike::a_strike_drawn_larger_interpolates_between_its_texels,
+            ),
+            (
+                "a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing",
+                glyph_key::a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing,
+            ),
+            (
+                "only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it",
+                glyph_key::only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it,
+            ),
+        ],
+    );
 }
 #[path = "support/cases.rs"]
 mod cases;

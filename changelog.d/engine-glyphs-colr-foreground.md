@@ -1,16 +1,24 @@
 ### Added
 
-- **`flui-painting`**: `RunKey::colr_foreground` keys a glyph with the colour a `COLR` glyph's
-  foreground (`CPAL` index `0xFFFF`) paints in; `GlyphKey::SIZE_STEP` is the quarter pixel a key's
+- **`flui-painting`**: `FontRegistry::colr_foreground` keys a `COLR` glyph whose paint reads the
+  foreground (`CPAL` index `0xFFFF`) with the text's colour, made opaque, and leaves every other
+  key as it was; `GlyphKey::rounded_size` and `GlyphKey::SIZE_STEP` give the quarter pixel a key's
   size is rounded to. The `testing` kit adds `colrv1_foreground_font` and `sbix_strike_font`.
+
+### Changed
+
+- **`flui-painting`**: `ShapedRun::placed_glyphs` keys no `COLR` foreground; the renderer keys it
+  through `FontRegistry::colr_foreground`. A glyph smaller than an eighth of a device pixel keys
+  size zero and draws nothing.
 
 ### Fixed
 
 - **`flui-engine`**: a `COLR` glyph whose layers paint the foreground colour draws in its run's
   colour (the span's, or the paragraph's where the span has none) on the device grid and under a
   rotation or zoom, where it drew grey; a translucent colour weighs it once, as it weighs a
-  rectangle
-  ([ADR-0471](/docs/adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)).
+  rectangle. A colour animation rasterizes such a glyph once per colour and any other glyph, a
+  fade or a text shadow once
+  ([ADR-0413](/docs/adr/ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) §2).
 - **`flui-painting`**: a colour bitmap strike drawn smaller than its size (a 136 ppem emoji at
   16 px) averages every texel each pixel covers, where four bilinear taps aliased.
 - **`flui-engine`**: a glyph atlas page that grows copies the texels it holds instead of

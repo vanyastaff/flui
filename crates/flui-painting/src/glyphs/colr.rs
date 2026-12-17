@@ -383,6 +383,47 @@ impl ColorPainter for BoundsPainter<'_, '_> {
     fn pop_layer(&mut self) {}
 }
 
+/// Whether `glyph_id`'s colour paint in `font` reads the foreground: a solid
+/// fill or a gradient stop of `CPAL` index `0xFFFF`. `false` for a glyph
+/// without a `COLR` entry and for a paint graph that fails to walk, which
+/// the rasterizer draws without its colour paint either. Palette indices are
+/// not variable, so the default instance answers for every instance.
+pub(super) fn paints_foreground(font: &FontRef<'_>, glyph_id: u16) -> bool {
+    let Some(color_glyph) = font.color_glyphs().get(GlyphId::from(glyph_id)) else {
+        return false;
+    };
+    let mut probe = ForegroundProbe { reads: false };
+    color_glyph
+        .paint(LocationRef::default(), &mut probe)
+        .is_ok_and(|()| probe.reads)
+}
+
+/// A paint-graph walk that records whether a brush names the foreground.
+struct ForegroundProbe {
+    reads: bool,
+}
+
+impl ColorPainter for ForegroundProbe {
+    fn push_transform(&mut self, _transform: ColrTransform) {}
+    fn pop_transform(&mut self) {}
+    fn push_clip_glyph(&mut self, _glyph_id: GlyphId) {}
+    fn push_clip_box(&mut self, _clip_box: BoundingBox<f32>) {}
+    fn pop_clip(&mut self) {}
+
+    fn fill(&mut self, brush: Brush<'_>) {
+        self.reads |= match brush {
+            Brush::Solid { palette_index, .. } => palette_index == FOREGROUND_PALETTE_INDEX,
+            Brush::LinearGradient { color_stops, .. }
+            | Brush::RadialGradient { color_stops, .. }
+            | Brush::SweepGradient { color_stops, .. } => color_stops
+                .iter()
+                .any(|stop| stop.palette_index == FOREGROUND_PALETTE_INDEX),
+        };
+    }
+
+    fn push_layer(&mut self, _composite_mode: CompositeMode) {}
+}
+
 struct LayerBuffer {
     mode: CompositeMode,
     /// Premultiplied linear-ish `[r, g, b, a]` in `[0.0, 1.0]`.

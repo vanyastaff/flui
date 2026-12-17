@@ -369,10 +369,11 @@ impl<'a> ShapedRun<'a> {
     /// `round(baseline × scale)` plus the floor of the fraction plus
     /// `dy × scale`; both then add the whole pixels of `whole` and `offset`.
     /// Its bitmap is rasterized at `font_size × scale` rounded to
-    /// [`GlyphKey::SIZE_STEP`]. A glyph of a span with a colour is keyed
-    /// with it as its `COLR` foreground ([`RunKey::colr_foreground`]); a
-    /// renderer that paints the other glyphs in the paragraph's colour keys
-    /// them with that colour the same way.
+    /// [`GlyphKey::SIZE_STEP`] ([`GlyphKey::rounded_size`]). The key carries
+    /// no `COLR` foreground: the colour a glyph is drawn in is the
+    /// renderer's to resolve (the span's, or the paragraph's), and it keys
+    /// the glyph with it through
+    /// [`FontRegistry::colr_foreground`](crate::glyphs::FontRegistry::colr_foreground).
     ///
     /// A glyph's column, row and bin thus depend on the bits of `offset`
     /// alone: two calls with the same `offset` and `whole`s that differ by
@@ -426,12 +427,9 @@ impl<'a> ShapedRun<'a> {
             let x = device_coordinate(base.0 + f64::from(column))?;
             let dy = glyph.dy.mul_add(scale, fraction.1).floor();
             let y = device_coordinate(f64::from(baseline) + base.1 + f64::from(dy))?;
-            let mut glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
+            let glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
                 .with_variation(key.variation)
                 .with_synthesis(synthesis);
-            if let Some(c) = color {
-                glyph_key = key.colr_foreground(glyph_key, c);
-            }
             Some(PlacedGlyph {
                 key: glyph_key,
                 x,

@@ -1402,7 +1402,7 @@ fn colrv1_scaled_color_glyph_filters_premultiplied_without_dark_edge_halo() {
 }
 
 /// A `COLR` glyph that paints `CPAL` index `0xFFFF` paints in its run's
-/// resolved colour (ADR-0471 §2): the span's colour, or the paragraph's
+/// resolved colour (ADR-0413 §2): the span's colour, or the paragraph's
 /// where the span has none, on the device grid at rest and in a distance
 /// field under a rotation. A key without the foreground draws it grey. A
 /// translucent colour weighs the glyph once, as it weighs a rectangle: a

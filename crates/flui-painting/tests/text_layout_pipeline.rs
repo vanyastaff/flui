@@ -235,6 +235,13 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
                 .placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
                 .next()
                 .expect("painted glyph");
+            // The painted glyph's key holds the run's size, rounded to the
+            // key's step; the run holds the resolved size exactly.
+            assert_eq!(
+                glyph.key.size(),
+                flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                "the painted glyph is keyed at its run's size"
+            );
             (run.font_size(), glyph.color)
         })
         .collect();

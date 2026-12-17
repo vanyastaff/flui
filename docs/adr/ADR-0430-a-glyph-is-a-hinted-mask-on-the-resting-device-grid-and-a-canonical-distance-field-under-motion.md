@@ -81,7 +81,8 @@ impl ParagraphRoute {
 
 A run takes `Grid` when the `Ctm` has a `PixelFrame` (its grid is `Direct`: at rest, or moving
 only by translations it carries in whole pixels) whose two scales agree, and the run's device
-size `font_size × scale` is at most `MASK_MAX_DEVICE_SIZE`. Its glyphs are hinted masks placed by
+size `font_size × scale` is at most `MASK_MAX_DEVICE_SIZE`. Its glyphs are hinted masks at that
+size rounded to `GlyphKey::SIZE_STEP`, placed by
 `placed_glyphs` from the frame's whole pixels and the rest frame's fraction, the bits the
 recording key uses (ADR-0425 §3). Every other run takes `Field`: a moving scale, rotation or
 skew, a rotation, skew, reflection or non-uniform scale at rest, a projection, or a device size
