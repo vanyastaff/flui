@@ -75,6 +75,10 @@
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413, ADR-0430, ADR-0067) | не начата | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
+| T46. Тень формы по свёртке | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
+| T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | не начата | нет |
+| T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
+| T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
 
 Порядок задач задаёт раздел «Программа по направлениям». Задача, начатая до него (T1 в
 сессии, которая его строит), доводится до конца и проверяется заново, когда до её направления
@@ -104,17 +108,17 @@
 | 11 | Повреждения и частичный кадр | 17 | M36, M37 | T6, T28 | E: запись предложена | IMPROVE (рисование на месте в одной отправке) | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) |
 | 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | E: запись предложена | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: запись предложена | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
-| 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты в PR #4115; новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
-| 15 | SDF | 7 | M1, M2, M19 | T3 | | | |
-| 16 | Сглаживание | 8 | M8–M11 | T1 | | | |
+| 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
+| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: новая запись не нужна | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
+| 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
 | 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | E: открытые решения в отчёте | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
-| 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: запись нужна (T10, T42) | IMPROVE | нет |
-| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 (T20), ADR-0475 (T21: LCD нет), ADR-0476 (T22) | IMPROVE | нет |
+| 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
+| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: записи предложены; T21 закрыта записью (LCD нет) | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
-| 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись нужна (T12) | REPLACE (путь приложения) | нет |
-| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | E: запись нужна (T44) | IMPROVE | нет |
+| 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись предложена | REPLACE (путь приложения) | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md) |
+| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | E: запись предложена | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
 
 ### Матрица 2027 года
 
@@ -1464,3 +1468,43 @@
 - **Проверка:** readback петли пути, пересекающихся отрезков `Lines` и петли кубической кривой с
   альфой 0,5: пересечение равно телу в пределах 2/255, непрозрачный штрих без изменения числа
   проходов.
+
+### T46. Тень формы по свёртке
+
+- **Что:** тень прямоугольника, скругления и суперэллипса (`shaders/effects/shadow.wgsl`)
+  считается по Левиену с членом наименьшей стороны, как `rrect_blur.frag` Impeller и
+  `blurred_rounded_rect.wesl` Vello. Острый угол даёт произведение двух краёв, а не 0,5.
+  Формула и предел ошибки по замеру записываются в ADR-0427.
+- **Проверка:** readback тени прямоугольника, скругления и суперэллипса против свёртки на CPU:
+  - карточка 40×40 при σ = 12;
+  - плашка 10×10 при σ = 8;
+  - острый угол;
+  - поворот на 90° даёт ту же тень (flutter#192189).
+  Допуск называет тест.
+
+### T47. Покрытие формы уже пикселя
+
+- **Что:** прямоугольник уже пикселя по оси (`fit_edges` даёт `Thin`) и круг или овал меньше
+  пикселя покрываются своей площадью, а не полосой `sdfToAlpha`, которая стремится к 0,5.
+- **Проверка:** readback сумм покрытия против площади:
+  - прямоугольник шириной 0,1, 0,3 и 0,7 пикселя под 0° и 17°;
+  - круг радиуса 0,25 и 0,5 пикселя.
+  Допуск 1/16.
+
+### T48. Цена SDF-шейдера
+
+- **Что:** замер времени на GPU шейдера прямоугольника: обе ветки `select` скругления и
+  суперэллипса в `rect_instanced.wgsl:167-179`, и три поля `clipAlpha` при `clip_id = 0`. По
+  замеру суперэллипс и клип получают свои ключи конвейера, как эллиптический вариант.
+- **Проверка:** перф-сценарий с метками времени до и после; производные остаются в однородном
+  потоке (AGENTS.md).
+- **Зависит от:** T14 (кольцо меток).
+
+### T49. Аналитический штрих с эллиптическими углами
+
+- **Что:** штрих скругления с эллиптическими углами и `draw_drrect` с эллиптическим внешним
+  контуром рисуются аналитическим экземпляром, а не тесселяцией (`shapes.rs:1087`, `bands.rs`), как
+  обещает ADR-0427. Суперэллипс с эллиптическими углами берёт тот же путь или остаётся контуром с
+  записью в `docs/gaps.md`. Запись `docs/gaps.md:811` закрывается.
+- **Проверка:** readback штриха и рамки с четырьмя независимыми эллиптическими углами под
+  поворотом и неравным масштабом против эталона контура (AGENTS.md, «Review guidelines»).
