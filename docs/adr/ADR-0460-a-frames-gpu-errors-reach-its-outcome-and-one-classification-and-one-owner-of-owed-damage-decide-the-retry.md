@@ -97,6 +97,13 @@ window is a `CrossThreadMutex<Option<OpenWindow>>`, locked twice per frame and o
   (`GpuFault`: `OutOfMemory`, `Validation`, `Internal`) and wgpu's message. Later errors are
   counted, not kept. On any other thread, or with no window open, it logs as today. The message is
   the only allocation, made on the error path.
+- The `flui-encode` worker records a frame's side recordings (3D scenes) on its own thread
+  (`frame/encode_worker.rs:305-313`), where the window does not reach. Each job opens a window of
+  its own on the worker, keyed by the frame's ticket, and its answer carries the first fault it
+  captured; the frame folds it into its window before `fault()` is read, and it takes precedence
+  over the `Validation` error the submit re-reports for the same command buffer. Without
+  it an out-of-memory error in a scene's `create_buffer` would surface only as an invalid command
+  buffer at submit, classified `Validation`.
 - `FrameScope::fault(&self) -> Option<&CapturedFault>` is read after the frame's last submit and
   before its commit. With a fault, the frame does not commit its retained candidate, keeps its
   full-frame mark, drops its acquired texture unpresented, and returns
@@ -156,7 +163,11 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
 - **Raster side:** the slot's `DamageTracker` owns what its next frame must draw: rectangles, a
   full repaint as `Option<FullReason>`, and (ADR-0459 §4) the overlay rectangles.
   `FrameProtocol::force_full_next_frame` becomes the tracker's in-flight mark: a frame that begins
-  arms it, and only a commit after a window with no fault withdraws it.
+  arms it, and only a commit after a window with no fault withdraws it. The tracker's `plan` is a
+  read: it changes nothing, so `present` may ask twice. A frame takes the plan it draws as a
+  `FramePlan` value, and `presented(plan)` pays off that plan alone: rectangles and a full repaint
+  marked while the frame ran (a "target went" event, ADR-0461 §4; an external texture registered,
+  ADR-0463 §3) stay owed. `DamageTracker::reset`, the whole wipe, goes.
 - The host's `RasterBase` is not a debt: it records what the screen shows, the base the next
   frame is diffed against.
 
@@ -176,6 +187,10 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
 
 ### Confirmation
 
+- A test that a full repaint marked while a frame runs is still owed after `presented(plan)`,
+  and that asking `plan` twice changes nothing.
+- A test that `FrameErrors::inject` on the encode worker's window during a 3D scene's job makes
+  the frame's fault `OutOfMemory`, not `Validation`.
 - **Each row of §2**, by `FrameErrors::inject` in an executor test: the first faulted frame
   settles `Retry`, is neither presented nor committed, and the next frame is full with a reset
   painter; the second settles `Failed`; the third settles `DeviceLost` with the domain lost; a
