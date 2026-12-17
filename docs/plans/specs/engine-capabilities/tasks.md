@@ -1194,8 +1194,8 @@
   сигму (`a_gaussian_pass_draws_the_sigma_it_is_given`,
   `a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it`,
   `an_animated_sigma_draws_one_width_across_each_route_change`: ширина на сигму по обе стороны
-  смены маршрута на 12 расходится не больше 1,2 %, а проход без расширения сигмы ядра
-  расходится с пирамидой на 1,7 %; на смене глубины пирамиды не больше 2 %, на lavapipe 1,3 %);
+  смены маршрута меняется меньше чем на один 8-битный уровень края, 1/(255 φ(1)) ≈ 1,6 %: проход
+  без расширения сигмы ядра расходится с пирамидой на 1,7 %, смена глубины на lavapipe на 1,3 %);
   `MAX_MORPHOLOGY_RADIUS` читают `apply_morphology`,
   `support_radius` и замыкание (`a_morphology_of_radius_600_draws_what_the_plan_says`,
   `a_morphology_past_its_limit_reaches_the_limit`); замыкание размытия фона в любом режиме
