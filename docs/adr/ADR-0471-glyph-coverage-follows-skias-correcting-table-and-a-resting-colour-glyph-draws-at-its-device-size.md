@@ -115,7 +115,7 @@ which carries the run's resolved colour as the COLR foreground.
 - Bad, because a glyph fragment samples one more texture.
 - Bad, because a colour glyph's key changes with its foreground colour, so a colour animation of
   COLR text rasterises each colour.
-- Neutral: LCD masks and SVG glyphs are not decided here; each needs its own record.
+- Neutral: LCD masks are decided by ADR-0475 (text stays grayscale) and SVG glyphs by ADR-0476.
 
 ### Confirmation
 
