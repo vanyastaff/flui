@@ -356,7 +356,8 @@ fn take_orders(orders: &mpsc::Receiver<Order>, waiting: &mut VecDeque<Order>) ->
 
 /// The worker's loop: the answers to orders before deferred pipelines, the
 /// orders looked at before each of either, the cache saved after each
-/// hand-over and when nothing is left.
+/// hand-over and when nothing is left, and [`report_idle`] once every order
+/// taken is built.
 ///
 /// The worker holds one set per format, the fullest there is on its side:
 /// every answer and every hand-over is a copy of it.
@@ -373,7 +374,8 @@ fn work(
     let mut growing: VecDeque<Growing> = VecDeque::new();
     // Whether anything was built or ordered since the last save.
     let mut unsaved = false;
-    #[cfg(test)]
+    // How many orders the worker has taken, and how many it had built when it
+    // last went idle.
     let (mut taken, mut settled) = (0_u64, 0_u64);
     loop {
         if !take_orders(orders, &mut waiting) {
@@ -384,11 +386,12 @@ fn work(
             save(domain, store);
         }
         if idle {
-            #[cfg(test)]
             if settled < taken {
                 settled = taken;
+                report_idle(settled);
                 // Nobody takes this once the context has gone, and then the
                 // orders are closed too.
+                #[cfg(test)]
                 let _ = hand_over.send(Warmed::Settled(settled));
             }
             match orders.recv() {
@@ -398,11 +401,9 @@ fn work(
             continue;
         }
         if let Some(order) = waiting.pop_front() {
+            taken += 1;
             #[cfg(test)]
-            {
-                taken += 1;
-                assert!(!order.panics, "injected panic in a pipeline warm-up");
-            }
+            assert!(!order.panics, "injected panic in a pipeline warm-up");
             #[cfg(test)]
             let closes = order.closes;
             // A pipeline a frame built since the last save reaches the
@@ -498,6 +499,23 @@ fn work(
         if finished {
             growing.pop_front();
         }
+    }
+}
+
+/// Reports, at debug level, that the worker has built the `orders` it has
+/// taken so far and saved the pipeline cache, where it has one, and now waits
+/// for the next order with nothing left to build. A subscriber is user code:
+/// its panic costs the report, not the worker.
+fn report_idle(orders: u64) {
+    let mut caught = FirstPanic::new();
+    caught.contain(|| {
+        tracing::debug!(
+            orders,
+            "the pipeline warm-up has built every order and waits for the next"
+        );
+    });
+    if let Some(payload) = caught.into_payload() {
+        discard_payload(payload);
     }
 }
 
@@ -694,6 +712,64 @@ mod tests {
             "the answer to the order comes ahead of the grown sets"
         );
         assert!(!warmup.owes_library());
+    }
+
+    /// The worker reports on its own thread, once per idle, that it has built
+    /// every order and waits for the next: after a whole key space, not after
+    /// each of its pipelines, and again after a later order. An application's
+    /// test of an idle window waits for the report.
+    ///
+    /// Red-check: leave `report_idle` out of `work` and nothing is reported;
+    /// report after each deferred pipeline and the first order reports many
+    /// times.
+    #[test]
+    fn the_worker_reports_each_time_it_has_built_every_order() {
+        let Some(domain) = domain_or_skip("warm-up idle report") else {
+            return;
+        };
+        let (orders, taken) = mpsc::channel();
+        let (hand_over, built) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            flui_testing::log_capture::capture(|| super::work(&domain, None, &taken, &hand_over)).1
+        });
+        let settle = |through: u64| loop {
+            match built.recv() {
+                Ok(Warmed::Settled(settled)) => {
+                    assert_eq!(settled, through, "one order is built at a time");
+                    break;
+                }
+                Ok(Warmed::Library(_) | Warmed::Set(..)) => {}
+                Err(mpsc::RecvError) => panic!("the worker ended before it settled"),
+            }
+        };
+        for (through, (format, scope, start)) in (1_u64..).zip([
+            (FORMAT, WarmupScope::EveryKey, WarmupStart::Library),
+            (SECOND, WarmupScope::FirstFrame, WarmupStart::Set),
+        ]) {
+            orders
+                .send(Order {
+                    format,
+                    scope,
+                    start,
+                    panics: false,
+                    closes: None,
+                })
+                .expect("the worker takes orders");
+            settle(through);
+        }
+        drop(orders);
+        let log = worker.join().expect("the worker ends without a panic");
+        let reports: Vec<Option<&str>> = log
+            .records()
+            .iter()
+            .filter(|record| record.contains("waits for the next"))
+            .map(|record| record.field("orders"))
+            .collect();
+        assert_eq!(
+            reports,
+            [Some("1"), Some("2")],
+            "one report per idle, each counting the orders built: {log}"
+        );
     }
 
     /// An order that arrives while a key space is being built is answered
