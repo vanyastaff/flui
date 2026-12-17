@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 use crate::{
     pipelines::{PipelineDevice, set::PipelineSet},
-    resources::{mipmap::GpuMipmapGenerator, texture_cache::IMAGE_TEXTURE_FORMAT},
+    resources::mipmap::GpuMipmapGenerator,
 };
 
 /// The pipeline sets of one painter, one per target format it has drawn to
@@ -48,7 +48,7 @@ impl PipelineLibrary {
         Self {
             sets: vec![(format, set)],
             current: 0,
-            mipmaps: GpuMipmapGenerator::new(gpu, IMAGE_TEXTURE_FORMAT),
+            mipmaps: GpuMipmapGenerator::new(gpu),
         }
     }
 

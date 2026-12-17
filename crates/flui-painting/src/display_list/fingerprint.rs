@@ -453,6 +453,8 @@ impl<S: Sink> Fingerprint<S> {
             self.0.write_usize(image.data_ptr());
             return;
         }
+        // The size and the byte count `bytes` writes fix the depth: an `Rgba16Float`
+        // image takes twice the bytes of an RGBA8 one of its size.
         self.bytes(image.data());
         self.tag(&image.ktx2());
         if let Some(ktx2) = image.ktx2() {

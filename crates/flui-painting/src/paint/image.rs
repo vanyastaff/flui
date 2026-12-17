@@ -12,9 +12,44 @@ use crate::{
 };
 use flui_foundation::geometry::Size;
 
+/// How an [`Image`] stores its pixels (ADR-0470 §3): both straight-alpha, row-major,
+/// in the working encoding (extended-range sRGB).
+///
+/// # Examples
+///
+/// ```
+/// use flui_painting::{paint::{Image, ImagePixels}, styling::Color};
+///
+/// assert_eq!(Image::solid_color(2, 2, Color::RED).pixels(), ImagePixels::Rgba8);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum ImagePixels {
+    /// Four bytes a pixel, each channel in `0..=255`: an image inside sRGB.
+    #[default]
+    Rgba8,
+    /// Eight bytes a pixel, each channel an IEEE 754 half float, little-endian: an
+    /// image wider than sRGB, whose channels leave `0.0..=1.0`.
+    Rgba16Float,
+}
+
+impl ImagePixels {
+    /// The bytes one pixel takes.
+    #[inline]
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8 => 4,
+            Self::Rgba16Float => 8,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ImageInner {
     data: Vec<u8>,
+    pixels: ImagePixels,
     ktx2: Option<Arc<Ktx2Image>>,
 }
 
@@ -48,9 +83,10 @@ pub struct Image {
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("Image", 3)?;
+        let mut s = serializer.serialize_struct("Image", 4)?;
         s.serialize_field("width", &self.width)?;
         s.serialize_field("height", &self.height)?;
+        s.serialize_field("pixels", &self.inner.pixels)?;
         s.serialize_field("data", &self.inner.data)?;
         s.end()
     }
@@ -63,11 +99,14 @@ impl<'de> serde::Deserialize<'de> for Image {
         struct ImageRepr {
             width: u32,
             height: u32,
+            #[serde(default)]
+            pixels: ImagePixels,
             data: Vec<u8>,
         }
 
         let repr = <ImageRepr as serde::Deserialize>::deserialize(deserializer)?;
-        Self::try_from_rgba8(repr.width, repr.height, repr.data).map_err(serde::de::Error::custom)
+        Self::try_from_pixels(repr.width, repr.height, repr.data, repr.pixels)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -75,38 +114,45 @@ impl<'de> serde::Deserialize<'de> for Image {
 /// response body: 256 MiB. A longer one is refused before it is buffered.
 pub const MAX_ENCODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Why RGBA8 pixel data was rejected by [`Image::try_from_rgba8`].
+/// Why pixel data was rejected by [`Image::try_from_rgba8`] or [`Image::try_from_pixels`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImageDataError {
-    /// `width * height * 4` doesn't fit in `usize`.
-    #[error("{width}x{height} RGBA8 byte count overflows usize")]
+    /// `width * height` times the bytes a pixel takes doesn't fit in `usize`.
+    #[error("{width}x{height} pixels' byte count overflows usize")]
     SizeOverflow {
         /// Requested width in pixels.
         width: u32,
         /// Requested height in pixels.
         height: u32,
     },
-    /// The buffer length isn't `width * height * 4`.
-    #[error("{width}x{height} RGBA8 needs {expected} bytes, got {actual}")]
+    /// The buffer length isn't `width * height` times the bytes a pixel takes.
+    #[error("{width}x{height} pixels need {expected} bytes, got {actual}")]
     LengthMismatch {
         /// Requested width in pixels.
         width: u32,
         /// Requested height in pixels.
         height: u32,
-        /// `width * height * 4`.
+        /// `width * height` times [`ImagePixels::bytes_per_pixel`].
         expected: usize,
         /// `data.len()`.
         actual: usize,
     },
+    /// A `Rgba16Float` channel is not a finite number, or an alpha lies outside
+    /// `0.0..=1.0`.
+    #[error("pixel {pixel} holds a channel that is not finite, or an alpha outside 0..=1")]
+    ChannelOutOfRange {
+        /// The index of the first such pixel, in row-major order.
+        pixel: usize,
+    },
 }
 
-/// `width * height * 4` in `usize`, or `None` on overflow.
-fn rgba8_byte_len(width: u32, height: u32) -> Option<usize> {
+/// `width * height * bytes_per_pixel` in `usize`, or `None` on overflow.
+fn pixel_byte_len(width: u32, height: u32, pixels: ImagePixels) -> Option<usize> {
     usize::try_from(width)
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?
-        .checked_mul(4)
+        .checked_mul(pixels.bytes_per_pixel())
 }
 
 impl Default for Image {
@@ -117,6 +163,7 @@ impl Default for Image {
             height: 0,
             inner: Arc::new(ImageInner {
                 data: Vec::new(),
+                pixels: ImagePixels::Rgba8,
                 ktx2: None,
             }),
         }
@@ -164,8 +211,38 @@ impl Image {
     /// `usize`; [`ImageDataError::LengthMismatch`] if it does but differs from
     /// `data.len()`.
     pub fn try_from_rgba8(width: u32, height: u32, data: Vec<u8>) -> Result<Self, ImageDataError> {
-        let expected =
-            rgba8_byte_len(width, height).ok_or(ImageDataError::SizeOverflow { width, height })?;
+        Self::try_from_pixels(width, height, data, ImagePixels::Rgba8)
+    }
+
+    /// Creates an image of `pixels` stored as `data` in the working encoding
+    /// (extended-range sRGB, straight alpha, ADR-0470 §3). A decode wider than sRGB
+    /// builds its `Rgba16Float` image here, and so can an image provider.
+    ///
+    /// ```
+    /// use flui_painting::paint::{Image, ImagePixels};
+    ///
+    /// // One pixel of extended-range red (1.25, -0.25, 0.0) at full alpha, as half floats.
+    /// let bits: [u16; 4] = [0x3D00, 0xB400, 0x0000, 0x3C00];
+    /// let data: Vec<u8> = bits.iter().flat_map(|channel| channel.to_le_bytes()).collect();
+    /// let image = Image::try_from_pixels(1, 1, data, ImagePixels::Rgba16Float)
+    ///     .expect("eight bytes of finite channels");
+    /// assert_eq!(image.pixels(), ImagePixels::Rgba16Float);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`ImageDataError::SizeOverflow`] if `width * height` times the bytes a pixel
+    /// takes doesn't fit in `usize`; [`ImageDataError::LengthMismatch`] if it does but
+    /// differs from `data.len()`; [`ImageDataError::ChannelOutOfRange`] for a
+    /// `Rgba16Float` channel that is not finite or an alpha outside `0.0..=1.0`.
+    pub fn try_from_pixels(
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        pixels: ImagePixels,
+    ) -> Result<Self, ImageDataError> {
+        let expected = pixel_byte_len(width, height, pixels)
+            .ok_or(ImageDataError::SizeOverflow { width, height })?;
         if data.len() != expected {
             return Err(ImageDataError::LengthMismatch {
                 width,
@@ -174,10 +251,25 @@ impl Image {
                 actual: data.len(),
             });
         }
+        if pixels == ImagePixels::Rgba16Float
+            && let Some(pixel) = data.as_chunks::<8>().0.iter().position(|pixel| {
+                let channel = |at: usize| {
+                    super::half_float::decode(u16::from_le_bytes([pixel[at], pixel[at + 1]]))
+                };
+                !(0..3).all(|index| channel(index * 2).is_finite())
+                    || !(0.0..=1.0).contains(&channel(6))
+            })
+        {
+            return Err(ImageDataError::ChannelOutOfRange { pixel });
+        }
         Ok(Self {
             width,
             height,
-            inner: Arc::new(ImageInner { data, ktx2: None }),
+            inner: Arc::new(ImageInner {
+                data,
+                pixels,
+                ktx2: None,
+            }),
         })
     }
 
@@ -202,6 +294,7 @@ impl Image {
             height,
             inner: Arc::new(ImageInner {
                 data: rgba0,
+                pixels: ImagePixels::Rgba8,
                 ktx2: Some(Arc::new(ktx2)),
             }),
         }
@@ -243,13 +336,22 @@ impl Image {
         Size::new(f64::from(self.width), f64::from(self.height))
     }
 
-    /// Returns a reference to the pixel data.
-    ///
-    /// The data is in RGBA8 format (4 bytes per pixel, row-major order).
+    /// Returns a reference to the pixel data, row-major, in the format
+    /// [`pixels`](Self::pixels) names: RGBA8 (4 bytes per pixel), or for an image
+    /// wider than sRGB four little-endian half floats (8 bytes per pixel).
     #[inline]
     #[must_use]
     pub fn data(&self) -> &[u8] {
         &self.inner.data[..]
+    }
+
+    /// How [`data`](Self::data) stores the pixels: [`ImagePixels::Rgba8`] for an
+    /// image inside sRGB, [`ImagePixels::Rgba16Float`] for a decode wider than it
+    /// (ADR-0470 §3).
+    #[inline]
+    #[must_use]
+    pub fn pixels(&self) -> ImagePixels {
+        self.inner.pixels
     }
 
     /// Returns a stable pointer-based identity for this image.
@@ -281,8 +383,8 @@ impl Image {
     /// in `usize`.
     #[inline]
     pub fn try_solid_color(width: u32, height: u32, color: Color) -> Result<Self, ImageDataError> {
-        let byte_len =
-            rgba8_byte_len(width, height).ok_or(ImageDataError::SizeOverflow { width, height })?;
+        let byte_len = pixel_byte_len(width, height, ImagePixels::Rgba8)
+            .ok_or(ImageDataError::SizeOverflow { width, height })?;
         let pixel = color.to_rgba8();
         let data: Vec<u8> = pixel.iter().copied().cycle().take(byte_len).collect();
 

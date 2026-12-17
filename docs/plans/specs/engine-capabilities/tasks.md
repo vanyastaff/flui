@@ -39,7 +39,7 @@
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
-| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | не начата | нет |
+| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | в работе: половина ADR-0470 построена (`Color::display_p3`, ICC через `moxcms`, `ImagePixels::Rgba16Float`, дизеринг градиентов, глубокая пара `WideGamut`, белый PQ из отчёта дисплея); осталась ADR-0477 | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
@@ -488,6 +488,21 @@
     `a_refused_gain_map_keeps_its_base`.
 - **Проверка:** тесты, названные в разделах подтверждения ADR-0470 и ADR-0477; строки паритета
   для HDR- и P3-дисплеев и устройства Android с Ultra HDR.
+- **Половина ADR-0470 построена.** Ловушки ADR-0470 держат: `color_extended_range_is_finite_and_hashable`
+  (`color_contract`), `paint_fingerprint_distinguishes_extended_colours` (`recording_contract`),
+  `an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
+  `a_float_image_is_bounded_at_its_stored_depth`, `a_float_image_refuses_a_channel_that_is_not_finite`,
+  `a_reduced_icc_tagged_png_converts_at_its_size`, `a_grey_profile_converts_at_decode`,
+  `a_float_sky_projects_its_own_radiance`, `an_image_serde_form_carries_its_pixels`
+  (`image_profile_contract`), `a_dithered_ramp_tracks_the_exact_ramp`,
+  `display_p3_red_keeps_its_gamut_in_a_wide_target`, `a_wide_image_keeps_its_range_on_a_float_target`,
+  `a_wide_image_with_a_mip_chain_keeps_its_range`, `wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces`
+  (`tests/hdr_readback.rs`), `wide_gamut_prefers_a_deeper_p3_pair`, `pq_white_follows_the_display`,
+  `the_presentation_blit_places_pq_white_at_the_display_white` (`surface/color.rs`),
+  `a_float_frame_is_refused_and_keeps_the_previous_image` (`resources/external_textures.rs`),
+  `a_spring_keeps_a_display_p3_colour_wide` (`flui-animation`, `animated_value`); комментарий у `paint/image_decode.rs:decode_at` и запись про AVIF, HEIF и
+  JPEG XL в `docs/gaps.md`. `cICP` PNG не читается: `image` его не отдаёт, и PNG пойдёт через `png`
+  с ADR-0477 §1. T10 остаётся открытой для ADR-0477.
 
 ### T11. Нативные поверхности на каждой платформе
 

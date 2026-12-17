@@ -300,6 +300,33 @@ fn color_motion_publishes_fractional_running_samples() {
     assert_eq!(view.value(), Color::WHITE);
 }
 
+/// A spring between two Display P3 colours runs outside sRGB on every frame,
+/// as `Color::lerp` between them does.
+fn a_spring_keeps_a_display_p3_colour_wide() {
+    use flui_painting::styling::Color;
+    let driver = VsyncDriver::new();
+    let registry = driver.vsync().clone();
+    let mut clock = MotionClock::new();
+    let red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let green = Color::display_p3(0.0, 1.0, 0.0, 1.0);
+    let spring = MotionSpec::Spring(
+        SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),
+    );
+    let mut value = AnimatedValue::try_new(red, spring, Some(&registry)).unwrap();
+    let view = value.animation();
+    let run = value.animate_to(green).unwrap();
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    for millis in [1, 50, 150, 400] {
+        driver.tick_all(&clock.frame(Duration::from_millis(millis)));
+        let sample = view.value();
+        assert!(run.is_pending(), "{millis}ms: the spring still runs");
+        assert!(sample.is_extended(), "{millis}ms: {sample:?}");
+    }
+    driver.tick_all(&clock.frame(Duration::from_secs(10)));
+    assert!(run.is_complete());
+    assert_eq!(view.value(), green);
+}
+
 fn admitting_motion_preserves_the_exact_displayed_origin() {
     use flui_foundation::Listenable;
     use flui_painting::styling::Color;
@@ -985,6 +1012,10 @@ fn owning_animated_value_contract() {
         (
             "color motion publishes fractional running samples",
             color_motion_publishes_fractional_running_samples,
+        ),
+        (
+            "a spring keeps a display p3 colour wide",
+            a_spring_keeps_a_display_p3_colour_wide,
         ),
         (
             "owner release stops remaining callouts",

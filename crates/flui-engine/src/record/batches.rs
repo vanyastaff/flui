@@ -218,7 +218,8 @@ pub(crate) struct DrawBatcher {
     pub(super) scratch_indices: Vec<u32>,
 
     /// Reusable deduplication map for 3D live `DisplayList` surfaces.
-    pub(crate) spatial_dedup: rustc_hash::FxHashMap<(usize, u32, u32, [u8; 4]), u16>,
+    pub(crate) spatial_dedup:
+        rustc_hash::FxHashMap<(usize, u32, u32, flui_painting::styling::Color), u16>,
 
     /// Recycled isolated 2D state stacks for live 3D surface recording.
     pub(crate) isolated_state: Vec<(GpuStateStack, crate::layers::compositor::LayerCompositor)>,
