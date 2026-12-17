@@ -440,6 +440,65 @@ impl tracing::Subscriber for PanickingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
+/// A `tracing` subscriber that counts the events whose `event` field is
+/// `name`, into a count the test reads after the subscriber is gone.
+pub(crate) struct EventCounter {
+    name: &'static str,
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl EventCounter {
+    /// Counts the events named `name` into `count`.
+    pub(crate) fn new(
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self { name, count }
+    }
+}
+
+impl tracing::Subscriber for EventCounter {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Named<'a>(&'a str, bool);
+        impl tracing::field::Visit for Named<'_> {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" && value == self.0 {
+                    self.1 = true;
+                }
+            }
+
+            fn record_debug(
+                &mut self,
+                _field: &tracing::field::Field,
+                _value: &dyn std::fmt::Debug,
+            ) {
+            }
+        }
+        let mut named = Named(self.name, false);
+        event.record(&mut named);
+        if named.1 {
+            self.count
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;

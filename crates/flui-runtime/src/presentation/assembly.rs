@@ -126,6 +126,7 @@ impl PresentationState {
             gesture_profiles,
             platform,
             occluded_surface,
+            background: opening_background,
         } = window.into();
         let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
         pipeline.withdraw_layout();
@@ -247,6 +248,10 @@ impl PresentationState {
         vsync_driver.set_build_phase(Some(
             widgets.with_build_owner(flui_view::__runtime::BuildOwner::build_phase),
         ));
+        let presentation_request_frame: Rc<dyn Fn()> = {
+            let request_frame = Arc::clone(&request_frame);
+            Rc::new(move || request_frame())
+        };
         let request_animation_frame = Arc::clone(&request_frame);
         let animation_owner = Rc::downgrade(&alive);
         vsync_driver.set_frame_requester(Some(Rc::new(move || {
@@ -407,6 +412,8 @@ impl PresentationState {
             motion_clock: RefCell::new(MotionClock::new()),
             clock: frame_clock,
             redraw_poked,
+            request_frame: presentation_request_frame,
+            opening_background,
             last_segment_span: Cell::new(None),
             segment_phases: Cell::new(FramePhaseDurations::default()),
             tree_revision: Cell::new(TreeRevision::ZERO),
@@ -575,6 +582,8 @@ impl PresentationState {
             motion_clock: RefCell::new(MotionClock::new()),
             clock: FrameClock::new(),
             redraw_poked: Arc::new(AtomicBool::new(false)),
+            request_frame: Rc::new(|| {}),
+            opening_background: flui_painting::styling::OpaqueColor::WHITE,
             last_segment_span: Cell::new(None),
             segment_phases: Cell::new(FramePhaseDurations::default()),
             tree_revision: Cell::new(TreeRevision::ZERO),

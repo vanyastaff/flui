@@ -126,7 +126,7 @@ impl SurfaceBlitter {
         &mut self,
         working: &wgpu::Texture,
         surface_view: &wgpu::TextureView,
-        surface_format: wgpu::TextureFormat,
+        (surface_format, clear): (wgpu::TextureFormat, crate::frame::clear::ClearColor),
         transform: OutputTransform,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
@@ -182,7 +182,10 @@ impl SurfaceBlitter {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    // The frame's clear colour (ADR-0469 §2); the blit covers
+                    // every texel, so the clear decides only what an
+                    // uncovered texel would show.
+                    load: wgpu::LoadOp::Clear(clear.wgpu()),
                     store: wgpu::StoreOp::Store,
                 },
             })],

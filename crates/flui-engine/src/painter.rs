@@ -131,6 +131,11 @@ pub struct FramePainter {
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
 
+    /// The clears the passes of a partial frame open with, in pass order and
+    /// at most one per rect of its region: drawn in the pass that seeds the
+    /// 4x target, before any item (`clear_background`).
+    background_clears: Vec<crate::record::command_ir::BackgroundClearOp>,
+
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
     /// batcher, so a [`RecordTarget`] borrows it while the batcher is borrowed.
@@ -262,6 +267,7 @@ impl FramePainter {
         }
         self.current_segment.clear_for_new_frame();
         self.draw_order.clear();
+        self.background_clears.clear();
         self.state.reset();
         self.compositor.reset();
         self.suppressed_layer_depth = 0;
@@ -381,6 +387,7 @@ impl FramePainter {
             track_time: flui_layer::TrackTime::REST,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
+            background_clears: Vec::new(),
             segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
@@ -684,6 +691,21 @@ impl FramePainter {
             Some(tex) => crate::frame::RenderTarget::sampleable(msaa.view(), destination.view, tex),
             None => crate::frame::RenderTarget::view_only(msaa.view(), destination.view),
         };
+        // The seed pass resolves into the destination when no item follows it,
+        // or when its clears must be in the destination before the first item
+        // copies it: a backdrop or a blend that reads the destination inside a
+        // cleared rect blends over the background, not the retained pixels.
+        // Otherwise the first item's pass resolves them, so the seed pass
+        // stores its samples only.
+        let seed_target = if items.is_empty() {
+            target
+        } else if !self.background_clears.is_empty()
+            && !crate::replay::first_pass_resolves_before_a_read(&self.device, &items)
+        {
+            target.with_ops(wgpu::StoreOp::Store, true)
+        } else {
+            target.intermediate()
+        };
         let effective_load = match (initial_load, destination.texture) {
             (wgpu::LoadOp::Clear(color), _) => wgpu::LoadOp::Clear(color),
             (wgpu::LoadOp::DontCare(token), _) => wgpu::LoadOp::DontCare(token),
@@ -714,21 +736,35 @@ impl FramePainter {
                         depth_or_array_layers: 1,
                     },
                 );
-                self.replay.seed_msaa_from_texture(
+                // The seed pass also draws the partial frame's clears, so
+                // they open no pass of their own.
+                self.replay.seed_msaa(
                     &self.device,
                     &self.queue,
-                    self.pipelines.current(),
+                    self.pipelines.current_mut(),
                     &mut self.resources,
                     msaa_size,
                     encoder,
-                    target.intermediate(),
+                    seed_target,
                     seed_copy.view(),
+                    &self.background_clears,
                 );
                 self.resources.layer_texture_pool_mut().release(seed_copy);
                 wgpu::LoadOp::Load
             }
-            (wgpu::LoadOp::Load, None) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            (wgpu::LoadOp::Load, None) => {
+                // Only the frame protocol records clears, and it hands every
+                // partial frame a sampleable destination (`FramePresenter`).
+                debug_assert!(
+                    self.background_clears.is_empty(),
+                    "BUG: a partial frame's clears reached a destination with no texture"
+                );
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            }
         };
+        // A cleared attachment already holds the frame's background, which
+        // only a loaded one needs its clears for.
+        self.background_clears.clear();
         let result = encoder.with_debug_group("FLUI Frame", |encoder| {
             self.replay.submit(
                 &mut items,
@@ -1032,6 +1068,24 @@ impl FramePainter {
             glyph_atlas: &mut self.glyph_atlas,
             resources: &mut self.resources,
         }
+    }
+
+    /// Writes `clear` over every texel the current scissor admits, whatever
+    /// the target holds there: the clear a pass of a partial frame opens with
+    /// (`damage::begin_partial`). It is drawn with blending off, so a
+    /// transparent clear writes alpha 0 over retained content and needs no
+    /// dual-source blending (ADR-0469 §2), and it is drawn in the pass that
+    /// seeds the 4x target from the retained image, so a partial frame opens
+    /// no pass for it. Every clear of the frame is drawn there, before any
+    /// content: the region's rects are pairwise disjoint
+    /// ([`flui_layer::Region`]), so no pass's content falls under another
+    /// pass's clear.
+    pub(crate) fn clear_background(&mut self, clear: crate::frame::clear::ClearColor) {
+        self.background_clears
+            .push(crate::record::command_ir::BackgroundClearOp {
+                scissor: self.state.current_scissor(),
+                color: clear.rgba(),
+            });
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {

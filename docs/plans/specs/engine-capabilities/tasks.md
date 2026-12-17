@@ -71,7 +71,7 @@
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | не начата | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, предложен | не начата | T13 |
-| T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), предложен | не начата | нет |
+| T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
@@ -1514,10 +1514,42 @@
     `windows/window.rs` в месте применения Mica;
   - цвет окна не входит в `flui-platform`: `WindowControl` не называет типов рисования →
     комментарий у `WindowSource` в `flui-view/src/window_handle.rs`;
-  - предупреждение о понижении один раз на `SurfaceGeneration`, не на каждый `configure` →
-    `downgraded_transparent_clears_to_fallback_once`.
+  - предупреждение о понижении один раз на подключённую поверхность, не на каждый `configure` →
+    `downgraded_transparent_clears_to_fallback_once` и
+    `a_window_clears_its_frames_to_the_background_its_surface_can_show`.
 - **Проверка:** тесты, названные в разделе подтверждения ADR-0469; строки паритета окна с
   материалом на Windows 11 и macOS.
+- **Сделано:** версия сцены несёт `SceneBackground` (`flui-layer`, `scene/background.rs`), смена
+  его даёт `Full(BackgroundChanged)`
+  (`a_background_change_is_a_patch_and_damages_the_whole_frame`); среда UI выводит его из цвета
+  `WindowHandle` и `WindowState::backdrop` и просит кадр при смене любого
+  (`background_change_publishes_and_damages_whole_frame`); хук смены фона идёт после записи
+  состояния, и его паника ничего не теряет (`a_panicking_background_hook_loses_no_state`). Цвет
+  ставят `AppConfig::background` через одну функцию всех раннеров
+  (`a_configured_background_is_the_first_frame_s`), `WindowBackground`
+  (`a_window_clears_to_the_colour_its_view_hands_it`) и темы
+  (`the_window_clears_to_the_theme_surface`, `the_window_clears_to_the_scaffold_background`).
+  Каждая очистка читает `frame::clear::ClearColor` кадра: полная, частичная
+  (`replay::background_clear`, один треугольник под ножницами без смешивания, рисуется в проходе
+  засева 4x-цели, так что частичный кадр остаётся в двух проходах:
+  `a_frame_counts_the_gpu_work_it_encodes`; проход засева разрешается в цель, если первый
+  элемент читает цель до своего разрешения:
+  `a_destination_reading_first_draw_sees_the_damage_cleared`), офскрин, headless и блит показа
+  окна (`transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
+  `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`,
+  `opaque_background_and_headless_default`). Режим альфы выбирается при подключении по
+  `SlotConfig::may_show_material`, который ставит доступность материала окна
+  (`alpha_mode_is_chosen_at_attach`,
+  `a_window_slot_shows_a_material_only_where_the_window_can_draw_one`); прозрачный фон без
+  `PreMultiplied` очищается в `fallback`, предупреждение `background_downgraded` один раз на
+  подключённую поверхность, флаг сбрасывает `WindowSlot::release`
+  (`downgraded_transparent_clears_to_fallback_once`,
+  `a_window_clears_its_frames_to_the_background_its_surface_can_show`). `backdrop` ставят Win32
+  и AppKit чтением того, что рисует система, после каждой записи, headless по своей политике,
+  остальные хосты `false` (`the_backdrop_follows_every_material_the_host_draws`, тесты
+  `windows/backdrop.rs`); запись и повтор его сохраняют
+  (`backdrop_snapshots_keep_their_wire_values_and_replay`). Протокол 0.50. Прозрачный кадр над Mica и материалом AppKit не прогонялся: строка паритета
+  `backdrop-material-transparency-corners`.
 
 ### T41. Кэш текстур на учёте ADR-0461
 

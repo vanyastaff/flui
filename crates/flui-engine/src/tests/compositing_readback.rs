@@ -651,6 +651,7 @@ fn optimized_fxc_tessellated_clip_readback() {
                 &scene,
                 None,
                 crate::record::cache::CachePolicy::Enabled,
+                crate::frame::clear::ClearColor::default(),
             )
             .expect("optimized FXC scene records through the window frame path");
         let mut encoder =

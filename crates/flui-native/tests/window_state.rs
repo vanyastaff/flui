@@ -361,6 +361,53 @@ fn a_refused_maximize_is_accepted_and_changes_nothing() {
     assert_eq!(changes.load(Ordering::SeqCst), 0);
 }
 
+/// `backdrop` follows every path that puts a material behind the window
+/// (ADR-0469 §1): it turns true at an applied `SetMaterial(System)` and is
+/// published, false again at `Opaque`; a refused `SetMaterial` leaves it
+/// false; and a window the host opens on a material reports it from its first
+/// snapshot. Fails if a host fills the fact from the commands it saw rather
+/// than the material it draws.
+fn the_backdrop_follows_every_material_the_host_draws() {
+    use flui_platform::WindowMaterial;
+
+    let platform = HeadlessPlatform::new();
+    let window = open(&platform);
+    assert!(!window.state().backdrop, "a window opens with none");
+    let changes = count_changes(&window);
+    let (_, after) = applied(&window, WindowCommand::SetMaterial(WindowMaterial::System));
+    assert!(after.backdrop, "an applied material is a backdrop");
+    assert_eq!(changes.load(Ordering::SeqCst), 1, "and is published");
+    let (_, after) = applied(&window, WindowCommand::SetMaterial(WindowMaterial::Opaque));
+    assert!(!after.backdrop, "opaque takes it away");
+
+    let mut no_material = WindowCapabilities::ALL.into_parts();
+    no_material.material = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let platform =
+        HeadlessPlatform::new().with_window_capabilities(no_material.into_capabilities());
+    let window = open(&platform);
+    assert!(
+        window
+            .admit_and_apply(WindowCommand::SetMaterial(WindowMaterial::System))
+            .is_err(),
+        "a window with no material refuses one"
+    );
+    assert!(!window.state().backdrop, "a refused material draws none");
+
+    let platform = HeadlessPlatform::new().with_window_policy(
+        HeadlessWindowPolicy::default().opening_material(WindowMaterial::System),
+    );
+    let window = open(&platform);
+    assert!(window.state().backdrop, "the material it opens on");
+    assert_eq!(
+        mock(&window).window_system().material,
+        WindowMaterial::System
+    );
+    assert!(
+        mock(&window).materials().is_empty(),
+        "no command applied it"
+    );
+}
+
 fn a_false_capability_is_unsupported_and_changes_nothing() {
     for (name, command, _) in commands() {
         let platform = HeadlessPlatform::new().with_window_capabilities(WindowCapabilities::NONE);
@@ -992,6 +1039,10 @@ fn window_state_contract() {
             (
                 "a_refused_maximize_is_accepted_and_changes_nothing",
                 a_refused_maximize_is_accepted_and_changes_nothing as fn(),
+            ),
+            (
+                "the_backdrop_follows_every_material_the_host_draws",
+                the_backdrop_follows_every_material_the_host_draws as fn(),
             ),
             (
                 "a_false_capability_is_unsupported_and_changes_nothing",

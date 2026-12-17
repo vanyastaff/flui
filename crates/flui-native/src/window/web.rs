@@ -216,6 +216,8 @@ fn sample_state(
             },
             // A page has no levels among the desktop's windows.
             level: WindowLevel::Normal,
+            // No material: the page draws nothing behind the canvas.
+            backdrop: false,
         }
         .onto(state)
     })

@@ -784,9 +784,16 @@ and on the UI runtime side by `surface_lost_keeps_needs_redraw_armed_for_a_retry
 ### An idle frame publishes nothing; a texture frame publishes the held version
 
 A frame whose segment paints nothing publishes nothing (ADR-0304 §8): the retained
-scene already holds what the window shows. Two cases publish the current version again
-with nothing painted: a version the surface withheld (above), and a frame of an external
-texture. A texture frame or retirement waits in the presentation's `TextureRegistry` and
+scene already holds what the window shows. These cases publish the current version again
+with nothing painted: a version the surface withheld (above), a frame of an external
+texture, the frame a window that lost what it showed is owed, and the frame a window whose
+background changed is owed. The last one publishes a version of its own carrying the new
+`SceneBackground` with full damage (ADR-0469 §1): a colour set through `WindowHandle` or a
+backdrop a published snapshot reports runs the window source's hook, which asks for the frame,
+and until a frame publishes it the presentation owes it (`PresentationState::owes_background`,
+`background_change_publishes_and_damages_whole_frame`). The last three are one answer,
+`PresentationState::owes_publication`, which the runner's gate, the frame work a settlement or
+a shown window wakes for, an unseen window's owed frame and sampling admission all read. A texture frame or retirement waits in the presentation's `TextureRegistry` and
 wakes the runtime, as Flutter's `markTextureFrameAvailable` schedules a frame. One predicate
 says whether the held version owes a publication for it
 (`PresentationState::owes_texture_frame`, over `PresentationScene::owes_texture_frame`): the

@@ -1610,11 +1610,12 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         capture.counters().gpu,
         GpuWork::default()
             .render_passes(2)
-            .pipeline_binds(2)
-            .bind_group_binds(4)
-            .draws(2)
+            .pipeline_binds(3)
+            .bind_group_binds(5)
+            .draws(3)
             .texture_copies(3),
-        "a partial frame seeds the 4x MSAA attachment, draws one pass, and blits its target"
+        "a partial frame seeds the 4x MSAA attachment and clears its damage to the background in \
+         one pass, draws one pass, and blits its target"
     );
 
     capture

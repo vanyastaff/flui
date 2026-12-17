@@ -540,7 +540,10 @@ fn damage_retained_target(c: &mut Criterion) {
         if let Some(side) = damage {
             let rect = Rect::from_xywh(0.0, 0.0, side, side);
             painter.clip_rect(rect, flui_painting::paint::Clip::HardEdge);
-            // The partial frame's clear, as `damage::begin_partial` draws it.
+            // A stand-in for the partial frame's clear: a window's frame draws it
+            // in the seed pass with blending off (`damage::begin_partial`, ADR-0469
+            // §2), which the crate keeps private; this opaque fill costs one more
+            // instance in the first content pass instead.
             painter.draw_rect(rect.expand(1.0), &Paint::fill(Color::WHITE));
         }
         for i in 0..layers {

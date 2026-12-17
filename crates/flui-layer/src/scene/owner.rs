@@ -160,6 +160,9 @@ pub struct SceneOwner {
     current: SceneVersion,
     slots: Slots,
     ops: Vec<SceneOp>,
+    /// The background the buffered patch gives its version, when it differs
+    /// from the current version's ([`SceneWriter::set_background`]).
+    background: Option<super::SceneBackground>,
     /// Contents a painter gave up through [`SceneWriter::discard`], held
     /// until the next patch opens.
     discarded: Vec<Arc<BoundaryContent>>,
@@ -235,13 +238,19 @@ impl SceneOwner {
     fn with_mint(mint: IdMint<NonZeroU64>) -> Self {
         let lineage = fresh_lineage();
         let mut slots = Slots::default();
-        let current = Self::root_version(lineage, &mint, &mut slots);
+        let current = Self::root_version(
+            lineage,
+            &mint,
+            &mut slots,
+            super::SceneBackground::default(),
+        );
         Self {
             lineage,
             mint,
             current,
             slots,
             ops: Vec::new(),
+            background: None,
             discarded: Vec::new(),
             scratch: Scratch::default(),
             surface: None,
@@ -268,6 +277,7 @@ impl SceneOwner {
         lineage: Lineage,
         mint: &IdMint<NonZeroU64>,
         slots: &mut Slots,
+        background: super::SceneBackground,
     ) -> SceneVersion {
         let root = slots.mint();
         slots.state[root.slot() as usize] = SlotState::Live;
@@ -291,6 +301,7 @@ impl SceneOwner {
             filtered: Table::default(),
             tracked: Table::default(),
             retired_total: 0,
+            background,
         })
     }
 
@@ -317,6 +328,7 @@ impl SceneOwner {
         self.slots.release_unused();
         // A patch buffered and never applied drops after the ledger settles.
         self.ops.clear();
+        self.background = None;
         self.discarded.clear();
         SceneWriter { owner: self }
     }
@@ -466,6 +478,7 @@ impl SceneOwner {
     /// buffered patch's, to be dropped once the owner is released.
     pub fn renew(&mut self, reason: ResyncReason) -> ReleasedContents {
         let ops = std::mem::take(&mut self.ops);
+        self.background = None;
         self.lineage = fresh_lineage();
         // The sequence runs on, so a version number, which inspection handles
         // name a scene by, is never issued twice by one owner; only a spent
@@ -475,9 +488,12 @@ impl SceneOwner {
         }
         // The lineage tells the old ids apart, so the slots start empty.
         self.slots = Slots::default();
+        // The renewed version keeps the background: it is the window's, not
+        // the lineage's, and a frame that publishes the renewal clears to it.
+        let background = self.current.background();
         let replaced = std::mem::replace(
             &mut self.current,
-            Self::root_version(self.lineage, &self.mint, &mut self.slots),
+            Self::root_version(self.lineage, &self.mint, &mut self.slots, background),
         );
         self.full = FullReason::Resync(reason);
         self.surface = None;
@@ -632,6 +648,7 @@ impl SceneOwner {
         let (built, seq) = match built {
             Ok(built) => built,
             Err(error) => {
+                self.background = None;
                 self.slots.release_unused();
                 // The refused contents drop (an annotation's `Drop` is user
                 // code) once the owner's state is settled; the buffer keeps
@@ -651,6 +668,12 @@ impl SceneOwner {
         } = built;
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
+        // The retained image holds the old background under every pixel the
+        // content leaves uncovered, so a new one owes the whole frame.
+        let background = self.background.take();
+        if let Some(background) = background {
+            next.background = background;
+        }
         let retired = self.scratch.retired.as_slice();
         // The count alone tells a raster cache that nodes retired; it finds
         // which ones among the nodes it keeps that the version no longer
@@ -683,6 +706,7 @@ impl SceneOwner {
         // are not the ones the damage is relative to.
         self.patch_damage = match self.surface {
             Some(last) if last != surface => DamageRegion::Full(FullReason::SurfaceChanged),
+            _ if background.is_some() => DamageRegion::Full(FullReason::BackgroundChanged),
             _ => damage,
         };
         self.surface = Some(surface);
@@ -742,7 +766,16 @@ impl SceneWriter<'_> {
     /// that changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.owner.ops.is_empty()
+        self.owner.ops.is_empty() && self.owner.background.is_none()
+    }
+
+    /// Gives the patch's version `background` (ADR-0469 §1). A background the
+    /// current version already has buffers nothing; another one makes the
+    /// patch non-empty and its damage full
+    /// ([`FullReason::BackgroundChanged`]).
+    pub fn set_background(&mut self, background: super::SceneBackground) {
+        self.owner.background =
+            (background != self.owner.current.background()).then_some(background);
     }
 
     /// Buffers `op`. Its ids are checked against the owner's lineage when the

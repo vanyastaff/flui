@@ -624,6 +624,8 @@ fn sample_state(
             cursor_grab: kept.pointer_grab,
             // The system stacks the window.
             level: flui_platform::WindowLevel::Normal,
+            // No material: the system draws nothing behind the content.
+            backdrop: false,
         }
         .onto(state)
     })

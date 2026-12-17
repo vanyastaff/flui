@@ -4575,3 +4575,147 @@ fn a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time() {
     }
     assert_ne!(opaque, clear, "the fade is visible");
 }
+
+/// A window's frames clear to its scene's background as its surface can
+/// show it (ADR-0469 §2, §3): a slot attached for a material asks its surface
+/// for premultiplied alpha and clears a transparent background to alpha 0;
+/// a slot that cannot show one clears to the fallback colour and logs
+/// `background_downgraded` once per attached surface, again after a release.
+///
+/// Red-check: pass `false` for the material in `WindowSlot::configure`, or
+/// the default background in `WindowSlot::present`, and the material window
+/// clears to white; drop the reset of the warning in `WindowSlot::release`
+/// and the surface attached again stays silent.
+#[cfg(feature = "testing")]
+#[test]
+fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flui_layer::{SceneBackground, SceneOwner, SurfaceKey};
+    use flui_painting::styling::OpaqueColor;
+    use wgpu::CompositeAlphaMode::{Opaque, PreMultiplied};
+
+    use crate::surface::slot::{SurfaceOffer, WindowSlot};
+    use crate::testing::{FakeWindow, ScriptedAcquire};
+
+    let offer = |alpha_modes: Vec<wgpu::CompositeAlphaMode>| {
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        Some(Arc::new(SurfaceOffer {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: vec![format],
+                format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
+                    format,
+                    color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                }],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes,
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        }))
+    };
+    let transparent = {
+        let mut owner = SceneOwner::new();
+        owner
+            .writer()
+            .set_background(SceneBackground::for_window(OpaqueColor::BLACK, true));
+        owner
+            .apply(SurfaceKey {
+                size: (32, 16),
+                generation: SurfaceGeneration::ZERO,
+            })
+            .expect("a background is a patch");
+        Scene::from_version(owner.current().clone())
+    };
+
+    for (material, alpha_modes, chosen, cleared, warnings) in [
+        (
+            true,
+            vec![Opaque, PreMultiplied],
+            PreMultiplied,
+            [0.0; 4],
+            0,
+        ),
+        (
+            false,
+            vec![Opaque, PreMultiplied],
+            Opaque,
+            [0.0, 0.0, 0.0, 1.0],
+            2,
+        ),
+    ] {
+        let (mut context, factory) = noop_context();
+        let shown = Arc::new(FakeWindow::new(7));
+        let window = WindowSlot::configured_without_capabilities(
+            factory
+                .create(Arc::<FakeWindow>::clone(&shown))
+                .expect("the no-op backend makes a surface for any window"),
+            (32, 16),
+            ScriptedAcquire::Success,
+        );
+        let mut window = if material {
+            window.showing_material()
+        } else {
+            window
+        };
+        window.offered = offer(alpha_modes);
+        let slot = crate::executor::SlotMint::default()
+            .mint()
+            .expect("a slot id");
+        context
+            .insert(slot, super::ContextSlot::Window(Box::new(window)))
+            .expect("the slot's index is free");
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber =
+            crate::tests::support::EventCounter::new("background_downgraded", Arc::clone(&count));
+        let mut frame = drawn_frame();
+        let clears = tracing::subscriber::with_default(subscriber, || {
+            let mut clears = Vec::new();
+            for _surface in 0..2 {
+                // Attaching a surface configures it for the slot.
+                let surface = factory
+                    .create(Arc::<FakeWindow>::clone(&shown))
+                    .expect("a surface");
+                let (window, gpu) = context.window_slot(slot).expect("the window slot");
+                window
+                    .restore_unchecked(&gpu, surface)
+                    .expect("the surface configures");
+                assert_eq!(
+                    window.configured_alpha_mode(),
+                    Some(chosen),
+                    "material: {material}"
+                );
+                for _ in 0..2 {
+                    let (answered, _) = window_frame(
+                        &mut context,
+                        slot,
+                        frame,
+                        &transparent,
+                        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                    );
+                    assert!(answered.is_ok(), "{answered:?}");
+                    frame = frame_after(frame);
+                }
+                let (window, _) = context.window_slot(slot).expect("the window slot");
+                clears.extend(window.take_presented_clears());
+            }
+            clears
+        });
+        assert_eq!(
+            clears
+                .iter()
+                .map(|clear| clear.rgba())
+                .collect::<Vec<[f32; 4]>>(),
+            vec![cleared; 4],
+            "material: {material}"
+        );
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            warnings,
+            "material: {material}: once per attached surface"
+        );
+    }
+}
