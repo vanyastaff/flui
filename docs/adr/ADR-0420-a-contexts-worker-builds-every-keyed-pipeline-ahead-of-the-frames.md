@@ -204,7 +204,7 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   for, and none is cancelled.
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a frame can
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
-  clip masks, the partial frame's background clear (ADR-0469), the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
+  partial frame's background clear (ADR-0469), the clip masks, the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
   texture composite and the gradients under each fixed-function blend mode (`PORTER_DUFF_MODES`,
   `Plus` first), an image shader under the modes whose partial coverage folds into the source
   alpha, the Y'CbCr pipeline of an external surface (ADR-0444), the 3D pipelines, and last the

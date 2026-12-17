@@ -18,7 +18,8 @@ pub(crate) enum DeferredPipeline {
     ClipMasks,
     /// The mask, blur and tile pipelines of a path shadow.
     PathShadow,
-    /// The clear a partial frame opens with.
+    /// The clear a partial frame opens with: first, since every partial
+    /// frame draws it.
     BackgroundClear,
     /// The composite of an isolated source and its coverage.
     PortableCoverage,
@@ -68,8 +69,8 @@ impl PipelineSet {
             .is_ok();
         let can_filter_image = self.textures.can_filter_image();
         let mut deferred = vec![
-            DeferredPipeline::ClipMasks,
             DeferredPipeline::BackgroundClear,
+            DeferredPipeline::ClipMasks,
             DeferredPipeline::PathShadow,
         ];
         if can_isolate {
@@ -341,9 +342,12 @@ mod tests {
         let (entries, pipelines) = deferred_counts(&device);
         assert_eq!(deferred.len(), entries);
         assert_eq!(
-            deferred[0],
-            DeferredPipeline::ClipMasks,
-            "a rounded clip is the likeliest of the list"
+            deferred[..2],
+            [
+                DeferredPipeline::BackgroundClear,
+                DeferredPipeline::ClipMasks
+            ],
+            "every partial frame clears its damage, and a rounded clip is the likeliest of the rest"
         );
         let first_mode = deferred
             .iter()

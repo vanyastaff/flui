@@ -993,28 +993,53 @@ impl GpuReplay {
     /// Routes through `PipelineSet::instanced_texture_premul` (src factor
     /// `One`); the per-channel tint carries group opacity and any ColorFilter
     /// chroma as `(C.r*O, C.g*O, C.b*O, O)`.
-    /// Seed a freshly acquired 4x MSAA attachment from a single-sample copy of
-    /// the existing destination so `LoadOp::Load` preserves prior pixels
-    /// (ADR-0454 §2).
+    /// Opens a freshly acquired 4x MSAA attachment for a frame that loads its
+    /// destination: one pass, cleared to transparent, that draws `source`, a
+    /// single-sample copy of the destination, so `LoadOp::Load` preserves
+    /// prior pixels (ADR-0454 §2), and then the frame's background `clears`
+    /// with blending off (ADR-0469 §2). A destination with no copy to seed
+    /// from opens the pass for the clears alone, and with no clear either
+    /// opens none. Answers whether it opened the attachment, so the frame's
+    /// first pass loads it rather than clearing it again.
     #[expect(
         clippy::too_many_arguments,
         reason = "matches flush_texture_batch_premultiplied"
     )]
-    pub(crate) fn seed_msaa_from_texture(
+    pub(crate) fn seed_msaa(
         &mut self,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,
-        pipelines: &PipelineSet,
+        pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
-        source_view: &wgpu::TextureView,
-    ) {
+        source: Option<&wgpu::TextureView>,
+        clears: &[crate::record::command_ir::BackgroundClearOp],
+    ) -> bool {
         let prev_origin = std::mem::replace(
             &mut self.attachment_origin,
             crate::pixel_space::AttachmentOrigin::ROOT,
         );
+        let clears =
+            self.prepare_background_clears(device, pipelines, resources, viewport_size, clears);
+        let Some(source_view) = source else {
+            if !clears.is_empty() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FLUI Background Clear Pass"),
+                    color_attachments: &[Some(
+                        target.color_attachment(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
+                    )],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                clears.draw(&mut pass);
+            }
+            self.attachment_origin = prev_origin;
+            return !clears.is_empty();
+        };
         let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
         let prev_binding = self.viewport_bind_group.clone();
         let _ = self.prepare_viewport_binding(device, pipelines, resources);
@@ -1045,17 +1070,19 @@ impl GpuReplay {
             true,
             None,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            &clears,
         );
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;
         self.viewport_bind_group = prev_binding;
+        true
     }
 
     /// Shared body for texture-batch flush methods.
     ///
     /// `premultiplied` selects the blend pipeline: `false` = straight-alpha
     /// (decoded images), `true` = premultiplied source-over (offscreen-layer
-    /// composites).
+    /// composites). `then` is drawn after the batch, in the same pass.
     #[expect(clippy::too_many_arguments, reason = "internal flush plumbing")]
     fn flush_texture_batch_with_blend(
         &mut self,
@@ -1071,6 +1098,7 @@ impl GpuReplay {
         premultiplied: bool,
         captured_binding: Option<&wgpu::BindGroup>,
         load: wgpu::LoadOp<wgpu::Color>,
+        then: &crate::replay::background_clear::PreparedClears,
     ) {
         if self.texture_batch.is_empty() {
             return;
@@ -1144,6 +1172,7 @@ impl GpuReplay {
         ) {
             render_pass.draw_indexed(0..6, 0, 0..self.texture_batch.len() as u32);
         }
+        then.draw(&mut render_pass);
         drop(render_pass);
         self.texture_batch.clear();
     }

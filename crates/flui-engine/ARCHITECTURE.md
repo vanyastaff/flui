@@ -876,10 +876,13 @@ and a glyph run is a primitive family of the segment.
   §2): `frame::clear::ClearColor` is the version's `SceneBackground` as the target shows it,
   `(0, 0, 0, 0)` for a transparent background on a premultiplied surface or an offscreen texture
   and the fallback colour on any other surface. The full clear, the offscreen and headless
-  clears and the present blits read it, and a pass of a partial frame clears its rect in a pass
-  of its own with blending off (`damage::begin_partial`, `replay::background_clear`), so a
-  transparent background needs no dual-source blending
-  (`transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
+  clears and the present blits read it. A pass of a partial frame clears its rect with a draw of
+  blending off, so a transparent background needs no dual-source blending, and every such clear
+  is drawn in the pass that seeds the 4x target from the retained image, so a partial frame
+  opens no pass for it: the region's rects are disjoint, so clearing them all before any content
+  equals clearing each as its pass opens (`damage::begin_partial`, `replay::background_clear`,
+  `GpuReplay::seed_msaa`; `a_frame_counts_the_gpu_work_it_encodes`,
+  `transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
   `opaque_background_and_headless_default`). A version that names no background clears white.
 - **A window slot chooses its surface's alpha mode at attach** (ADR-0469 §3): `PreMultiplied`
   for a window that can draw a material (`SlotConfig::may_show_material`) on a surface offering

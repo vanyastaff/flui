@@ -1477,7 +1477,8 @@
   `WindowHandle` и `WindowState::backdrop` и просит кадр при смене любого
   (`background_change_publishes_and_damages_whole_frame`). Каждая очистка читает
   `frame::clear::ClearColor` кадра: полная, частичная (`replay::background_clear`, свой конвейер
-  без смешивания), офскрин, headless и оба блита показа
+  без смешивания, рисуется в проходе засева 4x-цели, так что частичный кадр остаётся в двух
+  проходах: `a_frame_counts_the_gpu_work_it_encodes`), офскрин, headless и оба блита показа
   (`transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
   `opaque_background_and_headless_default`). Режим альфы выбирается при подключении по
   `SlotConfig::may_show_material` (`alpha_mode_is_chosen_at_attach`); прозрачный фон без

@@ -1,18 +1,22 @@
 //! A partial frame's clear of its damage to the frame's background
 //! (ADR-0469 §2).
 //!
-//! The clear is a pass of its own: one triangle over the attachment, the
-//! damage's scissor, and a pipeline with blending off, so every texel inside
-//! the damage takes the clear colour, alpha included, whatever the retained
-//! image held there. A fill under `SrcOver` would leave the retained pixels
-//! under a transparent background, and `BlendMode::Src` takes the coverage
-//! path that needs dual-source blending.
+//! Each clear is one triangle over the attachment under the damage's
+//! scissor, in a pipeline with blending off, so every texel inside the damage
+//! takes the clear colour, alpha included, whatever the retained image held
+//! there. A fill under `SrcOver` would leave the retained pixels under a
+//! transparent background, and `BlendMode::Src` takes the coverage path that
+//! needs dual-source blending. The clears are drawn in the pass that seeds
+//! the 4x target from the retained image (`GpuReplay::seed_msaa`), so a
+//! partial frame opens no pass for them.
 
 use crate::{
-    frame::RenderTarget,
-    pipelines::variants::Samples,
+    frame::encoder::CountedPass,
+    pipelines::{set::PipelineSet, variants::Samples},
+    pixel_space::TexelRect,
     record::command_ir::BackgroundClearOp,
-    replay::{GpuReplay, ReplayContext},
+    replay::GpuReplay,
+    resources::GpuResources,
 };
 
 /// The clear's pipeline for one content format, and its bind group layout.
@@ -88,50 +92,79 @@ impl BackgroundClearPipeline {
     }
 }
 
-impl GpuReplay {
-    /// Writes `op`'s colour over every texel of its scissor in `target`.
-    pub(crate) fn replay_background_clear(
-        &self,
-        op: &BackgroundClearOp,
-        ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
-    ) {
-        let Some(scissor) =
-            super::flush::scissor_texels(op.scissor, ctx.viewport_size, self.attachment_origin)
-        else {
+/// A frame's clears, ready to draw in the pass that opens its 4x target: the
+/// pipeline and, per clear, its scissor in attachment texels and the bind
+/// group of its colour. Prepared before the pass opens, since a colour's
+/// uniform is allocated outside any pass.
+pub(crate) struct PreparedClears {
+    pipeline: Option<wgpu::RenderPipeline>,
+    draws: Vec<(TexelRect, wgpu::BindGroup)>,
+}
+
+impl PreparedClears {
+    /// No clear to draw.
+    pub(crate) const NONE: Self = Self {
+        pipeline: None,
+        draws: Vec::new(),
+    };
+
+    /// Whether there is no clear to draw.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.draws.is_empty()
+    }
+
+    /// Draws every clear into `pass`, each a triangle over the attachment
+    /// under its own scissor, after whatever the pass drew before.
+    pub(crate) fn draw(&self, pass: &mut CountedPass<'_>) {
+        let Some(pipeline) = &self.pipeline else {
             return;
         };
-        let ReplayContext {
-            device,
-            pipelines,
-            resources,
-            encoder,
-            ..
-        } = &mut *ctx;
-        let device = *device;
-        let pipeline = pipelines.background_clear(device).clone();
-        let uniform = resources
-            .uniform_pool_mut()
-            .alloc(bytemuck::bytes_of(&op.color));
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Background Clear Bind Group"),
-            layout: &pipeline.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_binding_resource(),
-            }],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Background Clear Pass"),
-            color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&pipeline.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_scissor(scissor);
-        pass.draw(0..3, 0..1);
+        pass.set_pipeline(pipeline);
+        for (scissor, bind_group) in &self.draws {
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_scissor(*scissor);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+impl GpuReplay {
+    /// Prepares `clears` for an attachment of `size` at the replay's
+    /// attachment origin: a clear whose scissor misses the attachment is
+    /// dropped, and the pipeline is taken from `pipelines` only when one is
+    /// drawn.
+    pub(crate) fn prepare_background_clears(
+        &self,
+        device: &wgpu::Device,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        size: (u32, u32),
+        clears: &[BackgroundClearOp],
+    ) -> PreparedClears {
+        let mut prepared = PreparedClears::NONE;
+        for clear in clears {
+            let Some(scissor) =
+                super::flush::scissor_texels(clear.scissor, size, self.attachment_origin)
+            else {
+                continue;
+            };
+            let pipeline = pipelines.background_clear(device);
+            let uniform = resources
+                .uniform_pool_mut()
+                .alloc(bytemuck::bytes_of(&clear.color));
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Background Clear Bind Group"),
+                layout: &pipeline.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_binding_resource(),
+                }],
+            });
+            prepared
+                .pipeline
+                .get_or_insert_with(|| pipeline.pipeline.clone());
+            prepared.draws.push((scissor, bind_group));
+        }
+        prepared
     }
 }
