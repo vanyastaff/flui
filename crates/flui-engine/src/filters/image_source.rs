@@ -55,7 +55,7 @@ impl ImageSourceFilter {
         match filter {
             ColorFilter::Mode { color, blend_mode } => {
                 value.color = color.to_rgba_f32_array();
-                value.mode = crate::filters::mode::blend_mode_to_u32(blend_mode);
+                value.mode = crate::shaders::blend_mode_number(blend_mode);
             }
             ColorFilter::Matrix(matrix) => {
                 if !matrix.values.iter().all(|value| value.is_finite()) {

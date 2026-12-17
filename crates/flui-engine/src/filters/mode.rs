@@ -28,7 +28,6 @@ use bytemuck::cast_slice;
 use flui_painting::paint::BlendMode;
 
 pub(crate) use pipeline::ModePipeline;
-pub(crate) use pipeline::blend_mode_to_u32;
 
 use generated::mode;
 
@@ -64,7 +63,8 @@ pub(crate) fn apply_mode(
     device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) {
-    let uniform = mode::ModeUniforms::new(filter_color, blend_mode_to_u32(blend_mode));
+    let uniform =
+        mode::ModeUniforms::new(filter_color, crate::shaders::blend_mode_number(blend_mode));
     encode_single_source_filter(
         SingleSourceFilterPass {
             label: "Mode Filter Pass",

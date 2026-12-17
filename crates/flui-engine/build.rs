@@ -168,10 +168,11 @@ const WESL_ENTRIES: &[&str] = &[
     "effects/color_matrix",
     "effects/gamma",
     "effects/mode",
-    // A fragment of the decoded-image assemblies in `shaders/mod.rs`: it has
+    // A fragment of the decoded-image assemblies in `shaders.rs`: it has
     // no entry point, so the compiler keeps every declaration it makes.
     "image_source_filter",
     "image_source_filter_layout",
+    "portable_coverage",
 ];
 
 /// Configuration for one composed shader whose bindings `wgsl_bindgen`

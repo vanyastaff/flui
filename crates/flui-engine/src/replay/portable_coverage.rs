@@ -320,7 +320,10 @@ impl PreparedCoverage {
         scissor: Option<TexelRect>,
     ) -> Result<()> {
         let result = (|| -> Result<()> {
-            let mode = mode_index(mode)?;
+            if !mode.is_porter_duff() {
+                return Err(Error::UnsupportedCoverageBlend { mode });
+            }
+            let mode = crate::shaders::blend_mode_number(mode);
             if pipeline.format != self.format {
                 return Err(Error::CompositeBackdropUnavailable);
             }
@@ -393,38 +396,4 @@ impl PreparedCoverage {
         self.release(resources.layer_texture_pool_mut());
         result
     }
-}
-
-fn mode_index(mode: BlendMode) -> Result<u32> {
-    Ok(match mode {
-        BlendMode::Clear => 0,
-        BlendMode::Src => 1,
-        BlendMode::Dst => 2,
-        BlendMode::SrcOver => 3,
-        BlendMode::DstOver => 4,
-        BlendMode::SrcIn => 5,
-        BlendMode::DstIn => 6,
-        BlendMode::SrcOut => 7,
-        BlendMode::DstOut => 8,
-        BlendMode::SrcAtop => 9,
-        BlendMode::DstAtop => 10,
-        BlendMode::Xor => 11,
-        BlendMode::Plus => 12,
-        BlendMode::Modulate => 13,
-        BlendMode::Screen
-        | BlendMode::Overlay
-        | BlendMode::Darken
-        | BlendMode::Lighten
-        | BlendMode::ColorDodge
-        | BlendMode::ColorBurn
-        | BlendMode::HardLight
-        | BlendMode::SoftLight
-        | BlendMode::Difference
-        | BlendMode::Exclusion
-        | BlendMode::Multiply
-        | BlendMode::Hue
-        | BlendMode::Saturation
-        | BlendMode::Color
-        | BlendMode::Luminosity => return Err(Error::UnsupportedCoverageBlend { mode }),
-    })
 }

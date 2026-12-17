@@ -2,8 +2,8 @@
 //
 // This file is not a standalone shader: it is prepended to every shader whose
 // fragment stage ends in one of `include/fragment_folded.wgsl` or
-// `include/fragment_second_source.wgsl` (see `shaders/mod.rs` and
-// `effects_pipeline`), because WGSL has no include directive and module-scope
+// `include/fragment_second_source.wgsl` (see the assemblies in `shaders.rs`),
+// because WGSL has no include directive and module-scope
 // declarations are order-independent.
 //
 // `clipAlpha` reports how much of the pixel the clip admits, and an instanced

@@ -13,8 +13,11 @@
 //! the end of this file: a shader added here is checked without being added
 //! to a list.
 
+mod blend_mode;
 #[cfg(test)]
 mod stripped;
+
+pub(crate) use blend_mode::blend_mode_number;
 
 use crate::pipelines::variants::CoverageShaderSources;
 
@@ -354,7 +357,7 @@ shader_texts! {
     /// The clip mask's shader (`replay::clip_mask`).
     CLIP_MASK = wgsl_source!("clip_mask.wgsl");
     /// The portable coverage composite (`replay::portable_coverage`).
-    PORTABLE_COVERAGE = wgsl_source!("portable_coverage.wgsl");
+    PORTABLE_COVERAGE = composed_wgsl!("portable_coverage");
     /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
     /// Premultiplied box/bilinear mipmap downsample (`resources::mipmap`).
@@ -400,6 +403,11 @@ shader_texts! {
     /// `WBOIT` fullscreen revealage resolve pass (`scene3d`).
     SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
+
+/// The module of blend formulas and mode numbers the composed shaders import,
+/// read by the test that holds its numbers to [`blend_mode_number`].
+#[cfg(test)]
+const BLEND_MATH: &str = wgsl_source!("blend_math.wgsl");
 
 /// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(

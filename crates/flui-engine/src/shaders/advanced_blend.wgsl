@@ -25,15 +25,14 @@
 //
 // ## Premultiplied flow
 //
-// Both input textures arrive premultiplied.  The fragment shader
-// un-premultiplies to straight Cs/Cb before calling the blend function,
-// then re-composites according to the W3C formula, and outputs premultiplied
-// RGBA.  The pipeline blend state is REPLACE (the shader owns the full
-// composite); no GPU fixed-function blending occurs.
+// Both input textures arrive premultiplied, and `blend_composite` from
+// `blend_math.wgsl` returns the premultiplied composite of every mode.  The
+// pipeline blend state is REPLACE (the shader owns the full composite); no
+// GPU fixed-function blending occurs.
 
 // ── Uniforms ─────────────────────────────────────────────────────────────────
 
-import package::blend_math::{hard_light, lum, clip_color, set_lum, sat, set_sat};
+import package::blend_math::blend_composite;
 
 override clamp_plus: bool = true;
 
@@ -60,7 +59,7 @@ struct BlendUniforms {
     // `flush_opacity_layer` tint folding: tint = (tint_rgb * opacity, opacity)).
     // offset 48, size 12.
     tint_rgb:     vec3<f32>,
-    // Blend mode discriminant; see `mode_to_u32` in pipeline.rs.
+    // Blend mode number, `shaders::blend_mode_number` of the layer's mode.
     // offset 60, size 4.
     mode:         u32,
     // Foreground UV min corner [u_min, v_min] for the src-UV remap.
@@ -106,31 +105,6 @@ fn composite_coverage(position: vec2<f32>) -> f32 {
     let extent = vec2<i32>(textureDimensions(composite_clip_mask));
     if any(texel < vec2<i32>(0)) || any(texel >= extent) { return 0.0; }
     return textureLoad(composite_clip_mask, texel, 0).r;
-}
-
-fn porter_duff(mode: u32, s: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
-    switch mode {
-        case 15u: { return vec4<f32>(0.0); }
-        case 16u: { return s; }
-        case 17u: { return d; }
-        case 18u: { return s + d*(1.0-s.a); }
-        case 19u: { return d + s*(1.0-d.a); }
-        case 20u: { return s*d.a; }
-        case 21u: { return d*s.a; }
-        case 22u: { return s*(1.0-d.a); }
-        case 23u: { return d*(1.0-s.a); }
-        case 24u: { return s*d.a + d*(1.0-s.a); }
-        case 25u: { return d*s.a + s*(1.0-d.a); }
-        case 26u: { return s*(1.0-d.a) + d*(1.0-s.a); }
-        case 27u: {
-            if clamp_plus {
-                return min(s + d, vec4<f32>(1.0));
-            }
-            return vec4<f32>(s.rgb + d.rgb, min(s.a + d.a, 1.0));
-        }
-        case 28u: { return s*d; }
-        default: { return d; }
-    }
 }
 
 // ── Vertex shader ─────────────────────────────────────────────────────────────
@@ -188,75 +162,6 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOutput {
     return out;
 }
 
-// ── Blend helpers ─────────────────────────────────────────────────────────────
-//
-// The 6 shared leaf helpers (hard_light, lum, clip_color, set_lum, sat,
-// set_sat) are defined in `blend_math.wgsl` and imported at the top of this
-// file; `build.rs` resolves the import with WESL into plain WGSL.
-
-fn separable_blend(mode: u32, cb: f32, cs: f32) -> f32 {
-    switch mode {
-        // Multiply  (mode 0)
-        case 0u: { return cb * cs; }
-        // Screen    (mode 1)
-        case 1u: { return cb + cs - cb * cs; }
-        // Overlay   (mode 2): overlay(cb,cs) == hard_light(cs,cb)
-        case 2u: { return hard_light(cs, cb); }
-        // Darken    (mode 3)
-        case 3u: { return min(cb, cs); }
-        // Lighten   (mode 4)
-        case 4u: { return max(cb, cs); }
-        // ColorDodge (mode 5) — exact branch order from color.rs:1040-1047
-        case 5u: {
-            if cb <= 0.0 { return 0.0; }
-            if cs >= 1.0 { return 1.0; }
-            return min(cb / (1.0 - cs), 1.0);
-        }
-        // ColorBurn (mode 6) — exact branch order from color.rs:1049-1056
-        case 6u: {
-            if cb >= 1.0 { return 1.0; }
-            if cs <= 0.0 { return 0.0; }
-            return 1.0 - min((1.0 - cb) / cs, 1.0);
-        }
-        // HardLight (mode 7)
-        case 7u: { return hard_light(cb, cs); }
-        // SoftLight (mode 8) — verbatim from color.rs:1059-1069
-        case 8u: {
-            if cs <= 0.5 {
-                return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
-            }
-            var d: f32;
-            if cb <= 0.25 {
-                d = ((16.0 * cb - 12.0) * cb + 4.0) * cb;
-            } else {
-                d = sqrt(cb);
-            }
-            return cb + (2.0 * cs - 1.0) * (d - cb);
-        }
-        // Difference (mode 9)
-        case 9u: { return abs(cb - cs); }
-        // Exclusion  (mode 10)
-        case 10u: { return cb + cs - 2.0 * cb * cs; }
-        default: { return cs; }
-    }
-}
-
-// Non-separable blend for Hue/Saturation/Color/Luminosity modes.
-// mode discriminants: 11=Hue, 12=Saturation, 13=Color, 14=Luminosity.
-fn nonseparable_blend(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
-    switch mode {
-        // Hue: hue of source, sat+lum of backdrop
-        case 11u: { return set_lum(set_sat(cs, sat(cb)), lum(cb)); }
-        // Saturation: sat of source, hue+lum of backdrop
-        case 12u: { return set_lum(set_sat(cb, sat(cs)), lum(cb)); }
-        // Color: hue+sat of source, lum of backdrop
-        case 13u: { return set_lum(cs, lum(cb)); }
-        // Luminosity: lum of source, hue+sat of backdrop
-        case 14u: { return set_lum(cb, lum(cs)); }
-        default: { return cs; }
-    }
-}
-
 // ── Fragment shader ───────────────────────────────────────────────────────────
 
 @fragment
@@ -265,8 +170,8 @@ fn fs_main(in: VsOutput) -> @location(0) vec4<f32> {
     let fg_pm = textureSample(foreground_tex, blend_sampler, in.src_uv);
 
     // Apply opacity + tint into the premultiplied source, matching the
-    // flush_opacity_layer folding: tint = (tint_rgb * opacity, opacity).
-    // Per replay.rs:496-502: src_pm_adjusted = fg_pm * vec4(tint_rgb, 1) * opacity
+    // `flush_opacity_layer` folding: tint = (tint_rgb * opacity, opacity), so
+    // src_pm_adjusted = fg_pm * vec4(tint_rgb, 1) * opacity.
     let fg_pm_adjusted = vec4<f32>(
         fg_pm.rgb * blend.tint_rgb * blend.opacity,
         fg_pm.a   * blend.opacity,
@@ -285,37 +190,7 @@ fn fs_main(in: VsOutput) -> @location(0) vec4<f32> {
     let bd_uv = (in.frag_pos.xy - blend.copy_origin) / blend.copy_extent;
     let bd_pm = textureSample(backdrop_tex, blend_sampler, bd_uv);
 
-    // ── Un-premultiply both to straight Cs / Cb ────────────────────────────
-    let as_ = fg_pm_adjusted.a;   // source alpha
-    let ab  = bd_pm.a;            // backdrop alpha
-
-    // Guard against division by zero: straight = premul / alpha, or 0 if alpha=0.
-    let cs = select(fg_pm_adjusted.rgb / as_, vec3<f32>(0.0), as_ <= 0.0);
-    let cb = select(bd_pm.rgb / ab,          vec3<f32>(0.0), ab  <= 0.0);
-
-    // ── Blend function B(Cb, Cs) ───────────────────────────────────────────
-    var blended: vec3<f32>;
-    let m = blend.mode;
-    if m >= 11u && m <= 14u {
-        // Non-separable: Hue/Saturation/Color/Luminosity
-        blended = nonseparable_blend(m, cb, cs);
-    } else {
-        // Separable: applied per channel
-        blended = vec3<f32>(
-            separable_blend(m, cb.r, cs.r),
-            separable_blend(m, cb.g, cs.g),
-            separable_blend(m, cb.b, cs.b),
-        );
-    }
-
-    // ── W3C composite (color.rs:934-942) ──────────────────────────────────
-    //
-    // co = αs·(1-αb)·Cs + αs·αb·B(Cb,Cs) + (1-αs)·αb·Cb  (premultiplied)
-    // αo = αs + αb·(1-αs)
-    let out_rgb_pm = as_ * (1.0 - ab) * cs
-                   + as_ * ab         * blended
-                   + (1.0 - as_) * ab * cb;
-    let out_a = as_ + ab * (1.0 - as_);
+    let result = blend_composite(blend.mode, fg_pm_adjusted, bd_pm, clamp_plus);
 
     // ── Hard clip ──────────────────────────────────────────────────────────
     //
@@ -333,10 +208,6 @@ fn fs_main(in: VsOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // ── out_a <= 0 → transparent (color.rs:945) ───────────────────────────
-    var result = vec4<f32>(clamp(out_rgb_pm, vec3<f32>(0.0), vec3<f32>(1.0)),
-                          clamp(out_a, 0.0, 1.0));
-    if m >= 15u { result = porter_duff(m, fg_pm_adjusted, bd_pm); }
     // Coverage selects between the untouched destination and the full blend.
     // Scaling source alpha alone does not implement Clear, Src or DstIn.
     return mix(bd_pm, result, composite_coverage(in.frag_pos.xy));
