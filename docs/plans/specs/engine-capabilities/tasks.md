@@ -39,7 +39,7 @@
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`) | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
-| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; запись о PQ, HLG и картах усиления нужна | не начата | нет |
+| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-draws-display-referred-to-its-windows-headroom-through-the-inverse-of-the-presentation-curve.md), предложен | не начата | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
@@ -454,8 +454,8 @@
     1 МиБ или отказанный декодируется как sRGB;
   - градиенты дизерингуются упорядоченным 8x8 амплитудой `±0.5/255` без отсечения;
   - `WideGamut` предпочитает 10-битную или FP16 пару `DisplayP3`; белый PQ из отчёта дисплея.
-  Затем запись о PQ и HLG изображениях и картах усиления. Отвергнуто: переключение цели окна по
-  содержимому (ADR-0470, вариант 5); цена широкого окна остаётся ценой запроса.
+  Затем код ADR-0477: PQ, HLG и карты усиления рисуются под запас окна. Отвергнуто:
+  переключение цели окна по содержимому (ADR-0470, вариант 5); цена широкого окна остаётся ценой запроса.
 - **До кода:** ловушки чтения ADR-0470; каждая держится названным тестом или комментарием:
   - каждый читатель каналов `Color`, ждущий `0..1` (`to_rgba8`, HSL, HSV, сравнения с `1.0`),
     отсекает, а `Eq` и `Hash` законны на расширенных значениях →
