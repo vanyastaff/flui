@@ -1,27 +1,31 @@
 //! The Gaussian kernel radius of one blur pass, as the pass driver and its
 //! CPU oracle count it.
 
+use flui_painting::paint::{ImageFilter, MAX_BLUR_RADIUS};
+
 /// The texels a Gaussian pass of `sigma` (in its texels) reads on each side
-/// of a pixel along its axis: `flui_painting`'s
-/// [`ImageFilter::blur_kernel_radius`](flui_painting::paint::ImageFilter::blur_kernel_radius),
-/// `ceil(3 sigma)`, as an integer. The pass scans `[-r..=r]`, `2r + 1` taps.
+/// of a pixel along its axis: three of
+/// [`ImageFilter::blur_kernel_sigma`] rounded up
+/// ([`ImageFilter::blur_kernel_radius`]), cut at [`MAX_BLUR_RADIUS`]. The
+/// pass scans `[-r..=r]`, `2r + 1` taps; a blur whose kernel is wider halves
+/// its input first, so the pass it runs takes a smaller sigma.
 ///
 /// `0` for a sigma that is not positive.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the radius is non-negative, a sigma past 1.4e9 px saturates the cast, and support_radius refuses any radius past i32::MAX"
+    reason = "the radius lies in 0..=MAX_BLUR_RADIUS"
 )]
 #[must_use]
 pub(crate) fn kernel_radius(sigma: f32) -> u32 {
-    flui_painting::paint::ImageFilter::blur_kernel_radius(f64::from(sigma)) as u32
+    ImageFilter::blur_kernel_radius(f64::from(sigma)).min(f64::from(MAX_BLUR_RADIUS)) as u32
 }
 
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
-    use flui_painting::paint::{BlendMode, ImageFilter, MAX_BLUR_RADIUS, TileMode};
+    use flui_painting::paint::{BlendMode, ImageFilter, TileMode};
 
     use super::kernel_radius;
 
@@ -62,9 +66,9 @@ mod tests {
                         clippy::cast_possible_truncation,
                         reason = "the test's device sigmas are at most 300"
                     )]
-                    let taps = rx.max(ry).max(f64::from(
-                        kernel_radius(device_sigma as f32).min(MAX_BLUR_RADIUS),
-                    ));
+                    let taps = rx
+                        .max(ry)
+                        .max(f64::from(kernel_radius(device_sigma as f32)));
                     assert!(
                         reads.left() <= writes.left() - taps
                             && reads.top() <= writes.top() - taps

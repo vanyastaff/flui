@@ -23,8 +23,8 @@ struct BlurUniforms {
     kawase_offset: vec2<f32>,
     // Boundary addressing mode: 0 = Decal, 1 = Clamp, 2 = Repeat, 3 = Mirror.
     tile_mode: u32,
-    // Texels the Gaussian pass reads on each side, from `kernel_radius` on the
-    // CPU and at most `flui_painting::paint::MAX_BLUR_RADIUS`.
+    // Texels the Gaussian pass reads on each side: `kernel_radius` on the CPU,
+    // at most `flui_painting::paint::MAX_BLUR_RADIUS`.
     radius: u32,
 }
 

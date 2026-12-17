@@ -187,8 +187,9 @@ pub(crate) enum ImageFilterSpec {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `ImageFilter::blur_renderer_reach`: `ceil(3 sigma)` at full
-    /// resolution, past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
+    /// The support is `ImageFilter::blur_renderer_reach`: at full resolution
+    /// `ImageFilter::blur_kernel_radius`, three of the kernel sigma rounded up,
+    /// and past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
     /// the Dual Kawase pyramid.
     /// The sampling support expands independently along each physical axis.
     Blur {
@@ -279,8 +280,9 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `ImageFilter::blur_renderer_reach`: `ceil(3 sigma)` at full
-    /// resolution, past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
+    /// The support is `ImageFilter::blur_renderer_reach`: at full resolution
+    /// `ImageFilter::blur_kernel_radius`, three of the kernel sigma rounded up,
+    /// and past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
     /// the Dual Kawase pyramid.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
@@ -454,7 +456,7 @@ impl ImageFilterPass {
                 });
             }
             let extent = if gaussian {
-                crate::record::effects::kernel_radius(value) as f32
+                flui_painting::paint::ImageFilter::blur_kernel_radius(f64::from(value)) as f32
             } else {
                 value
             };

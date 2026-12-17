@@ -873,8 +873,13 @@ impl ImageFilter {
         Self::ColorLut(lut)
     }
 
-    /// Desired Dual Kawase pyramid depth (`3..=5`) for `(sigma_x, sigma_y, tile_mode)`,
-    /// or `None` when the renderer executes two-pass separable Gaussian convolution.
+    /// The Dual Kawase pyramid depth for `(sigma_x, sigma_y, tile_mode)`: the
+    /// shallowest depth from 3 to 5 whose [`Self::kawase_tap_offset`] draws
+    /// both sigmas. `None` when the renderer draws the blur with Gaussian
+    /// passes instead, at full resolution or over a halved input: a sigma of
+    /// 12 or less on either axis, axes more than 1.5 apart, a `Repeat` or
+    /// `Mirror` tile mode, or a sigma past what a pyramid of depth 5 draws
+    /// (about 66.4).
     ///
     /// Shared by `flui-layer`'s damage closure and `flui-engine`'s blur planner so
     /// kernel support and damage growth cannot drift.
@@ -894,17 +899,10 @@ impl ImageFilter {
         {
             return None;
         }
-        let max_sigma = sigma_x.max(sigma_y);
-        let levels = if max_sigma <= 17.0 {
-            3
-        } else if max_sigma <= 35.0 {
-            4
-        } else {
-            5
-        };
-        Self::kawase_tap_offset(f64::from(sigma_x), levels)?;
-        Self::kawase_tap_offset(f64::from(sigma_y), levels)?;
-        Some(levels)
+        (3..=5).find(|&levels| {
+            Self::kawase_tap_offset(f64::from(sigma_x), levels).is_some()
+                && Self::kawase_tap_offset(f64::from(sigma_y), levels).is_some()
+        })
     }
 
     /// The tap offset, in each level's texels, at which a Dual Kawase

@@ -783,7 +783,8 @@ fn damage_meeting_a_backdrop_includes_the_backdrop() {
 #[test]
 fn damage_disjoint_from_a_backdrop_does_not_expand() {
     let root = ContentToken::mint();
-    // Further from the backdrop than its blur reads (3 sigma = 6 px).
+    // Further from the backdrop than its blur reads (its kernel's radius of 7
+    // and a pixel).
     let at = Offset::new(10.0, 10.0);
     let mut differ = LayerDiffer::default();
     differ.diff(

@@ -2,11 +2,12 @@
 //! addressing (`Decal`, `Clamp`, `Repeat`, `Mirror`).
 //!
 //! A blur takes one of three routes, and no pass of any reads more than
-//! [`MAX_BLUR_RADIUS`] texels on each side of a pixel:
+//! [`MAX_BLUR_RADIUS`](flui_painting::paint::MAX_BLUR_RADIUS) texels on each side of a pixel:
 //! - two full-resolution Gaussian passes (`fs_main`), when the kernel of
 //!   each axis fits;
 //! - the Dual Kawase pyramid (`fs_kawase_down` + `fs_kawase_up`), for a
-//!   near-isotropic sigma above 12 with `Decal` or `Clamp` edges;
+//!   near-isotropic sigma above 12 with `Decal` or `Clamp` edges that a
+//!   pyramid of depth 3 to 5 draws (`ImageFilter::desired_kawase_levels`);
 //! - otherwise the input halved along each axis whose kernel does not fit
 //!   (`ImageFilter::blur_downsample_levels`), two Gaussian passes there and a
 //!   bilinear upsampling, for any tile mode and any anisotropy.
@@ -18,7 +19,7 @@ use crate::pixel_space::AttachmentOrigin;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{ImageFilter, MAX_BLUR_RADIUS, TileMode};
+use flui_painting::paint::{ImageFilter, TileMode};
 use smallvec::SmallVec;
 
 pub(crate) use pipeline::BlurPipeline;
@@ -126,7 +127,8 @@ fn blur_route(sigma_x: f32, sigma_y: f32, tile_mode: TileMode, fb_dim: (u32, u32
             clippy::cast_possible_truncation,
             reason = "the pass's sigma is the caller's finite f32 sigma or smaller"
         )]
-        (levels, sigma as f32, pass_radius(sigma))
+        let sigma = sigma as f32;
+        (levels, sigma, crate::record::effects::kernel_radius(sigma))
     };
     let (level_x, reduced_x, radius_x) = axis(sigma_x, fb_dim.0);
     let (level_y, reduced_y, radius_y) = axis(sigma_y, fb_dim.1);
@@ -141,17 +143,6 @@ fn blur_route(sigma_x: f32, sigma_y: f32, tile_mode: TileMode, fb_dim: (u32, u32
             radius: [radius_x, radius_y],
         }
     }
-}
-
-/// The texels a Gaussian pass of `sigma` reads on each side, cut at
-/// [`MAX_BLUR_RADIUS`].
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the radius lies in 0..=MAX_BLUR_RADIUS"
-)]
-fn pass_radius(sigma: f64) -> u32 {
-    ImageFilter::blur_kernel_radius(sigma).min(f64::from(MAX_BLUR_RADIUS)) as u32
 }
 
 /// The resolution a blur's last pass writes.
@@ -195,7 +186,7 @@ pub(crate) fn blur_ends_reduced(
 /// Dual Kawase executes `levels` 5-tap downsamples and `levels` 8-tap upsamples
 /// across `1/4^l` mip targets (`O(pixels)` fetches independent of `sigma`);
 /// a Gaussian executes `2r + 1` fetches per pixel and axis at the resolution
-/// it runs at, at most [`MAX_BLUR_RADIUS`] for `r`, and one fetch per pixel
+/// it runs at, at most [`MAX_BLUR_RADIUS`](flui_painting::paint::MAX_BLUR_RADIUS) for `r`, and one fetch per pixel
 /// of each halving and of the upsampling.
 #[must_use]
 pub(crate) fn blur_sampling_work(
@@ -424,6 +415,20 @@ pub(crate) fn apply_blur_with_terminal(
         encoder,
     } = gpu;
 
+    // A period that leaves the frame tiles what the frame holds of it: the
+    // planner widens the frame to hold the part a wrapped tap reads only
+    // while the frame stays bounded.
+    let content_bounds = if matches!(tile_mode, TileMode::Repeat | TileMode::Mirror) {
+        let frame = Rect::from_xywh(
+            fb_origin_x as f64,
+            fb_origin_y as f64,
+            f64::from(fb_w),
+            f64::from(fb_h),
+        );
+        content_bounds.intersect(&frame).unwrap_or(frame)
+    } else {
+        content_bounds
+    };
     let content_rect_uv_h = [
         ((content_bounds.left() - fb_origin_x as f64) / f64::from(fb_w as f32)) as f32,
         ((content_bounds.top() - fb_origin_y as f64) / f64::from(fb_h as f32)) as f32,
@@ -571,6 +576,7 @@ pub(crate) fn apply_blur_with_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_painting::paint::MAX_BLUR_RADIUS;
 
     /// Every pass of a blur of sigma 100 on 10, either way round and in
     /// every tile mode, reads at most `MAX_BLUR_RADIUS` texels on each side:

@@ -739,7 +739,7 @@ fn recording_contract() {
     );
 }
 
-/// A Gaussian blur pass draws the sigma it is given under its truncation.
+/// A blur draws the sigma it is given on each route the renderer takes.
 #[test]
 fn blur_kernel_contract() {
     run_cases(
@@ -752,6 +752,22 @@ fn blur_kernel_contract() {
             (
                 "a_sigma_that_is_not_positive_has_no_kernel",
                 blur_kernel::a_sigma_that_is_not_positive_has_no_kernel,
+            ),
+            (
+                "a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it",
+                blur_kernel::a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it,
+            ),
+            (
+                "a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds",
+                blur_kernel::a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds,
+            ),
+            (
+                "a_halved_input_takes_the_variance_its_resampling_adds",
+                blur_kernel::a_halved_input_takes_the_variance_its_resampling_adds,
+            ),
+            (
+                "a_blur_halves_its_input_the_fewest_times_its_kernel_needs",
+                blur_kernel::a_blur_halves_its_input_the_fewest_times_its_kernel_needs,
             ),
         ],
     );
