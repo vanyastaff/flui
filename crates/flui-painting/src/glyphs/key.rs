@@ -223,12 +223,45 @@ pub struct GlyphKey {
 }
 
 impl GlyphKey {
-    /// Hinted, default instance, no synthesis. `size` is in device pixels and
-    /// kept exactly (bit equality); `-0.0` is stored as `0.0`.
+    /// The step a key's size is rounded to, in device pixels.
+    ///
+    /// A size animated through layout (a font size that grows each frame)
+    /// asks for a new size every frame; rounded to this step, it asks for
+    /// one bitmap per step it passes instead. A grid glyph is a hinted mask
+    /// drawn at whole texels, so the bitmap is not scaled to the exact size
+    /// (that would resample the hinting away): the step is fine enough that
+    /// the rounded size is within an eighth of a pixel of the exact one, so
+    /// a glyph an em wide draws at most an eighth of a pixel larger or
+    /// smaller, half the quarter-pixel [`SubpixelBin`] placement already
+    /// rounds to. The pen positions come from the exact size. FreeType takes
+    /// a character size in 26.6 fixed point, a 1/64 px step. The canonical
+    /// distance field size (48) is a multiple of the step and keeps its
+    /// value.
+    pub const SIZE_STEP: f32 = 0.25;
+
+    /// The size a key made with `size` holds: the nearest multiple of
+    /// [`Self::SIZE_STEP`], a half step rounded away from zero.
+    ///
+    /// A size under half a step, of either sign, rounds to `0.0`, which the
+    /// rasterizer refuses, so a glyph that small draws nothing, as one keyed
+    /// at its exact size inked nothing visible. A negative size from half a
+    /// step down stays negative and is refused too. `-0.0` is held as
+    /// `0.0`, and a size that is not finite is kept as given.
+    #[must_use]
+    pub fn rounded_size(size: f32) -> f32 {
+        if size.is_finite() {
+            // `-0.0 + 0.0` is `+0.0`; every other value is unchanged.
+            (size / Self::SIZE_STEP).round() * Self::SIZE_STEP + 0.0
+        } else {
+            size
+        }
+    }
+
+    /// Hinted, default instance, no synthesis. `size` is in device pixels,
+    /// held as [`Self::rounded_size`] gives it.
     #[must_use]
     pub fn new(face: FaceKey, glyph_id: u16, size: f32, x_bin: SubpixelBin) -> Self {
-        // `-0.0 + 0.0` is `+0.0`; every other value is unchanged.
-        let size = size + 0.0;
+        let size = Self::rounded_size(size);
         Self {
             face,
             glyph_id,
@@ -296,7 +329,8 @@ impl GlyphKey {
         self.glyph_id
     }
 
-    /// The size in device pixels.
+    /// The size in device pixels the bitmap is drawn at: the size the key was
+    /// made with, rounded to [`Self::SIZE_STEP`].
     #[must_use]
     pub const fn size(self) -> f32 {
         f32::from_bits(self.size_bits)

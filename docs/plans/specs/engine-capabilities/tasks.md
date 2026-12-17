@@ -72,7 +72,7 @@
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | не начата | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, предложен | не начата | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), предложен | не начата | нет |
-| T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413, ADR-0430, ADR-0067) | не начата | нет |
+| T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
 | T46. Тень формы по свёртке | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
@@ -918,8 +918,8 @@
 
 - **Что:** код ADR-0471: таблица Skia `CoverageTable` (8 строк яркости по 256 покрытий), текстура
   `R8Unorm` 256 на 8, функция `glyph_coverage` в одном файле WGSL для обоих конвейеров глифов;
-  цветной глиф в покое рисуется на сетке своего размера до 256 px. После T43: ключ цветного глифа
-  с цветом переднего плана строит одна функция для обоих маршрутов, штрих берётся фильтром
+  цветной глиф в покое рисуется на сетке своего размера до 256 px. После T43: передний план в
+  ключе цветного глифа ставит `FontRegistry::colr_foreground` на обоих маршрутах, штрих берётся фильтром
   площади.
 - **До кода:** ловушки чтения ADR-0471; каждая держится названным тестом или комментарием:
   - `glyph_compact_z.wgsl` рисует маски тем же `in.color.a * coverage`: поправка в одном
@@ -1559,6 +1559,36 @@
 - **Проверка:** глиф COLR с цветом переднего плана под поворотом читает цвет прогона; эмодзи 16 px
   из штриха 136 ppem против эталона с фильтром площади; рост атласа 2048 → 4096 растеризует 0
   глифов; анимация размера 60 кадров растеризует не больше глифов, чем корзин.
+- **Сделано:**
+  - ключ цвета переднего плана ставит `FontRegistry::colr_foreground` на обоих маршрутах и
+    только глифу, чья раскраска COLR читает индекс 0xFFFF (обход графа раскраски, ответ хранится
+    у грани); цвет в ключе непрозрачный, альфу прогона несёт экземпляр; тень ключа цвета не
+    берёт → `a_colr_foreground_glyph_paints_in_its_runs_colour` (сетка и поле, цвет спана и
+    абзаца, полупрозрачный цвет против прямоугольника того же цвета),
+    `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground` (8
+    цветов: грань без COLR, глиф COLR только с палитрой, затухание и тень растеризуются один
+    раз, глиф с передним планом 8 раз), `a_colour_glyphs_shadow_is_its_coverage_in_the_shadows_colour`
+    (вес тени равен весу глифа на альфу тени), `only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it`;
+  - штрих меньше своего размера идёт фильтром площади, больший билинейно (`AxisTaps` в
+    `glyphs/bitmap.rs`) → `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers` (16 и
+    20 px из 136 ppem в пределах 2/255 от эталона), `a_strike_drawn_larger_interpolates_between_its_texels`
+    (13 и 24 px из 10 ppem);
+  - рост страницы переносит строки тени CPU и ставит старый квадрат в грязные прямоугольники,
+    которые `flush_uploads` пишет в новую текстуру до рисования кадра; тень ограничена
+    `MAX_GLYPH_PAGE_DIMENSION`; повтор растеризации при росте удалён
+    → `a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph` (на устройстве меньше 4096
+    пропускается с причиной), `glyphs_placed_before_a_page_grows_draw_after_it` (страница масок
+    и цветная страница, глифы, поставленные до роста, рисуются после него как без роста);
+  - размер ключа даёт `GlyphKey::rounded_size` (шаг `GlyphKey::SIZE_STEP`, 1/4 px; размер меньше
+    половины шага даёт 0, который растеризатор не рисует, как и прежде глиф такого размера не
+    давал чернил) → `a_font_size_animation_rasterizes_one_glyph_per_size_step` (без корзины 60
+    глифов на 33 шага), `a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing`;
+    тесты, читавшие размер ключа нарисованного глифа (`text_layout_pipeline.rs`,
+    `owner_delivery.rs`, `text_frame.rs`, иконка в `flui-widgets/tests/text.rs`), сверяют его с
+    `GlyphKey::rounded_size` размера прогона.
+  Записи: состав ключа (шаг размера, передний план) в ADR-0416 §5 и ADR-0305; правило переднего
+  плана и выборка штриха в ADR-0413 §2; рост атласа в ADR-0067 и ADR-0122. Предложенная ADR-0471
+  §2 ссылается на ADR-0413 §2. Каждый тест падает, когда строка его пункта возвращена к прежней.
 
 ### T44. 3D в 2D-кадре: удержанная сцена, точное составление
 

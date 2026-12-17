@@ -157,8 +157,40 @@ fn caret_contract() {
         ],
     );
 }
+#[path = "bitmap_strike.rs"]
+mod bitmap_strike;
 #[path = "blur_kernel.rs"]
 mod blur_kernel;
+#[path = "glyph_key.rs"]
+mod glyph_key;
+
+/// What a glyph key holds and how the rasterizer draws it: a key's size
+/// step and `COLR` foreground, and a bitmap strike drawn at another size
+/// than its own (ADR-0413 §2, ADR-0416 §5).
+#[test]
+fn glyph_raster_contract() {
+    run_cases(
+        "glyph_raster",
+        &[
+            (
+                "a_strike_drawn_smaller_averages_the_texels_each_pixel_covers",
+                bitmap_strike::a_strike_drawn_smaller_averages_the_texels_each_pixel_covers,
+            ),
+            (
+                "a_strike_drawn_larger_interpolates_between_its_texels",
+                bitmap_strike::a_strike_drawn_larger_interpolates_between_its_texels,
+            ),
+            (
+                "a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing",
+                glyph_key::a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing,
+            ),
+            (
+                "only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it",
+                glyph_key::only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it,
+            ),
+        ],
+    );
+}
 #[path = "support/cases.rs"]
 mod cases;
 #[path = "color_blend.rs"]
@@ -206,6 +238,36 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+
+#[test]
+fn scene3d_contract() {
+    use scene3d_contract as s3d;
+    run_cases(
+        "scene3d",
+        &[
+            (
+                "glb_roundtrip_and_malformed_chunk_rejection",
+                s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "bvh_sah_split_and_watertight_raycast",
+                s3d::bvh_sah_split_and_watertight_raycast,
+            ),
+            (
+                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
+            ),
+            (
+                "security_and_validator_hardening",
+                s3d::security_and_validator_hardening,
+            ),
+        ],
+    );
+}
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -1385,36 +1447,6 @@ fn shape_cache_contract() {
             (
                 "oversized_offer_does_not_evict_live_entries",
                 sc::oversized_offer_does_not_evict_live_entries,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn scene3d_contract() {
-    use scene3d_contract as s3d;
-    run_cases(
-        "scene3d",
-        &[
-            (
-                "glb_roundtrip_and_malformed_chunk_rejection",
-                s3d::glb_roundtrip_and_malformed_chunk_rejection,
-            ),
-            (
-                "bvh_sah_split_and_watertight_raycast",
-                s3d::bvh_sah_split_and_watertight_raycast,
-            ),
-            (
-                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
-                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
-            ),
-            (
-                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
-                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
-            ),
-            (
-                "security_and_validator_hardening",
-                s3d::security_and_validator_hardening,
             ),
         ],
     );

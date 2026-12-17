@@ -928,7 +928,14 @@ impl flui_runtime::sink::FrameSink for PreparedTextSink {
                     let key = registry.prepare_run(&run).expect("submitted portable font");
                     for glyph in run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0) {
                         assert_ne!(glyph.key.glyph_id(), 0, "the text must paint actual glyphs");
-                        sizes.push(f64::from(glyph.key.size()));
+                        // The painted key holds the run's size, rounded to
+                        // the key's step.
+                        assert_eq!(
+                            glyph.key.size(),
+                            flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                            "the painted glyph is keyed at its run's size"
+                        );
+                        sizes.push(f64::from(run.font_size()));
                     }
                 }
                 self.glyph_sizes.push((paragraph.text().to_owned(), sizes));
