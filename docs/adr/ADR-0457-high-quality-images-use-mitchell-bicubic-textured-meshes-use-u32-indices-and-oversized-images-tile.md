@@ -46,6 +46,9 @@ Targets, each held by a test in Confirmation:
   texel fetches in the fragment shader) adds no intermediate texture or render pass.
 - **No silent vertex truncation:** `u32` indices lift the 65 535-vertex cap directly in
   `VertexMesh` and `Canvas::draw_vertices` (pre-1.0).
+- **A mesh in any of the modes other toolkits draw:** strips and fans (Flutter's `VertexMode`,
+  Skia's `SkVertices::VertexMode`) and a mode that combines vertex colours with the shader, held by
+  type so a mode the pipeline cannot evaluate does not compile.
 - **Apron-padded tiling for oversized images:** clamping a tile at its edge produces visible
   bilinear or bicubic seams unless each interior tile carries a 1-texel (2-texel for bicubic) apron
   of neighboring source texels.
@@ -69,6 +72,13 @@ Targets, each held by a test in Confirmation:
    Tiling inside `ImageCache` with a 2-texel apron per interior edge (covering both bilinear and
    4x4 bicubic support) and splitting the draw quad into per-tile sub-quads lets any panoramas,
    maps, or long screenshots render without changing `Canvas::draw_image`.
+5. **Strips and fans as a GPU topology vs expanded at recording:** a strip drawn with
+   `PrimitiveTopology::TriangleStrip` needs a pipeline per topology and cannot share a draw call
+   with a list; expanding it to a list at recording costs `3(n − 2)` indices instead of `n` and
+   keeps one pipeline and the batching of neighbouring meshes. Expansion is chosen.
+6. **Vertex blend mode as `BlendMode` refused at recording vs a `VertexBlendMode` enum:** the
+   first admits every mode in the type and fails the frame for an advanced one; the second states
+   in the type which modes the textured pipeline evaluates. The enum is chosen.
 
 ## Decision
 
@@ -96,6 +106,18 @@ Targets, each held by a test in Confirmation:
   vertex color (or white if `colors` is `None`).
 - When `paint.shader` is not `Shader::Image`, `draw_vertices` continues to draw colored triangles
   with `wgpu::IndexFormat::Uint32`.
+
+- `VertexMesh` gains `mode: VertexMode` (`Triangles`, `TriangleStrip`, `TriangleFan`), and
+  `Canvas::draw_vertices` takes it. Recording expands a strip or a fan to a triangle list over the
+  same `u32` indices (a strip of `n` indices gives `n − 2` triangles, alternate ones wound back),
+  so the GPU draws one topology and a mesh of any mode batches with its neighbours.
+- `Canvas::draw_vertices` takes `blend_mode: VertexBlendMode`, the mode that combines each
+  vertex's colour (the destination) with the paint's shader sampled at its texture coordinate (the
+  source), as Flutter's `Canvas.drawVertices(vertices, blendMode, paint)` does; the paint's own
+  blend mode composites the result over the canvas. `VertexBlendMode` lists the separable
+  Porter-Duff and arithmetic modes the textured pipeline evaluates per fragment (`Modulate` gives
+  today's product), so an advanced mode does not compile. With no shader the vertex colour is
+  drawn; with no colours, the shader.
 
 ### §3. Apron-padded tiling for oversized images
 
@@ -130,4 +152,9 @@ Targets, each held by a test in Confirmation:
   - `oversized_image_tiles_without_seams` (uses a lowered tile limit to tile a gradient/checker
     image across 2x2 tiles and verifies 0 seam error along both interior tile boundaries under
     `Low` and `High`).
+  - `vertex_modes_draw_as_their_triangle_lists` (a strip and a fan over the same points read back
+    as the triangle list they expand to, both windings included).
+  - `vertex_blend_mode_combines_colours_with_the_shader` (`Modulate`, `Src`, `Dst` and `SrcOver`
+    over a textured mesh with vertex colours read back as the mode's formula; an advanced mode
+    is not a `VertexBlendMode`).
 - `flui-painting`: `FilterQuality` doc comments match the engine's exact behavior.
