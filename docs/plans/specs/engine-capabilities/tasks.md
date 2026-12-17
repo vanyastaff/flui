@@ -1163,34 +1163,46 @@
     разрешении, `blur.wgsl:101`, до отказа всего кадра по бюджету, `resources.rs:222-235`);
   - усечённый гауссиан и Kawase рисуют одну сигму (сейчас усечение на √3σ даёт около 0,81σ, и
     анимация сигмы прыгает на 12);
-  - один предел радиуса морфологии в `flui-painting` читают шейдер, `support_radius` и замыкание
-    повреждения (сейчас шейдер режет на 512, `morphology.wgsl:133`, а план и повреждение нет);
+  - один предел радиуса морфологии в `flui-painting` читают `apply_morphology`, `support_radius`
+    и замыкание повреждения (сейчас шейдер режет на 512, `morphology.wgsl:133`, а план и повреждение нет);
   - размытие фона с режимом не Decal даёт замыканию повреждения `Unbounded`
     (`transform_renderer_growth`, `flui-layer/src/damage/closure.rs`), и каждый кадр с любым
     повреждением перерисовывает всю поверхность: дальность такого размытия ограничена областью
     чтения;
   - периодическое размытие (Repeat, Mirror) читает период из своего входа, а не край буфера
     (`image_filter.rs:169-171,216-219`).
-- **Проверка:** размытие sigma 100 на 10 укладывается в предел отсчётов; сигма 11,9 и 12,1
-  рисуют одну ширину в пределах шага 8 бит; морфология радиуса 600 рисует то, что план;
+- **Проверка:** размытие sigma 100 на 10 укладывается в предел отсчётов; сигма по обе стороны
+  каждой смены маршрута рисует одну ширину; морфология радиуса 600 рисует то, что план;
   Repeat по контенту шире области просмотра совпадает со снимком; размытие фона Clamp при
   повреждении вне его дальности даёт частичный кадр.
-- **Сделано:** гауссов проход читает не больше `MAX_BLUR_RADIUS` (36) отсчётов на сторону,
-  сигма сверх него идёт маршрутом с уменьшением входа по оси (`blur_downsample_levels`,
+- **Сделано:** гауссов проход читает не больше `MAX_BLUR_RADIUS` (36) отсчётов на сторону
+  (`record::effects::kernel_radius`, один радиус прохода для драйвера и CPU-оракула), сигма
+  сверх него идёт маршрутом с уменьшением входа по оси (`blur_downsample_levels`,
   `blur_reduced_sigma`, `filters/blur.rs`) при любом режиме плитки и анизотропии
-  (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`, `a_blur_of_sigma_100_on_10_draws_both_sigmas`);
-  проход взвешивает отсчёты сигмой ядра (`blur_kernel_sigma`), а Kawase берёт смещение из одной
-  измеренной модели дисперсии (`kawase_tap_offset`), и оба рисуют данную сигму
-  (`a_gaussian_pass_draws_the_sigma_it_is_given`, `sigma_11_9_and_12_1_draw_one_width`: ширина
-  каждого края в пределах шага 8 бит от идеального; профили двух маршрутов по пикселю расходятся
-  до 3 уровней при равной дисперсии, потому что ядро пирамиды глубины 3 площе гауссиана);
-  `MAX_MORPHOLOGY_RADIUS` читают шейдер, `support_radius` и замыкание
-  (`a_morphology_of_radius_600_draws_what_the_plan_says`); замыкание размытия фона в любом
-  режиме плитки ограничено его чтением (`the_renderer_kernel_stays_inside_read_closure`,
+  (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`, `a_blur_of_sigma_100_on_10_draws_both_sigmas`
+  по обеим осям, `a_halved_blur_tiles_at_its_content` для Repeat, Mirror и Clamp,
+  `a_halved_blur_writes_inside_its_damage_footprint`, уменьшенный выход размытия фона сверен с
+  CPU в `layer_effects_capture_as_specified`); проход взвешивает отсчёты сигмой ядра
+  (`blur_kernel_sigma`), Kawase берёт смещение из одной измеренной модели дисперсии
+  (`kawase_tap_offset`) и самую мелкую глубину от 3 до 5, которая рисует сигму
+  (`desired_kawase_levels`, до ≈66,4; дальше маршрут с уменьшением), и все маршруты рисуют данную
+  сигму (`a_gaussian_pass_draws_the_sigma_it_is_given`,
+  `a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it`,
+  `an_animated_sigma_draws_one_width_across_each_route_change`: ширина на сигму по обе стороны
+  каждой смены маршрута расходится не больше 1,2 %, а проход без расширения сигмы ядра
+  расходится с пирамидой на 1,7 %); `MAX_MORPHOLOGY_RADIUS` читают `apply_morphology`,
+  `support_radius` и замыкание (`a_morphology_of_radius_600_draws_what_the_plan_says`,
+  `a_morphology_past_its_limit_reaches_the_limit`); замыкание размытия фона в любом режиме
+  плитки ограничено его чтением, а периодическое размытие слоя заполняет весь спрос
+  (`a_backdrop_blur_reads_its_kernels_reach_in_every_tile_mode`,
+  `a_layers_tiled_blur_fills_its_demand`,
   `a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame`); периодическое
-  размытие держит период входа в кадре фильтра
-  (`repeat_over_content_wider_than_the_viewport_matches_its_oracle`: сверка с CPU-оракулом, а не
-  со снимком, потому что золотые кадры пишутся только на lavapipe CI).
+  размытие на любом проходе цепочки держит в кадре фильтра ту часть периода входа, которую читают
+  завёрнутые отсчёты, пока кадр не шире двух спросов по оси, а дальше режет период краем кадра
+  (`a_periodic_blur_tiles_the_whole_period_of_its_input`: x и y, Repeat и Mirror, после цветовой
+  матрицы, сверка с CPU-оракулом, потому что золотые кадры пишутся только на lavapipe CI;
+  `a_repeat_blur_over_a_long_strip_still_draws`; `a_wrapped_tap_reads_the_end_its_tile_mode_names`,
+  `the_frame_holds_a_period_only_within_twice_its_demand`).
 
 ### T30. Ленивое декодирование KTX2
 
