@@ -457,7 +457,7 @@ DirectWrite), когда LCD отключается (поворот, прозр�
    шейдерах. В `color_filter.wgsl:55` режим 15 это `Screen`, в `advanced_blend.wgsl:113`
    режим 15 это `Clear` Портера–Даффа; `blend_math.wgsl:29-31` прямо говорит, что `mode.wgsl`
    кодирует 15–29, а `advanced_blend.wgsl` 0–14. Комментарий о маршруте SSAA остался в
-   `texture_instanced.wgsl:56`. Строка 14 подтверждена: в `PipelineKey` нет числа сэмплов.
+   `texture_instanced.wgsl:56`. Строка 14 устарела: `PipelineKey` уже несёт `samples: Samples` (`pipelines/variants.rs:59`).
 3. **Находки.** Три диспетчера режимов (`color_filter.wgsl`, `effects/mode.wgsl`,
    `advanced_blend.wgsl`) и `blend_state_for` (`pipelines/variants.rs:153`) выводят номер каждый
    сам; ошибка номера даёт верный по форме, но чужой режим, и тесты оракула ловят её только для
@@ -467,7 +467,7 @@ DirectWrite), когда LCD отключается (поворот, прозр�
 5. **Решение.** IMPROVE в пределах принятых записей.
 6. **Архитектура.** Номер режима в WGSL порождается из `flui_painting::BlendMode` (одна
    константа на режим, общая для Rust и шейдеров), одна функция на режим в `blend_math.wgsl`;
-   ключ конвейера несёт число сэмплов прохода вместе с T1.
+   ключ конвейера уже несёт число сэмплов, и прогрев ADR-0456 строит по нему.
 7. **ADR.** Новой записи нет: T26 приводит код к одному источнику без нового решения, прогрев и
    ключ решены в [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md).
 8. **Код.** T26 после слияния T1 (тот же `pipelines/`); T2 после T1.
