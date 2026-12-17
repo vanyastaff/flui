@@ -82,8 +82,14 @@ charge has one class:
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, glyph pages,
   pipelines, LUTs, 3D meshes and materials.
 - **Transient:** what only saves an allocation: the buffer, uniform and layer texture pools, the
-  multisample and early-Z attachments between frames, the spare retained target, and the frame's
+  multisample and early-Z attachments between frames, and the frame's
   `DrawItem` metadata.
+- **Spare:** each slot's spare retained target, which a partial frame reuses (ADR-0464). It lives
+  in the slot's `FrameProtocol`, out of the painter's reach, so it is counted outside the budget,
+  as pinned bytes are, and its slot drops it when it goes unused for 120 of the slot's frames;
+  `GpuContext::reclaim` walks the slots for every reclaim (§4), after the painter's eviction and
+  once the frame that may hold the painter has returned it, the out-of-memory reclaim of ADR-0460
+  §2 included.
 
 `Holder` is a fixed, exhaustive enum, and `MemoryLedger::charge` takes it; whether every holder
 charges what it makes is checked against wgpu's own count (Confirmation). The device ledger keeps
@@ -92,12 +98,16 @@ admitting submissions; its byte fields go, so a retained target is charged once,
 
 ### §2. The clock
 
-The ledger mints a `DrawTick` for each painter frame and each immediate draw, a context-wide
-`u64` that only increases, and records the host clock's time of each tick. Every entry records
-the tick of its last use; holders' own frame counters go. Ages are durations measured between
-those times, so two windows drawing at 60 Hz age an entry as fast as one does: two seconds for
-pools, paths and attachments, one for 3D attachments and materials, today's 120 and 60 frames at
-60 Hz. An entry used at the current tick is never evicted.
+The ledger keeps a `DrawTick`, a context-wide `u64` that only increases. The executor advances it
+once per turn that draws, before the turn's first frame, so the windows one turn draws share a
+tick and two windows age an entry as fast as one; a headless renderer and a caller's painter,
+which draw one frame at a time, advance it per frame. Every entry records the tick of its last
+use; holders' own frame counters go. Ages are counted in ticks and keep today's values (120 for
+pools, paths and attachments, 60 for 3D attachments and materials), so a window that redraws once
+every few seconds keeps its entries as long as today, and a stall does not age anything. An entry
+used at the current tick is never evicted. Nothing ages while nothing draws: a context whose
+windows stop drawing releases through the executor's idle timer (`executor/idle.rs`, 10 s), as
+today.
 
 ### §3. The budget and one eviction order
 
@@ -142,9 +152,7 @@ here.
 ### §4. One pass, and pressure
 
 `FramePainter::finish_frame` ends every painter frame and runs the ledger's one pass, so a context,
-a headless renderer and a caller's painter share it; a slot's frame that ends before it paints
-(no damage, occluded) runs the same pass through `GpuContext`, so a window that stops drawing
-still ages what it holds. The pass runs the holders' rewinds (buffer and uniform
+a headless renderer and a caller's painter share it. The pass runs the holders' rewinds (buffer and uniform
 pools, the glyph atlas's frame close), then age eviction, then eviction to the budget. It replaces
 `end_frame_maintenance`, `settle_recording_cache`, the recording cache's and the texture pool's
 `end_frame`, and `reclaim_transient_pools`; `ReclaimMode` goes, and a reclaim is a target for the
@@ -161,10 +169,6 @@ and dropping it would make the next frame allocate the largest object the window
 system is shortest of memory. A slot whose target goes, by `Critical`, by eviction or by the idle
 release, has `Full(Resync(RasterReset))` owed in its `DamageTracker` (ADR-0460 §3), one writer for
 every cause; the host's `RasterBase` is unchanged, since the screen still shows its frame.
-
-Retained targets and their spares belong to each slot's `FrameProtocol`, out of the painter's
-reach, so `GpuContext::reclaim` drives them: it applies the painter's eviction, then walks its
-slots and drops the targets the level frees. The ledger only counts them.
 
 ### §5. Report
 
