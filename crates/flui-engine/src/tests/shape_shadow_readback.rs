@@ -1,13 +1,14 @@
-//! GPU readback of the blur `shadow.wgsl` draws for a rectangle, a rounded
-//! rectangle, a rounded superellipse and an oval (ADR-0427 §5), against the
-//! convolution of each shape with a Gaussian computed here.
+//! GPU readback of the blur `shadow.wgsl` draws for rectangles, rounded
+//! rectangles with equal or unequal corners, rounded superellipses and ovals
+//! (ADR-0479), and of an inset shadow's hole, against the convolution of each
+//! shape with a Gaussian computed here.
 
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 
-use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
+use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Radius, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
-    Canvas,
+    BlurSigma, Canvas,
     paint::{BlurStyle, MaskFilter, Paint},
     styling::Color,
 };
@@ -16,14 +17,21 @@ const SIDE: u32 = 128;
 /// The centre of every shape: on a pixel corner, so a quarter turn about it
 /// maps pixel centres onto pixel centres.
 const CENTRE: f64 = 64.0;
-/// Levels of 255 a pixel may differ from the convolution. ADR-0427 §5's
-/// approximation is within 7.3 levels of it on these shapes (the card's
-/// rounded corner is the farthest), and the output rounds once to 8 bits.
-const TOLERANCE: f64 = 9.0;
+/// Levels of 255 a pixel may differ from the convolution. The eight rows of
+/// ADR-0479 §2 are within 4.7 levels of it on the shapes drawn here (the
+/// 100 by 60 oval is the farthest), and the output rounds once to 8 bits.
+const TOLERANCE: f64 = 6.0;
+/// Levels of 255 a pixel may differ from the convolution under a shear of
+/// 0.25: the frame of ADR-0479 §3 turns the shear's acute and obtuse corners
+/// into right angles, by the figure that section gives for this shape and
+/// shear, and the output rounds once to 8 bits.
+const SHEAR_TOLERANCE: f64 = 12.0;
 /// Levels of 255 a quarter turn may move a pixel: the turned shape reaches
-/// the same formula through a rotated frame, which rounds differently in
-/// `f32`.
+/// the same rows through a rotated frame, which rounds differently in `f32`.
 const TURN_TOLERANCE: i32 = 1;
+/// Steps of the oracle's Simpson rule across a shape's height; doubling them
+/// moves no pixel by a thousandth of a level.
+const ORACLE_STEPS: u32 = 256;
 
 /// `erf` to 1.2e-7 (Numerical Recipes' `erfcc`), far below one level of 255.
 fn erf(x: f64) -> f64 {
@@ -48,140 +56,260 @@ fn normal_cdf(z: f64) -> f64 {
     f64::midpoint(1.0, erf(z / SQRT_2))
 }
 
-/// The corner every corner of a shape drawn here has.
-#[derive(Clone, Copy, Debug)]
-enum Corner {
-    Sharp,
-    Circular(f64),
-    /// Semi-axes along x and y; half the sides make an oval.
-    Elliptical(f64, f64),
-    /// A rounded superellipse corner: the quartic arc of ADR-0231.
-    Superellipse(f64),
+/// A corner's semi-axes along x and y; zero on either is a sharp corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Corner {
+    rx: f64,
+    ry: f64,
 }
 
+const SHARP: Corner = Corner { rx: 0.0, ry: 0.0 };
+
+const fn circular(radius: f64) -> Corner {
+    Corner {
+        rx: radius,
+        ry: radius,
+    }
+}
+
+const fn elliptical(rx: f64, ry: f64) -> Corner {
+    Corner { rx, ry }
+}
+
+/// A box centred on the origin with its four corners `[tl, tr, br, bl]`;
+/// `quartic` corners are the rounded superellipse's arc of ADR-0231.
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     width: f64,
     height: f64,
-    corner: Corner,
+    corners: [Corner; 4],
+    quartic: bool,
 }
 
 impl Shape {
     const fn new(width: f64, height: f64, corner: Corner) -> Self {
+        Self::corners(width, height, [corner; 4])
+    }
+
+    const fn corners(width: f64, height: f64, corners: [Corner; 4]) -> Self {
         Self {
             width,
             height,
-            corner,
+            corners,
+            quartic: false,
         }
     }
 
-    /// The same shape with its sides exchanged, which a quarter turn draws
-    /// upright again.
-    const fn transposed(self) -> Self {
-        let corner = match self.corner {
-            Corner::Elliptical(rx, ry) => Corner::Elliptical(ry, rx),
-            other => other,
+    const fn superellipse(width: f64, height: f64, radius: f64) -> Self {
+        Self {
+            quartic: true,
+            ..Self::new(width, height, circular(radius))
+        }
+    }
+
+    /// The shape a quarter turn draws as this one: a point `(x, y)` of it is
+    /// `(y, -x)` of the result, so each corner moves one place round and
+    /// exchanges its semi-axes.
+    fn quarter_turned_back(self) -> Self {
+        let [tl, tr, br, bl] = self.corners.map(|arc| elliptical(arc.ry, arc.rx));
+        Self {
+            width: self.height,
+            height: self.width,
+            corners: [tr, br, bl, tl],
+            quartic: self.quartic,
+        }
+    }
+
+    /// The shape under a per-axis scale.
+    fn scaled(self, sx: f64, sy: f64) -> Self {
+        Self {
+            width: self.width * sx,
+            height: self.height * sy,
+            corners: self.corners.map(|arc| elliptical(arc.rx * sx, arc.ry * sy)),
+            ..self
+        }
+    }
+
+    /// How far a corner's arc lies inside its side on the row `from_edge` in
+    /// from the corner's top or bottom edge.
+    fn arc_inset(self, arc: Corner, from_edge: f64) -> f64 {
+        if arc.rx <= 0.0 || arc.ry <= 0.0 || from_edge >= arc.ry {
+            return 0.0;
+        }
+        let into_band = 1.0 - from_edge / arc.ry;
+        let reach = if self.quartic {
+            (1.0 - into_band.powi(4)).max(0.0).powf(0.25)
+        } else {
+            (1.0 - into_band * into_band).max(0.0).sqrt()
         };
-        Self::new(self.height, self.width, corner)
+        arc.rx * (1.0 - reach)
     }
 
-    /// The corner's semi-axes and whether its arc is quartic.
-    const fn arc(self) -> (f64, f64, bool) {
-        match self.corner {
-            Corner::Sharp => (0.0, 0.0, false),
-            Corner::Circular(r) => (r, r, false),
-            Corner::Elliptical(rx, ry) => (rx, ry, false),
-            Corner::Superellipse(r) => (r, r, true),
-        }
+    /// The right and the left half extent of the row at height `y`.
+    fn row_extents(self, y: f64) -> (f64, f64) {
+        let half_w = self.width * 0.5;
+        let from_top = y + self.height * 0.5;
+        let from_bottom = self.height * 0.5 - y;
+        let [tl, tr, br, bl] = self.corners;
+        let right = half_w
+            - self
+                .arc_inset(tr, from_top)
+                .max(self.arc_inset(br, from_bottom));
+        let left = half_w
+            - self
+                .arc_inset(tl, from_top)
+                .max(self.arc_inset(bl, from_bottom));
+        (right, left)
     }
 
-    /// The convolution of the shape, centred on the origin, with a Gaussian
-    /// of `sigma`, at `(x, y)`: each row is exact along x, the rows of the
-    /// straight part integrate in closed form and each corner band by
-    /// Simpson's rule over `1 - along^4`, which leaves no singular slope where
-    /// the arc meets the side.
-    fn blurred_coverage(self, sigma: f64, x: f64, y: f64) -> f64 {
-        let (half_w, half_h) = (self.width * 0.5, self.height * 0.5);
-        let (rx, ry, quartic) = self.arc();
-        let row = |half_extent: f64| {
-            normal_cdf((half_extent - x) / sigma) - normal_cdf((-half_extent - x) / sigma)
-        };
-        let straight = half_h - ry;
-        let mut coverage = row(half_w)
-            * (normal_cdf((straight - y) / sigma) - normal_cdf((-straight - y) / sigma));
-        if ry <= 0.0 {
-            return coverage;
+    /// The convolution of the shape, each of whose rows at height `y` moves
+    /// right by `shear * y`, with a Gaussian of `sigma`, at `(x, y)`. Each row
+    /// is exact along x; the rows integrate by Simpson's rule under
+    /// `y = -h + 2h (u - sin(2 pi u) / 2 pi)`, flat at both ends, which
+    /// smooths an arc's vertical slope where it meets the top and the bottom.
+    fn blurred_coverage(self, sigma: f64, shear: f64, x: f64, y: f64) -> f64 {
+        let half_h = self.height * 0.5;
+        let reach = self.width * 0.5 + shear.abs() * half_h + 6.0 * sigma;
+        if (y.abs() > half_h + 6.0 * sigma) || x.abs() > reach {
+            return 0.0;
         }
-        const STEPS: u32 = 64;
-        let step = 1.0 / f64::from(STEPS);
-        for side in [-1.0, 1.0] {
-            let mut band = 0.0;
-            for index in 0..=STEPS {
-                let along = f64::from(index) * step;
-                let into_band = 1.0 - along.powi(4);
-                let reach = if quartic {
-                    (1.0 - into_band.powi(4)).max(0.0).powf(0.25)
+        let step = 1.0 / f64::from(ORACLE_STEPS);
+        let mut sum = 0.0;
+        for index in 0..=ORACLE_STEPS {
+            let u = f64::from(index) * step;
+            let row_y = -half_h + 2.0 * half_h * (u - (2.0 * PI * u).sin() / (2.0 * PI));
+            let jacobian = 2.0 * half_h * (1.0 - (2.0 * PI * u).cos());
+            let (right, left) = self.row_extents(row_y);
+            let moved = shear * row_y;
+            let row =
+                normal_cdf((right + moved - x) / sigma) - normal_cdf((-left + moved - x) / sigma);
+            let gaussian =
+                (-0.5 * ((row_y - y) / sigma).powi(2)).exp() / (sigma * (2.0 * PI).sqrt());
+            let weight = match index {
+                0 | ORACLE_STEPS => 1.0,
+                odd if odd % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            sum += weight * gaussian * row * jacobian;
+        }
+        sum * step / 3.0
+    }
+
+    /// Whether `(x, y)` lies inside the shape by at least `margin`.
+    fn contains_by(self, margin: f64, x: f64, y: f64) -> bool {
+        let inner = Self {
+            width: self.width - 2.0 * margin,
+            height: self.height - 2.0 * margin,
+            corners: self.corners.map(|arc| {
+                if arc.rx <= 0.0 || arc.ry <= 0.0 {
+                    SHARP
                 } else {
-                    (1.0 - into_band * into_band).max(0.0).sqrt()
-                };
-                let row_y = side * (straight + ry * into_band);
-                let gaussian =
-                    (-0.5 * ((row_y - y) / sigma).powi(2)).exp() / (sigma * (2.0 * PI).sqrt());
-                let weight = match index {
-                    0 | STEPS => 1.0,
-                    odd if odd % 2 == 1 => 4.0,
-                    _ => 2.0,
-                };
-                band +=
-                    weight * gaussian * row(half_w - rx + rx * reach) * ry * 4.0 * along.powi(3);
-            }
-            coverage += band * step / 3.0;
+                    elliptical((arc.rx - margin).max(0.0), (arc.ry - margin).max(0.0))
+                }
+            }),
+            ..self
+        };
+        if y.abs() > inner.height * 0.5 {
+            return false;
         }
-        coverage
+        let (right, left) = inner.row_extents(y);
+        -left <= x && x <= right
     }
 
-    /// Draws the shape centred on the canvas origin.
-    fn draw(self, canvas: &mut Canvas, paint: &Paint) {
-        let rect = Rect::from_xywh(
+    fn rect(self) -> Rect {
+        Rect::from_xywh(
             -self.width * 0.5,
             -self.height * 0.5,
             self.width,
             self.height,
-        );
-        match self.corner {
-            Corner::Sharp => canvas.draw_rect(rect, paint),
-            Corner::Circular(r) => canvas.draw_rrect(RRect::from_rect_circular(rect, r), paint),
-            Corner::Elliptical(rx, ry) if rx * 2.0 == self.width && ry * 2.0 == self.height => {
-                canvas.draw_oval(rect, paint);
-            }
-            Corner::Elliptical(rx, ry) => {
-                canvas.draw_rrect(RRect::from_rect_elliptical(rect, rx, ry), paint);
-            }
-            Corner::Superellipse(r) => canvas.draw_rsuperellipse(
-                RSuperellipse::from_rect_and_radius(rect, Radius::circular(r)),
+        )
+    }
+
+    fn rrect(self) -> RRect {
+        let [tl, tr, br, bl] = self.corners.map(|arc| Radius::elliptical(arc.rx, arc.ry));
+        RRect::from_rect_and_corners(self.rect(), tl, tr, br, bl)
+    }
+
+    /// Draws the shape centred on the canvas origin.
+    fn draw(self, canvas: &mut Canvas, paint: &Paint) {
+        let rect = self.rect();
+        let oval = elliptical(self.width * 0.5, self.height * 0.5);
+        if self.quartic {
+            let [arc, ..] = self.corners;
+            canvas.draw_rsuperellipse(
+                RSuperellipse::from_rect_and_radius(rect, Radius::elliptical(arc.rx, arc.ry)),
                 paint,
-            ),
+            );
+        } else if self.corners == [SHARP; 4] {
+            canvas.draw_rect(rect, paint);
+        } else if self.corners == [oval; 4] {
+            canvas.draw_oval(rect, paint);
+        } else {
+            canvas.draw_rrect(self.rrect(), paint);
         }
     }
 }
 
-/// The red channel of the shape in black, blurred by `sigma` through
-/// `MaskFilter::blur(Normal)`, over white; `quarter_turns` of a quarter turn
-/// about the centre.
-fn render(shape: Shape, sigma: f64, quarter_turns: f64) -> Vec<u8> {
+/// Where a shape is drawn: about the centre, turned by `turn` radians, its
+/// own axes scaled by `scale` and sheared by `shear` (`x + shear * y`).
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    turn: f64,
+    scale: (f64, f64),
+    shear: f64,
+}
+
+const UPRIGHT: Placement = Placement {
+    turn: 0.0,
+    scale: (1.0, 1.0),
+    shear: 0.0,
+};
+
+const QUARTER_TURN: Placement = Placement {
+    turn: FRAC_PI_2,
+    ..UPRIGHT
+};
+
+impl Placement {
+    fn apply(self, canvas: &mut Canvas) {
+        canvas.translate(CENTRE, CENTRE);
+        canvas.rotate(self.turn);
+        canvas.scale(self.scale.0, self.scale.1);
+        canvas.skew(self.shear, 0.0);
+    }
+
+    /// Device pixels per local unit of a blur's sigma: the longest column of
+    /// the map, as the engine takes it.
+    fn sigma_scale(self) -> f64 {
+        let (sx, sy) = self.scale;
+        sx.max((sx * self.shear).hypot(sy))
+    }
+
+    /// The device pixel centre `(x, y)` in the frame the placement turned,
+    /// where the shape is `shape.scaled(scale)` and its rows are sheared by
+    /// `shear * sx / sy`.
+    fn unturned(self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = (x + 0.5 - CENTRE, y + 0.5 - CENTRE);
+        let (sin, cos) = self.turn.sin_cos();
+        (cos * dx + sin * dy, -sin * dx + cos * dy)
+    }
+
+    /// The convolution of `shape` drawn here with a Gaussian of `sigma`
+    /// local units, at the centre of device pixel `(x, y)`.
+    fn blurred_coverage(self, shape: Shape, sigma: f64, x: usize, y: usize) -> f64 {
+        let (sx, sy) = self.scale;
+        let (qx, qy) = self.unturned(x as f64, y as f64);
+        shape.scaled(sx, sy).blurred_coverage(
+            sigma * self.sigma_scale(),
+            self.shear * sx / sy,
+            qx,
+            qy,
+        )
+    }
+}
+
+fn red_channel(canvas: Canvas) -> Vec<u8> {
     let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
-    let mut canvas = Canvas::new();
-    canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
-        &Paint::fill(Color::WHITE),
-    );
-    canvas.translate(CENTRE, CENTRE);
-    canvas.rotate(quarter_turns * FRAC_PI_2);
-    let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
-    shape.draw(
-        &mut canvas,
-        &Paint::fill(Color::BLACK).with_mask_filter(filter),
-    );
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
     renderer
@@ -191,79 +319,209 @@ fn render(shape: Shape, sigma: f64, quarter_turns: f64) -> Vec<u8> {
         .0
         .iter()
         .map(|pixel| pixel[0])
-        .collect()
+        .collect::<Vec<u8>>()
 }
 
-/// Every pixel of `red` farther than [`TOLERANCE`] from the convolution, as
-/// `(x, y, drawn, convolution)`.
-fn departures(red: &[u8], shape: Shape, sigma: f64) -> Vec<(usize, usize, u8, f64)> {
+fn white_canvas() -> Canvas {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+        &Paint::fill(Color::WHITE),
+    );
+    canvas
+}
+
+/// The red channel of the shape in black, blurred by `sigma` through
+/// `MaskFilter::blur(Normal)`, over white.
+fn render(shape: Shape, sigma: f64, placement: Placement) -> Vec<u8> {
+    let mut canvas = white_canvas();
+    placement.apply(&mut canvas);
+    let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
+    shape.draw(
+        &mut canvas,
+        &Paint::fill(Color::BLACK).with_mask_filter(filter),
+    );
+    red_channel(canvas)
+}
+
+/// Every pixel of `red` farther than `tolerance` from `expected` of it, as
+/// `(x, y, drawn, expected)`.
+fn departures(
+    red: &[u8],
+    tolerance: f64,
+    expected: impl Fn(usize, usize) -> Option<f64>,
+) -> Vec<(usize, usize, u8, f64)> {
     let side = SIDE as usize;
     let mut far = Vec::new();
     for (index, &drawn) in red.iter().enumerate() {
         let (x, y) = (index % side, index / side);
-        let (px, py) = (x as f64 + 0.5 - CENTRE, y as f64 + 0.5 - CENTRE);
-        let expected = 255.0 * (1.0 - shape.blurred_coverage(sigma, px, py));
-        if (f64::from(drawn) - expected).abs() > TOLERANCE {
+        let Some(expected) = expected(x, y) else {
+            continue;
+        };
+        if (f64::from(drawn) - expected).abs() > tolerance {
             far.push((x, y, drawn, expected));
         }
     }
     far
 }
 
-/// A shape's blur is its coverage convolved with an isotropic Gaussian: a
-/// 40 by 40 card at sigma 12 and a 10 by 10 chip at sigma 8, each as a
-/// rectangle, a rounded rectangle and a rounded superellipse, a rectangle
-/// whose sharp corners sit far apart (the corner is the product of its two
-/// edges, a quarter), and an oval, are each within [`TOLERANCE`] of the
-/// convolution at every pixel.
+fn blur_departures(
+    red: &[u8],
+    shape: Shape,
+    sigma: f64,
+    placement: Placement,
+    tolerance: f64,
+) -> Vec<(usize, usize, u8, f64)> {
+    departures(red, tolerance, |x, y| {
+        Some(255.0 * (1.0 - placement.blurred_coverage(shape, sigma, x, y)))
+    })
+}
+
+/// A card with four different corners: a circular one, a sharp one, an
+/// elliptical one wider than tall and a small circular one.
+const MIXED_CORNERS: [Corner; 4] = [circular(12.0), SHARP, elliptical(16.0, 6.0), circular(4.0)];
+
+/// A shape's blur is its coverage convolved with an isotropic Gaussian, at
+/// every pixel within [`TOLERANCE`]: a 40 by 40 card at sigma 12 and a 10 by
+/// 10 chip at sigma 8 as a rectangle, a rounded rectangle and a rounded
+/// superellipse; a box whose sharp corners sit far apart (a corner is the
+/// product of its two edges, a quarter); an oval; a pill, a circle and a
+/// radius of 0.4 of the side; a superellipse whose quartic arc a circular one
+/// would miss by 130 levels; a card with four different corners upright,
+/// turned a quarter and turned 30 degrees under a scale of 1.5 by 0.75; a
+/// rounded rectangle at a scale of 2 (a display of two pixels a point); an
+/// oval turned 30 degrees.
 ///
-/// Red-check: the blur by the distance to the shape this replaced gives the
-/// sharp corner half where the convolution gives a quarter (64 levels), the
-/// chip's centre 0.73 where the convolution gives 0.22 (130 levels), and the
-/// card's centre 0.95 against 0.82.
+/// Red-check: the frame forced to `(1, 1)` fails the scaled cases; the
+/// quartic arc drawn circular fails the superellipse at sigma 2; the
+/// exchange of the tr and bl corners in `rowIntegratedCoverage`'s
+/// transposition fails the turned four-corner card.
 #[test]
 fn shape_blurs_match_the_convolution_of_each_shape() {
     if crate::tests::support::renderer_or_skip().is_none() {
         return;
     }
+    let turned_scaled = Placement {
+        turn: 30.0_f64.to_radians(),
+        scale: (1.5, 0.75),
+        shear: 0.0,
+    };
+    let doubled = Placement {
+        scale: (2.0, 2.0),
+        ..UPRIGHT
+    };
+    let turned_30 = Placement {
+        turn: 30.0_f64.to_radians(),
+        ..UPRIGHT
+    };
     let cases = [
         (
             "card rectangle",
-            Shape::new(40.0, 40.0, Corner::Sharp),
+            Shape::new(40.0, 40.0, SHARP),
             12.0,
+            UPRIGHT,
         ),
         (
             "card rounded rectangle",
-            Shape::new(40.0, 40.0, Corner::Circular(8.0)),
+            Shape::new(40.0, 40.0, circular(8.0)),
             12.0,
+            UPRIGHT,
         ),
         (
             "card superellipse",
-            Shape::new(40.0, 40.0, Corner::Superellipse(8.0)),
+            Shape::superellipse(40.0, 40.0, 8.0),
             12.0,
+            UPRIGHT,
         ),
-        ("chip rectangle", Shape::new(10.0, 10.0, Corner::Sharp), 8.0),
+        (
+            "chip rectangle",
+            Shape::new(10.0, 10.0, SHARP),
+            8.0,
+            UPRIGHT,
+        ),
         (
             "chip rounded rectangle",
-            Shape::new(10.0, 10.0, Corner::Circular(3.0)),
+            Shape::new(10.0, 10.0, circular(3.0)),
             8.0,
+            UPRIGHT,
         ),
         (
             "chip superellipse",
-            Shape::new(10.0, 10.0, Corner::Superellipse(3.0)),
+            Shape::superellipse(10.0, 10.0, 3.0),
             8.0,
+            UPRIGHT,
         ),
-        ("sharp corners", Shape::new(60.0, 60.0, Corner::Sharp), 4.0),
+        ("sharp corners", Shape::new(60.0, 60.0, SHARP), 4.0, UPRIGHT),
         (
             "oval",
-            Shape::new(48.0, 20.0, Corner::Elliptical(24.0, 10.0)),
+            Shape::new(48.0, 20.0, elliptical(24.0, 10.0)),
             6.0,
+            UPRIGHT,
+        ),
+        ("pill", Shape::new(48.0, 20.0, circular(10.0)), 6.0, UPRIGHT),
+        (
+            "circle at sigma 4",
+            Shape::new(40.0, 40.0, circular(20.0)),
+            4.0,
+            UPRIGHT,
+        ),
+        (
+            "circle at sigma 12",
+            Shape::new(40.0, 40.0, circular(20.0)),
+            12.0,
+            UPRIGHT,
+        ),
+        (
+            "radius 0.4 of the side",
+            Shape::new(40.0, 40.0, circular(16.0)),
+            12.0,
+            UPRIGHT,
+        ),
+        (
+            "superellipse at sigma 2",
+            Shape::superellipse(40.0, 40.0, 16.0),
+            2.0,
+            UPRIGHT,
+        ),
+        (
+            "four corners",
+            Shape::corners(56.0, 36.0, MIXED_CORNERS),
+            4.0,
+            UPRIGHT,
+        ),
+        (
+            "four corners turned a quarter",
+            Shape::corners(56.0, 36.0, MIXED_CORNERS),
+            4.0,
+            QUARTER_TURN,
+        ),
+        (
+            "four corners turned 30 degrees and scaled 1.5 by 0.75",
+            Shape::corners(
+                40.0,
+                32.0,
+                [circular(10.0), SHARP, elliptical(8.0, 4.0), circular(3.0)],
+            ),
+            3.0,
+            turned_scaled,
+        ),
+        (
+            "rounded rectangle at a scale of 2",
+            Shape::new(30.0, 20.0, circular(6.0)),
+            3.0,
+            doubled,
+        ),
+        (
+            "oval turned 30 degrees",
+            Shape::new(48.0, 20.0, elliptical(24.0, 10.0)),
+            6.0,
+            turned_30,
         ),
     ];
     let mut failures = Vec::new();
-    for (name, shape, sigma) in cases {
-        let red = render(shape, sigma, 0.0);
-        let far = departures(&red, shape, sigma);
+    for (name, shape, sigma, placement) in cases {
+        let red = render(shape, sigma, placement);
+        let far = blur_departures(&red, shape, sigma, placement, TOLERANCE);
         if !far.is_empty() {
             failures.push((name, far.len(), far[..far.len().min(4)].to_vec()));
         }
@@ -273,22 +531,158 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
         "(shape, pixels past the tolerance, first (x, y, drawn, convolution)): {failures:?}"
     );
 
-    let corner = Shape::new(60.0, 60.0, Corner::Sharp).blurred_coverage(4.0, 30.0, 30.0);
+    let corner = Shape::new(60.0, 60.0, SHARP).blurred_coverage(4.0, 0.0, 30.0, 30.0);
     assert!(
         (corner - 0.25).abs() < 1e-6,
         "precondition: the convolution gives a sharp corner the product of its two edges, {corner}"
     );
+    let quartic = Shape::superellipse(40.0, 40.0, 16.0).blurred_coverage(2.0, 0.0, 15.0, 15.0);
+    let round = Shape::new(40.0, 40.0, circular(16.0)).blurred_coverage(2.0, 0.0, 15.0, 15.0);
+    assert!(
+        255.0 * (quartic - round) > 4.0 * TOLERANCE,
+        "precondition: the quartic corner covers {quartic} where a circular one covers {round}"
+    );
 }
 
-/// A quarter turn of a shape turns its shadow: a 48 by 20 rounded rectangle,
-/// rounded superellipse and oval drawn upright match the same shapes drawn
-/// 20 by 48 and turned, within [`TURN_TOLERANCE`], and both match the
-/// convolution (flutter#192189, where Impeller's formula treats a box's width
-/// and height apart).
+/// Under a shear the blur stays within [`SHEAR_TOLERANCE`] of the
+/// convolution of the sheared shape: a 40 by 24 rounded rectangle at sigma 4
+/// sheared by 0.25.
 ///
-/// Red-check: scale Levien's formula by the box's width instead of its long
-/// side and the turned rounded rectangle moves; integrate the oval's rows
-/// across its local y whatever its sides and the turned oval moves.
+/// Red-check: the frame forced to `(1, 1)` moves the sheared sides by more
+/// than the bound.
+#[test]
+fn a_sheared_shape_blurs_within_its_bound() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let shape = Shape::new(40.0, 24.0, circular(6.0));
+    let sheared = Placement {
+        shear: 0.25,
+        ..UPRIGHT
+    };
+    let red = render(shape, 4.0, sheared);
+    let far = blur_departures(&red, shape, 4.0, sheared, SHEAR_TOLERANCE);
+    assert!(
+        far.is_empty(),
+        "{} pixels past the bound, first (x, y, drawn, convolution): {:?}",
+        far.len(),
+        &far[..far.len().min(4)]
+    );
+}
+
+/// A point of a blurred rounded shape farther than five sigma inside its edge
+/// is covered fully, on the integral's route and the product's alike: a 100
+/// by 60 oval and rounded rectangle at sigma 4 are black there.
+///
+/// Red-check: the rows' sum without its scaling to the extent's mass lights
+/// the inside 0.27 percent, a level of 255.
+#[test]
+fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let sigma = 4.0;
+    for shape in [
+        Shape::new(100.0, 60.0, elliptical(50.0, 30.0)),
+        Shape::new(100.0, 60.0, circular(20.0)),
+        Shape::new(100.0, 60.0, SHARP),
+    ] {
+        let red = render(shape, sigma, UPRIGHT);
+        let inside = departures(&red, 0.0, |x, y| {
+            let (qx, qy) = UPRIGHT.unturned(x as f64, y as f64);
+            shape.contains_by(5.0 * sigma, qx, qy).then_some(0.0)
+        });
+        assert!(
+            inside.is_empty(),
+            "{shape:?}: {} pixels deep inside are lit, first (x, y, drawn, 0): {:?}",
+            inside.len(),
+            &inside[..inside.len().min(4)]
+        );
+        let far = blur_departures(&red, shape, sigma, UPRIGHT, TOLERANCE);
+        assert!(
+            far.is_empty(),
+            "{shape:?}: {} pixels past the tolerance, first (x, y, drawn, convolution): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
+        );
+    }
+}
+
+/// An inset shadow lights its hole by the hole's convolution: inside a white
+/// card with four different corners, a black inset shadow offset by (4, 3)
+/// with a spread of 3 and sigma 4 is the convolution of the hole (the card
+/// shrunk by the spread, its radii by the spread, moved by the offset) at
+/// every pixel more than 1.5 pixels inside the card, within [`TOLERANCE`],
+/// upright and turned 30 degrees.
+///
+/// Red-check: the hole's radii left unscaled by the frame fails the turned
+/// card's corners; the hole's offset dropped fails both.
+#[test]
+fn an_inset_shadow_lights_its_hole_by_its_convolution() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let (spread, sigma, offset) = (3.0, 4.0, (4.0, 3.0));
+    let card = Shape::corners(
+        72.0,
+        56.0,
+        [circular(14.0), SHARP, elliptical(18.0, 10.0), circular(6.0)],
+    );
+    let hole = Shape {
+        width: card.width - 2.0 * spread,
+        height: card.height - 2.0 * spread,
+        corners: card.corners.map(|arc| {
+            if arc.rx <= 0.0 || arc.ry <= 0.0 {
+                SHARP
+            } else {
+                elliptical((arc.rx - spread).max(0.0), (arc.ry - spread).max(0.0))
+            }
+        }),
+        ..card
+    };
+    let turned_30 = Placement {
+        turn: 30.0_f64.to_radians(),
+        ..UPRIGHT
+    };
+    for placement in [UPRIGHT, turned_30] {
+        let mut canvas = white_canvas();
+        placement.apply(&mut canvas);
+        canvas.draw_rrect(card.rrect(), &Paint::fill(Color::WHITE));
+        canvas.draw_inset_shadow(
+            card.rrect(),
+            Offset::new(offset.0, offset.1),
+            BlurSigma::try_new(sigma).expect("a finite positive sigma"),
+            spread,
+            Color::BLACK,
+        );
+        let red = red_channel(canvas);
+        let far = departures(&red, TOLERANCE, |x, y| {
+            let (qx, qy) = placement.unturned(x as f64, y as f64);
+            card.contains_by(1.5, qx, qy)
+                .then(|| 255.0 * hole.blurred_coverage(sigma, 0.0, qx - offset.0, qy - offset.1))
+        });
+        assert!(
+            far.is_empty(),
+            "{placement:?}: {} pixels past the tolerance, first (x, y, drawn, convolution): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
+        );
+        let centre = (SIDE as usize / 2) * SIDE as usize + SIDE as usize / 2;
+        assert!(
+            red[centre] > 200,
+            "precondition: the hole's middle is lit, {}",
+            red[centre]
+        );
+    }
+}
+
+/// A quarter turn of a shape turns its shadow: a 48 by 20 rounded
+/// rectangle, rounded superellipse, oval and card with four different
+/// corners drawn upright match the shapes a quarter turn draws as them,
+/// within [`TURN_TOLERANCE`], and both match the convolution.
+///
+/// Red-check: the rows integrated across the shape's local y whatever its
+/// sides fails the oval and the four-corner card.
 #[test]
 fn a_quarter_turn_turns_the_shadow() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -297,25 +691,30 @@ fn a_quarter_turn_turns_the_shadow() {
     let sigma = 6.0;
     let side = SIDE as usize;
     for shape in [
-        Shape::new(48.0, 20.0, Corner::Circular(6.0)),
-        Shape::new(48.0, 20.0, Corner::Superellipse(6.0)),
-        Shape::new(48.0, 20.0, Corner::Elliptical(24.0, 10.0)),
+        Shape::new(48.0, 20.0, circular(6.0)),
+        Shape::superellipse(48.0, 20.0, 6.0),
+        Shape::new(48.0, 20.0, elliptical(24.0, 10.0)),
+        Shape::corners(
+            48.0,
+            20.0,
+            [circular(8.0), SHARP, elliptical(14.0, 5.0), circular(3.0)],
+        ),
     ] {
-        let upright = render(shape, sigma, 0.0);
-        let turned = render(shape.transposed(), sigma, 1.0);
+        let upright = render(shape, sigma, UPRIGHT);
+        let turned = render(shape.quarter_turned_back(), sigma, QUARTER_TURN);
         let moved: Vec<(usize, usize, u8, u8)> = (0..side * side)
             .filter(|&index| {
                 (i32::from(upright[index]) - i32::from(turned[index])).abs() > TURN_TOLERANCE
             })
             .map(|index| (index % side, index / side, upright[index], turned[index]))
-            .collect();
+            .collect::<Vec<(usize, usize, u8, u8)>>();
         assert!(
             moved.is_empty(),
             "{shape:?}: {} pixels move under a quarter turn, first (x, y, upright, turned): {:?}",
             moved.len(),
             &moved[..moved.len().min(6)]
         );
-        let far = departures(&upright, shape, sigma);
+        let far = blur_departures(&upright, shape, sigma, UPRIGHT, TOLERANCE);
         assert!(
             far.is_empty(),
             "{shape:?}: {} pixels past the tolerance, first (x, y, drawn, convolution): {:?}",

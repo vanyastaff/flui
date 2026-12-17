@@ -53,9 +53,11 @@ struct Viewport {
 var<uniform> viewport: Viewport;
 
 // The blur of a shape is its coverage convolved with an isotropic Gaussian of `sigma` device
-// pixels (ADR-0427 §5). It is evaluated in the shape's own axes scaled to device pixels
-// (`shadowFrameScale`), where that Gaussian stays isotropic under rotation, reflection and
-// per-axis scale. `sd = sigma * sqrt(2)` is the scale every `erf` term takes.
+// pixels (ADR-0479). It is evaluated in the shape's own axes scaled to device pixels
+// (`shadowFrameScale`). Where the map's columns are orthogonal (a rotation or reflection of a
+// per-axis scale) that frame is the device's up to a turn, so the Gaussian stays isotropic and
+// the result is the convolution; under a shear the frame stretches the Gaussian and the result
+// is an approximation (ADR-0479 §3). `sd = sigma * sqrt(2)` is the scale every `erf` term takes.
 
 /// `erf` to 2.4e-4, one square root (Vello's and Impeller's `erf7`).
 fn erf7(x: f32) -> f32 {
@@ -82,44 +84,6 @@ fn blurredRectCoverage(p: vec2<f32>, b: vec2<f32>, sd: f32) -> f32 {
     return 0.25 * along_x * along_y;
 }
 
-/// Levien's blurred rounded box ("Blurred rounded rectangles", 2020) with Vello's parameters
-/// (`blurred_rounded_rect.wesl`, as Impeller's `rrect_blur.frag`): the shortest side's slab
-/// `erf((min_edge + d) / sd) - erf(d / sd)` over a power distance `d` whose level sets round
-/// the corner by `r1`, scaled by the long side's profile; `q = abs(p)`. Their pull of the long
-/// side is left out: under `blurredBoxCoverage`'s ratio it moves no result by a tenth of a
-/// level, and without it the formula is symmetric in its axes, so a quarter turn of the shape
-/// turns its shadow (Impeller's sign of that pull breaks it: flutter#192189). A superellipse
-/// corner raises the exponent toward its own 4 as the radius outgrows the blur and removes a
-/// third of a circular corner's area.
-fn levienBoxCoverage(
-    q: vec2<f32>,
-    b: vec2<f32>,
-    r: f32,
-    r_scale: f32,
-    sd: f32,
-    is_superellipse: bool,
-) -> f32 {
-    let r_max = min(b.x, b.y);
-    let r0 = min(length(vec2<f32>(r, 1.15 * sd)), r_max);
-    let r1 = min(length(vec2<f32>(r, 2.0 * sd)), r_max);
-    var exponent = 2.0 * r1 / max(r0, 1e-12);
-    var corner_cut = 0.5;
-    if (is_superellipse) {
-        exponent += 2.0 * r * r / (r * r + 4.0 * sd * sd);
-        corner_cut = 0.17;
-    }
-    let adj = q - (b - vec2<f32>(r1));
-    var d_pos = max(max(adj.x, adj.y), 0.0);
-    if (adj.x > 0.0 && adj.y > 0.0) {
-        let hi = max(adj.x, adj.y);
-        let lo = min(adj.x, adj.y);
-        d_pos = hi * pow(1.0 + pow(lo / hi, exponent), 1.0 / exponent);
-    }
-    let d = d_pos + min(max(adj.x, adj.y), 0.0) - r1;
-    let scale = 0.5 * erf7((max(b.x, b.y) - 0.5 * corner_cut * r_scale) / sd);
-    return scale * (erf7((2.0 * r_max + d) / sd) - erf7(d / sd));
-}
-
 /// How far a corner's arc lies inside its side on the row `from_edge` in from the corner's top or
 /// bottom edge (zero past the corner's band). A corner may reach past the middle of its side
 /// when the corner beside it is smaller; the two bands never overlap (`RRect::normalized`).
@@ -137,10 +101,11 @@ fn cornerArcInset(from_edge: f32, rx: f32, ry: f32, is_superellipse: bool) -> f3
     return rx * (1.0 - k);
 }
 
-/// The convolution integrated row by row (Evan Wallace's "fast rounded rectangle shadows"):
-/// exact along the long side, eight midpoint rows across the short one within three sigma.
-/// It takes the corners Levien's formula has no form for: elliptical radii, ovals, and a corner
-/// past the short half side.
+/// The convolution of a box with rounded corners, row by row (Evan Wallace's "fast rounded
+/// rectangle shadows"): each row is exact along the long side through the corner arcs its two
+/// ends cross, and eight midpoint rows sample the short side within three sigma of `p`. The
+/// rows' Gaussian-weighted mean is scaled by the exact mass of the shape's extent across the
+/// short side, so a point deep inside is lit 1 and the tail past three sigma is not lost.
 fn rowIntegratedCoverage(
     p_in: vec2<f32>,
     b_in: vec2<f32>,
@@ -153,7 +118,8 @@ fn rowIntegratedCoverage(
     var b = b_in;
     var rx = rx_in;
     var ry = ry_in;
-    // Rows run along the longer side, so a turned shape samples the same rows.
+    // Rows run along the longer side, so a turned shape samples the same rows. Exchanging the
+    // axes keeps the top-left and bottom-right corners and swaps the other two.
     let sum_rx = rx.x + rx.y + rx.z + rx.w;
     let sum_ry = ry.x + ry.y + ry.z + ry.w;
     if (b.y > b.x || (b.y == b.x && sum_ry > sum_rx)) {
@@ -169,7 +135,8 @@ fn rowIntegratedCoverage(
     }
     let sd = sigma * SHADOW_SQRT_2;
     let step = (hi - lo) / 8.0;
-    var sum = 0.0;
+    var lit = 0.0;
+    var weight = 0.0;
     for (var i = 0u; i < 8u; i++) {
         let y = lo + (f32(i) + 0.5) * step;
         let from_top = y + b.y;
@@ -184,16 +151,17 @@ fn rowIntegratedCoverage(
         );
         let row = 0.5 * (erf7((right - p.x) / sd) + erf7((left + p.x) / sd));
         let dy = (y - p.y) / sigma;
-        sum += row * exp(-0.5 * dy * dy);
+        let w = exp(-0.5 * dy * dy);
+        lit += row * w;
+        weight += w;
     }
-    // 1 / sqrt(2 pi)
-    return sum * step * 0.3989422804 / sigma;
+    let extent = 0.5 * (erf7((b.y - p.y) / sd) + erf7((b.y + p.y) / sd));
+    return lit / weight * extent;
 }
 
 /// Coverage of the box `b` with corner radii `rx`, `ry` (`[tl, tr, br, bl]`) at `p`, blurred
-/// by `sigma`; all in device pixels of the shape's axes. A sharp box is exact; circular
-/// corners correct it by the fraction Levien's formula says their rounding removes, so the
-/// result is continuous as a radius leaves zero; any other corner integrates rows.
+/// by `sigma`; all in device pixels of the shape's axes. A sharp box is the exact product of
+/// its edges; any rounded corner integrates rows.
 fn blurredBoxCoverage(
     p: vec2<f32>,
     b: vec2<f32>,
@@ -202,33 +170,10 @@ fn blurredBoxCoverage(
     sigma: f32,
     is_superellipse: bool,
 ) -> f32 {
-    let sd = sigma * SHADOW_SQRT_2;
     if (all(rx <= vec4<f32>(0.0)) || all(ry <= vec4<f32>(0.0))) {
-        return blurredRectCoverage(p, b, sd);
+        return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
     }
-    // Levien's formula takes one corner a quadrant: a corner past the short half side (its
-    // neighbour smaller) reaches into the next quadrant, which only the rows follow.
-    let r_short = min(b.x, b.y) * (1.0 + 1e-3);
-    let circular = abs(rx - ry) <= 1e-3 * max(max(rx, ry), vec4<f32>(1.0));
-    let within_quadrant = max(rx, ry) <= vec4<f32>(r_short);
-    if (!all(circular) || !all(within_quadrant)) {
-        return rowIntegratedCoverage(p, b, rx, ry, sigma, is_superellipse);
-    }
-    let sharp = blurredRectCoverage(p, b, sd);
-    let r_all = 0.5 * (rx + ry);
-    let r_scale = 0.25 * (r_all.x + r_all.y + r_all.z + r_all.w);
-    let r = select(
-        select(r_all.w, r_all.z, p.x >= 0.0),
-        select(r_all.x, r_all.y, p.x >= 0.0),
-        p.y < 0.0,
-    );
-    let q = abs(p);
-    let rounded = levienBoxCoverage(q, b, r, r_scale, sd, is_superellipse);
-    let square = levienBoxCoverage(q, b, 0.0, 0.0, sd, false);
-    if (square <= 1e-6) {
-        return rounded;
-    }
-    return sharp * min(rounded / square, 1.0);
+    return rowIntegratedCoverage(p, b, rx, ry, sigma, is_superellipse);
 }
 
 /// Evaluates one active corner zone (`csgn` in `{(-1,-1), (1,-1), (1,1), (-1,1)}`),
@@ -285,8 +230,10 @@ fn evalShadowCorner(
 /// Returns `(dist_dev, dev_normal.x, dev_normal.y)` in device pixels for a 4-corner
 /// elliptical rounded box (`is_superellipse == false`) or `n = 4` superellipse (`true`).
 ///
-/// Face distances are converted to device pixels before choosing the active face so
-/// anisotropic scales (`scale(sx, sy)`) never produce a penumbra seam, and corners are
+/// It draws the shape's own anti-aliased edge: a shadow of no blur, the mask styles other than
+/// the plain blur, and an inset shadow's outer clip; no blur reads it (`blurredBoxCoverage`).
+/// Face distances are converted to device pixels before the nearer face is chosen, so the edge
+/// stays one device pixel wide under an anisotropic scale (`scale(sx, sy)`), and corners are
 /// matched by their normalized radius zones (`RRect::contains`) rather than the midpoint.
 fn shadowShapeDeviceField(
     p: vec2<f32>,

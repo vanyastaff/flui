@@ -157,7 +157,7 @@ impl DrawBatcher {
         // Unedited rectangles, ovals, rounded rectangles and rounded superellipses take
         // one analytic instance (`shadow.wgsl`) with per-corner elliptical radii under
         // the full 2D affine CTM, which convolves the shape with the Gaussian
-        // (ADR-0427 §5).
+        // (ADR-0479).
         let orient_rect = |rect: flui_foundation::geometry::Rect<f64>| {
             flui_foundation::geometry::Rect::from_ltrb(
                 rect.left().min(rect.right()),

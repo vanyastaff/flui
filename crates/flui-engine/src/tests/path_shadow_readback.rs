@@ -181,7 +181,7 @@ fn a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant() {
 /// spelled as four lines, which no analytic instance takes, matches
 /// `Path::rectangle` of the same rectangle within [`TOLERANCE`] at every
 /// pixel, its corners included, since both are the separable convolution
-/// (ADR-0427 §5, ADR-0428).
+/// (ADR-0479, ADR-0428).
 ///
 /// Red-check: change the path shadow's sigma, offset or alpha in
 /// `DrawBatcher::draw_shadow` and the two differ; blur the analytic

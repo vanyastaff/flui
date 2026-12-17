@@ -118,9 +118,10 @@ outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
   its chunk is recorded again each frame. No frame time has been measured on any device.
 - Bad, because the mask is rasterized without anti-aliasing: below a sigma of about half a pixel
   its edge shows the pixel grid.
-- Neutral, because the analytic instance blurs a shape by its convolution too (ADR-0427 §5): a
-  rectangle is the exact separable product on both routes, and a rounded corner differs by the
-  bound that section measures.
+- Neutral, because the analytic instance blurs a shape by its convolution too
+  ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)):
+  a rectangle is the exact separable product on both routes, and a rounded corner differs by
+  the bound that record measures.
 
 ### Confirmation
 
