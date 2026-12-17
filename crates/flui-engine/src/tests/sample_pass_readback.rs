@@ -147,7 +147,10 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             ("external_image", Compare::Interior)
         }
         DrawRun::Glyph(_) => {
-            painter.draw_paragraph(&paragraph(), Point::new(12.0, 12.0), Color::BLACK);
+            let fonts = flui_painting::FontCollection::new();
+            let style = flui_painting::typography::TextStyle::new().with_font_size(24.0);
+            let text = paragraph(&fonts, "MW", style);
+            painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
             ("glyph", Compare::Interior)
         }
     }
@@ -217,19 +220,20 @@ fn register_external(painter: &mut FramePainter) {
         .expect("a valid external source is admitted");
 }
 
-fn paragraph() -> Arc<flui_painting::ShapedParagraph> {
+fn paragraph(
+    fonts: &flui_painting::FontCollection,
+    text: &str,
+    style: flui_painting::typography::TextStyle,
+) -> Arc<flui_painting::ShapedParagraph> {
     use flui_foundation::TextDirection;
-    use flui_painting::{
-        TextPainter,
-        typography::{TextSpan, TextStyle},
-    };
+    use flui_painting::{TextPainter, typography::TextSpan};
     let mut text = TextPainter::new()
-        .with_text(TextSpan::new("MW").with_style(TextStyle::new().with_font_size(24.0)))
+        .with_text(TextSpan::new(text).with_style(style))
         .with_text_direction(TextDirection::Ltr);
     text.layout(
-        &mut flui_painting::TextContext::new(&flui_painting::FontCollection::new()),
+        &mut flui_painting::TextContext::new(fonts),
         0.0,
-        64.0,
+        f64::INFINITY,
     )
     .expect("the fixture's text lays out");
     let mut canvas = Canvas::new();
@@ -252,7 +256,11 @@ struct Drawn {
 
 /// Draws `kind`, then a path apart from it in the same segment when
 /// `with_path`, into a cleared white target.
-fn draw_frame(painter: &mut FramePainter, kind: &DrawRun, with_path: bool) -> Drawn {
+fn draw_frame(
+    painter: &mut FramePainter,
+    draw: impl FnOnce(&mut FramePainter) -> (&'static str, Compare),
+    with_path: bool,
+) -> Drawn {
     let device = Arc::clone(painter.device());
     let queue = Arc::clone(painter.queue());
     let (texture, _view) = crate::tests::support::create_sampleable_target(
@@ -263,7 +271,7 @@ fn draw_frame(painter: &mut FramePainter, kind: &DrawRun, with_path: bool) -> Dr
         FORMAT,
     );
     painter.begin_frame().expect("the frame begins");
-    let kind = draw_kind(painter, kind);
+    let kind = draw(painter);
     if with_path {
         painter.draw_path(
             &wedge(Rect::from_ltrb(72.0, 64.0, 120.0, 120.0)),
@@ -302,10 +310,10 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
     };
     let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
     for kind in &KINDS {
-        let with_path = draw_frame(&mut painter, kind, true);
-        let alone = draw_frame(&mut painter, kind, false);
+        let with_path = draw_frame(&mut painter, |painter| draw_kind(painter, kind), true);
+        let alone = draw_frame(&mut painter, |painter| draw_kind(painter, kind), false);
         let (name, compare) = alone.kind;
-        let alone = draw_frame(&mut painter, kind, false);
+        let alone = draw_frame(&mut painter, |painter| draw_kind(painter, kind), false);
         assert!(
             with_path.work.multisample_passes > 0,
             "{name}: the pass of a path draws at four samples"
@@ -343,6 +351,55 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         }
         assert!(drawn > 0, "{name}: precondition, the kind draws");
     }
+}
+
+/// A colour glyph large enough for the field route lands at fractional
+/// device coordinates, and its edge pixels are the same beside a path, in a
+/// four-sample pass, as alone, at one sample: its quad reaches past the
+/// bitmap into the slot's transparent gutter, so the sample mask is full
+/// wherever the glyph inks (ADR-0454 §6).
+#[test]
+fn a_colour_glyph_keeps_its_edge_in_a_four_sample_pass() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("a colour glyph at four samples")
+    else {
+        return;
+    };
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
+    let fonts = flui_painting::FontCollection::new();
+    fonts
+        .register_font(flui_painting::testing::colrv1_gradient_font())
+        .expect("the generated COLRv1 font registers");
+    // 66 px is past the grid route's 64 device px, so the glyph is a quad
+    // scaled from the slot's canonical 48 px bitmap.
+    let style = flui_painting::typography::TextStyle::new()
+        .with_font_size(66.0)
+        .with_font_family("ColrTest");
+    let text = paragraph(&fonts, "A", style);
+    let draw = |painter: &mut FramePainter| {
+        painter.draw_paragraph(&text, Point::new(3.0, 2.3), Color::BLACK);
+        ("colour glyph", Compare::Whole)
+    };
+    let with_path = draw_frame(&mut painter, draw, true);
+    let alone = draw_frame(&mut painter, draw, false);
+    assert!(
+        with_path.work.multisample_passes > 0 && alone.work.multisample_passes == 0,
+        "precondition: the glyph draws at four samples beside the path and at one alone"
+    );
+    // The path's wedge starts at (72, 64); the glyph inks inside 64x64.
+    let mut inked = 0;
+    for y in 0..64 {
+        for x in 0..64 {
+            let index = (y * SIZE + x) as usize;
+            let (a, b) = (with_path.pixels[index], alone.pixels[index]);
+            inked += usize::from(b != [255, 255, 255, 255]);
+            assert!(
+                a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "pixel ({x}, {y}) is {a:?} beside a path and {b:?} alone"
+            );
+        }
+    }
+    assert!(inked > 1000, "precondition: the glyph inks, {inked} pixels");
 }
 
 /// The pipelines and resources a pass opener reads, on the test device.

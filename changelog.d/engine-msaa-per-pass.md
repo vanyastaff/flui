@@ -10,3 +10,4 @@
 ### Fixed
 
 - **`flui-engine`**: a shape in an advanced blend mode composites every pixel its edge touches; an edge pixel whose centre lay outside the shape's bounds kept the backdrop.
+- **`flui-engine`**: a colour or mask glyph scaled from its canonical bitmap (text larger than 64 device px, or under a rotation or skew) fades into the transparent gutter of its atlas slot, so its edge is the same in a one-sample pass as beside a path; before, the quad ended at the bitmap's edge, which a one-sample pass cut on a whole pixel (ADR-0454 §6).

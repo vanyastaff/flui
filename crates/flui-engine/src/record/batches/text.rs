@@ -193,7 +193,12 @@ impl DrawBatcher {
                         // The device box of the mapped quad: a glyph a
                         // rotation or zoom carries out of the scissor costs
                         // no instance, as a grid glyph outside it does not.
-                        match field_quad_bounds(affine_linear, origin, dst_rect) {
+                        // The box takes the gutter a bitmap quad fades into.
+                        match field_quad_bounds(
+                            affine_linear,
+                            origin,
+                            gutter_quad(dst_rect, slot.pad),
+                        ) {
                             Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => continue,
                             None => continue,
                             Some(_) => {}
@@ -203,9 +208,15 @@ impl DrawBatcher {
                             GlyphSlotKind::Msdf => {
                                 GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, fill_rgba)
                             }
+                            // A field quad lands at any fraction of a pixel
+                            // and nothing in the shader covers its edge, so
+                            // it takes the slot's transparent gutter: the
+                            // bitmap's edge fades into it under bilinear
+                            // sampling instead of being cut where the quad
+                            // ends (ADR-0454 §6).
                             GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
-                                dst_rect,
-                                slot.texel,
+                                gutter_quad(dst_rect, slot.pad),
+                                slot.texel.map(|texel| texel.saturating_sub(slot.pad)),
                                 slot.kind.uses_color_page(),
                                 fill_rgba,
                             ),
@@ -278,6 +289,19 @@ fn field_edge_bias(synthesis: Synthesis, font_size: f32, linear: [f32; 4]) -> f3
     }
     let at_device = synthesis.embolden_width(device_size) * canonical / device_size;
     ((at_device - synthesis.embolden_width(canonical)) / 2.0).max(0.0)
+}
+
+/// `quad` (`[x, y, w, h]` in a slot's texels) grown by the slot's `pad`
+/// gutter texels on each side.
+fn gutter_quad(quad: [f32; 4], pad: u32) -> [f32; 4] {
+    let pad = pad as f32;
+    let [x, y, width, height] = quad;
+    [
+        x - pad,
+        y - pad,
+        2.0f32.mul_add(pad, width),
+        2.0f32.mul_add(pad, height),
+    ]
 }
 
 #[inline]
