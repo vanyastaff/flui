@@ -59,7 +59,7 @@
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
 | T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
-| T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-a-ktx2-image-decodes-its-pixels-once-on-first-ask-and-a-decode-failure-is-a-typed-error.md), предложен | не начата | нет |
+| T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), предложен | не начата | T10 |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
@@ -1056,16 +1056,22 @@
 
 ### T30. Ленивое декодирование KTX2
 
-- **Что:** код ADR-0474: `Image::try_data` с `OnceLock` у изображения из KTX2, `ImageDecodeError`;
-  `Image::data()` удаляется, и каждый вызывающий (кэш текстур, атлас глифов, отпечаток списка,
-  излучение сцены, кадр клиента Wayland, `flui-assets`, `flui-testing`) переходит на `try_data`;
-  кэш текстур берёт уровень 0 из `try_data` и декодирует только уровни выше; отказ считается в
-  `images_undecodable`; отпечаток KTX2 хэширует блоки; KTX2 с одним уровнем получает цепочку на
-  пути RGBA8.
-- **До кода:** `OnceLock` в `Image`, который читают рабочие потоки кодирования, не замок с
-  отравлением: инициализация один раз, без `CrossThreadMutex` → комментарий у поля;
-  первый `try_data` большого изображения декодирует на потоке кадра → комментарий у вызова в
-  кэше текстур и тест `a_ktx2_image_decodes_level_zero_once`.
+- **Что:** код ADR-0474: `Image::content()` с `ImageContent::{Pixels, Ktx2}`, `Image::data()`
+  удаляется; `Ktx2Image::decode_level_rgba8` возвращает `Ktx2DecodeError::{NoDecoder, Blocks}`;
+  кэш текстур декодирует уровни только для загрузки на устройство без формата и хранит отказ
+  записью под ключом изображения (`ktx2_images_refused`); вызывающие `data()` переходят на
+  `content()`: кэш текстур, загрузка внешних текстур, отпечаток списка,
+  `EnvironmentMap::try_from_equirect`, учёт байтов кэша изображений, `Serialize`, отпечаток
+  пикселей шва отрисовки. После T10: `ImagePixels` в `ImageContent::Pixels`; до него формат
+  RGBA8. `GlyphImage::data()` у атласа глифов и кадра Wayland это другой тип, он остаётся.
+- **До кода:** ловушки чтения ADR-0474; каждая держится названным тестом или комментарием:
+  - имя `paint::ImageDecodeError` занято ошибкой загрузки; ошибка блоков называется
+    `Ktx2DecodeError` → `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`;
+  - учёт кэша изображений не должен вызывать декод → `the_image_cache_charges_a_ktx2_entry_its_blocks`;
+  - отказ не повторяется каждый кадр: запись отказа живёт в кэше текстур →
+    `a_broken_ktx2_image_is_refused_once`;
+  - ключ текстуры `with_options` не строит цепочку для KTX2, и запись это не меняет → комментарий
+    у ветки KTX2 в `TextureKey::with_options`.
 - **Проверка:** тесты раздела подтверждения ADR-0474; `ktx2_readback.rs`.
 
 ### T31. Границы модулей движка
