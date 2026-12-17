@@ -860,10 +860,18 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                     let mut sizes = Vec::new();
                     for run in paragraph.runs() {
                         let key = registry.prepare_run(&run).expect("actual submitted font");
-                        sizes.extend(
-                            run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
-                                .map(|glyph| f64::from(glyph.key.size())),
-                        );
+                        sizes.extend(run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0).map(
+                            |glyph| {
+                                // The painted key holds the run's size,
+                                // rounded to the key's step.
+                                assert_eq!(
+                                    glyph.key.size(),
+                                    flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                                    "the painted glyph is keyed at its run's size"
+                                );
+                                f64::from(run.font_size())
+                            },
+                        ));
                     }
                     painted.push((paragraph.text().to_owned(), sizes));
                 }

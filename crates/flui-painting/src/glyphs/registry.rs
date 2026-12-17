@@ -4,9 +4,10 @@ use rustc_hash::FxHashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Arc;
 
-use super::key::{FaceKey, VariationId};
+use super::key::{FaceKey, GlyphKey, VariationId};
 use crate::display_list::ShapedRun;
 use crate::error::RegisterFaceError;
+use crate::styling::Color;
 
 /// A font file's bytes, shared with whoever else holds them.
 pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -84,6 +85,9 @@ pub(super) struct Face {
     has_colr: bool,
     /// Whether this face contains embedded colour bitmap strikes (`CBDT`/`sbix`/`EBDT`).
     has_bitmaps: bool,
+    /// Whether a glyph's `COLR` paint reads the foreground, per glyph asked
+    /// about: at most one entry per glyph id of the face.
+    paints_foreground: FxHashMap<u16, bool>,
 }
 
 impl Face {
@@ -195,6 +199,7 @@ impl FontRegistry {
                 cache_id,
                 has_colr,
                 has_bitmaps,
+                paints_foreground: FxHashMap::default(),
             },
         );
         Ok(())
@@ -224,6 +229,50 @@ impl FontRegistry {
             has_colr,
             has_bitmaps,
         })
+    }
+
+    /// `key` for a glyph drawn as text in `color`, the run's resolved fill
+    /// (its span colour, or the paragraph's where it has none).
+    ///
+    /// A glyph whose `COLR` paint reads `CPAL` index `0xFFFF` takes `color`
+    /// as its foreground; every other key is returned unchanged: a face
+    /// without `COLR`, a glyph of a `COLR` face that has no colour paint or
+    /// whose paint uses only palette colours, a face this registry does not
+    /// hold. Only a key whose bitmap depends on the colour changes with it,
+    /// so a colour animation rasterizes nothing again for any other glyph.
+    /// Whether a glyph reads the foreground is found once per glyph, by a
+    /// walk of its paint graph, and kept with the face.
+    ///
+    /// The foreground is `color` made opaque. A renderer multiplies a colour
+    /// glyph's image by its fill's alpha, as FLUI's does, so an alpha kept in
+    /// the key would weigh the foreground layers twice, and a fade would
+    /// rasterize a bitmap per step. For the same reason a text shadow, which
+    /// reads the image's alpha alone, keys no foreground: the default one is
+    /// opaque too, so its alpha is the same.
+    #[must_use]
+    pub fn colr_foreground(&mut self, key: GlyphKey, color: Color) -> GlyphKey {
+        let Some(face) = self.faces.get_mut(&key.face()) else {
+            return key;
+        };
+        if !face.has_colr {
+            return key;
+        }
+        let glyph = key.glyph_id();
+        let paints_foreground = if let Some(paints) = face.paints_foreground.get(&glyph) {
+            *paints
+        } else {
+            let paints = face
+                .font_ref()
+                .is_some_and(|font| super::colr::paints_foreground(&font, glyph));
+            face.paints_foreground.insert(glyph, paints);
+            paints
+        };
+        if paints_foreground {
+            let [red, green, blue, _] = color.to_rgba8();
+            key.with_foreground([red, green, blue, u8::MAX])
+        } else {
+            key
+        }
     }
 
     /// Whether `face` is registered.

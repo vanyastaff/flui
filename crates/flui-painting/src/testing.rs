@@ -15,9 +15,12 @@
 //! assert_eq!(list.len(), 1);
 //! ```
 
+mod bitmap_font;
 mod colr_font;
+mod font_file;
 
-pub use colr_font::colrv1_gradient_font;
+pub use bitmap_font::sbix_strike_font;
+pub use colr_font::{colrv1_foreground_font, colrv1_gradient_font};
 
 use crate::paint::BlendMode;
 use crate::{Canvas, DisplayList, FontCollection, HostFontFeed, HostFonts, TextContext};
