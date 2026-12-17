@@ -1,22 +1,37 @@
 //! GPU box-filter mipmap pyramid generator.
 //!
-//! One fullscreen downsample pipeline, built with a context's `PipelineLibrary`
-//! through the driver's pipeline cache (ADR-0420 §1) and cloned into the
-//! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates
-//! mip levels `1..mip_level_count` on the GPU by averaging `2x2` taps in
-//! premultiplied space and writing straight-alpha `Rgba8Unorm` texels.
+//! One fullscreen downsample pipeline per image texture format, cloned into the
+//! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates mip
+//! levels `1..mip_level_count` on the GPU by averaging `2x2` taps in premultiplied
+//! space and writing straight-alpha texels. The `Rgba8Unorm` pipeline is built with a
+//! context's `PipelineLibrary` through the driver's pipeline cache (ADR-0420 §1); the
+//! `Rgba16Float` one, for an image wider than sRGB (ADR-0470 §3), by the first such
+//! image that takes a mip chain, so an adapter that cannot render that format never
+//! builds it.
+
+use std::sync::{Arc, OnceLock};
+
+use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
+use crate::pipelines::PipelineDevice;
 
 #[derive(Clone)]
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    /// The downsample pipeline of [`IMAGE_TEXTURE_FORMAT`].
+    narrow: wgpu::RenderPipeline,
+    /// The downsample pipeline of [`WIDE_IMAGE_TEXTURE_FORMAT`], shared by every clone
+    /// and built by the first wide image with a mip chain.
+    wide: Arc<OnceLock<wgpu::RenderPipeline>>,
 }
 
 impl GpuMipmapGenerator {
-    pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
-        format: wgpu::TextureFormat,
-    ) -> Self {
+    /// The pipelines a generator builds with its library: the `Rgba8Unorm` one.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const PIPELINES: u32 = 1;
+
+    pub(crate) fn new(gpu: PipelineDevice<'_>) -> Self {
         let device = gpu.device();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FLUI Mipmap Downsample Shader"),
@@ -37,22 +52,39 @@ impl GpuMipmapGenerator {
                 count: None,
             }],
         });
-        let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FLUI Mipmap PipelineLayout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let narrow = Self::pipeline(gpu, &pipeline_layout, &shader, IMAGE_TEXTURE_FORMAT);
+        Self {
+            layout,
+            pipeline_layout,
+            shader,
+            narrow,
+            wide: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// The downsample pipeline drawing into `format`.
+    fn pipeline(
+        gpu: PipelineDevice<'_>,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FLUI Mipmap Downsample Pipeline"),
-            layout: Some(&pipe_layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -66,8 +98,13 @@ impl GpuMipmapGenerator {
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
-        });
-        Self { layout, pipeline }
+        })
+    }
+
+    /// Whether the `Rgba16Float` pipeline has been built.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn has_wide_pipeline(&self) -> bool {
+        self.wide.get().is_some()
     }
 
     /// Encodes mip levels `1..mip_level_count` for `texture` onto the frame's
@@ -82,6 +119,24 @@ impl GpuMipmapGenerator {
         if mip_level_count <= 1 {
             return;
         }
+        let pipeline = match texture.format() {
+            IMAGE_TEXTURE_FORMAT => &self.narrow,
+            WIDE_IMAGE_TEXTURE_FORMAT => self.wide.get_or_init(|| {
+                Self::pipeline(
+                    PipelineDevice::ahead(device, None),
+                    &self.pipeline_layout,
+                    &self.shader,
+                    WIDE_IMAGE_TEXTURE_FORMAT,
+                )
+            }),
+            _ => {
+                debug_assert!(
+                    false,
+                    "BUG: the image cache uploads only the image texture formats"
+                );
+                return;
+            }
+        };
         let views: Vec<wgpu::TextureView> = (0..mip_level_count)
             .map(|mip| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
@@ -118,7 +173,7 @@ impl GpuMipmapGenerator {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
         }
