@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice},
+    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice, report::DeviceReport},
     error::{Error, Result},
     executor::{DeviceRequestId, DeviceWaker, SlotId},
     frame::painter_reports::PainterReports,
@@ -26,6 +26,15 @@ pub(crate) enum DeviceRecipe {
 }
 
 impl DeviceRecipe {
+    /// The report of a device this recipe asked `adapter` for: `None` for an
+    /// offscreen device, which no backend attempt chose.
+    pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
+        match self {
+            Self::Probed(attempt) => Some(DeviceReport::of(attempt, adapter)),
+            Self::Offscreen(_) => None,
+        }
+    }
+
     /// An adapter on `instance` that presents to `surface` when one is named,
     /// and its device.
     pub(super) async fn request(
@@ -307,6 +316,16 @@ impl GpuContext {
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&self.domain, self.loss_wake.clone());
+        // A rebuild asks the same backend again, which may answer with
+        // another adapter than the lost device's.
+        if let Some(report) = self.device_report() {
+            tracing::info!(
+                target: "flui.gpu",
+                event = "gpu_device_installed",
+                %report,
+                "GPU device installed"
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.pipeline_store = self

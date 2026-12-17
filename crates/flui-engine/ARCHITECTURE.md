@@ -929,8 +929,13 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in
   turn on an instance of its own (ADR-0244 §1): Vulkan then GLES 3.0, WebGPU then WebGL2 (with
   `webgl2`, [ADR-0404](../../docs/adr/ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md)),
-  Direct3D 12 then WARP, Metal alone. `Error::NoSupportedGpu` names each one tried, and
-  `WGPU_BACKEND` narrows the order. `lib.rs` refuses wasm32 with atomics under
+  Direct3D 12 then WARP, Metal alone. `Error::NoSupportedGpu` names each one tried with the
+  step that refused it (`BackendRefusal`: no adapter, no surface for the window, device refused)
+  and wgpu's words beside it, and `WGPU_BACKEND` narrows the order. The device chosen reports
+  itself (`GpuDevice::report`, `GpuContext::device_report`): its backend, its adapter, whether
+  that adapter is software (WARP, or a driver on the CPU such as lavapipe and llvmpipe) and each
+  limit the adapter lowered from what `device::adapter::negotiated_limits` asks for. The report is
+  read from the adapter each time, so after a rebuild it names the adapter the rebuild got. `lib.rs` refuses wasm32 with atomics under
   `fragile-send-sync-non-atomic-wasm`.
 - **Colour is negotiated, then converted at presentation**
   ([ADR-0256](../../docs/adr/ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)).

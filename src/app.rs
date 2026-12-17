@@ -8,9 +8,9 @@
 
 pub use flui_app::DevReload;
 pub use flui_app::{
-    AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, DiagnosticsProfile, EXIT_CODE_HUNG,
-    FontRegistrationError, FrameLatency, GpuBackend, PointerResampling, UnsupportedSystem,
-    register_font,
+    AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, BackendRefusal, DiagnosticsProfile,
+    EXIT_CODE_HUNG, FontRegistrationError, FrameLatency, GpuBackend, PointerResampling,
+    UnsupportedSystem, register_font,
 };
 
 /// The entry macro's seam: `#[flui::main]` expands to calls into it.

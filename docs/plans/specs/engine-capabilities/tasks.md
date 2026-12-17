@@ -61,7 +61,7 @@
 | T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
 | T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), предложен | не начата | T10 |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
-| T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
+| T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_a_cpu_rasterizer_as_software`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
 | T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), предложен | не начата | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
@@ -1254,6 +1254,28 @@
   порядок бэкендов не меняется, это отчёт и тип ошибки внутри одного крейта и его фасада.
 - **Проверка:** тест выбора устройства с урезанными лимитами адаптера сообщает урезанные поля;
   тест на lavapipe сообщает `Software`; таблица отказов по каждому варианту `BackendRefusal`.
+- **Сделано:** `device::DeviceReport` (бэкенд, имя адаптера, `AdapterKind` с `Unknown` для
+  `DeviceType::Other`, который отдают WebGPU браузера и многие драйверы GL, и `LimitReduction`
+  на каждое поле) отдают `GpuDevice::report` и `GpuContext::device_report`; оба читают адаптер
+  при каждом вызове, так что после пересборки отчёт называет новый адаптер; `None` у устройства
+  без попытки бэкенда (вне экрана, пробник no-op набора `testing`). Лимиты устройства и отчёт
+  считает одна функция `adapter::negotiated_limits` (`check_limits_with_fail_fn` против желаемых
+  лимитов, потом `or_worse_values_from`); `required_limits` удалена. Пробник пишет отчёт в
+  событие `gpu_probe`, установка устройства после пересборки в `gpu_device_installed`.
+  `BackendFailure::reason` стал `BackendRefusal`, текст wgpu в `BackendFailure::detail`; шаг
+  отказа ставит место ошибки в `probe::answer` (адаптер, поверхность, устройство), а не разбор
+  текста. `BackendRefusal` выходит через `flui-app` и фасад `flui::app`; `DeviceReport` до
+  приложения не доходит: запрос отчёта из `AppHandle` в эту задачу не входит.
+  Тесты: `device::report::tests::the_report_names_each_limit_the_adapter_lowered` (точный набор
+  полей с `wanted` и `granted`, поле-выравнивание, байты immediates, размер текстуры 2D никогда
+  не урезан), `the_adapter_kind_follows_the_driver_and_the_software_attempt`,
+  `engine_it` `device_report::the_probed_device_reports_a_cpu_rasterizer_as_software` (через
+  `GpuContext::probe` над `testing::NoDisplay`: на lavapipe CI `Software`, на аппаратном GPU нет),
+  `device::probe::tests::warp_reports_a_software_adapter` (только Windows),
+  `device::backend::tests::each_backend_refusal_reaches_the_host_with_wgpus_words` (таблица трёх
+  вариантов), `device::probe::tests::a_backend_is_refused_at_the_step_that_failed` (`NoAdapter` и
+  `SurfaceUnsupported` на экземпляре без бэкендов). `DeviceRefused` с реального адаптера тест не
+  вызывает: адаптер не отказывает в лимитах, урезанных по нему самому.
 
 ### T33. Устойчивость золотых кадров
 

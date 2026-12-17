@@ -346,7 +346,7 @@ pub enum UnsupportedSystem {
     /// No GPU backend gave a device: neither the one the target prefers nor
     /// its fallback (GLES 3.0, or WebGL2 on the web where the application
     /// names `webgl2`, ADR-0404). Each backend tried is
-    /// named with why it failed.
+    /// named with the step that refused it and wgpu's words for it.
     #[error(
         "no supported GPU: {}",
         tried.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")

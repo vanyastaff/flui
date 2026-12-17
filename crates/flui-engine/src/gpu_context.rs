@@ -181,6 +181,15 @@ impl GpuContext {
         })
     }
 
+    /// The device this context draws on now: its backend, its adapter and
+    /// the limits the adapter lowered, read from the adapter, so after a
+    /// rebuild it names the adapter the rebuild got. `None` for a context of
+    /// offscreen slots, whose device no backend attempt chose.
+    #[must_use]
+    pub fn device_report(&self) -> Option<crate::device::DeviceReport> {
+        self.recipe.report(&self.adapter)
+    }
+
     /// A context with no window: offscreen slots only (headless, tests).
     ///
     /// Requests whichever of `wanted_features` the adapter offers.

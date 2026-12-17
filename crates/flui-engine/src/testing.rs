@@ -1028,6 +1028,22 @@ impl raw_window_handle::HasDisplayHandle for FakeDisplay {
 
 impl flui_platform::DisplayConnection for FakeDisplay {}
 
+/// The display of a host with no window system: it answers no handle, so
+/// [`GpuContext::probe`](crate::GpuContext::probe) over it asks each backend
+/// for an adapter without a window, on the machine's real GPU.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoDisplay;
+
+impl raw_window_handle::HasDisplayHandle for NoDisplay {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::NotSupported)
+    }
+}
+
+impl flui_platform::DisplayConnection for NoDisplay {}
+
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
 /// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
