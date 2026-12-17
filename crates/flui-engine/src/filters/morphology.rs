@@ -31,6 +31,7 @@ use crate::pixel_space::AttachmentOrigin;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::MAX_MORPHOLOGY_RADIUS;
 
 pub(crate) use pipeline::MorphologyPipeline;
 
@@ -50,7 +51,8 @@ use generated::morphology;
 /// separable sub-passes (H then V) into `targets`; the second holds the
 /// result.
 ///
-/// - `radius` — kernel half-radius in physical pixels; the shader samples
+/// - `radius` — kernel half-radius in physical pixels, cut at
+///   [`MAX_MORPHOLOGY_RADIUS`]; the shader samples
 ///   `[-ceil(radius) ..= ceil(radius)]` texels in each direction.
 /// - `content_bounds` — the AABB of the actual content in **full-frame** physical pixels;
 ///   rebased to fb-local UV by subtracting `fb_origin` before dividing by `fb_dim`.
@@ -104,6 +106,13 @@ pub(crate) fn apply_morphology(
         MorphOp::Erode => 1.0_f32,
     };
 
+    // The plan of the filter's input and its damage read the same limit
+    // (`ImageFilterPass::support_radius`, `flui-layer`'s closure).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "MAX_MORPHOLOGY_RADIUS is a small whole number"
+    )]
+    let radius = radius.clamp(0.0, MAX_MORPHOLOGY_RADIUS as f32);
     let [h_target, v_target] = targets;
     let passes = [
         (

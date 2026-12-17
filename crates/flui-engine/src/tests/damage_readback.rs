@@ -113,6 +113,19 @@ fn scene(
     boundaries: &[Boundary<'_>],
     backdrop: Option<Rect<f64>>,
 ) -> Authored {
+    scene_with_backdrop(
+        root,
+        boundaries,
+        backdrop.map(|bounds| (bounds, ImageFilter::blur(3.0))),
+    )
+}
+
+/// [`scene`] with the backdrop's filter named.
+fn scene_with_backdrop(
+    root: &ContentToken,
+    boundaries: &[Boundary<'_>],
+    backdrop: Option<(Rect<f64>, ImageFilter)>,
+) -> Authored {
     let mut tree = StampedTree::new(
         LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
@@ -128,14 +141,10 @@ fn scene(
         (boundary.paint)(&mut canvas);
         tree.push_child(layer, Layer::from(PictureLayer::new(canvas.finish())));
     }
-    if let Some(bounds) = backdrop {
+    if let Some((bounds, filter)) = backdrop {
         tree.push_child(
             root_id,
-            Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(3.0),
-                BlendMode::SrcOver,
-                bounds,
-            )),
+            Layer::from(BackdropFilterLayer::new(filter, BlendMode::SrcOver, bounds)),
         );
     }
     Authored::new(tree)
@@ -299,6 +308,71 @@ fn a_moved_box_repaints_its_old_and_new_positions_only() {
         "pixels outside the damage are the previous frame's, untouched"
     );
     assert_eq!(px(&pixels, 88, 88), BLUE, "the still box is untouched");
+}
+
+/// A backdrop blur whose tile mode is `Clamp` reads the backdrop only its
+/// kernel's reach around its bounds, so a box moving far from it repaints a
+/// partial frame equal to a full one, with the backdrop's pixels kept.
+#[test]
+fn a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (root, moving, still) = (
+        ContentToken::mint(),
+        ContentToken::mint(),
+        ContentToken::mint(),
+    );
+    let red = square(Color::RED);
+    let blue = square(Color::BLUE);
+    let glass = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let build = |at: Offset<f64>| {
+        scene_with_backdrop(
+            &root,
+            &[
+                Boundary {
+                    id: 2,
+                    token: &still,
+                    at: Offset::new(8.0, 8.0),
+                    paint: &blue,
+                },
+                Boundary {
+                    id: 3,
+                    token: &moving,
+                    at,
+                    paint: &red,
+                },
+            ],
+            Some((
+                glass,
+                ImageFilter::blur_with_tile_mode(3.0, 3.0, flui_painting::paint::TileMode::Clamp),
+            )),
+        )
+    };
+    let before = build(Offset::new(96.0, 64.0));
+    let after = build(Offset::new(96.0, 100.0));
+    let mut differ = LayerDiffer::default();
+    let _ = differ.diff(&before.tree, (SIDE, SIDE));
+    let DamageRegion::Region(damage) = differ.diff(&after.tree, (SIDE, SIDE)) else {
+        panic!("a box moving far from a Clamp backdrop damages a region");
+    };
+    let damage = damage.bounds();
+    assert!(
+        damage.left() >= 64,
+        "the damage stays away from the backdrop's reach: {damage:?}"
+    );
+
+    let (partial, full) = partial_and_full(&renderer, &before, &after);
+    let mismatches = mismatches(&partial, &full, 2);
+    assert!(
+        mismatches.is_empty(),
+        "partial and full frames differ at (x, y, partial, full): {mismatches:?}"
+    );
+    assert_ne!(
+        px(&full, 16, 16),
+        WHITE,
+        "precondition: the backdrop blurs the still box under it"
+    );
 }
 
 /// Content inside the damage blends over the background, not over what the
@@ -2473,7 +2547,7 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
 /// A change in the halo of a foreground blur under a shrinking transform
 /// presents the same pixels as a full frame. The renderer blurs with the
 /// filter's sigma in physical pixels whatever the transform, so its halo
-/// reaches `ceil(sqrt(3) x sigma)` pixels even where the transform shrinks
+/// reaches three of `ImageFilter::blur_kernel_sigma(sigma)` pixels even where the transform shrinks
 /// the content to a quarter, and damage there must take in the blur.
 #[test]
 fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {

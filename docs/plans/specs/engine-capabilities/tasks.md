@@ -58,7 +58,7 @@
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | не начата | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
-| T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
+| T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
 | T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), предложен | не начата | T10 |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
@@ -1153,6 +1153,22 @@
   рисуют одну ширину в пределах шага 8 бит; морфология радиуса 600 рисует то, что план;
   Repeat по контенту шире области просмотра совпадает со снимком; размытие фона Clamp при
   повреждении вне его дальности даёт частичный кадр.
+- **Сделано:** гауссов проход читает не больше `MAX_BLUR_RADIUS` (36) отсчётов на сторону,
+  сигма сверх него идёт маршрутом с уменьшением входа по оси (`blur_downsample_levels`,
+  `blur_reduced_sigma`, `filters/blur.rs`) при любом режиме плитки и анизотропии
+  (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`, `a_blur_of_sigma_100_on_10_draws_both_sigmas`);
+  проход взвешивает отсчёты сигмой ядра (`blur_kernel_sigma`), а Kawase берёт смещение из одной
+  измеренной модели дисперсии (`kawase_tap_offset`), и оба рисуют данную сигму
+  (`a_gaussian_pass_draws_the_sigma_it_is_given`, `sigma_11_9_and_12_1_draw_one_width`: ширина
+  каждого края в пределах шага 8 бит от идеального; профили двух маршрутов по пикселю расходятся
+  до 3 уровней при равной дисперсии, потому что ядро пирамиды глубины 3 площе гауссиана);
+  `MAX_MORPHOLOGY_RADIUS` читают шейдер, `support_radius` и замыкание
+  (`a_morphology_of_radius_600_draws_what_the_plan_says`); замыкание размытия фона в любом
+  режиме плитки ограничено его чтением (`the_renderer_kernel_stays_inside_read_closure`,
+  `a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame`); периодическое
+  размытие держит период входа в кадре фильтра
+  (`repeat_over_content_wider_than_the_viewport_matches_its_oracle`: сверка с CPU-оракулом, а не
+  со снимком, потому что золотые кадры пишутся только на lavapipe CI).
 
 ### T30. Ленивое декодирование KTX2
 

@@ -36,8 +36,8 @@ const _GENERATED_BLUR_TILE_MODE_OFFSET_CHECK: () = {
     assert!(std::mem::offset_of!(blur::BlurUniforms, tile_mode) == 40);
 };
 
-const _GENERATED_BLUR_PASS_FLAGS_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, pass_flags) == 44);
+const _GENERATED_BLUR_RADIUS_OFFSET_CHECK: () = {
+    assert!(std::mem::offset_of!(blur::BlurUniforms, radius) == 44);
 };
 
 /// AOT-compiled render pipelines for Gaussian and Dual Kawase blur passes.

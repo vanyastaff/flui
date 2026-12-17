@@ -2,6 +2,7 @@
 //! partitioning for [`FramePainter`].
 
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::TileMode;
 use smallvec::SmallVec;
 
 use super::{FramePainter, bounds::segment_content_aabb};
@@ -16,6 +17,42 @@ use crate::{
 
 /// Signed root origin and admitted attachment dimensions.
 type FilterFramebuffer = (AttachmentOrigin, (u32, u32));
+
+/// Whether `pass` is a blur that tiles its input (`Repeat` or `Mirror`).
+fn is_periodic_blur(pass: &ImageFilterPass) -> bool {
+    matches!(
+        pass,
+        ImageFilterPass::Blur {
+            tile_mode: TileMode::Repeat | TileMode::Mirror,
+            ..
+        }
+    )
+}
+
+/// `ceiling` widened to hold `period` along each axis on which `demand`
+/// leaves it.
+fn hold_period(ceiling: Rect<f64>, demand: Rect<f64>, period: Rect<f64>) -> Rect<f64> {
+    if period.is_empty() {
+        return ceiling;
+    }
+    let (left, right) = if demand.left() < period.left() || demand.right() > period.right() {
+        (
+            ceiling.left().min(period.left()),
+            ceiling.right().max(period.right()),
+        )
+    } else {
+        (ceiling.left(), ceiling.right())
+    };
+    let (top, bottom) = if demand.top() < period.top() || demand.bottom() > period.bottom() {
+        (
+            ceiling.top().min(period.top()),
+            ceiling.bottom().max(period.bottom()),
+        )
+    } else {
+        (ceiling.top(), ceiling.bottom())
+    };
+    Rect::from_ltrb(left, top, right, bottom).expand_to_int()
+}
 
 impl FramePainter {
     /// Integer device-pixel frame, including required input outside the viewport.
@@ -152,17 +189,7 @@ impl FramePainter {
                 matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
                     || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
             });
-            let has_periodic_blur = passes.iter().any(|pass| {
-                matches!(
-                    pass,
-                    ImageFilterPass::Blur { tile_mode, .. }
-                        if matches!(
-                            *tile_mode,
-                            flui_painting::paint::TileMode::Repeat
-                                | flui_painting::paint::TileMode::Mirror
-                        )
-                )
-            });
+            let has_periodic_blur = passes.iter().any(is_periodic_blur);
             let input_support = if creates_alpha {
                 required
             } else {
@@ -213,7 +240,15 @@ impl FramePainter {
                         union_rect = Some(union_rect.map_or(*s, |u| u.union(s)));
                     }
                 }
-                let ceiling = demands[start].expand_to_int();
+                // A periodic blur tiles its input's support. Along an axis
+                // where the blur's demand leaves that support, the frame
+                // holds the whole period, so a wrapped tap reads the input
+                // and not the frame's edge.
+                let ceiling = (start..end)
+                    .filter(|&index| is_periodic_blur(&passes[index]))
+                    .fold(demands[start].expand_to_int(), |ceiling, index| {
+                        hold_period(ceiling, demands[index], stage_supports[index])
+                    });
                 let mut bounded = union_rect
                     .and_then(|u| u.intersect(&ceiling))
                     .unwrap_or(Rect::ZERO);

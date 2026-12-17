@@ -316,11 +316,14 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
         )),
     );
     let bytes = capture(renderer, &tree);
-    // The shipped Gaussian is normalized over ceil(sqrt(3)*sigma) integer
-    // taps. At the first texel only offsets 0..3 read white; negative offsets
-    // read transparent decal. Clamping would also count every negative tap.
-    let weight = |i: i32| (-0.5 * f64::from(i * i) / 16.0).exp();
-    let total: f64 = (-7..=7).map(weight).sum();
+    // The shipped Gaussian weighs its taps by the kernel sigma and is
+    // normalized over `kernel_radius` integer taps. At the first texel only
+    // offsets 0..3 read white; negative offsets read transparent decal.
+    // Clamping would also count every negative tap.
+    let kernel_sigma = ImageFilter::blur_kernel_sigma(4.0);
+    let weight = |i: i32| (-0.5 * f64::from(i * i) / (kernel_sigma * kernel_sigma)).exp();
+    let radius = i32::try_from(crate::record::effects::kernel_radius(4.0)).expect("a small radius");
+    let total: f64 = (-radius..=radius).map(weight).sum();
     let included: f64 = (0..=3).map(weight).sum();
     let expected = (255.0 * included / total).round() as u8;
     expect_pixel(&bytes, (0, 32), [expected, expected, expected, 255]);

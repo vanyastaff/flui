@@ -157,6 +157,8 @@ fn caret_contract() {
         ],
     );
 }
+#[path = "blur_kernel.rs"]
+mod blur_kernel;
 #[path = "support/cases.rs"]
 mod cases;
 #[path = "color_blend.rs"]
@@ -732,6 +734,24 @@ fn recording_contract() {
             (
                 "a_balanced_recording_is_silent_at_the_default_filter",
                 recording::a_balanced_recording_is_silent_at_the_default_filter,
+            ),
+        ],
+    );
+}
+
+/// A Gaussian blur pass draws the sigma it is given under its truncation.
+#[test]
+fn blur_kernel_contract() {
+    run_cases(
+        "blur_kernel",
+        &[
+            (
+                "a_gaussian_pass_draws_the_sigma_it_is_given",
+                blur_kernel::a_gaussian_pass_draws_the_sigma_it_is_given,
+            ),
+            (
+                "a_sigma_that_is_not_positive_has_no_kernel",
+                blur_kernel::a_sigma_that_is_not_positive_has_no_kernel,
             ),
         ],
     );

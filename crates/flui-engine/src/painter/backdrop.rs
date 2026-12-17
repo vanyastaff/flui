@@ -293,7 +293,7 @@ impl BackdropDraw {
                     sigma[1],
                     tile_mode,
                     self.dimensions,
-                    crate::filters::blur::KawaseTerminal::HalfRes,
+                    crate::filters::blur::BlurTerminal::Reduced,
                 )
             }
             BackdropEffect::Resample { .. } => std::iter::once(self.out_size()).collect(),
@@ -688,12 +688,12 @@ impl GpuReplay {
         let (origin, size, foreground_sampling) = match op.effect {
             BackdropEffect::Blur { sigma, tile_mode } => {
                 let (_, uniform_pool, profiler) = resources.frame_graph_parts_mut();
-                let half_res = crate::filters::blur::kawase_uses_half_res_terminal(
+                let ends_reduced = crate::filters::blur::blur_ends_reduced(
                     sigma[0],
                     sigma[1],
                     tile_mode,
                     dimensions,
-                    crate::filters::blur::KawaseTerminal::HalfRes,
+                    crate::filters::blur::BlurTerminal::Reduced,
                 );
                 crate::filters::blur::apply_blur_with_terminal(
                     sigma[0],
@@ -705,7 +705,7 @@ impl GpuReplay {
                         .offset(i64::from(left), i64::from(top)),
                     dimensions,
                     &targets,
-                    crate::filters::blur::KawaseTerminal::HalfRes,
+                    crate::filters::blur::BlurTerminal::Reduced,
                     crate::filters::blur::BlurEncoder {
                         pipeline: &pipelines.blur,
                         uniform_pool,
@@ -714,7 +714,7 @@ impl GpuReplay {
                         encoder,
                     },
                 );
-                let sampling = if half_res {
+                let sampling = if ends_reduced {
                     wgpu::FilterMode::Linear
                 } else {
                     wgpu::FilterMode::Nearest
@@ -809,7 +809,7 @@ impl GpuReplay {
                         sigma[1],
                         tile_mode,
                         texture_size,
-                        crate::filters::blur::KawaseTerminal::HalfRes,
+                        crate::filters::blur::BlurTerminal::Reduced,
                     )
                     .ok_or(Error::PreparedResourceOverflow)?;
                 let objects = subpasses

@@ -170,7 +170,8 @@ pub(crate) enum ImageFilterSpec {
     /// pixels.
     Morph {
         /// Kernel half-radius in physical pixels: the shader samples
-        /// `[-ceil(radius)..=ceil(radius)]` texels in each direction.
+        /// `[-ceil(radius)..=ceil(radius)]` texels in each direction, the
+        /// radius cut at `MAX_MORPHOLOGY_RADIUS`.
         radius: f32,
         /// Whether to accumulate the per-channel maximum (dilate) or minimum
         /// (erode).
@@ -186,7 +187,9 @@ pub(crate) enum ImageFilterSpec {
     ///
     /// ## Kernel extent
     ///
-    /// Half-radius = `ceil(sigma * sqrt(3))` per [`crate::record::effects::kernel_radius`].
+    /// The support is `ImageFilter::blur_renderer_reach`: `ceil(3 sigma)` at full
+    /// resolution, past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
+    /// the Dual Kawase pyramid.
     /// The sampling support expands independently along each physical axis.
     Blur {
         /// Gaussian sigma for the horizontal sub-pass.
@@ -255,8 +258,9 @@ pub(crate) enum ImageFilterPass {
     ///
     /// The H and V sub-passes are internal to `apply_morphology`; callers see a
     /// single `Morph` pass. `radius` is in physical pixels; `op` selects
-    /// dilate/erode. Grows `FilterOp::output_support` by `ceil(radius)` pixels on
-    /// each side before clipping to the viewport.
+    /// dilate/erode. Grows `FilterOp::output_support` by `ceil(radius)` pixels,
+    /// at most `MAX_MORPHOLOGY_RADIUS`, on each side before clipping to the
+    /// viewport.
     Morph {
         /// Kernel half-radius in physical pixels.
         radius: f32,
@@ -275,7 +279,9 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Kernel extent
     ///
-    /// Half-radius = `ceil(sigma * sqrt(3))` per [`crate::record::effects::kernel_radius`].
+    /// The support is `ImageFilter::blur_renderer_reach`: `ceil(3 sigma)` at full
+    /// resolution, past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
+    /// the Dual Kawase pyramid.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
         /// Gaussian sigma for the horizontal sub-pass.
@@ -486,7 +492,14 @@ impl ImageFilterPass {
                 Ok((rx as u32, ry as u32))
             }
             Self::Morph { radius, .. } => {
-                let radius = validate(*radius, false)?;
+                // The renderer draws a larger radius as the limit.
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "MAX_MORPHOLOGY_RADIUS is a small whole number"
+                )]
+                let limit = flui_painting::paint::MAX_MORPHOLOGY_RADIUS as u32;
+                let radius = validate(*radius, false)?.min(limit);
                 Ok((radius, radius))
             }
             Self::ColorMatrix(matrix) => {

@@ -492,10 +492,11 @@ fn damage_meeting_a_foreground_blur_takes_its_footprint() {
         "damage away from the blur stays small"
     );
     differ.diff(&build(&moving, Offset::new(150.0, 120.0)), SURFACE);
-    // The blur's footprint: its child grown by three sigma.
+    // The blur's footprint: its child grown by the kernel's radius,
+    // `ceil(3 x blur_kernel_sigma(4))` = 13.
     assert_eq!(
         partial(differ.diff(&build(&moving, Offset::new(150.0, 124.0)), SURFACE)),
-        covering(88.0, 88.0, 162.0, 162.0)
+        covering(87.0, 87.0, 163.0, 163.0)
     );
 }
 
@@ -539,8 +540,9 @@ fn a_foreground_transforms_footprint_follows_its_moved_content() {
 }
 
 /// Under a shrinking transform a foreground blur's footprint still reaches
-/// the renderer's kernel half-width in physical pixels, `ceil(sqrt(3) x
-/// sigma)`, which there exceeds three sigma scaled down.
+/// the renderer's kernel half-width in physical pixels, three of
+/// `ImageFilter::blur_kernel_sigma(sigma)`, which there exceeds three sigma
+/// scaled down.
 #[test]
 fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let (root, blurred) = (ContentToken::mint(), ContentToken::mint());
@@ -561,10 +563,11 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let moving = ContentToken::mint();
     let mut differ = LayerDiffer::default();
     differ.diff(&build(&moving, Offset::new(158.0, 120.0)), SURFACE);
-    // 14 px of kernel past the device rect, not 3 x 8 x 0.25 = 6.
+    // 25 px of kernel past the device rect, `ceil(3 x blur_kernel_sigma(8))`,
+    // not 3 x 8 x 0.25 = 6.
     assert_eq!(
         partial(differ.diff(&build(&moving, Offset::new(158.0, 124.0)), SURFACE)),
-        covering(86.0, 86.0, 164.0, 164.0)
+        covering(75.0, 75.0, 175.0, 175.0)
     );
 }
 
@@ -772,9 +775,9 @@ fn damage_meeting_a_backdrop_includes_the_backdrop() {
         SURFACE,
     );
     let region = differ.diff(&backdrop_scene(&[root, ContentToken::mint()], at), SURFACE);
-    // The backdrop's bounds and what its blur reads around them (three sigma
-    // and a pixel), which must be redrawn before it samples them.
-    assert_eq!(partial(region), covering(190.0, 190.0, 307.0, 307.0));
+    // The backdrop's bounds and what its blur reads around them (its kernel's
+    // radius of 7 and a pixel), which must be redrawn before it samples them.
+    assert_eq!(partial(region), covering(190.0, 190.0, 308.0, 308.0));
 }
 
 #[test]
@@ -822,7 +825,7 @@ fn damage_meeting_one_grouped_backdrop_takes_the_whole_group() {
     let mut differ = LayerDiffer::default();
     differ.diff(&build(&[root.clone(), ContentToken::mint()]), SURFACE);
     let region = differ.diff(&build(&[root, ContentToken::mint()]), SURFACE);
-    assert_eq!(partial(region), covering(190.0, 190.0, 387.0, 307.0));
+    assert_eq!(partial(region), covering(190.0, 190.0, 388.0, 308.0));
 }
 
 /// A member that leaves its group moves the group's capture to the member
@@ -859,7 +862,7 @@ fn a_member_leaving_its_group_damages_the_member_left() {
     let mut differ = LayerDiffer::default();
     differ.diff(&build(&[root.clone(), ContentToken::mint()], true), SURFACE);
     let region = differ.diff(&build(&[root, ContentToken::mint()], false), SURFACE);
-    assert_eq!(partial(region), covering(0.0, 0.0, 197.0, 67.0));
+    assert_eq!(partial(region), covering(0.0, 0.0, 198.0, 68.0));
 }
 
 #[test]

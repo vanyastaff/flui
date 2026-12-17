@@ -787,17 +787,32 @@ and a glyph run is a primitive family of the segment.
   cumulative effect sampling per frame against 10⁹ taps (`GpuResources::admit_effect_work`).
 - **Clip offscreens and nested filters keep order.** `Clip::AntiAliasWithSaveLayer` opens an
   offscreen bounded by its own scissor, and coverage applies once to the finished group. A filter
-  keeps every ordered item; each blur axis reads `ceil(sigma * √3)` of support and morphology
-  `ceil(radius)`, and the input domain is the desired output plus the accumulated support of
-  enclosing filters, so distant geometry cannot enlarge it. Flat and nested inputs share one
-  signed root-to-attachment mapping; the pixel spaces are types (`pixel_space.rs`: `RootRect`,
-  `AttachmentOrigin`, `TexelRect`, which only `RootRect::in_attachment` derives, taken by
-  `CountedPass::set_scissor`). Tests: `foreground_filter_viewport_crop_contract`,
+  keeps every ordered item; each blur axis reads `ImageFilter::blur_renderer_reach` of support
+  and morphology `ceil(radius)` up to `MAX_MORPHOLOGY_RADIUS` (512), the one limit the shader,
+  `support_radius` and the damage closure read, and the input domain is the desired output plus
+  the accumulated support of enclosing filters, so distant geometry cannot enlarge it. A `Repeat`
+  or `Mirror` blur whose demand leaves its input's support holds the whole support along that
+  axis, so it tiles its input's period and not the frame's edge
+  (`repeat_over_content_wider_than_the_viewport_matches_its_oracle`). Flat and nested inputs
+  share one signed root-to-attachment mapping; the pixel spaces are types (`pixel_space.rs`:
+  `RootRect`, `AttachmentOrigin`, `TexelRect`, which only `RootRect::in_attachment` derives,
+  taken by `CountedPass::set_scissor`). Tests: `foreground_filter_viewport_crop_contract`,
   `foreground_filter_chains_match_independent_nested_layers`,
   `image_filters_keep_nested_opacity_and_both_siblings`,
   `a_clip_inside_an_image_filter_layer_keeps_its_content_and_its_siblings`,
   `foreground_filter_invalid_parameters_refuse_and_recover`,
-  `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`.
+  `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`,
+  `a_morphology_of_radius_600_draws_what_the_plan_says`.
+- **A blur pass has a bounded kernel.** A Gaussian pass truncates at three sigma and reads at
+  most `MAX_BLUR_RADIUS` (36) texels each side of a pixel. A sigma past 12 on both axes with
+  Decal or Clamp and a ratio of at most 1.5 takes the Dual Kawase pyramid; any other sigma whose
+  kernel passes the bound halves its input per axis (`ImageFilter::blur_downsample_levels`, at
+  most 7 halvings), blurs the reduced texels by the sigma left after the halvings' own variance
+  (`ImageFilter::blur_reduced_sigma`) and samples back up (`filters/blur.rs`), so every tile mode
+  and anisotropy costs at most `4 * MAX_BLUR_RADIUS + 5` taps a pixel
+  (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`,
+  `a_blur_of_sigma_100_on_10_draws_both_sigmas`). The two routes draw one sigma, so an animated
+  sigma crosses 12 without a jump (`sigma_11_9_and_12_1_draw_one_width`).
 - **A backdrop filter reads before its children.** Desired output, required input and write clip
   are distinct: a blur reads its kernel halo from the containing target, outside the attachment
   the source is transparent, and the output is written under the inherited clip. Inside a layer

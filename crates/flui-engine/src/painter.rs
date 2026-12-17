@@ -1403,6 +1403,24 @@ impl FramePainter {
         self.draw_order.len()
     }
 
+    /// The input and output supports of each filter recorded so far this
+    /// frame, in recording order.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn filter_supports(
+        &self,
+    ) -> Vec<(
+        flui_foundation::geometry::Rect<f64>,
+        flui_foundation::geometry::Rect<f64>,
+    )> {
+        self.draw_order
+            .iter()
+            .filter_map(|item| match item {
+                DrawItem::Filter(op) => Some((op.input_support, op.output_support)),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn current_segment_counts(&self) -> (usize, usize, usize) {
         (

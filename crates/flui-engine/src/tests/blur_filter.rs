@@ -24,8 +24,8 @@
 //!
 //! [`blur_oracle_premul`] mirrors the WGSL shader exactly:
 //! - Premultiplied-direct (no unpremul/repremul)
-//! - `exp(-0.5·i²/σ²)` Gaussian weights, running-sum renormalised
-//! - `ceil(σ × √3)` half-radius (Impeller `kKernelRadiusPerSigma`)
+//! - `exp(-0.5·i²/k²)` Gaussian weights over the kernel sigma `k` (`ImageFilter::blur_kernel_sigma`), running-sum renormalised
+//! - `ceil(3k)` half-radius (`kernel_radius`), which keeps 99.7% of the kernel
 //! - Decal: H pass decals at content rect; V pass decals at texture edge
 //! - Anisotropic: H pass uses `sigma_x`, V pass uses `sigma_y`
 
@@ -190,9 +190,10 @@ mod gpu_tests {
     /// ## Contract (matches the WGSL shader exactly)
     ///
     /// - Premultiplied-direct: NO unpremultiply/repremultiply step.
-    /// - Weights: `exp(-0.5 × i² / σ²)`, running-sum renormalised (divide by
-    ///   sum of weights, not by theoretical integral).
-    /// - Kernel half-radius: `ceil(σ × √3)` — `kernel_radius(σ)`.
+    /// - Weights: `exp(-0.5 × i² / k²)` with `k` the kernel sigma
+    ///   (`ImageFilter::blur_kernel_sigma`), running-sum renormalised (divide by
+    /// - Kernel half-radius: `ceil(3k)`, `kernel_radius(σ)`.
+    /// - Kernel half-radius: `ceil(3σ)`, `kernel_radius(σ)`.
     /// - Decal: H pass decals at `content_rect_px`; V pass decals at surface edge.
     /// - Anisotropic: H pass uses `sigma_x`, V pass uses `sigma_y`.
     ///
@@ -210,6 +211,10 @@ mod gpu_tests {
         sigma_y: f32,
         content_rect_px: (u32, u32, u32, u32), // (left, top, right_exclusive, bottom_exclusive)
     ) -> Vec<[u8; 4]> {
+        #[expect(clippy::cast_possible_truncation, reason = "a test sigma is small")]
+        let kernel_sigma = |sigma: f32| {
+            flui_painting::paint::ImageFilter::blur_kernel_sigma(f64::from(sigma)) as f32
+        };
         let grid_w = surface_width as usize;
         let grid_h = surface_height as usize;
 
@@ -245,7 +250,7 @@ mod gpu_tests {
                     }
                     continue;
                 }
-                let sigma_sq = sigma_x * sigma_x;
+                let sigma_sq = kernel_sigma(sigma_x).powi(2);
                 let mut acc = [0.0_f32; 4];
                 let mut tally = 0.0_f32;
                 for dx in -h_radius..=h_radius {
@@ -307,7 +312,7 @@ mod gpu_tests {
                     ];
                     continue;
                 }
-                let sigma_sq = sigma_y * sigma_y;
+                let sigma_sq = kernel_sigma(sigma_y).powi(2);
                 let mut acc = [0.0_f32; 4];
                 let mut tally = 0.0_f32;
                 for dy in -v_radius..=v_radius {
@@ -362,8 +367,8 @@ mod gpu_tests {
     /// - f32/f16 precision differences between GPU and CPU.
     ///
     /// This test verifies the GPU shader computes the correct weights AND the
-    /// correct √3·sigma half-radius (a 3×sigma radius would produce a visibly
-    /// different output).
+    /// half-radius the CPU hands it, `ceil(3k)` for the kernel sigma `k` (a
+    /// `√3·sigma` radius would produce a visibly different output).
     ///
     /// **Fails if:** the shader uses the wrong sigma constant, wrong weight formula,
     /// wrong renormalisation, or diverges from the oracle premul contract.
@@ -631,6 +636,276 @@ mod gpu_tests {
         assert!(
             u16::from(mirror_px[0]) > u16::from(mirror_px[2]) + 80,
             "Mirror just left of x=16 must reflect the left (red) half: {mirror_px:?}"
+        );
+    }
+
+    /// An opaque black plane with a white half-plane from `edge` rightwards,
+    /// both reaching far past `size`, under a layer `filter`, rendered at
+    /// `size`. The content is opaque wherever the blur reads, so the frame's
+    /// white clear shows nowhere and the red channel is the blurred step.
+    fn render_edge(
+        renderer: &crate::HeadlessRenderer,
+        filter: flui_painting::paint::ImageFilter,
+        edge: f64,
+        size: (u32, u32),
+    ) -> Vec<u8> {
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.push_image_filter(filter);
+        let mut canvas = flui_painting::Canvas::new();
+        let (top, bottom) = (-3000.0, f64::from(size.1) + 3000.0);
+        canvas.draw_rect(
+            Rect::from_ltrb(edge - 3000.0, top, edge, bottom),
+            &Paint::fill(Color::BLACK).with_anti_alias(false),
+        );
+        canvas.draw_rect(
+            Rect::from_ltrb(edge, top, edge + 3000.0, bottom),
+            &Paint::fill(Color::WHITE).with_anti_alias(false),
+        );
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        renderer
+            .render_scene(&builder.build(), size)
+            .expect("a blurred edge renders")
+    }
+
+    /// The red channel of row `y` of an RGBA8 frame `width` pixels wide.
+    fn red_row(pixels: &[u8], width: u32, y: u32) -> Vec<u8> {
+        (0..width)
+            .map(|x| pixels[((y * width + x) * 4) as usize])
+            .collect()
+    }
+
+    /// The standard normal distribution function, from Abramowitz and
+    /// Stegun 7.1.26 (error below 1.5e-7), for the edge profiles below.
+    fn normal_cdf(x: f64) -> f64 {
+        let z = x.abs() / std::f64::consts::SQRT_2;
+        let t = 1.0 / (1.0 + 0.327_591_1 * z);
+        let poly = t
+            * (0.254_829_592
+                + t * (-0.284_496_736
+                    + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+        let erf = 1.0 - poly * (-z * z).exp();
+        if x >= 0.0 {
+            f64::midpoint(1.0, erf)
+        } else {
+            f64::midpoint(1.0, -erf)
+        }
+    }
+
+    /// The width an edge row draws: the standard deviation of its slope,
+    /// which is the sigma of a Gaussian edge.
+    fn edge_width(row: &[f64]) -> f64 {
+        let slope: Vec<f64> = row.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let total: f64 = slope.iter().sum();
+        let at = |index: usize| {
+            #[expect(clippy::cast_precision_loss, reason = "a column of a test frame")]
+            let at = index as f64;
+            at
+        };
+        let mean = slope
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * at(i))
+            .sum::<f64>()
+            / total;
+        let variance = slope
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * (at(i) - mean).powi(2))
+            .sum::<f64>()
+            / total;
+        variance.sqrt()
+    }
+
+    /// A sigma of 11.9 takes the truncated Gaussian and 12.1 the Dual
+    /// Kawase pyramid, and each draws the width of its sigma within one
+    /// 8-bit step: a width `δ` off moves the edge by `255 φ(1) δ / σ` levels
+    /// where it moves most, so each drawn width stays within `σ / (255 φ(1))`
+    /// of the width the ideal edge rounded to 8 bits has. An animated sigma
+    /// then crosses 12 without a jump.
+    #[test]
+    fn sigma_11_9_and_12_1_draw_one_width() {
+        use flui_painting::paint::{ImageFilter, TileMode};
+
+        const NORMAL_DENSITY_AT_ONE: f64 = 0.241_970_724_519_143_37;
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+            return;
+        };
+        assert!(
+            crate::filters::blur::kawase_pyramid_plan(11.9, 11.9, TileMode::Decal, (256, 256))
+                .is_none()
+                && crate::filters::blur::kawase_pyramid_plan(
+                    12.1,
+                    12.1,
+                    TileMode::Decal,
+                    (256, 256)
+                )
+                .is_some(),
+            "precondition: the two sigmas take the two routes"
+        );
+        let size = (256_u32, 64_u32);
+        let edge = 128.0;
+        let mut widths = Vec::new();
+        for sigma in [11.9_f64, 12.1] {
+            let drawn: Vec<f64> = red_row(
+                &render_edge(
+                    &renderer,
+                    ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Decal),
+                    edge,
+                    size,
+                ),
+                size.0,
+                32,
+            )
+            .into_iter()
+            .map(f64::from)
+            .collect();
+            assert!(
+                drawn[100] < 32.0 && drawn[128] > 100.0 && drawn[156] > 220.0,
+                "precondition: sigma {sigma} blurs the edge: {:?}",
+                &drawn[96..160]
+            );
+            let ideal: Vec<f64> = (0..size.0)
+                .map(|x| (255.0 * normal_cdf((f64::from(x) + 0.5 - edge) / sigma)).round())
+                .collect();
+            let (drawn_width, ideal_width) = (edge_width(&drawn), edge_width(&ideal));
+            let step = sigma / (255.0 * NORMAL_DENSITY_AT_ONE);
+            assert!(
+                (drawn_width - ideal_width).abs() <= step,
+                "sigma {sigma} draws width {drawn_width:.3} where its edge has {ideal_width:.3}, more than one 8-bit step ({step:.3}) apart"
+            );
+            widths.push(drawn_width);
+        }
+        assert!(
+            widths[1] > widths[0],
+            "a larger sigma draws a wider edge: {widths:?}"
+        );
+    }
+
+    /// A blur of sigma 100 on 10 halves its input four times along the wide
+    /// axis and not at all along the narrow one, and draws both sigmas: a
+    /// step across the wide axis follows the Gaussian profile of sigma 100,
+    /// and across the narrow axis that of sigma 10.
+    #[test]
+    fn a_blur_of_sigma_100_on_10_draws_both_sigmas() {
+        use flui_painting::paint::{ImageFilter, TileMode};
+
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+            return;
+        };
+        let size = (512, 64);
+        let edge = 256.0;
+        for (sigma_x, sigma_y, samples) in [
+            (100.0, 10.0, (56..456).step_by(20)),
+            (10.0, 100.0, (226..286).step_by(3)),
+        ] {
+            let row = red_row(
+                &render_edge(
+                    &renderer,
+                    ImageFilter::blur_with_tile_mode(sigma_x, sigma_y, TileMode::Decal),
+                    edge,
+                    size,
+                ),
+                size.0,
+                32,
+            );
+            let misses: Vec<(u32, u8, u8)> = samples
+                .filter_map(|x: u32| {
+                    let expected = 255.0 * normal_cdf((f64::from(x) + 0.5 - edge) / sigma_x);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a channel in 0..=255"
+                    )]
+                    let expected = expected.round() as u8;
+                    let actual = row[x as usize];
+                    (actual.abs_diff(expected) > 4).then_some((x, actual, expected))
+                })
+                .collect();
+            assert!(
+                misses.is_empty(),
+                "sigma ({sigma_x}, {sigma_y}): the edge misses its profile at (x, drawn, expected): {misses:?}"
+            );
+        }
+    }
+
+    /// `Repeat` over content wider than the viewport tiles the content's
+    /// period: a stripe pattern 96 pixels wide from x = -40 blurred across
+    /// by sigma 4 in a 64-pixel viewport matches the CPU oracle that wraps
+    /// each tap into that period, where the pattern's right edge sits inside
+    /// the viewport and its left edge outside it.
+    #[test]
+    fn repeat_over_content_wider_than_the_viewport_matches_its_oracle() {
+        use flui_painting::paint::{ImageFilter, TileMode};
+
+        const LEFT: i32 = -40;
+        const PERIOD: i32 = 96;
+        const STRIPE: i32 = 8;
+        const SIGMA: f64 = 4.0;
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+            return;
+        };
+        let stripe_color = |index: i32| -> [u8; 4] {
+            let channel = |value: i32| u8::try_from(value % 256).expect("a channel in 0..=255");
+            [
+                channel(index * 21),
+                channel(255 - index * 21),
+                channel(index * 53),
+                255,
+            ]
+        };
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.push_image_filter(ImageFilter::blur_with_tile_mode(
+            SIGMA,
+            0.0,
+            TileMode::Repeat,
+        ));
+        let mut canvas = flui_painting::Canvas::new();
+        for index in 0..PERIOD / STRIPE {
+            let [r, g, b, _] = stripe_color(index);
+            canvas.draw_rect(
+                Rect::from_xywh(
+                    f64::from(LEFT + index * STRIPE),
+                    -8.0,
+                    f64::from(STRIPE),
+                    80.0,
+                ),
+                &Paint::fill(Color::rgb(r, g, b)).with_anti_alias(false),
+            );
+        }
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        let pixels = renderer
+            .render_scene(&builder.build(), (64, 64))
+            .expect("a periodic blur renders");
+
+        let radius = i32::try_from(kernel_radius(SIGMA as f32)).expect("a small radius");
+        let mut misses = Vec::new();
+        for x in 0..64_i32 {
+            let mut acc = [0.0_f64; 3];
+            let mut tally = 0.0;
+            for k in -radius..=radius {
+                let wrapped = (x + k - LEFT).rem_euclid(PERIOD);
+                let texel = stripe_color(wrapped / STRIPE);
+                let kernel_sigma = ImageFilter::blur_kernel_sigma(SIGMA);
+                let weight = (-0.5 * f64::from(k * k) / (kernel_sigma * kernel_sigma)).exp();
+                for (sum, channel) in acc.iter_mut().zip(texel) {
+                    *sum += weight * f64::from(channel);
+                }
+                tally += weight;
+            }
+            let offset = usize::try_from((32 * 64 + x) * 4).expect("a pixel of the frame");
+            for (channel, sum) in acc.iter().enumerate() {
+                let expected = sum / tally;
+                let actual = f64::from(pixels[offset + channel]);
+                if (actual - expected).abs() > 3.0 {
+                    misses.push((x, channel, pixels[offset + channel], expected.round()));
+                }
+            }
+        }
+        assert!(
+            misses.is_empty(),
+            "the Repeat blur misses its oracle at (x, channel, drawn, expected): {misses:?}"
         );
     }
 
