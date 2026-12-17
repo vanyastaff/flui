@@ -55,7 +55,7 @@
 | T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
-| T26. Одна таблица режимов смешивания | EC23 | не нужен | не начата | нет |
+| T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
 | T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
@@ -1074,6 +1074,28 @@
   того же перечисления, что `blend_state_for`.
 - **Проверка:** `blend_oracle.rs`, `coverage_blend_readback.rs`, `gradient_blend_readback.rs`
   без правки ожиданий; тест, что номер каждого режима в WGSL совпадает с Rust.
+- **Сделано:** номер режима в шейдере это индекс объявления варианта `BlendMode`
+  (`shaders::blend_mode_number`, `src/shaders/blend_mode.rs`); `blend_math.wgsl` объявляет
+  константу `BLEND_*` на режим и пишет каждую формулу один раз: `blend_composite` (любой режим),
+  `blend_porter_duff` с множителями `blend_porter_duff_factors`, `blend_porter_duff_covered`
+  (составление с покрытием без деления), `blend_advanced` с `blend_separable` и
+  `blend_non_separable`. `advanced_blend.wgsl`, `color_filter.wgsl` и `portable_coverage.wgsl`
+  (теперь модуль WESL) вызывают их; `mode_to_u32`, `blend_mode_to_u32` и `mode_index` удалены.
+  Тест `shaders::blend_mode::tests::every_blend_mode_has_one_number_in_wgsl_and_rust` читает
+  константы из встроенного текста `blend_math.wgsl` и названных конвейеров (`ADVANCED_BLEND`,
+  `MODE`, `TEXTURE_FILTERED`, `TEXTURE_FILTERED_ISOLATION`, `PORTABLE_COVERAGE`), требует хотя бы
+  одну в каждом, падает на объявлении, которое не разобрал, и падает, если поменять местами два
+  номера; `a_blend_mode_number_is_its_declaration_index` держит порядок.
+  `tests::mode_filter_readback::a_mode_filter_matches_the_cpu_blend_for_every_mode` сверяет слой
+  и изображение с фильтром каждого из 29 режимов с `Color::blend` на полупрозрачных цветах;
+  `a_modulate_filter_clamps_an_extended_range_destination` держит зажим: фильтр `ColorFilter::Mode`
+  зажимает в `[0, 1]` и Modulate, как остальные режимы, а прежде его произведение над
+  назначением выше 1.0 (цель с плавающей точкой) оставалось выше 1.0.
+  `replay::portable_coverage::tests::an_advanced_mode_is_refused_by_the_coverage_composite` держит
+  отказ составления с покрытием для расширенного режима. Ожидания трёх наборов не правились;
+  `cargo heli nextest run -p flui-engine --features testing` проходит, кроме
+  `tracks::the_raster_thread_draws_a_spring_while_the_owner_is_blocked`, который на этом
+  Windows-хосте падает и без правки.
 
 ### T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас
 

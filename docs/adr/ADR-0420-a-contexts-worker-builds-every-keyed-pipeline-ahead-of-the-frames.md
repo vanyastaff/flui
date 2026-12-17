@@ -454,10 +454,10 @@ take up a lot of memory" (`pipeline_compilations.rst:28-31`).
 
 - Good, because no draw waits and none is wrong.
 - Good, because FLUI has a stand-in for a blend mode already: `PortableCoveragePipeline` reads
-  the mode from a uniform and composites any of the fourteen
-  (`mode_index`, `crates/flui-engine/src/replay/portable_coverage.rs`), and the frame path
-  draws through it, isolated, whenever a mode cannot be a blend state on the device. A draw
-  whose blend-mode pipeline is not built yet could take that path until the worker arrives.
+  the mode from a uniform and composites any of the fourteen (`PreparedCoverage::composite`,
+  `crates/flui-engine/src/replay/portable_coverage.rs`), and the frame path draws through it,
+  isolated, whenever a mode cannot be a blend state on the device. A draw whose blend-mode
+  pipeline is not built yet could take that path until the worker arrives.
 - Bad, because the stand-in's own pipelines (the compositor and the seven isolation pipelines)
   are in the deferred list today and would have to join the first set, which every first frame
   waits for; because an isolated draw costs a snapshot of its backdrop and an intermediate
