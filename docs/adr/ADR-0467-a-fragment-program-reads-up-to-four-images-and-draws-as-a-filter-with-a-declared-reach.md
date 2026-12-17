@@ -3,9 +3,13 @@
 - **Status:** Proposed (2026-12-16)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
-  (§1, a program precompiled off the frame: the image slots join its key),
+  (§1, a program precompiled off the frame: its spec gains the program's use),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
-  (an image filter lowers onto the frame graph: a program filter is one more pass kind)
+  (an image filter lowers onto the frame graph: a program filter is one more pass kind),
+  [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) (§5, a filter's
+  lengths are the node's and map to the device through one function: a reach is such a length),
+  ADR-0468, proposed beside this record
+  (§1, a backdrop runs a layer's filter chain: a program filters the backdrop through it)
 
 ## Context and problem statement
 
@@ -13,84 +17,153 @@ At `origin/main`:
 
 | Fact | Evidence |
 |---|---|
-| A program is WGSL defining `flui_fragment(frag_coord, uv) -> vec4<f32>` and reading `flui_uniform(i)`; the engine wraps it with coverage and the `@group(2)` clip, validates it with naga and caches pipelines by id | `crates/flui-painting/src/paint/shader.rs:485-492`, `crates/flui-engine/src/pipelines/fragment_program.rs:318-357` |
+| A program is WGSL defining `flui_fragment(frag_coord, uv) -> vec4<f32>` and reading `flui_uniform(i)`; `FragmentProgram::try_new` validates it with naga, and pipelines are cached by `(program id, mode, is_mesh)` at four samples | `crates/flui-painting/src/paint/shader.rs:485-492,550`, `crates/flui-engine/src/pipelines/fragment_program.rs:318-357`, `crates/flui-engine/src/replay.rs:765-835` |
 | The host bind group has one binding, the 4208-byte uniform block; a program cannot sample an image | `pipelines/fragment_program.rs:30-46,180-194` |
-| A program is a paint's shader only: no image filter, backdrop filter or shader mask takes one; a shader mask refuses it as `UnsupportedMaskShader` | `crates/flui-painting/src/paint/effects.rs:635`, `crates/flui-engine/src/painter/shader_mask.rs:74,170` |
+| A program is a paint's shader only; a shader mask refuses it as `UnsupportedMaskShader`, and draws its mask over the whole working viewport | `crates/flui-painting/src/paint/effects.rs:635`, `crates/flui-engine/src/painter/shader_mask.rs:74,106-178` |
+| `FragmentShader` is `{ program, uniforms }`; its `PartialEq` and serde cover both, and the display list compares a paint through them | `paint/shader.rs:898-903` |
 | `FragmentShader::with_f32` and `with_vec4` ignore a non-finite value or an out-of-range offset and return the shader unchanged | `paint/shader.rs:932-958` |
-| The layer damage closure matches `ImageFilter` with wildcard arms that give an unknown filter no reach | `crates/flui-layer/src/damage/closure.rs:280-287,612-660` |
+| An image shader carries `image`, `tile_mode_x`, `tile_mode_y`, `transform` and `filter_quality`, and its WGSL samples with `textureSampleLevel` through the atlas `uv_rect` | `paint/shader.rs:343-358`, `crates/flui-engine/src/shaders/image_shader.wgsl:134` |
+| The layer damage closure matches `ImageFilter` with wildcard arms in several functions, which give an unknown filter no reach | `crates/flui-layer/src/damage/closure.rs:280-287,612-660` |
 
 So a custom effect that reads a texture (a displacement map, a noise lookup, a ripple over the
 content below) cannot be written, and the content under a widget cannot be filtered by a program.
 
-The question: what may a program read, and where may it draw?
+Other engines answer the same question:
+
+- Skia's `SkImageFilters::RuntimeShader` takes a `sampleRadius`, the most a child is sampled away
+  from the output pixel, and documents that the output is unbounded unless the caller restricts it
+  to the input's bounds (`include/effects/SkImageFilters.h`).
+- SwiftUI splits `colorEffect`, `distortionEffect` and `layerEffect`, and gives the last two a
+  per-axis `maxSampleOffset`.
+- Flutter's `ImageFilter.shader` binds the input as sampler 0. Its tracker records:
+  - an input sampler fixed to nearest (flutter/flutter#188365);
+  - a wrong UV or rect when the child is clipped (#185175, #181660);
+  - padding that differs per backend (#177795).
 
 ## Decision drivers
 
-- **A program reads images,** sampled with a chosen filter and tile mode.
-- **A program can filter a layer's content and the backdrop,** as the built-in filters do.
-- **Damage stays exact:** a filter that reads pixels around its output says how far, and damage
-  grows by that.
-- **One pipeline layout for every program,** so a program's pipeline needs no layout of its own.
-- **A wrong input is refused where it is written,** not dropped.
+- **A program reads images,** with the sampling an image shader has.
+- **A program can filter a layer's content, the backdrop, and mask content,** as the built-in
+  filters and shaders do.
+- **The reach is a bound the engine holds, not a promise:** a program cannot read its input
+  farther than it declared, so damage and input bounds stay exact on full and partial frames.
+- **One bind-group layout for every program and use.**
+- **A wrong input is refused where it is written,** and a refusal at replay fails closed.
 
 ## Considered options
 
 1. Keep programs as paint shaders over uniforms only.
-2. Image slots on a program, and a program image filter whose reach the author declares.
-3. Image slots, and a program filter that may read anywhere in its input (unbounded reach).
-4. A bind-group layout per program, derived from its WGSL by naga reflection.
+2. Image slots, and a program filter whose input is read through an offset clamped to a per-axis
+   reach the author declares, with output restricted to the input's bounds.
+3. Image slots, and a program filter that samples its input at any uv and declares a reach it is
+   trusted to keep (Flutter's shape).
+4. Image slots, and a program filter with unbounded reach, whose damage is its whole output region.
+5. A bind-group layout per program, derived from its WGSL by naga reflection.
 
 ## Decision
 
-Chosen option: 2, because a declared reach keeps damage, input bounds and partial frames exact,
-which option 3 cannot, and fixed slots keep one layout, which option 4 gives up for a per-program
-layout and a pipeline cache keyed by it.
+Chosen option: 2. It turns the reach from a promise into a clamp, so a wrong reach draws a
+clamped sample rather than stale pixels on a partial frame. Option 3 shows the stale edge Skia's
+and Flutter's contracts leave to the author. Option 4 repaints the whole region whenever anything
+under it changes. Option 5 gives up the one layout.
 
 ### §1. Image slots
 
-The host group gains, after the uniform, four `texture_2d<f32>` slots and their samplers. A
-program reads them through `flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32>` (premultiplied), and
-a slot it is not given reads a 1 × 1 transparent texture, so every program shares one layout.
-`FragmentShader` gains `try_image(self, slot: ImageSlot, image: Image, sampling: ImageSampling,
-tile: TileMode) -> Result<Self, ProgramInputError>`, with `ImageSlot` a newtype over `0..4`. The
-images are the draw's, decoded by the image cache as an image shader's are; a slot whose image
-fails to decode is a counted, traced refusal of the draw (`RasterCounters::program_inputs_missing`),
-not a silent skip.
+The host group gains, after the uniform, four `texture_2d<f32>` slots and their samplers, and the
+host block grows by one 32-byte record per slot (its atlas `uv_rect`, the two tile modes and the
+filter quality): 4336 bytes, held by a `const` size assertion. A slot is an `ImageShader`, the
+type an image paint already uses, so a slot has per-axis tile modes, a transform and a filter
+quality, and is placed in the atlas as an image shader is.
+
+A program reads a slot through `flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32>`:
+- `uv` is normalised to the slot image, 0 to 1 over its width and height, before the slot's
+  transform;
+- the read uses `textureSampleLevel` with an explicit level, so it is legal in non-uniform
+  control flow;
+- tile modes, `Decal` included, are applied in the shader as `image_shader.wgsl` applies them.
+
+A slot that is not given reads a 1 × 1 transparent texture.
+
+`FragmentShader` becomes `{ program, uniforms, images: [Option<ImageShader>; 4] }`, so its
+`PartialEq`, its serde form and the display list's comparison cover the images. A new image in a
+slot is a new paint, and its chunk repaints. The image is set with
+`FragmentShader::try_image(self, slot: ImageSlot, image: ImageShader) -> Result<Self,
+FragmentShaderError>`, `ImageSlot` a newtype over `0..4`.
+
+An image the texture cache cannot load refuses the draw. One counter covers that refusal for an
+image shader and for a program slot: `RasterCounters::shader_images_missing`, with a trace event.
 
 ### §2. A program as a filter
 
-`ImageFilter` gains `Program { shader: FragmentShader, reach: Reach }`, `Reach` a newtype over the
-device pixels the program may read away from each output pixel, `0..=256`. The filter's input, the
-layer's content or the backdrop, is bound as slot 0, and its output pixel stands where its input
-pixel stood. The engine lowers it as one image-filter pass on the frame graph (ADR-0429), with an
-input region of the output grown by `reach`. The damage closure grows a program filter's damage by
-`reach`, and its `ImageFilter` matches lose their wildcard arms, so every filter states its reach.
-A shader mask accepts a program as its mask.
+`ImageFilter::Program { shader: FragmentShader, reach: Reach }`. `Reach` holds two lengths, x and
+y, in the node's space, each in `0..=256`, and ADR-0447 §5's function maps them to the device.
+`ImageFilter::try_program` builds it; a reach out of range or non-finite is `FragmentShaderError`.
 
-### §3. Inputs written once
+The filter's input is not an image slot. A program reads it through `flui_input(offset:
+vec2<f32>) -> vec4<f32>`, where `offset` is in device pixels from the output pixel and the host
+clamps each axis to the mapped reach. The four slots stay the author's in every use. The input's
+sampling is bilinear, and a sample past the input's content reads transparent. The pass draws only
+over the input's content bounds (Skia's restricted output), so a program that inks transparent
+input does not draw outside them. `uv` is normalised over the input's content bounds and
+`frag_coord` is in the node's space, so neither depends on the frame's attachment or its damage.
 
-`with_f32` and `with_vec4` become `try_f32` and `try_vec4`, returning `ProgramInputError` for a
-non-finite value or an offset outside the declared uniform bytes.
+The engine lowers the filter as one image-filter pass on the frame graph (ADR-0429). Its input
+region is the output grown by the mapped reach. The damage closure grows a program filter's damage
+by the same reach and no farther, because the output is restricted to the content. Every
+`ImageFilter` match in `closure.rs` loses its wildcard arm, so a new variant states its reach in
+each.
+
+A backdrop runs the filter through ADR-0468 §1's chain and needs that record. A shader mask
+accepts a program as its mask. The mask draws over the mask's bounds, not the working viewport,
+and its `uv` is normalised over those bounds.
+
+### §3. Pipelines, keys and refusals
+
+A program's pipeline key gains its use (`Paint`, `Filter`, `Mask`) and the target's sample count
+and format, and ADR-0456 §1's `ProgramPrecompileSpec` gains the same fields, so a program
+precompiled for a filter is a filter pipeline. The bind-group layout stays one for every program
+and use.
+
+A program refused at replay fails closed:
+- a filter or mask whose pipeline cannot be built, or whose slot image is missing, draws nothing
+  for the content it covers;
+- the content is not drawn unfiltered or unmasked;
+- the refusal is counted.
+
+### §4. Inputs written once
+
+`try_f32` and `try_vec4` replace `with_f32` and `with_vec4`. They return `FragmentShaderError` for
+a non-finite value or an offset outside the declared uniform bytes. Every caller moves in the same
+change, and the old names go.
 
 ### Consequences
 
-- Good, because a program can sample textures and filter what lies below a widget, with exact damage.
-- Good, because every program still shares one layout and one cache key shape.
-- Bad, because a program filter that would read farther than 256 px cannot be written.
+- Good, because a program samples textures and filters what lies below a widget, and a wrong reach
+  clamps rather than leaving stale pixels.
+- Good, because every program shares one bind-group layout, and a slot is the image shader the
+  engine already draws.
+- Bad, because a program filter cannot read farther than 256 px or outside its input's content.
 - Bad, because the public `with_f32` and `with_vec4` change name and return type.
 
 ### Confirmation
 
-- A readback test: a program sampling an asymmetric four-channel image at slot 2 with each tile
-  mode reads the expected texels; an unbound slot reads transparent.
-- A readback test: a program filter with reach 8 over a layer and over a backdrop matches the same
-  program applied to a captured image; a partial frame whose damage touches the filter's edge
-  repaints the reach.
-- A damage test: `ImageFilter::Program` with reach 8 grows damage by 8 device px; the closure's
-  `ImageFilter` matches have no wildcard arm (`rg "_ =>" crates/flui-layer/src/damage/closure.rs`
-  inside them finds nothing).
-- `try_f32` with `f32::NAN` and with an offset past the uniform bytes returns `ProgramInputError`.
-- A shader mask with a program as its mask reads back as the mask's alpha.
+- A readback test: a program sampling an asymmetric four-channel image at slot 2 with
+  `tile_mode_x: Repeat`, `tile_mode_y: Decal` reads the expected texels; an unbound slot reads
+  transparent.
+- A readback test: a program filter with reach (8, 2) that reads `flui_input((12, 0))` reads the
+  texel 8 px away, on a full frame and on a partial frame whose damage touches the filter's edge.
+- A readback test: a program filter over a layer equals the same program over a captured image of
+  the layer; through ADR-0468 the same over a backdrop.
+- A damage test: `ImageFilter::Program` with reach (8, 2) under a scale of 2 grows damage by
+  (16, 4) device px; no `ImageFilter` match in `crates/flui-layer/src/damage/closure.rs` has a
+  wildcard arm.
+- A display-list test: two paints whose program shaders differ only in a slot's image are unequal
+  and repaint.
+- Refusal tests: `try_f32(_, f32::NAN)`, `try_image` with a slot past 3, and `try_program` with a
+  reach of 300 return `FragmentShaderError`; a filter whose slot image is missing draws nothing
+  and counts one `shader_images_missing`.
+- A precompile test: a program precompiled for `Filter` draws its first filter frame with the
+  painter's pipeline-build count (`crates/flui-engine/src/frame/painter_reports.rs:65`) at 0.
 
 ## Pros and cons of the options
 
@@ -99,17 +172,23 @@ non-finite value or an offset outside the declared uniform bytes.
 - Good, because nothing changes.
 - Bad, because no effect that reads a texture or filters content can be written.
 
-### 2. Slots and a declared reach
+### 2. Slots, clamped per-axis reach, restricted output
 
-- Good, because damage and input bounds stay exact, and one layout serves every program.
-- Bad, because the author states the reach, and a wrong one shows stale pixels at the edge.
+- Good, because damage and input bounds hold whatever the program reads, and one layout serves
+  every use.
+- Bad, because a program filter cannot sample its input at an arbitrary uv.
 
-### 3. Unbounded reach
+### 3. Any uv, trusted reach
+
+- Good, because the program reads its input like any texture.
+- Bad, because a wrong reach shows stale pixels at the edge on a partial frame.
+
+### 4. Unbounded reach
 
 - Good, because any effect can be written.
-- Bad, because a program filter's damage and input are the whole layer on every frame.
+- Bad, because the filter's whole region repaints whenever anything beneath it changes.
 
-### 4. Layout per program
+### 5. Layout per program
 
 - Good, because a program declares any number of images.
-- Bad, because the pipeline cache and the precompile key (ADR-0456) gain a layout per program.
+- Bad, because the pipeline cache and the precompile spec gain a layout per program.
