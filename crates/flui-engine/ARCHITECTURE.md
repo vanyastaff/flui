@@ -291,7 +291,7 @@ Three triggers release memory between frames, each on the executor's mutator:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, images not drawn in the last frame; the recording epoch advances. `Critical`: every pool and cache, the glyph atlas, the image atlas, fragment programs and the presentation pipelines |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | At either level the recording epoch advances, which evicts every kept recording. `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, the colour LUTs and 3D scenes not drawn recently, standalone image textures not drawn in the last frame. `Critical`: the painter's pools and caches (buffers, uniform rings, layer targets, colour LUTs, 3D scenes, cached paths, batch and segment scratch, clip masks), the glyph atlas, every image texture with its atlas pages and the fragment programs, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a presentation's retained target stay |
 | No slot is shown | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | The transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and replay's transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and 3D scenes |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient pools |
 
@@ -320,6 +320,9 @@ Three triggers release memory between frames, each on the executor's mutator:
   most recently returned allocations and evicts the oldest when full, so a resized working set
   replaces the old dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an
   allocation never touches a texture a submitted command references.
+- **The image texture cache evicts by size, not by age.** At a frame's end, over its byte budget,
+  it drops the textures the frame did not draw, the largest first, until the overshoot is freed;
+  a texture drawn that frame is never dropped, and an atlas entry gives its slot back to its page.
 
 ## Recording and replay
 

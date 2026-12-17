@@ -11,8 +11,8 @@
 //! - [`try_test_device_and_queue`] returns `None` instead — for suites whose
 //!   tests self-skip on hosts without a usable adapter.
 //!
-//! Not served here: `profiler.rs`'s acquisition (it negotiates timestamp-query
-//! features and inspects the adapter, a genuinely different contract).
+//! Not served here: a test that needs limits or features the shared device lacks
+//! (a device with fewer uniform buffers, say) requests its own from wgpu.
 
 #[cfg(feature = "testing")]
 use std::sync::Arc;
