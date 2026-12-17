@@ -1067,7 +1067,8 @@
 - **До кода:** ловушки чтения ADR-0474; каждая держится названным тестом или комментарием:
   - имя `paint::ImageDecodeError` занято ошибкой загрузки; ошибка блоков называется
     `Ktx2DecodeError` → `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`;
-  - учёт кэша изображений не должен вызывать декод → `the_image_cache_charges_a_ktx2_entry_its_blocks`;
+  - учёт кэша изображений не должен вызывать декод →
+    `the_image_cache_charges_a_ktx2_entry_its_blocks`;
   - отказ не повторяется каждый кадр: запись отказа живёт в кэше текстур →
     `a_broken_ktx2_image_is_refused_once`;
   - ключ текстуры `with_options` не строит цепочку для KTX2, и запись это не меняет → комментарий
