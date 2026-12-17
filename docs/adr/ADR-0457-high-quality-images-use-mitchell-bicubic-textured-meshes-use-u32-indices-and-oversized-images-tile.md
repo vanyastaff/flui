@@ -20,11 +20,9 @@ Four image-sampling and mesh limits remain in `flui-painting` and `flui-engine`:
 | Fact | Evidence |
 |---|---|
 | `FilterQuality::Medium` doc claims bicubic interpolation while the engine draws trilinear mipmaps for both `Medium` and `High` | `crates/flui-painting/src/paint/canvas.rs:52-63` |
-| The one image sampler sets `anisotropy_clamp: 1`, and the shader takes the larger axis as the footprint, so oblique or non-uniformly scaled images blur along the shorter axis | `crates/flui-engine/src/replay.rs:216-229`, `crates/flui-engine/src/shaders/texture_instanced.wgsl:162` |
+| The shared default sampler, which image draws use, sets `anisotropy_clamp: 1`, so oblique or non-uniformly scaled images blur along the shorter axis | `crates/flui-engine/src/replay.rs:216-229` |
 | `VertexMesh::indices` is `Vec<u16>` (capped at 65 535 vertices) and `FramePainter::draw_vertices` copies `tex_coords` into the vertex buffer without binding any texture | `crates/flui-painting/src/display_list/payload.rs:175`, `crates/flui-engine/src/painter/draw.rs:639-656` |
-| Any decoded image wider or taller than `device.limits().max_texture_dimension_2d` is refused at upload, the draw dropped with a log line, and the refusal is not cached, so it repeats every frame | `crates/flui-engine/src/resources/texture_cache.rs:298-303`, `crates/flui-engine/src/record/batches/images.rs:391-393` |
-| An image texture holds straight alpha in `Rgba8Unorm`; at `Medium` and `High` a footprint above one texel is filtered by the sampler and premultiplied after, so a shrunk transparent image darkens at its edges | `crates/flui-engine/src/resources/texture_cache.rs:28`, `shaders/texture_instanced.wgsl:160-168`, `shaders/mipmap_downsample.wgsl:38-48` |
-| `RenderImage` has no filter quality and paints at `Low`, so the image widget never reaches a mip chain | `crates/flui-objects/src/image/render_image.rs:425` |
+| Any decoded image wider or taller than `device.limits().max_texture_dimension_2d` is refused at upload, and the draw is dropped | `crates/flui-engine/src/resources/texture_cache.rs:298-303`, `crates/flui-engine/src/record/batches/images.rs:391-393` |
 
 How should `flui-engine` implement `FilterQuality::High` bicubic resampling and anisotropy, wire
 textured `VertexMesh` draws with `u32` indices, and display images larger than the GPU texture
@@ -71,7 +69,7 @@ Targets, each held by a test in Confirmation:
    is core in WebGL2 / GLES 3.0). Switching `VertexMesh::indices` to `Vec<u32>` avoids complex
    vertex-reindexing splits and matches `Mesh3d`.
 4. **Refuse oversized images vs tile with apron:**
-   Tiling inside `ImageCache` with a 2-texel apron per interior edge (covering both bilinear and
+   Tiling inside the engine's `TextureCache` with a 2-texel apron per interior edge (covering both bilinear and
    4x4 bicubic support) and splitting the draw quad into per-tile sub-quads lets any panoramas,
    maps, or long screenshots render without changing `Canvas::draw_image`.
 5. **Strips and fans as a GPU topology vs expanded at recording:** a strip drawn with
@@ -81,13 +79,6 @@ Targets, each held by a test in Confirmation:
 6. **Vertex blend mode as `BlendMode` refused at recording vs a `VertexBlendMode` enum:** the
    first admits every mode in the type and fails the frame for an advanced one; the second states
    in the type which modes the textured pipeline evaluates. The enum is chosen.
-7. **Straight texels premultiplied per fragment vs premultiplied texels:** filtering straight
-   texels in hardware and premultiplying after darkens a transparent edge, and the software bilinear
-   that avoids it cannot serve trilinear, anisotropic or bicubic reads; premultiplying once at
-   upload makes every hardware filter correct. Premultiplied texels are chosen.
-8. **The image widget at `Low` vs `Medium` by default:** `Low` costs no mip chain and aliases a
-   picture shrunk to a thumbnail; `Medium` costs a third more texture memory for images drawn
-   below their size. `Medium` is chosen.
 
 ## Decision
 
@@ -131,47 +122,18 @@ Targets, each held by a test in Confirmation:
 ### §3. Apron-padded tiling for oversized images
 
 - When a decoded `Image`'s width or height exceeds `max_texture_dimension_2d` (or a test-injected
-  tile limit), `ImageCache` uploads it as a grid of `tile_size = max_dim - 4` logical tiles,
+  tile limit), the engine's `TextureCache` uploads it as a grid of `tile_size = max_dim - 4` logical tiles,
   each padded with a 2-texel apron copied from adjacent source pixels (clamped at image borders).
 - `FramePainter` emits one textured quad per visible tile whose UV rect maps strictly to the
   inner logical region of that tile, so bilinear and 4x4 bicubic taps near tile edges read real
   neighbor texels from the apron with zero visible seams.
-- Total tile memory is charged against `ImageCache`'s existing byte budget.
-
-### §4. Image textures hold premultiplied texels
-
-A decoded image is premultiplied once, on the GPU, by the pass that uploads it, and its texture
-and every mip level hold premultiplied texels. Every quality then filters premultiplied values in
-hardware: `None` nearest, `Low` bilinear at level 0, `Medium` and `High` trilinear with
-anisotropy, `High` magnification by §1's Mitchell filter. The software bilinear of modes 2 and 3
-and the per-fragment premultiply (`image_source_filter.wgsl`) go, and one sampling path serves all
-four qualities. A KTX2 image whose blocks upload as they are keeps its straight alpha and the
-premultiply after the sample, since blocks cannot be premultiplied without decoding them; its
-edge under minification darkens as today. Mips stay averaged in the gamma encoding the
-compositor blends in; averaging in linear light belongs with a compositor that blends in linear
-light (the colour direction of the engine-capabilities spec).
-
-### §5. The image widget states its quality
-
-`RenderImage` and `Image` (the widget) gain `filter_quality: FilterQuality`, defaulting to
-`Medium`, so a picture drawn smaller than its pixels reads its mip chain and does not alias. An
-application that wants the cost of `Low` states it.
-
-### §6. An oversized image is refused once, by type
-
-Until §3's tiling is built, an image above the device limit is refused at its first upload with
-a new `Error::ImageExceedsDeviceLimit { width, height, limit }`, the refusal is kept in the cache
-under the image's key, and the draw is counted under a new `RasterCounters::images_refused` with one
-trace event per image, not one per frame.
+- Total tile memory is charged to the texture cache's entry in ADR-0461's ledger.
 
 ## Consequences
 
 - **Good:** `FilterQuality::Medium` and `High` match their documented behavior; magnified images
   gain crisp Mitchell-Netravali resampling with no extra render pass.
 - **Good:** `draw_vertices` supports > 65 535 vertices and textured sprite/UI meshes.
-- **Good:** a shrunk transparent image keeps its edge colour, and one sampling path serves every
-  quality.
-- **Bad:** an image drawn by the widget at its default costs a mip chain, a third more memory.
 - **Good:** oversized images render without seams instead of failing silently or returning an
   upload error.
 - **Bad:** `VertexMesh::indices` doubles index buffer memory for small meshes (2 bytes -> 4 bytes
@@ -195,9 +157,4 @@ trace event per image, not one per frame.
   - `vertex_blend_mode_combines_colours_with_the_shader` (`Modulate`, `Src`, `Dst` and `SrcOver`
     over a textured mesh with vertex colours read back as the mode's formula; an advanced mode
     is not a `VertexBlendMode`).
-- `flui-engine`: `shrunk_transparent_image_keeps_its_edge_colour` (a white disc on transparency
-  drawn at a quarter size under `Medium` and `High` reads back with no texel darker than the
-  disc's colour times its alpha); `oversized_image_is_refused_once` (two frames drawing an image
-  above a lowered limit count two `images_refused` and one trace event).
-- `flui-objects`: `render_image_defaults_to_medium_quality`.
 - `flui-painting`: `FilterQuality` doc comments match the engine's exact behavior.
