@@ -763,6 +763,10 @@ fn damage_extent_contract() {
                 damage_extent::fill_style_lines_and_points_reach_their_stroke_width,
             ),
             (
+                "a_mitred_join_extent_reaches_its_miter_limit",
+                damage_extent::a_mitred_join_extent_reaches_its_miter_limit,
+            ),
+            (
                 "atlas_extent_covers_the_sprite_destination",
                 damage_extent::atlas_extent_covers_the_sprite_destination,
             ),

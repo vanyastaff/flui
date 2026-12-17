@@ -390,3 +390,95 @@ fn square_points_readback() {
         "Rotated Square point must not fill unrotated corner (71, 95)"
     );
 }
+
+/// Replays `list` through the layer dispatcher onto a black target.
+fn render_list(list: &flui_painting::DisplayList) -> Vec<u8> {
+    let (device, queue) = test_device_and_queue();
+    render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+        crate::layers::routing::dispatch_commands(list, &mut dispatcher);
+    })
+}
+
+/// `PointMode::Polygon` is one open polyline stroked by the paint, as `dart:ui` and Skia draw
+/// it: nothing joins the last point back to the first, a corner takes the paint's join, and a
+/// translucent corner is covered once, where two capped segments drawn apart would overlap.
+#[test]
+fn a_polygon_is_one_open_polyline_stroked_with_its_join() {
+    // A right angle at (100, 30), stroke 16 wide, butt caps, miter joins, half-opaque red.
+    let points = vec![
+        Point::new(20.0, 30.0),
+        Point::new(100.0, 30.0),
+        Point::new(100.0, 110.0),
+    ];
+    let mut canvas = Canvas::new();
+    canvas.draw_points_with_mode(
+        PointMode::Polygon,
+        points,
+        &Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0),
+    );
+    let rgba = render_list(&canvas.finish());
+
+    let body = pixel_at(&rgba, SIZE, 60, 30)[0];
+    assert!(
+        body > 100,
+        "the first segment is drawn at (60, 30), got {body}"
+    );
+    // (105, 25) lies past the first segment's butt end and above the second's: only a
+    // miter join reaches it.
+    let outer_corner = pixel_at(&rgba, SIZE, 105, 25)[0];
+    assert!(
+        outer_corner.abs_diff(body) <= 8,
+        "the corner is mitred at (105, 25): {outer_corner} against the body's {body}"
+    );
+    // (95, 35) lies inside both segments: two strokes drawn apart blend there twice.
+    let inner_corner = pixel_at(&rgba, SIZE, 95, 35)[0];
+    assert!(
+        inner_corner.abs_diff(body) <= 8,
+        "the corner is covered once at (95, 35): {inner_corner} against the body's {body}"
+    );
+    // (60, 70) lies on the segment a closed polygon would add from (100, 110) to (20, 30).
+    assert_eq!(
+        pixel_at(&rgba, SIZE, 60, 70),
+        [0, 0, 0, 255],
+        "the polyline is open: no segment returns to the first point"
+    );
+}
+
+/// A point of width 0 is a hairline point, one device pixel, as a stroke of width 0 is a
+/// hairline (ADR-0098 §6), whatever its cap; under a 2x transform it stays one device pixel.
+#[test]
+fn a_hairline_point_draws_one_device_pixel() {
+    for cap in [StrokeCap::Butt, StrokeCap::Square, StrokeCap::Round] {
+        let mut canvas = Canvas::new();
+        canvas.draw_points_with_mode(
+            PointMode::Points,
+            vec![Point::new(40.5, 40.5)],
+            &Paint::stroke(Color::WHITE, 0.0).with_stroke_cap(cap),
+        );
+        canvas.save();
+        canvas.scale(2.0, 2.0);
+        canvas.draw_points_with_mode(
+            PointMode::Points,
+            vec![Point::new(40.25, 20.25)],
+            &Paint::stroke(Color::WHITE, 0.0).with_stroke_cap(cap),
+        );
+        canvas.restore();
+        let rgba = render_list(&canvas.finish());
+        for (x, y) in [(40, 40), (80, 40)] {
+            let lit = pixel_at(&rgba, SIZE, x, y)[0];
+            assert!(
+                lit > 100,
+                "{cap:?}: the hairline point at ({x}, {y}) is drawn, got {lit}"
+            );
+            for (nx, ny) in [(x + 2, y), (x - 2, y), (x, y + 2), (x, y - 2)] {
+                assert_eq!(
+                    pixel_at(&rgba, SIZE, nx, ny)[0],
+                    0,
+                    "{cap:?}: the hairline point at ({x}, {y}) stays within a device pixel of \
+                     itself, ({nx}, {ny}) is lit"
+                );
+            }
+        }
+    }
+}

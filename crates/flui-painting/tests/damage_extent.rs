@@ -286,6 +286,71 @@ pub(crate) fn fill_style_lines_and_points_reach_their_stroke_width() {
     );
 }
 
+/// A mitred join reaches `limit / 2` stroke widths past its corner before it is bevelled
+/// (ADR-0455 §3), past the two widths a square cap on a corner reaches once the limit passes 4:
+/// a path, a polyline of points and a pie cover their miter tips at limits of 8 and 16, and a
+/// bevelled or rounded join keeps the two widths.
+pub(crate) fn a_mitred_join_extent_reaches_its_miter_limit() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{Path, PointMode, StrokeJoin};
+
+    // An acute V with its corner at (60, 64): its segments meet at about 20.6 degrees, a miter
+    // ratio of 1 / sin(10.3 degrees) ~= 5.59, so a 12-wide miter's tip is at x ~= 93.5.
+    let corner = [
+        Point::new(16.0, 56.0),
+        Point::new(60.0, 64.0),
+        Point::new(16.0, 72.0),
+    ];
+    let tip = Rect::from_ltrb(60.0, 63.0, 93.6, 65.0);
+    let mut v = Path::new();
+    v.move_to(corner[0]);
+    v.line_to(corner[1]);
+    v.line_to(corner[2]);
+    let mitred = Paint::stroke(Color::RED, 12.0).with_stroke_miter_limit(8.0);
+
+    let path = flui_painting::testing::record(|canvas| canvas.draw_path(&v, &mitred));
+    let extent = bounded(&path);
+    assert!(extent.contains_rect(&tip), "a path's miter tip: {extent:?}");
+
+    let polyline = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(PointMode::Polygon, corner.to_vec(), &mitred);
+    });
+    let extent = bounded(&polyline);
+    assert!(
+        extent.contains_rect(&tip),
+        "a polyline's miter tip: {extent:?}"
+    );
+
+    // A pie of 8 degrees around (64, 64), radius 40: its centre join, of the same 8 degrees,
+    // has a ratio of 1 / sin(4 degrees) ~= 14.3, so at a limit of 16 a 12-wide miter reaches
+    // 86 left of the centre, past the oval's rect and two widths around it.
+    let pie_paint = mitred.clone().with_stroke_miter_limit(16.0);
+    let pie = flui_painting::testing::record(|canvas| {
+        canvas.draw_arc(
+            Rect::from_ltrb(24.0, 24.0, 104.0, 104.0),
+            (-4.0_f64).to_radians(),
+            8.0_f64.to_radians(),
+            true,
+            &pie_paint,
+        );
+    });
+    let extent = bounded(&pie);
+    assert!(
+        extent.contains_rect(&Rect::from_ltrb(-21.5, 63.0, 64.0, 65.0)),
+        "a pie's centre miter: {extent:?}"
+    );
+
+    for join in [StrokeJoin::Bevel, StrokeJoin::Round] {
+        let paint = mitred.clone().with_stroke_join(join);
+        let path = flui_painting::testing::record(|canvas| canvas.draw_path(&v, &paint));
+        assert_eq!(
+            bounded(&path),
+            Rect::from_ltrb(16.0, 56.0, 60.0, 72.0).expand(24.0),
+            "{join:?}: two widths"
+        );
+    }
+}
+
 /// An atlas sprite's extent is where the renderer lands it, the sprite's size
 /// at its transform's translation, not the source rect mapped by the
 /// transform (which is where the sprite sits in the image).

@@ -109,7 +109,13 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Record a set of points.
+    /// Record a set of points; each mode reads `paint` whatever its style.
+    ///
+    /// - `Points`: a filled disc for a round cap, else a filled square, `stroke_width` across;
+    ///   a width of 0 or less is a hairline point one device pixel across (ADR-0098 §6).
+    /// - `Lines`: each pair of points is a stroked segment with its own caps.
+    /// - `Polygon`: one open polyline, stroked as one path, so each corner takes the paint's
+    ///   join and is covered once.
     pub(crate) fn render_points(
         &mut self,
         mode: PointMode,
@@ -117,23 +123,38 @@ impl LayerDispatcher<'_> {
         paint: &Paint,
         transform: &Matrix4,
     ) {
+        use flui_painting::paint::{PaintStyle, StrokeCap};
+
         self.with_transform(transform, |painter| match mode {
             PointMode::Points => {
                 let width = paint.stroke_width;
-                if !(width.is_finite() && width > 0.0) {
+                if !width.is_finite() {
+                    return;
+                }
+                if width <= 0.0 {
+                    // A hairline segment of no length draws its caps alone, half a device
+                    // pixel each way; a butt cap would draw nothing, so it is squared.
+                    let mut hairline = paint.clone();
+                    hairline.style = PaintStyle::Stroke;
+                    hairline.stroke_width = 0.0;
+                    if hairline.stroke_cap == StrokeCap::Butt {
+                        hairline.stroke_cap = StrokeCap::Square;
+                    }
+                    for point in points {
+                        painter.draw_line(*point, *point, &hairline);
+                    }
                     return;
                 }
                 let mut fill_paint = paint.clone();
-                fill_paint.style = flui_painting::paint::PaintStyle::Fill;
+                fill_paint.style = PaintStyle::Fill;
                 let half = width * 0.5;
                 match paint.stroke_cap {
-                    flui_painting::paint::StrokeCap::Round => {
+                    StrokeCap::Round => {
                         for point in points {
                             painter.draw_circle(*point, half as f32, &fill_paint);
                         }
                     }
-                    flui_painting::paint::StrokeCap::Butt
-                    | flui_painting::paint::StrokeCap::Square => {
+                    StrokeCap::Butt | StrokeCap::Square => {
                         for point in points {
                             let square =
                                 Rect::from_xywh(point.x - half, point.y - half, width, width);
@@ -143,19 +164,25 @@ impl LayerDispatcher<'_> {
                 }
             }
             PointMode::Lines => {
-                for i in (0..points.len()).step_by(2) {
-                    if i + 1 < points.len() {
-                        painter.draw_line(points[i], points[i + 1], paint);
-                    }
+                for &[start, end] in points.as_chunks::<2>().0 {
+                    painter.draw_line(start, end, paint);
                 }
             }
             PointMode::Polygon => {
-                for i in 0..points.len().saturating_sub(1) {
-                    painter.draw_line(points[i], points[i + 1], paint);
+                let Some((first, rest)) = points.split_first() else {
+                    return;
+                };
+                if rest.is_empty() {
+                    return;
                 }
-                if points.len() > 2 {
-                    painter.draw_line(points[points.len() - 1], points[0], paint);
+                let mut polyline = Path::new();
+                polyline.move_to(*first);
+                for point in rest {
+                    polyline.line_to(*point);
                 }
+                let mut stroke_paint = paint.clone();
+                stroke_paint.style = PaintStyle::Stroke;
+                painter.draw_path(&polyline, &stroke_paint);
             }
         });
     }
