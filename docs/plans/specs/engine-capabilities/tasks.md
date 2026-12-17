@@ -52,7 +52,7 @@
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once`, ниже) | нет |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
@@ -982,8 +982,7 @@
   - ADR-0067 (поправка ADR-0305 §1) обещает неприкосновенность последнего кадра старейшего окна,
     код защищает только текущий кадр (`glyph_atlas.rs:478`), и при давлении на атлас окно B
     вытесняет глифы последнего кадра окна A, которое растеризует их снова каждый кадр; строится
-    правило (штамп отправки и защита последнего показанного кадра), а не правится запись, по прочтению
-    `frame/encode_worker.rs`;
+    правило места в общем атласе, а не правится запись (ниже, «Защита глифов»);
   - `docs/gaps.md`: долг внешних поверхностей записан дважды, а запись о NV12 молчит о P010;
   - `docs/gaps.md`: атлас масок отсечения ограничен на отправку; запись о сырых замках
     `parking_lot` не называет `flui-engine` (`device/domain.rs:6`);
@@ -1010,19 +1009,21 @@
     `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
     `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
     исправила T1.
-- **Защита глифов:** порог по штампу старейшего показанного кадра отвергнут (простаивающее окно
-  замораживает порог, и страницы другого окна растут до предела, а потом теряют глифы), ADR-0305 §1
-  и ADR-0067 переписаны на рабочие множества: каждый кадр перечисляет свои глифы
-  (`GlyphWorkingSet`), запись слота держит список последнего отправленного кадра, а кадр другого
-  слота перед записью штампует списки показанных слотов (`GlyphAtlas::protect`, с проверкой ключа
-  узла). Проверка в `gpu_context/glyph_protection_tests.rs`:
-  `a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once` (на прежнем правиле
-  окно A растеризует 20 глифов в каждом раунде),
-  `a_glyph_becomes_evictable_once_its_slot_submits_a_frame_without_it`,
-  `a_slot_that_stops_presenting_protects_no_glyph`,
-  `a_frame_that_fails_before_its_submit_keeps_the_list_of_the_last_submitted_frame`,
-  `a_list_protects_no_node_placed_again_under_another_key`. Кэш изображений по тому же правилу не
-  построен: запись ADR-0305 §1 в `docs/gaps.md`.
+- **Защита глифов:** общий атлас окон освобождает место по правилу `DrawAtlas::addRect` Skia:
+  сначала вытесняются глифы, которые ни один кадр не использовал за `AGE_OUT_FRAMES` (128) кадров,
+  иначе страница растёт, на пределе устройства вытесняется самый давно использованный глиф прежних
+  кадров, а глиф теряется на кадр, только когда страницу заполняют глифы самого кадра. ADR-0305 §1
+  и ADR-0067 переписаны на это правило; отвергнуты порог по штампу старейшего показанного кадра,
+  тот же порог с вытеснением на пределе и списки последнего кадра каждого показанного слота
+  (частичный кадр сужает список до своего повреждения, а на пределе чужие списки отнимают у
+  рисующего окна его глифы). Проверка в `gpu_context/shared_glyph_atlas_tests.rs`:
+  `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`
+  (на прежнем правиле кадр B вытесняет глифы A вместо роста страницы),
+  `an_idle_windows_glyphs_stay_through_the_other_windows_partial_frames_until_they_age_out`,
+  `at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`. У кэша изображений своё
+  правило (ADR-0305 §1): сверх бюджета он вытесняет самые большие изображения, не нарисованные
+  кадром.
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 

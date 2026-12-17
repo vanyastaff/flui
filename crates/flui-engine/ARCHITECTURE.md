@@ -753,13 +753,14 @@ and a glyph run is a primitive family of the segment.
   `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
-- **Every shown slot keeps its latest frame's glyphs** (ADR-0305 §1). A frame lists the glyphs it
-  draws, each once, by node and key (`GlyphWorkingSet`); a slot's record keeps the list of its
-  latest submitted frame, and before another slot's frame records `GpuContext` stamps the listed
-  glyphs of every other shown slot with the current frame (`GlyphAtlas::protect`), skipping a node
-  that now holds another key. A hidden or detached slot protects nothing
-  (`a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once`,
-  `a_slot_that_stops_presenting_protects_no_glyph`).
+- **One atlas makes room for every window** (ADR-0305 §1, ADR-0067). The frame counter advances
+  once per frame of any slot. A page with no room evicts, oldest first, what no frame used in the
+  last `AGE_OUT_FRAMES` frames; else it grows; at the device limit it evicts any slot the current
+  frame has not used, and drops a glyph only when the current frame's own glyphs fill the page
+  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `an_idle_windows_glyphs_stay_through_the_other_windows_partial_frames_until_they_age_out`,
+  `at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`).
 
 ## Layers, effects and compositing
 

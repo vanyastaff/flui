@@ -21,34 +21,35 @@
 //! fragment shader tints, and `Rgba8Unorm` for colour emoji / `COLRv1` bitmaps
 //! and 3-channel MSDF distance fields. Every non-oversized allocation reserves
 //! a 1-texel transparent gutter around the glyph so bilinear and MSDF sampling
-//! never bleed across neighbours, and overflow evicts the oldest unused frame
-//! generations first (generational LRU) before growing a page.
+//! never bleed across neighbours.
 //!
 //! # Lifetime of a slot
 //!
 //! A slot is claimed the first frame its glyph is drawn and stamped with the
-//! frame counter on every later use. Space is reclaimed lazily in generational
-//! LRU order: when a page cannot fit a new glyph, unused slots from the oldest
-//! frames are freed one by one until the new glyph fits; only if every unused
-//! slot on the page has been reclaimed and the allocation still fails does the
-//! page grow (doubling, up to the device's texture limit), copying its
-//! texels from the page's CPU shadow to the positions they already hold so
-//! no glyph is rasterized again and an instance recorded before the grow
-//! still points at the right texels. [`GlyphAtlas::end_frame`]
-//! advances the counter once per frame; it never touches the texture a frame
-//! in flight is sampling.
+//! frame counter on every later use. One atlas serves every slot of a
+//! `GpuContext` (ADR-0305 §1), and [`GlyphAtlas::end_frame`] advances the
+//! counter once per frame any of them submits, so an age in frames counts the
+//! frames of every window. When a page cannot fit a new glyph, the atlas
+//! (ADR-0067, after Skia's `DrawAtlas::addRect`):
 //!
-//! # Several presentations on one atlas
+//! 1. evicts, oldest first, the slots no frame used in the last
+//!    [`AGE_OUT_FRAMES`] frames, until the glyph fits;
+//! 2. else grows the page (doubling, up to the device's texture limit),
+//!    copying its texels from the page's CPU shadow to the positions they
+//!    already hold, so no glyph is rasterized again and an instance recorded
+//!    before the grow still points at the right texels;
+//! 3. at the limit, evicts, oldest first, any slot the current frame has not
+//!    used, and drops the glyph for this frame only when the current frame's
+//!    own glyphs fill the page.
 //!
-//! One atlas serves every slot of a context (ADR-0305 §1), and the counter
-//! advances once per frame of any of them, so the current frame alone would
-//! leave a shown slot's glyphs to whichever slot draws next. Each frame lists
-//! the glyphs it drew, each once, in a [`GlyphWorkingSet`] that
-//! [`GlyphAtlas::end_frame`] closes. The context keeps a slot's list from its
-//! latest submitted frame and, before another slot's frame, hands it to
-//! [`GlyphAtlas::protect`], which stamps those glyphs with the current frame.
-//! A shown slot therefore keeps exactly the glyphs its latest frame drew, and
-//! a glyph its slot stopped drawing is evictable from that slot's next frame.
+//! Two windows whose glyphs overflow a page together therefore grow it once
+//! and stop evicting each other, and a window that stops drawing keeps its
+//! glyphs until they age out. The current frame's slots are never evicted:
+//! one painter records one frame at a time, and an instance it recorded names
+//! its slot's texels until the frame submits. An earlier frame's slot may be:
+//! the upload into its texels reaches the GPU after every submission that
+//! read them, in queue order. A page shrinks only when memory pressure resets
+//! the atlas ([`GlyphAtlas::reset`]).
 
 use std::sync::Arc;
 
@@ -65,6 +66,12 @@ const GUTTER_TEXELS: u32 = 1;
 /// buffer (`shadow`) to `16 MiB` (mask) and `64 MiB` (colour) even on adapters
 /// reporting `max_texture_dimension_2d = 16384`.
 const MAX_GLYPH_PAGE_DIMENSION: u32 = 4096;
+
+/// How many frames, of any slot, a glyph goes unused before a page that has
+/// no room evicts it instead of growing (ADR-0067): an idle window beside one
+/// window drawing at 120 Hz keeps its glyphs for a second, and up to this many
+/// slots drawing in turn never evict each other's.
+pub(crate) const AGE_OUT_FRAMES: u64 = 128;
 
 fn max_page_dimension(device: &wgpu::Device) -> u32 {
     device
@@ -131,12 +138,7 @@ struct AtlasNode<K> {
     slot: GlyphSlot,
     /// `None` for an empty glyph, which occupies no atlas space.
     alloc: Option<AllocId>,
-    /// The last frame that drew the slot or protected it; slots used in the
-    /// current frame are immune to eviction.
     last_used: u64,
-    /// The last frame that drew the slot, which lists it in that frame's
-    /// [`GlyphWorkingSet`] once.
-    drawn: u64,
     prev: Option<u32>,
     next: Option<u32>,
 }
@@ -446,14 +448,15 @@ impl Page {
         }
     }
 
-    /// Evicts unused slots on this page from the head of its `O(1)` recency
-    /// queue (`last_used` ascending, oldest frames first), stopping as soon as
-    /// `wanted` allocates or every remaining node was used in `frame`.
-    /// Returns `(allocation, evicted_count, inspected_nodes)`.
+    /// Evicts slots on this page from the head of its `O(1)` recency queue
+    /// (`last_used` ascending, oldest frames first), stopping as soon as
+    /// `wanted` allocates or the oldest remaining node was used in frame
+    /// `older_than` or later. Returns `(allocation, evicted_count,
+    /// inspected_nodes)`.
     fn evict_lru_until_allocated<K: Copy + Eq + std::hash::Hash>(
         &mut self,
         arena: &mut NodeArena<K>,
-        frame: u64,
+        older_than: u64,
         wanted: etagere::Size,
     ) -> (Option<etagere::Allocation>, usize, usize) {
         let mut evicted = 0usize;
@@ -463,7 +466,7 @@ impl Page {
                 .as_ref()
                 .expect("BUG: live page lru_head")
                 .last_used;
-            if last_used >= frame {
+            if last_used >= older_than {
                 break;
             }
             probes += 1;
@@ -556,9 +559,6 @@ fn create_page_texture(
 /// their runs carry.
 pub(crate) type TextAtlas = GlyphAtlas<FontRasterizer>;
 
-/// The glyphs one frame drew on a [`TextAtlas`].
-pub(crate) type TextWorkingSet = GlyphWorkingSet<flui_painting::glyphs::GlyphKey>;
-
 /// The rasterised-glyph cache the glyph pipeline samples.
 ///
 /// Generic over where bitmaps come from: the engine's is a [`TextAtlas`],
@@ -578,13 +578,6 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     bind_group: wgpu::BindGroup,
     /// The current frame; slots used this frame are immune to eviction.
     frame: u64,
-    /// The glyphs the current frame drew, each once.
-    drawn: GlyphWorkingSet<R::Key>,
-    /// The glyphs the frame [`Self::end_frame`] last closed drew, until
-    /// [`Self::take_working_set`] hands them on.
-    finished: GlyphWorkingSet<R::Key>,
-    /// The frame `finished` lists; `None` once it was handed on.
-    finished_frame: Option<GlyphFrame>,
     /// Whether a glyph was dropped this frame because a page could not grow.
     reported_full: bool,
     /// Whether a slot was freed (evicted, or the atlas reset) since
@@ -607,7 +600,8 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
 
 /// What an atlas has had to place and give up since it was made: every
 /// [`GlyphAtlas::slot`] that missed and rasterized, and every glyph a full
-/// page evicted or a reset dropped, and how often each page grew.
+/// page evicted or a reset dropped, how often each page grew, and the frames
+/// it closed.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlyphChurn {
@@ -615,33 +609,7 @@ pub(crate) struct GlyphChurn {
     pub(crate) evictions: u64,
     pub(crate) mask_grows: u64,
     pub(crate) color_grows: u64,
-}
-
-/// One frame of an atlas, as [`GlyphAtlas::frame`] names it while the frame
-/// records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GlyphFrame(u64);
-
-/// The glyphs one frame drew, each once: the arena index of its node and the
-/// key the node held, so a node freed and placed again under another key is
-/// not taken for the glyph the frame drew.
-#[derive(Debug)]
-pub(crate) struct GlyphWorkingSet<K> {
-    nodes: Vec<(u32, K)>,
-}
-
-impl<K> Default for GlyphWorkingSet<K> {
-    fn default() -> Self {
-        Self { nodes: Vec::new() }
-    }
-}
-
-impl<K> GlyphWorkingSet<K> {
-    /// How many glyphs the frame drew.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn len(&self) -> usize {
-        self.nodes.len()
-    }
+    pub(crate) frames: u64,
 }
 
 /// The glyphs a recording placed, kept while a log is open.
@@ -695,9 +663,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             layout: layout.clone(),
             bind_group,
             frame: 0,
-            drawn: GlyphWorkingSet::default(),
-            finished: GlyphWorkingSet::default(),
-            finished_frame: None,
             reported_full: false,
             slots_lost: false,
             slot_log: SlotLog::default(),
@@ -749,41 +714,25 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.slot_miss(key)
     }
 
-    /// Marks node `idx` drawn this frame, listing it in the frame's working
-    /// set the first time.
     #[inline]
     fn touch_node(&mut self, idx: u32) -> GlyphSlot {
         let frame = self.frame;
-        let node = self.arena.nodes[idx as usize]
-            .as_mut()
-            .expect("BUG: live atlas node");
-        let slot = node.slot;
-        if node.drawn != frame {
-            node.drawn = frame;
-            self.drawn.nodes.push((idx, node.key));
+        let (slot, color_page, needs_relink) = {
+            let node = self.arena.nodes[idx as usize]
+                .as_mut()
+                .expect("BUG: live atlas node");
+            let changed = node.last_used != frame;
+            node.last_used = frame;
+            (node.slot, node.slot.kind.uses_color_page(), changed)
+        };
+        if needs_relink {
+            let page = page_mut(&mut self.mask, &mut self.color, color_page);
+            if page.lru_tail != Some(idx) {
+                page.unlink(&mut self.arena.nodes, idx);
+                page.link_tail(&mut self.arena.nodes, idx);
+            }
         }
-        self.stamp_node(idx);
         slot
-    }
-
-    /// Stamps node `idx` with the current frame, which no eviction this
-    /// frame passes, moving it to the newest end of its page's queue.
-    #[inline]
-    fn stamp_node(&mut self, idx: u32) {
-        let frame = self.frame;
-        let node = self.arena.nodes[idx as usize]
-            .as_mut()
-            .expect("BUG: live atlas node");
-        if node.last_used == frame {
-            return;
-        }
-        node.last_used = frame;
-        let color_page = node.slot.kind.uses_color_page();
-        let page = page_mut(&mut self.mask, &mut self.color, color_page);
-        if page.lru_tail != Some(idx) {
-            page.unlink(&mut self.arena.nodes, idx);
-            page.link_tail(&mut self.arena.nodes, idx);
-        }
     }
 
     fn insert_node(
@@ -798,7 +747,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot,
             alloc,
             last_used: self.frame,
-            drawn: self.frame,
             prev: None,
             next: None,
         };
@@ -813,7 +761,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         };
         page_mut(&mut self.mask, &mut self.color, color_page).link_tail(&mut self.arena.nodes, idx);
         self.arena.entries.insert(key, idx);
-        self.drawn.nodes.push((idx, key));
     }
 
     #[cold]
@@ -872,7 +819,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     }
 
     /// Finds room for `image` on its page: as is, then after evicting the
-    /// oldest unused slots in generational LRU order, then after growing the page.
+    /// slots that aged out, then after growing the page, and at the device
+    /// limit after evicting any slot an earlier frame drew, oldest first.
     fn allocate(
         &mut self,
         color_page: bool,
@@ -903,6 +851,13 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             i32::try_from(image.height() + 2 * pad).ok()?,
         );
         let frame = self.frame;
+        // A slot is aged out once the `AGE_OUT_FRAMES` frames before this one
+        // all closed without it.
+        let aged_out = frame.saturating_sub(AGE_OUT_FRAMES);
+        #[cfg(all(test, feature = "testing"))]
+        {
+            self.last_eviction_probes = 0;
+        }
         loop {
             #[cfg(test)]
             if self.held_full {
@@ -912,23 +867,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if let Some(allocation) = page.packer.allocate(wanted) {
                 return Some((allocation, pad));
             }
-            let (lru_alloc, evicted, probes) =
-                page.evict_lru_until_allocated(&mut self.arena, frame, wanted);
-            #[cfg(all(test, feature = "testing"))]
-            {
-                self.last_eviction_probes = probes;
-            }
-            let _ = probes;
-            if evicted > 0 {
-                self.slots_lost = true;
-            }
-            #[cfg(test)]
-            {
-                self.churn.evictions += evicted as u64;
-            }
-            if let Some(allocation) = lru_alloc {
+            if let Some(allocation) = self.evict_until_allocated(color_page, aged_out, wanted) {
                 return Some((allocation, pad));
             }
+            let page = page_mut(&mut self.mask, &mut self.color, color_page);
             if page.grow(&self.device) {
                 self.bind_group = create_bind_group(
                     &self.device,
@@ -938,6 +880,11 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                     &self.sampler,
                 );
                 continue;
+            }
+            // At the device limit every slot an earlier frame drew may go:
+            // only the current frame's are still named by unsubmitted work.
+            if let Some(allocation) = self.evict_until_allocated(color_page, frame, wanted) {
+                return Some((allocation, pad));
             }
             break;
         }
@@ -956,12 +903,40 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         None
     }
 
-    /// The misses, evictions and grows since the atlas was made.
+    /// Evicts the page's slots last used before frame `older_than`, oldest
+    /// first, until `wanted` fits; `None` when it still does not.
+    fn evict_until_allocated(
+        &mut self,
+        color_page: bool,
+        older_than: u64,
+        wanted: etagere::Size,
+    ) -> Option<etagere::Allocation> {
+        let page = page_mut(&mut self.mask, &mut self.color, color_page);
+        let (allocation, evicted, probes) =
+            page.evict_lru_until_allocated(&mut self.arena, older_than, wanted);
+        #[cfg(all(test, feature = "testing"))]
+        {
+            self.last_eviction_probes += probes;
+        }
+        let _ = probes;
+        if evicted > 0 {
+            self.slots_lost = true;
+        }
+        #[cfg(test)]
+        {
+            self.churn.evictions += evicted as u64;
+        }
+        allocation
+    }
+
+    /// The misses, evictions, grows and closed frames since the atlas was
+    /// made.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn churn(&self) -> GlyphChurn {
         GlyphChurn {
             mask_grows: self.mask.grows,
             color_grows: self.color.grows,
+            frames: self.frame,
             ..self.churn
         }
     }
@@ -973,56 +948,13 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.held_full = full;
     }
 
-    /// The frame recording now, which [`Self::take_working_set`] names once
-    /// it is closed.
-    pub(crate) fn frame(&self) -> GlyphFrame {
-        GlyphFrame(self.frame)
-    }
-
-    /// Stamps each glyph of `set` that is still placed under the key the set
-    /// names with the current frame, so no eviction this frame frees it.
-    pub(crate) fn protect(&mut self, set: &GlyphWorkingSet<R::Key>) {
-        for &(idx, key) in &set.nodes {
-            let placed = self
-                .arena
-                .nodes
-                .get(idx as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(|node| node.key == key);
-            if placed {
-                self.stamp_node(idx);
-            }
-        }
-    }
-
-    /// Once per frame, after its last submit: closes the list of the glyphs
-    /// it drew, and slots the next frame neither draws nor protects become
-    /// reclaimable.
+    /// Once per frame of any slot, as the frame ends, after its submit when it
+    /// has one: the frame's slots start to age, and at the device limit become
+    /// evictable.
     pub(crate) fn end_frame(&mut self) {
-        std::mem::swap(&mut self.drawn, &mut self.finished);
-        self.drawn.nodes.clear();
-        self.finished_frame = Some(GlyphFrame(self.frame));
         // A u64 frame count at one frame per microsecond lasts 584 000 years.
         self.frame += 1;
         self.reported_full = false;
-    }
-
-    /// Replaces `set` with the glyphs `frame` drew, when `frame` is the one
-    /// [`Self::end_frame`] closed last and no call took its list yet; `set`'s
-    /// earlier list is dropped. `false`, with `set` unchanged, otherwise.
-    pub(crate) fn take_working_set(
-        &mut self,
-        frame: GlyphFrame,
-        set: &mut GlyphWorkingSet<R::Key>,
-    ) -> bool {
-        if self.finished_frame != Some(frame) {
-            return false;
-        }
-        self.finished_frame = None;
-        std::mem::swap(set, &mut self.finished);
-        // The emptied list keeps its capacity for a later frame.
-        self.finished.nodes.clear();
-        true
     }
 
     /// Give back every glyph and both pages' textures: the pages start again at

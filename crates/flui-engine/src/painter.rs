@@ -20,7 +20,7 @@ use crate::{
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
     resources::GpuResources,
-    resources::glyph_atlas::{GlyphAtlas, TextAtlas, TextWorkingSet},
+    resources::glyph_atlas::{GlyphAtlas, TextAtlas},
 };
 
 /// Maximum number of parked `DrawSegment` arenas recycled across frames.
@@ -554,27 +554,6 @@ impl FramePainter {
         self.resources.texture_cache_mut().mark_atlas_full();
     }
 
-    /// The glyph atlas frame this painter's next or current frame records.
-    pub(crate) fn glyph_frame(&self) -> crate::resources::glyph_atlas::GlyphFrame {
-        self.glyph_atlas.frame()
-    }
-
-    /// Keeps the glyphs `set` lists from eviction for the frame recording
-    /// now ([`GlyphAtlas::protect`]).
-    pub(crate) fn protect_glyphs(&mut self, set: &TextWorkingSet) {
-        self.glyph_atlas.protect(set);
-    }
-
-    /// Replaces `set` with the glyphs glyph atlas frame `frame` drew, once
-    /// the frame is finished ([`GlyphAtlas::take_working_set`]).
-    pub(crate) fn take_glyph_working_set(
-        &mut self,
-        frame: crate::resources::glyph_atlas::GlyphFrame,
-        set: &mut TextWorkingSet,
-    ) -> bool {
-        self.glyph_atlas.take_working_set(frame, set)
-    }
-
     /// The glyph atlas's misses and evictions since it was made.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
@@ -934,10 +913,11 @@ impl FramePainter {
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
         self.state.recycle_frame_clips();
-        // Close the glyph atlas' frame: slots this frame did not touch become
-        // reclaimable. Must run here (the once-per-frame seam), not per
-        // `render` pass: advancing mid-frame would let an earlier
-        // backdrop-filter pass's glyphs be evicted under a later pass.
+        // Close the glyph atlas' frame: the slots this frame drew start to
+        // age, and at a page's limit become evictable. Must run here (the
+        // once-per-frame seam), not per `render` pass: advancing mid-frame
+        // would let an earlier backdrop-filter pass's glyphs be evicted under
+        // a later pass.
         self.glyph_atlas.end_frame();
 
         // Rewind the filter/composite uniform pool for next-frame reuse. Same

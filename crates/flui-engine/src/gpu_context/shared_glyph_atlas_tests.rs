@@ -1,0 +1,409 @@
+//! Windows that share one glyph atlas (ADR-0305 §1) and the rule a full
+//! page follows (ADR-0067): evict what aged out, else grow, and at the
+//! device limit evict any glyph an earlier frame drew.
+//!
+//! The glyphs are drawn above the mask size, so each lands on the colour page
+//! as a distance field at one canonical size: the page starts 256 texels on a
+//! side and holds about 33 of them, so 20 fit alone and two sets of 20 do not.
+//! The windows run on wgpu's no-op backend, which validates every call and
+//! executes none: the atlas does its own bookkeeping on the CPU.
+
+use std::sync::Arc;
+
+use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::{FrameStamp, TextDirection};
+use flui_layer::{DamageRegion, Scene, SceneBuilder};
+use flui_painting::{
+    Canvas, FontCollection, TextContext, TextPainter,
+    paint::Paint,
+    styling::Color,
+    typography::{TextSpan, TextStyle},
+};
+
+use super::tests::drawn_frame;
+use super::{DeviceRecipe, GpuContext};
+use crate::executor::{PresentOutcome, SlotId, SlotMint};
+use crate::resources::glyph_atlas::{AGE_OUT_FRAMES, GlyphChurn};
+use crate::testing::{AcquireScript, FakeWindow, RefusedCalls, ScriptedAcquire};
+
+/// A font size past the mask route, so every glyph is a field on the colour page.
+const FIELD_SIZE: f64 = 96.0;
+
+/// Twenty glyphs, which fit the colour page alone and overflow it beside
+/// [`LOWER`].
+const UPPER: &str = "ABCDEFGHIJKLMNOPQRST";
+const LOWER: &str = "abcdefghijklmnopqrst";
+
+/// The side of each window, in pixels.
+const SIDE: u32 = 128;
+
+/// A device whose pages grow to the atlas's own cap.
+const GROWABLE: u32 = 8192;
+
+/// A device whose colour page starts at its limit and cannot grow.
+const COLOUR_PAGE_AT_ITS_LIMIT: u32 = 256;
+
+/// Windows of one no-op context, sharing its glyph atlas, and the fonts their
+/// scenes are shaped with: one collection, so a glyph drawn twice has one key.
+struct SharedAtlas {
+    context: GpuContext,
+    factory: crate::SurfaceFactory,
+    fonts: FontCollection,
+    refused: RefusedCalls,
+    mint: SlotMint,
+    next_window_id: std::ffi::c_ulong,
+}
+
+/// A window slot of [`SharedAtlas`], and the stamp of its latest frame.
+struct Window {
+    slot: SlotId,
+    frame: FrameStamp,
+    shown: Arc<FakeWindow>,
+}
+
+impl SharedAtlas {
+    fn new(max_texture_dimension_2d: u32) -> Self {
+        let display: Arc<dyn flui_platform::DisplayConnection> =
+            Arc::new(crate::testing::FakeDisplay);
+        let instance = crate::testing::noop_instance(&display);
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("the no-op backend has an adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Shared Glyph Atlas Test Device"),
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d,
+                ..wgpu::Limits::default()
+            },
+            ..Default::default()
+        }))
+        .expect("the no-op adapter gives a device under these limits");
+        let context = GpuContext::from_device(
+            instance.clone(),
+            adapter,
+            device,
+            queue,
+            DeviceRecipe::Offscreen(wgpu::Features::empty()),
+        );
+        let refused = RefusedCalls::of(context.domain.device());
+        Self {
+            context,
+            factory: crate::SurfaceFactory::new(instance, display),
+            fonts: FontCollection::new(),
+            refused,
+            mint: SlotMint::default(),
+            next_window_id: 1,
+        }
+    }
+
+    /// A window slot whose acquisitions answer `answers`.
+    fn window(&mut self, answers: impl Into<AcquireScript>) -> Window {
+        let shown = Arc::new(FakeWindow::new(self.next_window_id));
+        self.next_window_id += 1;
+        let surface = self
+            .factory
+            .create(Arc::<FakeWindow>::clone(&shown))
+            .expect("the no-op backend makes a surface for any window");
+        let slot = self.mint.mint().expect("a slot id");
+        self.context
+            .insert(
+                slot,
+                super::ContextSlot::Window(Box::new(
+                    crate::surface::slot::WindowSlot::configured_without_capabilities(
+                        surface,
+                        (SIDE, SIDE),
+                        answers,
+                    ),
+                )),
+            )
+            .expect("the slot's index is free");
+        Window {
+            slot,
+            frame: drawn_frame(),
+            shown,
+        }
+    }
+
+    /// A scene that draws each glyph of `text` at the origin, one over the
+    /// other, so all of them stand inside the window.
+    fn glyphs(&self, text: &str) -> Scene {
+        let mut text_context = TextContext::new(&self.fonts);
+        let mut canvas = Canvas::new();
+        for glyph in text.chars() {
+            let mut painter = TextPainter::new()
+                .with_text(
+                    TextSpan::new(glyph.to_string()).with_style(
+                        TextStyle::new()
+                            .with_font_size(FIELD_SIZE)
+                            .with_color(Color::BLACK),
+                    ),
+                )
+                .with_text_direction(TextDirection::Ltr);
+            painter
+                .layout(&mut text_context, 0.0, f64::from(SIDE))
+                .expect("the fixture's layout inputs are valid");
+            painter.paint(&mut canvas, Offset::ZERO);
+        }
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    }
+
+    /// Draws the next frame of `window` and answers what the atlas did
+    /// during it.
+    fn draw(&mut self, window: &mut Window, scene: &Scene, damage: DamageRegion) -> GlyphChurn {
+        let before = self.churn();
+        window.frame.epoch = window.frame.epoch.next();
+        let answered = self.context.render_window(
+            window.slot,
+            window.frame,
+            scene,
+            damage,
+            flui_layer::TrackTime::REST,
+        );
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{answered:?}"
+        );
+        // wgpu's no-op adapter presents to no surface, so it refuses each
+        // configure; any other refusal is a call of the frame.
+        let refused: Vec<String> = self
+            .refused
+            .take()
+            .into_iter()
+            .filter(|refusal| !refusal.contains("In Surface::configure"))
+            .collect();
+        assert_eq!(refused, Vec::<String>::new(), "wgpu refused a call");
+        let after = self.churn();
+        GlyphChurn {
+            misses: after.misses - before.misses,
+            evictions: after.evictions - before.evictions,
+            mask_grows: after.mask_grows - before.mask_grows,
+            color_grows: after.color_grows - before.color_grows,
+            frames: after.frames - before.frames,
+        }
+    }
+
+    fn churn(&self) -> GlyphChurn {
+        self.context.glyph_churn().unwrap_or_default()
+    }
+}
+
+fn full() -> DamageRegion {
+    DamageRegion::Full(flui_layer::FullReason::FirstFrame)
+}
+
+/// A square in the window's far corner, which no glyph reaches.
+fn blank() -> Scene {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(120.0, 120.0, 4.0, 4.0),
+        &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
+
+/// The damage of a partial frame over [`blank`]'s square.
+fn corner() -> DamageRegion {
+    DamageRegion::Region(flui_layer::Region::new(
+        flui_layer::DamageRect::try_enclosing(
+            Rect::from_ltrb(120.0, 120.0, 124.0, 124.0),
+            (SIDE, SIDE),
+        )
+        .expect("a finite rect")
+        .expect("a rect on the surface"),
+    ))
+}
+
+/// Two windows alternate frames whose glyphs overflow the page together and
+/// fit it apart. Neither window's glyphs have aged out when the other's
+/// frame needs room, so the page grows once and no glyph is rasterized a
+/// second time.
+///
+/// Red-check: evict every glyph the current frame has not used before
+/// growing, as the rule before this one did, and B's first frame evicts A's
+/// glyphs instead of growing the page, and the later frames of either
+/// window rasterize the glyphs the other's frame evicted.
+#[test]
+fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once() {
+    let mut atlas = SharedAtlas::new(GROWABLE);
+    let mut a = atlas.window(ScriptedAcquire::Success);
+    let mut b = atlas.window(ScriptedAcquire::Success);
+    let upper = atlas.glyphs(UPPER);
+    let lower = atlas.glyphs(LOWER);
+
+    let first = atlas.draw(&mut a, &upper, full());
+    assert_eq!(
+        (first.misses, first.color_grows),
+        (20, 0),
+        "A's glyphs fit the page alone"
+    );
+    let second = atlas.draw(&mut b, &lower, full());
+    assert_eq!(
+        (second.misses, second.evictions, second.color_grows),
+        (20, 0, 1),
+        "B's frame grows the page and evicts none of A's glyphs"
+    );
+    for round in 0..8 {
+        assert_eq!(
+            atlas.draw(&mut a, &upper, full()).misses,
+            0,
+            "round {round}: A's glyphs survived B's frame"
+        );
+        assert_eq!(
+            atlas.draw(&mut b, &lower, full()).misses,
+            0,
+            "round {round}: B's glyphs survived A's frame"
+        );
+    }
+    let churn = atlas.churn();
+    assert_eq!(
+        (churn.misses, churn.evictions, churn.color_grows),
+        (40, 0, 1),
+        "each glyph rasterized once, and the page grew once"
+    );
+}
+
+/// Window A draws its glyphs once and then stays idle while window B
+/// presents partial frames, then a frame whose glyphs need room. Below the
+/// age threshold A's glyphs stay and the page grows; one frame past it they
+/// have aged out, B's frame evicts them instead of growing the page, and A's
+/// next frame rasterizes them again.
+///
+/// Red-check: grow before evicting anything, as Skia's `addRect` alone does,
+/// and the page grows past the threshold too; evict every glyph the current
+/// frame has not used before growing, and A's glyphs go below it; count a
+/// partial frame as no frame, and the frames B closes fall short.
+#[test]
+fn an_idle_windows_glyphs_stay_through_the_other_windows_partial_frames_until_they_age_out() {
+    for (partial_frames, aged_out) in [(AGE_OUT_FRAMES - 1, false), (AGE_OUT_FRAMES, true)] {
+        let mut atlas = SharedAtlas::new(GROWABLE);
+        let mut a = atlas.window(ScriptedAcquire::Success);
+        let mut b = atlas.window(ScriptedAcquire::Success);
+        let upper = atlas.glyphs(UPPER);
+        let lower = atlas.glyphs(LOWER);
+        let blank = blank();
+
+        let _ = atlas.draw(&mut b, &blank, full());
+        assert_eq!(atlas.draw(&mut a, &upper, full()).misses, 20);
+        for frame in 0..partial_frames {
+            let partial = atlas.draw(&mut b, &blank, corner());
+            assert_eq!(
+                (partial.frames, partial.misses),
+                (1, 0),
+                "B's partial frame {frame} closes one atlas frame and draws no glyph"
+            );
+        }
+        let overflow = atlas.draw(&mut b, &lower, full());
+        assert_eq!(overflow.misses, 20, "{partial_frames} partial frames");
+        let again = atlas.draw(&mut a, &upper, full());
+        if aged_out {
+            assert_eq!(
+                overflow.color_grows, 0,
+                "A's glyphs aged out: B's frame evicts them instead of growing the page"
+            );
+            assert!(overflow.evictions > 0, "{overflow:?}");
+            assert!(again.misses > 0, "A rasterizes its evicted glyphs again");
+        } else {
+            assert_eq!(
+                (overflow.color_grows, overflow.evictions),
+                (1, 0),
+                "A's glyphs have not aged out: B's frame grows the page"
+            );
+            assert_eq!(again.misses, 0, "A's glyphs stayed placed");
+        }
+    }
+}
+
+/// On a device whose colour page cannot grow, B's frame needs room that A's
+/// glyphs hold: it evicts them, oldest first, and drops none of its own. A
+/// frame whose own glyphs overflow the page evicts none of them: it drops
+/// the glyphs that do not fit for that frame, and they are not cached.
+///
+/// Red-check: at the limit evict only what aged out, and B's glyphs are
+/// dropped, so its next frame rasterizes them again; evict the current
+/// frame's glyphs too, and the overflowing frame evicts the glyphs it drew.
+#[test]
+fn at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for()
+ {
+    let mut atlas = SharedAtlas::new(COLOUR_PAGE_AT_ITS_LIMIT);
+    let mut a = atlas.window(ScriptedAcquire::Success);
+    let mut b = atlas.window(ScriptedAcquire::Success);
+    let upper = atlas.glyphs(UPPER);
+    let lower = atlas.glyphs(LOWER);
+
+    let first = atlas.draw(&mut a, &upper, full());
+    assert_eq!((first.misses, first.evictions), (20, 0));
+    let second = atlas.draw(&mut b, &lower, full());
+    assert_eq!(
+        (second.misses, second.color_grows),
+        (20, 0),
+        "the page is at its limit"
+    );
+    assert!(second.evictions > 0, "B evicts A's glyphs: {second:?}");
+    assert_eq!(
+        atlas.draw(&mut b, &lower, full()).misses,
+        0,
+        "every glyph of B's frame was placed"
+    );
+
+    let mut atlas = SharedAtlas::new(COLOUR_PAGE_AT_ITS_LIMIT);
+    let mut alone = atlas.window(ScriptedAcquire::Success);
+    let both = atlas.glyphs(&format!("{UPPER}{LOWER}"));
+    let overflow = atlas.draw(&mut alone, &both, full());
+    assert_eq!(
+        (overflow.misses, overflow.evictions, overflow.color_grows),
+        (40, 0, 0),
+        "a frame evicts none of the glyphs it drew"
+    );
+    assert!(
+        atlas.draw(&mut alone, &both, full()).misses > 0,
+        "the glyphs the page could not hold were dropped, not cached"
+    );
+}
+
+/// A window frame whose suboptimal texture is presented, configured again
+/// and presented once more runs two passes, each its own atlas frame: the
+/// second rasterizes nothing, and the glyphs age from the pass that
+/// presented last. After one frame fewer than the threshold of B's frames,
+/// A's glyphs still stay when B's frame needs room.
+///
+/// Red-check: close the atlas frame once per window frame instead of once
+/// per pass, and the frame closes one atlas frame; stamp the glyphs only in
+/// the first pass, and B's frame evicts them instead of growing the page.
+#[test]
+fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
+    let mut atlas = SharedAtlas::new(GROWABLE);
+    let mut a = atlas.window(AcquireScript::new(
+        [ScriptedAcquire::Suboptimal],
+        ScriptedAcquire::Success,
+    ));
+    let mut b = atlas.window(ScriptedAcquire::Success);
+    let upper = atlas.glyphs(UPPER);
+    let lower = atlas.glyphs(LOWER);
+    let blank = blank();
+
+    let _ = atlas.draw(&mut b, &blank, full());
+    let twice = atlas.draw(&mut a, &upper, full());
+    assert_eq!(
+        a.shown.announced_presents().len(),
+        2,
+        "the suboptimal texture, then the one after the configure"
+    );
+    assert_eq!(
+        (twice.frames, twice.misses),
+        (2, 20),
+        "each pass closes an atlas frame, and the second rasterizes nothing"
+    );
+    for _ in 1..AGE_OUT_FRAMES {
+        let _ = atlas.draw(&mut b, &blank, corner());
+    }
+    let overflow = atlas.draw(&mut b, &lower, full());
+    assert_eq!(
+        (overflow.misses, overflow.evictions, overflow.color_grows),
+        (20, 0, 1),
+        "A's glyphs age from the second pass"
+    );
+}

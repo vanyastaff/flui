@@ -366,9 +366,6 @@ impl GpuContext {
             textures,
             gpu_timer,
             unread_counters,
-            // Plain indices and keys: dropping the list runs no user code and
-            // ends the slot's protection of its glyphs.
-            glyphs: _,
         } = record;
         // The executor reports the slot detached even when this call panics,
         // and the host may then destroy the slot's window. So the target,
@@ -419,52 +416,18 @@ impl GpuContext {
             .map(FramePainter::transient_scratch_bytes)
     }
 
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn glyph_atlas_occupancy_permille(&self) -> Option<u16> {
-        self.painter
-            .as_ref()
-            .map(|p| p.atlas_occupancies_permille().0)
-    }
-
-    /// The shared glyph atlas's misses, evictions and grows since it was made.
+    /// The shared glyph atlas's misses, evictions, grows and closed frames
+    /// since it was made.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_churn(&self) -> Option<crate::resources::glyph_atlas::GlyphChurn> {
         self.painter.as_deref().map(FramePainter::glyph_churn)
     }
 
-    /// How many glyphs `slot`'s list holds: those its latest submitted frame
-    /// drew.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn slot_glyph_count(&self, slot: SlotId) -> Option<usize> {
-        self.slots.get(slot).map(|record| record.glyphs.len())
-    }
-
-    /// Keeps the glyphs every other shown slot's latest submitted frame drew
-    /// placed through the frame `slot` is about to record with `painter`, and
-    /// names that frame for [`Self::keep_drawn_glyphs`] (ADR-0305 §1).
-    fn protect_shown_glyphs(
-        &self,
-        slot: SlotId,
-        painter: &mut FramePainter,
-    ) -> crate::resources::glyph_atlas::GlyphFrame {
-        for glyphs in self.slots.shown_glyphs_besides(slot) {
-            painter.protect_glyphs(glyphs);
-        }
-        painter.glyph_frame()
-    }
-
-    /// Makes the glyphs `frame` drew `slot`'s list, once the frame was
-    /// submitted; a frame that failed leaves the list of the last one that
-    /// was.
-    fn keep_drawn_glyphs(
-        &mut self,
-        slot: SlotId,
-        frame: crate::resources::glyph_atlas::GlyphFrame,
-        painter: &mut FramePainter,
-    ) {
-        if let Some(record) = self.slots.get_mut(slot) {
-            let _closed = painter.take_glyph_working_set(frame, &mut record.glyphs);
-        }
+    pub(crate) fn glyph_atlas_occupancy_permille(&self) -> Option<u16> {
+        self.painter
+            .as_ref()
+            .map(|p| p.atlas_occupancies_permille().0)
     }
 
     /// Notes that `slot` draws `scene` with `painter`, which drops the
@@ -522,7 +485,6 @@ impl GpuContext {
         });
         painter.sample_tracks_at(at);
         self.note_lineage(slot, scene, &mut painter);
-        let glyph_frame = self.protect_shown_glyphs(slot, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         #[cfg(test)]
         let fault = self.injected_fault();
@@ -596,9 +558,6 @@ impl GpuContext {
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
-        if drawn.is_ok() {
-            self.keep_drawn_glyphs(slot, glyph_frame, &mut painter);
-        }
         self.painter = Some(painter);
         if wrote && drawn.is_err() {
             self.flush_texture_writes();
@@ -673,7 +632,6 @@ impl GpuContext {
             WindowDraw::Immediate { .. } => flui_layer::TrackTime::REST,
         });
         self.note_lineage(slot, scene.version(), &mut painter);
-        let glyph_frame = self.protect_shown_glyphs(slot, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         let Self {
             adapter,
@@ -731,12 +689,8 @@ impl GpuContext {
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
-        let presented = matches!(rendered, Ok((PresentOutcome::Presented, _)));
-        if presented {
-            self.keep_drawn_glyphs(slot, glyph_frame, &mut painter);
-        }
         self.painter = Some(painter);
-        if wrote && !presented {
+        if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
             self.flush_texture_writes();
         }
         let (outcome, counters) = rendered?;
@@ -1101,7 +1055,7 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
 }
 
 #[cfg(all(test, feature = "testing"))]
-mod glyph_protection_tests;
+mod shared_glyph_atlas_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

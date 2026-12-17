@@ -9,7 +9,6 @@ use crate::error::{Error, Result};
 use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
 use crate::resources::external_textures::KeptTextures;
-use crate::resources::glyph_atlas::TextWorkingSet;
 use crate::surface::slot::WindowSlot;
 
 /// An offscreen slot: a texture the executor reads back.
@@ -72,11 +71,6 @@ pub(crate) struct SlotRecord {
     pub(crate) gpu_timer: Option<FrameGpuTimer>,
     /// What the slot's last frame did, until the executor takes it.
     pub(crate) unread_counters: Option<RasterCounters>,
-    /// The glyphs the slot's latest submitted frame drew, which every other
-    /// slot's frame keeps placed while this slot is shown (ADR-0305 §1). A
-    /// frame that fails before its submit leaves it as it was: the slot still
-    /// shows the frame that drew these.
-    pub(crate) glyphs: TextWorkingSet,
 }
 
 impl SlotRecord {
@@ -86,7 +80,6 @@ impl SlotRecord {
             textures: None,
             gpu_timer: None,
             unread_counters: None,
-            glyphs: TextWorkingSet::default(),
         }
     }
 
@@ -142,17 +135,6 @@ impl SlotTable {
             .iter()
             .flatten()
             .map(|(id, record)| (*id, record))
-    }
-
-    /// The glyph lists of the shown slots other than `drawing`, which
-    /// `drawing`'s frame must not evict.
-    pub(crate) fn shown_glyphs_besides(
-        &self,
-        drawing: SlotId,
-    ) -> impl Iterator<Item = &TextWorkingSet> {
-        self.iter()
-            .filter(move |&(id, record)| id != drawing && record.target.is_shown())
-            .map(|(_, record)| &record.glyphs)
     }
 
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (SlotId, &mut SlotRecord)> {
