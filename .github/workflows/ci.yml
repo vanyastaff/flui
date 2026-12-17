@@ -1640,9 +1640,10 @@ jobs:
   # version pin. A local run over the crates a change touched takes the same
   # two lines with `-p <crate>` in place of `--workspace --partition`. Ten,
   # not five: the blocks are equal in commands, not in cost. The facade's
-  # 22 features alone take about 18 min, the engine and `flui-sdk` sit
-  # beside it, and five blocks took 9, 10, 17, 17 and over 30 min on main;
-  # at ten the facade spans three shards and the slowest took 21 min.
+  # features alone take about 18 min, the engine and `flui-sdk` sit beside
+  # it, and five blocks took 9, 10, 17, 17 and over 30 min (run
+  # 50096300366); at ten the facade spans three shards and the slowest
+  # took 21 min (run 50119882810).
   # ─────────────────────────────────────────────────────────────────────────
   feature-matrix:
     name: feature-matrix (${{ matrix.slice }})
