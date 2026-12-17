@@ -1085,6 +1085,19 @@ pub(crate) enum DrawItem {
     ShaderFill(Box<ShaderFillOp>),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::scene3d::SpatialOp),
+    /// A partial frame's clear of its damage to the frame's background, in a
+    /// pass of its own with blending off (ADR-0469 §2).
+    BackgroundClear(BackgroundClearOp),
+}
+
+/// The clear a pass of a partial frame opens with: every texel of `scissor`
+/// written with `color`, whatever the retained image held there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BackgroundClearOp {
+    /// The damage rect the clear writes, in root device pixels.
+    pub(crate) scissor: ScissorRect,
+    /// The frame's clear colour, premultiplied.
+    pub(crate) color: [f32; 4],
 }
 
 /// Specific shader payload carried by [`ShaderFillOp`].

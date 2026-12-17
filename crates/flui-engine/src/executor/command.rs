@@ -166,10 +166,17 @@ pub struct SlotConfig {
     /// How many frames a window slot's swapchain holds ahead of the display
     /// (ADR-0347).
     pub frame_latency: FrameLatency,
+    /// Whether the window can draw a material behind its content: its
+    /// capabilities report one on this platform. A window slot then asks its
+    /// surface for premultiplied alpha, chosen once when the surface is
+    /// attached, so a transparent background shows the material (ADR-0469
+    /// §3). An offscreen slot ignores it.
+    pub may_show_material: bool,
 }
 
 impl SlotConfig {
-    /// A slot that starts shown, in sRGB, at balanced latency.
+    /// A slot that starts shown, in sRGB, at balanced latency, without a
+    /// material.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -177,7 +184,16 @@ impl SlotConfig {
             surface_color: SurfaceColor::Srgb8,
             display_color: None,
             frame_latency: FrameLatency::Balanced,
+            may_show_material: false,
         }
+    }
+
+    /// The configuration of a window that can draw a material behind its
+    /// content when `may_show_material`.
+    #[must_use]
+    pub const fn may_show_material(mut self, may_show_material: bool) -> Self {
+        self.may_show_material = may_show_material;
+        self
     }
 
     /// The configuration with `visibility`.

@@ -643,7 +643,8 @@ impl UiRuntime {
                 && (presentation.has_pending_work_snapshot()
                     || presentation.has_eligible_completion()
                     || presentation.owes_texture_frame()
-                    || presentation.owes_lost_content())
+                    || presentation.owes_lost_content()
+                    || presentation.owes_background())
         })
     }
 

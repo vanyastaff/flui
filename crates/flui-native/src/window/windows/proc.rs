@@ -1939,6 +1939,7 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             interaction,
             cursor_grab,
             level,
+            backdrop: super::backdrop::draws_backdrop(hwnd, capabilities.material()),
         }
         .onto(state)
     })

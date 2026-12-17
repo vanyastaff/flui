@@ -463,6 +463,13 @@ pub struct WindowState {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub level: Option<WindowLevel>,
+    /// Whether the window system draws a backdrop behind its content; absent
+    /// while it draws none, and in recordings older than the fact.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub backdrop: bool,
     /// Which commands it honours.
     pub capabilities: Capabilities,
 }

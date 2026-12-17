@@ -199,6 +199,7 @@ impl GpuReplay {
                 }
             }
             DrawItem::ShaderFill(op) => self.replay_shader_fill(&op, ctx, target)?,
+            DrawItem::BackgroundClear(op) => self.replay_background_clear(&op, ctx, target),
             DrawItem::Spatial(mut op) => {
                 let prepared = run
                     .ahead
@@ -235,6 +236,7 @@ enum ItemGroup {
     ShaderFill,
     Scene3d,
     Filter,
+    BackgroundClear,
 }
 
 impl ItemGroup {
@@ -248,6 +250,7 @@ impl ItemGroup {
             DrawItem::ShaderFill(_) => Self::ShaderFill,
             DrawItem::Spatial(_) => Self::Scene3d,
             DrawItem::Filter(_) => Self::Filter,
+            DrawItem::BackgroundClear(_) => Self::BackgroundClear,
         }
     }
 }
@@ -263,6 +266,7 @@ impl std::fmt::Display for ItemGroup {
             Self::ShaderFill => f.write_str("FLUI Shader Fill"),
             Self::Scene3d => f.write_str("FLUI 3D Scene"),
             Self::Filter => f.write_str("FLUI Filter"),
+            Self::BackgroundClear => f.write_str("FLUI Background Clear"),
         }
     }
 }

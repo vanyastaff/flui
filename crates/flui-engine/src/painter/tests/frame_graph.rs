@@ -466,6 +466,7 @@ fn item_kind(item: &DrawItem) -> &'static str {
         DrawItem::Filter(_) => "Filter",
         DrawItem::ShaderFill(_) => "ShaderFill",
         DrawItem::Spatial(_) => "Spatial",
+        DrawItem::BackgroundClear(_) => "BackgroundClear",
     }
 }
 

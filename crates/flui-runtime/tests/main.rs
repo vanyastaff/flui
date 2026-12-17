@@ -186,6 +186,8 @@ mod settledness;
 mod table_test;
 #[path = "contracts/text_frame.rs"]
 mod text_frame;
+#[path = "contracts/window_background.rs"]
+mod window_background;
 
 /// The vsync these contracts deliver frames at: past the last instant the clock represents, so the
 /// pump runs each frame at its host's own reading, as when no vsync is reported. None of them

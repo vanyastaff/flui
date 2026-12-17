@@ -276,7 +276,11 @@ content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-i
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
 change between applies is
-`Full(SurfaceChanged)`, and `renew` makes the next one `Full(Resync(_))`.
+`Full(SurfaceChanged)`, and `renew` makes the next one `Full(Resync(_))`. A version carries the
+`SceneBackground` every clear of its frame writes ([ADR-0469](../../docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)
+§1), `Opaque(WHITE)` until a writer sets another (`SceneWriter::set_background`); a patch that
+changes it is `Full(BackgroundChanged)`, since the retained image holds the old one, and a
+`renew` keeps it (`a_background_change_is_a_patch_and_damages_the_whole_frame`).
 
 Each applied version enters a pending log (`src/scene/pending.rs`) until the raster side reports
 holding it or a later one through `completed`. `publication` hands over the current version with

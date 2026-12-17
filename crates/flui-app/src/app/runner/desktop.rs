@@ -146,7 +146,8 @@ where
     V: View + Clone + 'static,
 {
     let presentation_window = super::presentation_window(Rc::clone(&host_window))
-        .with_pointer_resampling(config.pointer_resampling);
+        .with_pointer_resampling(config.pointer_resampling)
+        .with_background(config.background);
     let (is_main_window, first_mount) = match installed {
         InstalledWindow::Main => (true, None),
         InstalledWindow::Opened(first_mount) => (false, Some(first_mount)),

@@ -9,6 +9,7 @@ use super::{PreparedCost, Result};
 use std::sync::Arc;
 
 use super::{BlitPipeline, SurfaceBlitter};
+use crate::frame::clear::ClearColor;
 use crate::surface::color::OutputEncoding;
 
 impl SurfaceBlitter {
@@ -24,24 +25,32 @@ impl SurfaceBlitter {
         output: OutputEncoding,
     ) -> Result<()> {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
-        let permit = self.encode_presentation(retained, surface, view, output, &mut encoder)?;
+        let permit = self.encode_presentation(
+            retained,
+            surface,
+            view,
+            (output, ClearColor::default()),
+            &mut encoder,
+        )?;
         self.domain
             .submit(self.domain.prepare(encoder.finish(), vec![permit])?)?;
         Ok(())
     }
 
     /// Writes `retained` to the surface, converting its colours when `output`
-    /// asks for it, inside the frame's presentation debug group.
+    /// asks for it, inside the frame's presentation debug group. A blit
+    /// clears the surface to `clear`, the frame's clear colour, before it
+    /// draws (ADR-0469 §2).
     pub(crate) fn encode_presentation(
         &mut self,
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        output: OutputEncoding,
+        (output, clear): (OutputEncoding, ClearColor),
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         encoder.with_debug_group("FLUI Present", |encoder| {
-            self.encode_presentation_in_group(retained, surface, view, output, encoder)
+            self.encode_presentation_in_group(retained, surface, view, (output, clear), encoder)
         })
     }
 
@@ -50,14 +59,14 @@ impl SurfaceBlitter {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        output: OutputEncoding,
+        (output, clear): (OutputEncoding, ClearColor),
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         if let OutputEncoding::Transform(transform) = output {
             return self.encode_transform_blit(
                 retained,
                 view,
-                surface.format(),
+                (surface.format(), clear),
                 transform,
                 encoder,
             );
@@ -71,7 +80,7 @@ impl SurfaceBlitter {
             && retained.usage().contains(wgpu::TextureUsages::COPY_SRC)
             && surface.usage().contains(wgpu::TextureUsages::COPY_DST);
         if !can_copy {
-            return self.encode_blit(retained, view, surface.format(), encoder);
+            return self.encode_blit(retained, view, (surface.format(), clear), encoder);
         }
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost {
@@ -247,7 +256,7 @@ impl SurfaceBlitter {
         let permit = self.encode_blit(
             intermediate_texture,
             surface_view,
-            surface_format,
+            (surface_format, ClearColor::default()),
             &mut encoder,
         )?;
         self.domain
@@ -259,7 +268,7 @@ impl SurfaceBlitter {
         &mut self,
         intermediate_texture: &wgpu::Texture,
         surface_view: &wgpu::TextureView,
-        surface_format: wgpu::TextureFormat,
+        (surface_format, clear): (wgpu::TextureFormat, ClearColor),
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
@@ -307,10 +316,12 @@ impl SurfaceBlitter {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // Clear the swapchain surface before writing.  Without
-                        // this, pixels outside the intermediate's viewport
-                        // (e.g., after a resize race) would show stale content.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        // Clear the swapchain surface before writing, to the
+                        // frame's clear colour: a pixel outside the
+                        // intermediate's viewport (a resize race) shows the
+                        // window's background, not black and not stale
+                        // content (ADR-0469 §2).
+                        load: wgpu::LoadOp::Clear(clear.wgpu()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

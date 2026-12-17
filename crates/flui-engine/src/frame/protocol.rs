@@ -20,19 +20,6 @@ use crate::frame::retained_target::RetainedTarget;
 
 pub use flui_foundation::RasterCounters;
 
-/// The colour a frame starts from: the full clear pass and the clear a
-/// partial frame draws inside its damage both paint it, so the background a
-/// partial frame repaints is the one a full frame shows.
-pub(crate) const BACKGROUND: flui_painting::styling::Color = flui_painting::styling::Color::WHITE;
-
-/// [`BACKGROUND`] as a render pass's clear value. The channels map straight
-/// through, as the painter maps a fill's colour; `partial_equals_full_inside_damage`
-/// compares the two backgrounds pixel for pixel.
-pub(crate) fn background_clear_value() -> wgpu::Color {
-    let [r, g, b, a] = BACKGROUND.to_rgba_f32_array().map(f64::from);
-    wgpu::Color { r, g, b, a }
-}
-
 /// Records one frame's content into `painter`: resets the per-frame
 /// state and walks the scene, once for a full frame and once per rect of
 /// the region `partial` redraws. Each pass opens
@@ -45,14 +32,16 @@ pub(crate) fn background_clear_value() -> wgpu::Color {
 /// readback test pins is the one the swapchain path runs. Submitting the
 /// painter's batches stays with the caller. `reads` says whether the walk
 /// may replay kept recordings; the cache settles under its budget once the
-/// walk is done.
+/// walk is done. `clear` is what a partial frame's pass clears its rect to,
+/// the colour the caller's full clear writes.
 pub(crate) fn record_frame_content(
     painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
     reads: crate::record::cache::CachePolicy,
+    clear: crate::frame::clear::ClearColor,
 ) -> Result<RasterCounters> {
-    let recorded = record_passes(painter, scene, partial, reads)?;
+    let recorded = record_passes(painter, scene, partial, reads, clear)?;
     painter.settle_recording_cache();
     Ok(recorded)
 }
@@ -63,6 +52,7 @@ fn record_passes(
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
     reads: crate::record::cache::CachePolicy,
+    clear: crate::frame::clear::ClearColor,
 ) -> Result<RasterCounters> {
     use crate::layers::dispatcher::LayerDispatcher;
 
@@ -85,7 +75,7 @@ fn record_passes(
         // The walk culls by the whole pixels the scissor admits: a
         // boundary that reaches only the edge pixel still draws its share
         // of that pixel, which the clear wiped.
-        let redrawn = crate::frame::damage::begin_partial(backend.painter_mut(), rect);
+        let redrawn = crate::frame::damage::begin_partial(backend.painter_mut(), rect, clear);
         tracing::trace!(
             left = rect.left(),
             top = rect.top(),

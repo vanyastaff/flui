@@ -871,8 +871,22 @@ and a glyph run is a primitive family of the segment.
 - **Presentation copies when it can.** The blit copies bytes when the surface supports
   `COPY_DST` and matches format and extent, and otherwise draws through the shader blit
   (`retained_presentation_preserves_bytes_and_fallbacks`).
-- **Clears paint one constant**, `frame::protocol::BACKGROUND`; a pass of a partial frame clears
-  its rect with an opaque fill (`damage::begin_partial`).
+- **Every clear of a frame writes the scene's background**
+  ([ADR-0469](../../docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)
+  §2): `frame::clear::ClearColor` is the version's `SceneBackground` as the target shows it,
+  `(0, 0, 0, 0)` for a transparent background on a premultiplied surface or an offscreen texture
+  and the fallback colour on any other surface. The full clear, the offscreen and headless
+  clears and the present blits read it, and a pass of a partial frame clears its rect in a pass
+  of its own with blending off (`damage::begin_partial`, `replay::background_clear`), so a
+  transparent background needs no dual-source blending
+  (`transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
+  `opaque_background_and_headless_default`). A version that names no background clears white.
+- **A window slot chooses its surface's alpha mode at attach** (ADR-0469 §3): `PreMultiplied`
+  for a window that can draw a material (`SlotConfig::may_show_material`) on a surface offering
+  it, else `Opaque` when offered, else `Auto`, never `Inherit` or `PostMultiplied`
+  (`alpha_mode_is_chosen_at_attach`). A transparent background on any other mode clears to its
+  fallback and logs `background_downgraded` once per attached surface
+  (`downgraded_transparent_clears_to_fallback_once`).
 - **Damage rounds outward** by a pixel for anti-aliasing (`DamageRect::try_covering`).
 - **A lent scene repaints in full.** `RasterExecutor::render_immediate` renders a scene no
   producer accounted for, invalidates the target and makes the next frame full, since the owner

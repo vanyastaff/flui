@@ -295,6 +295,108 @@ fn a_state_published_while_subscribing_is_not_lost() {
     host.borrow_mut().take();
 }
 
+/// A control that reports `backdrop` and, on its first read, may have the
+/// host publish `overtaken_by` first, as an owner turn interleaving with
+/// the read would.
+struct BackdropControl {
+    host: std::rc::Weak<WindowSource>,
+    backdrop: bool,
+    overtaken_by: Option<bool>,
+    reads: Cell<usize>,
+}
+
+impl BackdropControl {
+    fn state_with(backdrop: bool) -> WindowState {
+        let size = Size::new(320.0, 240.0);
+        WindowState::new(
+            WindowGeometry::try_new(None, size).expect("a finite size"),
+            flui_platform::WindowExtent::try_new(size).expect("a finite size"),
+        )
+        .with_backdrop(backdrop)
+    }
+
+    fn source(backdrop: bool, overtaken_by: Option<bool>) -> Rc<WindowSource> {
+        Rc::new_cyclic(|host| {
+            WindowSource::new(Self {
+                host: host.clone(),
+                backdrop,
+                overtaken_by,
+                reads: Cell::new(0),
+            })
+        })
+    }
+}
+
+impl WindowControl for BackdropControl {
+    fn state(&self) -> WindowState {
+        if self.reads.replace(self.reads.get() + 1) == 0
+            && let Some(newer) = self.overtaken_by
+        {
+            let host = self.host.upgrade().expect("the host is open");
+            host.publish(Self::state_with(newer));
+        }
+        Self::state_with(self.backdrop)
+    }
+    fn submit(&self, _: WindowCommand) -> Result<(), SubmitError> {
+        Ok(())
+    }
+    fn request_close(&self, _asker: flui_platform::CloseAsker) {}
+}
+
+/// What a window's frames clear to (ADR-0469 §1): the colour set through the
+/// handle, transparent while the window system draws a backdrop; the first
+/// read takes the control's backdrop unless a newer state was published
+/// while it answered, and each change, and only a change, runs the hook.
+/// Fails if a published backdrop is lost to an older answer, if an equal
+/// colour or backdrop asks for a frame, or if a closed source still asks.
+#[test]
+fn the_scene_background_follows_the_colour_and_the_backdrop_known_last() {
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+
+    let source = BackdropControl::source(true, None);
+    let handle = source.handle();
+    let changes = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&changes);
+    source.on_background_change(move || counted.set(counted.get() + 1));
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Transparent {
+            fallback: OpaqueColor::WHITE
+        },
+        "the first read takes the control's backdrop"
+    );
+
+    handle.set_background(OpaqueColor::WHITE).expect("open");
+    assert_eq!(changes.get(), 0, "the colour it has is no change");
+    handle.set_background(OpaqueColor::BLACK).expect("open");
+    assert_eq!(changes.get(), 1);
+    assert_eq!(handle.background(), Ok(OpaqueColor::BLACK));
+
+    source.publish(BackdropControl::state_with(false));
+    assert_eq!(changes.get(), 2, "a backdrop that goes asks for a frame");
+    assert_eq!(
+        source.scene_background(),
+        SceneBackground::Opaque(OpaqueColor::BLACK)
+    );
+    source.publish(BackdropControl::state_with(false));
+    assert_eq!(changes.get(), 2, "the backdrop it had is no change");
+
+    source.close();
+    source.publish(BackdropControl::state_with(true));
+    assert_eq!(changes.get(), 2, "a closed window asks for no frame");
+    assert_eq!(handle.set_background(OpaqueColor::WHITE), Err(WindowClosed));
+
+    let overtaken = BackdropControl::source(false, Some(true));
+    assert_eq!(
+        overtaken.scene_background(),
+        SceneBackground::Transparent {
+            fallback: OpaqueColor::WHITE
+        },
+        "a state published while the control answered is newer than its answer"
+    );
+}
+
 #[test]
 fn notices_arrive_once_in_order_and_are_not_replayed() {
     let source = LifecycleSource::new();

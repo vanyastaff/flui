@@ -83,7 +83,7 @@ mod executor_turn;
 mod frame_submit;
 mod raster_slot;
 mod shared_host;
-mod slot_lifecycle;
+pub(super) mod slot_lifecycle;
 mod slot_surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_link;

@@ -952,6 +952,7 @@ fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
     )
 }
 
+pub(crate) mod background_clear;
 pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;

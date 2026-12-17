@@ -18,6 +18,8 @@ pub(crate) enum DeferredPipeline {
     ClipMasks,
     /// The mask, blur and tile pipelines of a path shadow.
     PathShadow,
+    /// The clear a partial frame opens with.
+    BackgroundClear,
     /// The composite of an isolated source and its coverage.
     PortableCoverage,
     /// The tessellated shape drawn into the isolation targets.
@@ -65,7 +67,11 @@ impl PipelineSet {
             )
             .is_ok();
         let can_filter_image = self.textures.can_filter_image();
-        let mut deferred = vec![DeferredPipeline::ClipMasks, DeferredPipeline::PathShadow];
+        let mut deferred = vec![
+            DeferredPipeline::ClipMasks,
+            DeferredPipeline::BackgroundClear,
+            DeferredPipeline::PathShadow,
+        ];
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation);
@@ -146,6 +152,9 @@ impl PipelineSet {
             DeferredPipeline::PathShadow => {
                 let _ = self.path_shadow(device);
             }
+            DeferredPipeline::BackgroundClear => {
+                let _ = self.background_clear(device);
+            }
             DeferredPipeline::PortableCoverage => {
                 let _ = self.portable_coverage(device);
             }
@@ -200,6 +209,7 @@ impl PipelineSet {
             portable_coverage,
             external_yuv,
             path_shadow,
+            background_clear,
             clip_mask,
             // The warm-up's builds are no frame's: its count is not taken.
             mid_frame_builds: _,
@@ -260,6 +270,9 @@ impl PipelineSet {
         if self.path_shadow.is_none() {
             self.path_shadow = path_shadow;
         }
+        if self.background_clear.is_none() {
+            self.background_clear = background_clear;
+        }
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
         }
@@ -279,8 +292,8 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 99;
-    const DEFERRED_PIPELINES: u32 = 115;
+    const DEFERRED_ENTRIES: usize = 100;
+    const DEFERRED_PIPELINES: u32 = 116;
     const TWO_SOURCE_ENTRIES: usize = 21;
 
     fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {

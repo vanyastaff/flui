@@ -1031,6 +1031,22 @@ impl FramePainter {
         }
     }
 
+    /// Writes `clear` over every texel the current scissor admits, whatever
+    /// the target holds there: the clear a pass of a partial frame opens with
+    /// (`damage::begin_partial`). It replays as a pass of its own with
+    /// blending off, so a transparent clear writes alpha 0 over retained
+    /// content and needs no dual-source blending (ADR-0469 §2).
+    pub(crate) fn clear_background(&mut self, clear: crate::frame::clear::ClearColor) {
+        self.finish_current_segment();
+        self.draw_order
+            .push(crate::record::command_ir::DrawItem::BackgroundClear(
+                crate::record::command_ir::BackgroundClearOp {
+                    scissor: self.state.current_scissor(),
+                    color: clear.rgba(),
+                },
+            ));
+    }
+
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {
         let attachment_to_root = self.current_segment.attachment_to_root;
         self.finish_current_segment();
@@ -1391,7 +1407,8 @@ impl FramePainter {
                 | DrawItem::PathShadow(_)
                 | DrawItem::Filter(_)
                 | DrawItem::ShaderFill(_)
-                | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),
+                | DrawItem::Spatial(_)
+                | DrawItem::BackgroundClear(_) => out.extend_from_slice(b"<item>"),
             }
         }
         self.current_segment.ir_bytes(&mut out);

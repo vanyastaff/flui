@@ -63,13 +63,15 @@ impl PresentationState {
     /// Whether frame work waits on this presentation: a demand its clock
     /// keeps, a redraw mark, tree work, a texture frame the held version owes
     /// ([`Self::owes_texture_frame`]), or the frame a window that lost what it
-    /// showed is owed ([`Self::owes_lost_content`]).
+    /// showed is owed ([`Self::owes_lost_content`]), or a background the held
+    /// scene does not clear to ([`Self::owes_background`]).
     pub(crate) fn has_retained_frame_work(&self) -> bool {
         !self.clock.demand_mask().is_empty()
             || self.redraw_pending.get()
             || self.has_pending_work_snapshot()
             || self.owes_texture_frame()
             || self.owes_lost_content()
+            || self.owes_background()
     }
 
     /// When this presentation, unseen with frame work waiting, draws the

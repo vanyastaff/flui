@@ -401,6 +401,16 @@ impl UiRuntime {
                 .map(|state| crate::presentation::ContentPlacement::of(&state)),
         );
         presentation.widgets().set_window_handle(handle);
+        // The colour the window opens with; a handle a window that closed
+        // already lends refuses it, and that window draws no more frames.
+        let _ = window
+            .handle()
+            .set_background(presentation.opening_background);
+        // A colour set through a handle or a backdrop a published state
+        // reports changes what the frames clear to: an idle window asks for
+        // the frame that publishes it (`PresentationState::owes_background`).
+        let request_frame = std::rc::Rc::clone(&presentation.request_frame);
+        window.on_background_change(move || request_frame());
         *presentation.window_control.borrow_mut() = Some(std::rc::Rc::new(window));
         true
     }

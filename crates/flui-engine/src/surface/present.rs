@@ -341,6 +341,9 @@ pub(crate) struct SwapchainFrame<'a> {
     /// How the retained target reaches the swapchain.
     pub(crate) output: OutputEncoding,
     pub(crate) scene: &'a flui_layer::Scene,
+    /// What every clear of the frame writes: the full clear, a partial
+    /// frame's damage clear and the present blit's (ADR-0469 §2).
+    pub(crate) clear: crate::frame::clear::ClearColor,
 }
 
 impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
@@ -356,8 +359,13 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
-        let recorded =
-            crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
+        let recorded = crate::frame::protocol::record_frame_content(
+            self.painter,
+            self.scene,
+            partial,
+            reads,
+            self.clear,
+        )?;
         let painter = &mut *self.painter;
 
         // The render target is always sampleable in this frame:
@@ -371,7 +379,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // without a backing texture — see the reshaped fallback comments there.
         let frame_target = crate::frame::FrameDestination::sampleable(render_view, render_texture);
         let initial_load = if partial.is_none() {
-            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+            wgpu::LoadOp::Clear(self.clear.wgpu())
         } else {
             wgpu::LoadOp::Load
         };
@@ -386,8 +394,13 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
-        self.offscreen
-            .encode_presentation(retained, surface, view, self.output, encoder)
+        self.offscreen.encode_presentation(
+            retained,
+            surface,
+            view,
+            (self.output, self.clear),
+            encoder,
+        )
     }
 
     fn submit(

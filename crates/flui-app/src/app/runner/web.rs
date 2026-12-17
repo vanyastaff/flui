@@ -97,8 +97,9 @@ where
             }
         };
         routes.adopt(&host);
-        let presentation_window =
-            super::presentation_window(host).with_pointer_resampling(config.pointer_resampling);
+        let presentation_window = super::presentation_window(host)
+            .with_pointer_resampling(config.pointer_resampling)
+            .with_background(config.background);
         let window = std::rc::Rc::clone(presentation_window.window());
 
         // 3. Mount root widget at the LOGICAL size; the paint root's DPR
@@ -506,7 +507,10 @@ impl WebFrameDriver {
             let config = flui_engine::executor::SlotConfig::new()
                 .surface_color(surface_color)
                 .display_color(display)
-                .frame_latency(frame_latency);
+                .frame_latency(frame_latency)
+                .may_show_material(super::raster_host::slot_lifecycle::may_show_material(
+                    window.as_ref(),
+                ));
             let attached = host
                 .try_with(|host| {
                     host.attach_bootstrapped(

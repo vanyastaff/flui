@@ -447,7 +447,7 @@ impl FrameGraphBuilder<'_> {
                         self.surface(surface);
                     }
                 }
-                DrawItem::Segment(_) | DrawItem::ShaderFill(_) => {}
+                DrawItem::Segment(_) | DrawItem::ShaderFill(_) | DrawItem::BackgroundClear(_) => {}
             }
         }
         self.frame.snapshots.truncate(self.frame.snapshot_scope);

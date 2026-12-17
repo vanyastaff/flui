@@ -5,8 +5,11 @@
 //! and weak: it does not keep the window alive, and once the window closes every
 //! call answers closed. The host owns the window through a [`WindowSource`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+
+use flui_layer::SceneBackground;
+use flui_painting::styling::OpaqueColor;
 
 use flui_platform::{
     CloseAsker, SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowExtent,
@@ -29,6 +32,38 @@ impl From<WindowClosed> for SubmitError {
 struct Shared {
     control: Box<dyn WindowControl>,
     closed: Cell<bool>,
+    /// The colour the window's frames clear to ([`WindowHandle::set_background`]).
+    background: Cell<OpaqueColor>,
+    /// Whether the last state published says the window system draws a
+    /// backdrop behind the window ([`WindowState::backdrop`]); `None` until a
+    /// state is published or the first frame reads the control's.
+    backdrop: Cell<Option<bool>>,
+    /// What the source runs when the background its frames clear to changes:
+    /// the UI runtime's request for a frame.
+    on_background_change: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+impl Shared {
+    fn scene_background(&self) -> SceneBackground {
+        let backdrop = self.backdrop.get().unwrap_or_else(|| {
+            let read = self.control.state().backdrop;
+            // A state the control published while it answered is newer than
+            // its answer: that one is kept.
+            let backdrop = self.backdrop.get().unwrap_or(read);
+            self.backdrop.set(Some(backdrop));
+            backdrop
+        });
+        SceneBackground::for_window(self.background.get(), backdrop)
+    }
+
+    /// Runs the change hook with no borrow held: it is the runtime's, and may
+    /// reach this window again.
+    fn background_changed(&self) {
+        let hook = self.on_background_change.borrow().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 /// Weak, owner-local capability for one window.
@@ -184,6 +219,33 @@ impl WindowHandle {
         self.submit(WindowCommand::SetMaterial(material))
     }
 
+    /// Clear the window's frames to `color` where its content draws nothing,
+    /// from the next frame on (ADR-0469 §1). While the window system draws a
+    /// backdrop behind the window ([`WindowState::backdrop`]) the frames clear
+    /// to transparent so the backdrop shows, and `color` is what a surface
+    /// that cannot show it clears to instead. White until set.
+    ///
+    /// A fact of the window's frames, not a command to the window: it takes
+    /// effect on every platform and never reaches the window system.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn set_background(&self, color: OpaqueColor) -> Result<(), WindowClosed> {
+        let shared = self.open()?;
+        if shared.background.replace(color) != color {
+            shared.background_changed();
+        }
+        Ok(())
+    }
+
+    /// The colour [`set_background`](Self::set_background) last set.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn background(&self) -> Result<OpaqueColor, WindowClosed> {
+        Ok(self.open()?.background.get())
+    }
+
     /// Hold the pointer inside the window, hold it in place (its motion then
     /// arrives as `PointerEvent::RawMotion`), or let it go. Only a window
     /// with the keyboard focus takes a grab, and it ends with the focus: the
@@ -318,6 +380,13 @@ impl std::fmt::Debug for WindowSubscription {
 /// The host publishes each new [`WindowState`] with [`Self::publish`] and
 /// delivers it with [`Self::drain`], outside any lock; it closes the source
 /// before the window's terminal notification.
+///
+/// It also holds what the window's frames clear to ([`Self::scene_background`]):
+/// the colour the application set, a fact of the frames that the window system
+/// never sees, so it stays out of `flui-platform`'s [`WindowControl`], which
+/// names no painting type, and the backdrop the published states report.
+/// Every runner that builds a source carries both with no code of its own
+/// (ADR-0469 §1).
 #[doc(hidden)]
 pub struct WindowSource {
     shared: Rc<Shared>,
@@ -340,6 +409,9 @@ impl WindowSource {
             shared: Rc::new(Shared {
                 control: Box::new(control),
                 closed: Cell::new(false),
+                background: Cell::new(OpaqueColor::WHITE),
+                backdrop: Cell::new(None),
+                on_background_change: RefCell::new(None),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -356,8 +428,15 @@ impl WindowSource {
     }
 
     /// Queue a newly published state for the subscribers. A closed source
-    /// ignores it.
+    /// ignores it. A state whose [`backdrop`](WindowState::backdrop) differs
+    /// from the last one known changes the
+    /// [scene background](Self::scene_background); before one is known no
+    /// frame has read it, so none is redrawn.
     pub fn publish(&self, state: WindowState) {
+        let seen = self.shared.backdrop.replace(Some(state.backdrop));
+        if !self.shared.closed.get() && seen.is_some_and(|seen| seen != state.backdrop) {
+            self.shared.background_changed();
+        }
         let _ = self.states.commit(state, Phase::Open, |_| true);
     }
 
@@ -382,6 +461,26 @@ impl WindowSource {
         }
         self.publish(state.clone());
         Some(state)
+    }
+
+    /// What the window's frames clear to: transparent over the window's colour
+    /// while the window system draws a backdrop behind it, as the last published
+    /// state reports or, before one is, the control answers; else the colour.
+    #[must_use]
+    pub fn scene_background(&self) -> SceneBackground {
+        self.shared.scene_background()
+    }
+
+    /// Run `hook` whenever [`Self::scene_background`] changes: the colour set
+    /// through a handle, or the backdrop a published state reports. It runs
+    /// with no borrow of the source held, so it may read the source again; it
+    /// replaces the hook set before.
+    pub fn on_background_change(&self, hook: impl Fn() + 'static) {
+        let replaced = self
+            .shared
+            .on_background_change
+            .replace(Some(Rc::new(hook)));
+        drop(replaced);
     }
 
     /// Deliver queued states in FIFO order. Nested drains defer to the active

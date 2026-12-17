@@ -210,9 +210,11 @@ impl<'runtime> PresentationSampling<'runtime> {
             presentation.reconcile_semantics_enablement();
             let woken = presentation.take_redraw_pending();
             let pending = presentation.prepare_pending_work(recovery);
-            // A texture frame, or the frame a window that lost what it showed is owed, is drawn
-            // whatever layout waits for: neither changes the tree.
-            let republish = presentation.owes_texture_frame() || presentation.owes_lost_content();
+            // A texture frame, the frame a window that lost what it showed is owed, or one whose
+            // background changed, is drawn whatever layout waits for: none changes the tree.
+            let republish = presentation.owes_texture_frame()
+                || presentation.owes_lost_content()
+                || presentation.owes_background();
             let blocked = presentation.pipeline().with(PipelineOwner::layout_waits_for_input);
             if (woken && !blocked) || pending || republish || resuming {
                 presentation.clock().mark_demand(DemandKind::Dirty);
