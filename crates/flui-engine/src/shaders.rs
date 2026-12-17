@@ -17,7 +17,7 @@ mod blend_mode;
 #[cfg(test)]
 mod stripped;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 pub(crate) use blend_mode::ALL_BLEND_MODES;
 pub(crate) use blend_mode::blend_mode_number;
 
