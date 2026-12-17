@@ -411,14 +411,17 @@
 
 ### T19. Режим показа от приложения и растровый поток хостов
 
-- **Что:** код ADR-0462: `SwapMode` (`Paced`, `Newest`, `Uncapped`) рядом с `FrameLatency`,
-  разрешение по темпу поверхности и предложенным режимам, `AppConfig::swap_mode` и
-  `RasterBackend::set_swap_mode`, `SwapGrant` в записи растра окна, часы кадра под `Uncapped`
-  спрашивают следующий кадр при отправке. Отдельно прогон темпа двух окон на Windows и macOS, по
-  которому `desktop_placement` переводит хост на растровый поток; прогоны, которых требует
-  `docs/gaps.md` до перевода хоста: на Windows `OwnerWait`, обслуживающий сообщения DXGI при
-  прикреплении, откреплении и смене размера; на macOS и iOS `CAMetalLayer`, показанный из
-  растрового потока; на Android `ANativeWindow`, отпущенный и восстановленный.
+- **Что:** код ADR-0462: `SwapMode` (`Paced`, `Adaptive`, `Newest`, `Tearing`), `PresentGrant` и
+  `PresentedMode` в `flui_foundation::present`; разрешение в слоте по `FramePacing`, предложенным
+  режимам и периоду обновления, со спуском по строке при отказе конфигурации или показа;
+  `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
+  `RasterBackend::set_swap_mode`; выдача в расчёте кадра и `FrameRequest::present_grant`;
+  пейсер по сроку обновления у хоста для `Mailbox` и `Immediate` на окне с темпом дисплея.
+  Отдельно прогон темпа двух окон на Windows и macOS, по которому `desktop_placement` переводит
+  хост на растровый поток (цель EC18); прогоны, которых требует `docs/gaps.md` до перевода хоста:
+  на Windows `OwnerWait`, обслуживающий сообщения DXGI при прикреплении, откреплении и смене
+  размера; на macOS и iOS `CAMetalLayer`, показанный из растрового потока; на Android
+  `ANativeWindow`, отпущенный и восстановленный.
 - **Проверка:** раздел Confirmation ADR-0462; прогоны выше становятся строками
   `platform-parity.toml`.
 
