@@ -170,7 +170,8 @@ placed by that record's procedure.
 | layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
 | pixels, baseline, trace, report, explore | reserved | `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
 
-`window.screenshot` is the presented frame and `window.rendered_screenshot` the layer tree
+`window.screenshot` is the last presented frame's image (ADR-0472) and
+`window.rendered_screenshot` the layer tree
 rendered again; the lane's capture is `os.screenshot`. An examination group's rows share one
 output type, and one that must drive the app to judge it acts. A reserved group joins
 ADR-0403's table of groups, with its kind, in the record that lands its first row. The names
@@ -350,16 +351,13 @@ earlier bounds, and repeats until the action timeout (Playwright's actionability
 
 ### Presented-frame capture
 
-`window.screenshot{window, region?}` arms a one-shot request in the window's raster lane. The
-next present copies the surface texture into a staging buffer before `present()`. The engine
-already configures surfaces with `COPY_SRC` when the adapter allows (`renderer.rs:688`). The
-buffer is read asynchronously off the frame path and answered with the frame id. When the
-surface lacks `COPY_SRC`, the engine renders that frame's layer tree a second time into an
-offscreen target of the surface's size and format, and the answer says `source: rendered`, never
-`presented`. An occluded or minimized window that presents nothing answers `timeout` with the
-reason. `window.rendered_screenshot` re-renders the last committed layer tree offscreen on request; it is
-the headless source too (`HeadlessRenderer`). No capture blocks a frame: one pending request per
-window, and a second one gets `busy`.
+`window.screenshot{window, region?}` copies the window's retained image, the working image of the
+last presented frame, without drawing a frame, as
+[ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md)
+decides. A hidden or minimised window answers the same way. Each window has four requests
+pending at most; a fifth answers `busy`. A window with no retained image draws one frame that
+keeps it and answers then; a map that does not complete answers `timeout`. The headless host
+answers `not_supported`. `window.rendered_screenshot` waits on a later record.
 
 ### Snapshot delta
 
