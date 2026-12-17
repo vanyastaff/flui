@@ -341,8 +341,8 @@ impl super::FramePainter {
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
     /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
-    /// blend modes the tessellated segment is isolated into a
-    /// `DrawItem::SsaaPath` so `flush_advanced_layer` can dst-read the backdrop.
+    /// blend modes the mesh is isolated into a `DrawItem::AdvancedShape` so
+    /// `flush_advanced_shape` can dst-read the backdrop.
     ///
     /// Tessellation quality is governed by the current CTM scale (see
     /// `current_max_scale`).

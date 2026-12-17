@@ -1,7 +1,7 @@
 //! Decoded-image, premultiplied-tile composite, and image-isolation pipelines.
 //!
 //! [`TextureCompositePipelines`] owns the per-`BlendMode` caches for
-//! premultiplied offscreen/SSAA tile composition, filtered decoded-image
+//! premultiplied offscreen composition, filtered decoded-image
 //! composition, and dual-target image source/coverage isolation, while keeping
 //! the straight and `SrcOver` premultiplied pipelines and shared bind-group
 //! layouts directly accessible on [`super::set::PipelineSet`] for split-borrow
@@ -176,8 +176,8 @@ impl TextureCompositePipelines {
                 gpu,
                 surface_format,
                 layout,
-                "SSAA Tile Composite Shader",
-                "SSAA Tile Composite Pipeline",
+                "Premultiplied Composite Shader",
+                "Premultiplied Composite Pipeline",
                 TextureSourceAlpha::Premultiplied {
                     blend: blend_state_for(mode),
                     replaces_destination: !mode.keeps_destination_under_transparent_source(),

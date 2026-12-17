@@ -232,7 +232,9 @@ impl HeadlessHost {
     ///
     /// # Panics
     ///
-    /// As [`owner_turn`](Self::owner_turn) does.
+    /// With a dropped-frame report the UI runtime made since the last pump, as
+    /// [`pump`](Self::pump) raises it, and with the first panic of code the owner turn that
+    /// delivers the lease ran.
     #[cfg_attr(
         target_pointer_width = "64",
         expect(

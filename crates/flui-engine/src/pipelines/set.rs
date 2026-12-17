@@ -4,7 +4,7 @@
 //! built eagerly in [`PipelineSet::new`] alongside the keyed sub-caches:
 //! - [`PipelineVariants`] (tessellated shapes + shared viewport bind-group layout)
 //! - [`GradientPipelines`] (linear, radial, and sweep gradients per blend mode)
-//! - [`TextureCompositePipelines`] (premultiplied offscreen/SSAA composites, filtered decoded images, and image isolation)
+//! - [`TextureCompositePipelines`] (premultiplied offscreen composites, filtered decoded images, and image isolation)
 //! - [`ClipMaskPipeline`](crate::replay::clip_mask::ClipMaskPipeline), [`PathShadowPipeline`](crate::replay::path_shadow::PathShadowPipeline), [`PortableCoveragePipeline`](crate::replay::portable_coverage::PortableCoveragePipeline)
 //! - [`FragmentProgramPipelines`](crate::pipelines::fragment_program::FragmentProgramPipelines) and [`Scene3dPipelines`](crate::scene3d::Scene3dPipelines)
 //!

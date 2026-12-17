@@ -132,7 +132,7 @@ pub struct FramePainter {
     draw_order: Vec<DrawItem>,
 
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
-    /// `SsaaPathOp` buffers. Beside `current_segment` rather than in the
+    /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
     /// batcher, so a [`RecordTarget`] borrows it while the batcher is borrowed.
     segment_pool: SegmentPool,
 
