@@ -48,8 +48,7 @@ The question: what reads an SVG glyph, how is it bounded, and how does its colou
 2. `usvg` into the canvas.
 3. A subset interpreter: `roxmltree` with a node limit, `svgtypes` for paint, transforms and path
    data, gzip inflated by `yazi` into the bounded writer the crate has, converting one glyph's
-   subtree into canvas
-   operations whose paint stays symbolic until the raster.
+   subtree into canvas operations whose paint stays symbolic until the raster.
 4. `resvg` with `tiny-skia`.
 
 ## Decision
