@@ -41,7 +41,7 @@
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
 | T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; запись о PQ, HLG и картах усиления нужна | не начата | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
-| T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-snapshot-is-a-ticketed-copy-on-the-windows-device-answered-through-its-slots-settlements.md), предложен | не начата | T28 |
+| T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
@@ -498,14 +498,33 @@
 
 ### T12. Снимок слоя и сцены из окна
 
-- **Что:** код ADR-0472: `RasterCommand::Snapshot` с билетом `SnapshotTicket`, источники `Window`
-  (копия образа, который показывает следующий кадр, внутри его одной отправки) и `Layer`
-  (поддерево в пуловую цель того же устройства); буфер выгрузки из пула на счёте ADR-0461;
-  `map_async` без ожидания, ответ `SnapshotAnswer` через кольцо расчётов слота; не больше четырёх
-  запросов на слот. Затем `window.screenshot` и `window.rendered_screenshot` отвечают, хост без
-  окна идёт тем же путём, запись `docs/gaps.md` о снимке для перетаскивания удаляется.
-  `HeadlessRenderer` остаётся для тестов без окна.
-- **Проверка:** тесты раздела подтверждения ADR-0472.
+- **Что:** код ADR-0472: `RasterSender::snapshot` с билетом `SnapshotTicket` на очереди жизненного
+  цикла слота; копия удержанного образа отдельной отправкой без кадра, в том числе у скрытого окна;
+  `map_async` без ожидания, обратный вызов звонит в дверной звонок исполнителя, срок 2 с;
+  запись ответов слота на четыре места рядом с кольцом расчётов; таблица ожидающих билетов у
+  хоста приложения; поле `keep_image` запроса кадра; ответ `window.screenshot` с переводом в
+  8-битный sRGB. Код флага `CaptureSource::Presented` и абзац спеки flui-driver переписаны на
+  ADR-0472. Снимок слоя, `window.rendered_screenshot` и образы для перетаскивания ждут второй
+  записи.
+- **До кода:** ловушки чтения ADR-0472; каждая держится названным тестом или комментарием:
+  - запрос на входящем ящике слота заменяет прежний того же вида без ответа: только очередь
+    жизненного цикла → `a_full_lifecycle_queue_refuses_busy`, `every_ticket_is_answered_once`;
+  - ответы в кольце расчётов кадров ломают его глубину 1 или 2 и держат кадры: отдельная запись
+    → комментарий у записи ответов в `executor/snapshot.rs`;
+  - простаивающий исполнитель паркуется и не опрашивает устройство →
+    `an_idle_executor_completes_a_pending_map`;
+  - wgpu бросает обратный вызов при `Surface::configure` и оставляет буфер отображённым; буфер не
+    возвращается в пул → `a_dropped_map_callback_times_out_and_drops_its_buffer`;
+  - отказ при `Detach` пишет хозяин: исполнитель отпускает запись слота непрочитанной →
+    `every_ticket_is_answered_once`;
+  - образ недействителен после изменения поверхности, а `Restore` его меняет →
+    `a_snapshot_without_a_retained_image_is_refused_no_image`;
+  - строки копируются блоками, не по байту из отображённой памяти (emilk/egui#9021: задержка
+    3–5 с) → комментарий у распаковки строк;
+  - обе реализации `RasterBackend` (`GpuContext`, `ScriptedSlots`) получают поведение копии,
+    и сценарий `ScriptedSlots` отвечает каждым отказом → `every_ticket_is_answered_once`.
+- **Проверка:** тесты раздела подтверждения ADR-0472; строки `platform-parity.toml` для копии на
+  Windows, macOS, Linux, Android, iOS и в браузере.
 
 ### T13. Одна книга памяти движка: бюджет, один порядок, давление
 
