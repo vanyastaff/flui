@@ -28,6 +28,8 @@
 // Antialiasing and clipping:
 // - The edge is about one device pixel wide at any zoom and under rotation: coverage
 //   comes from the L2 screen-space gradient of the local distance.
+// - A box or a band thinner than one device pixel covers its area: it is drawn
+//   one pixel wide and its coverage scaled (`subpixelShape`, `bandCoverage`).
 // - A rounded-rect clip is evaluated here from the clip table, with no stencil buffer.
 
 // Vertex input (shared unit quad: [0,0] to [1,1])
@@ -159,28 +161,40 @@ fn vs_main(
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Convert UV [0,1] to centered coordinates [-size/2, size/2]
     let p = (in.uv - 0.5) * in.rect_size;
-    let half = in.rect_size * 0.5;
     let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
+    let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
+    let band = in.stroke_width > 0.0;
+    // A box thinner than a device pixel covers its area (`subpixelShape`). An
+    // aliased box keeps its size, so a pixel centre is inside it or not, and
+    // so does a band's box, which the recorder admits only when it is a pixel
+    // across both axes (`bands::spans_device_pixel`); a thin band grows in
+    // `bandCoverage`.
+    let shape = subpixelShape(
+        p,
+        in.rect_size * 0.5,
+        roundedBoxArea(in.rect_size * 0.5, in.corner_radii, is_superellipse),
+    );
+    let half = select(shape.grown, in.rect_size * 0.5, aliased || band);
 
     // Evaluate both distance fields unconditionally so screen-space derivatives
-    // inside `sdfToAlpha` stay in uniform control flow for WebGPU/Tint.
+    // inside `bandCoverage` stay in uniform control flow for WebGPU/Tint.
     let shape_dist = select(
         sdRoundedBox(p, half, in.corner_radii),
         sdRoundedSuperellipse(p, half, in.corner_radii),
         is_superellipse,
     );
     // A positive width draws the band `-w <= d <= 0` (ADR-0427 §1). Its
-    // normal is the shape's up to sign, which `sdfToAlpha` does not read.
-    let dist = concentricBand(shape_dist, in.stroke_width);
+    // normal is the shape's up to sign, which `bandCoverage` does not read.
     let normal = select(
         sdRoundedBoxNormal(p, half, in.corner_radii),
         sdRoundedSuperellipseNormal(p, half, in.corner_radii),
         is_superellipse,
     );
+    let coverage = bandCoverage(shape_dist, in.stroke_width, p, normal);
     let alpha = select(
-        sdfToAlpha(dist, p, normal),
-        step(dist, 0.0),
-        (in.shape_flags & RECT_FLAG_ALIASED) != 0u,
+        select(subpixelCoverage(shape, coverage), coverage, band),
+        step(concentricBand(shape_dist, in.stroke_width), 0.0),
+        aliased,
     );
 
     // Clip coverage via per-segment clip_table (0 = unclipped).

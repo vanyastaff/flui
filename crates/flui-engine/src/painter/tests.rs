@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod band_route;
 mod command_transform;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;

@@ -99,12 +99,29 @@ pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
     (rounded || paint.stroke_join == StrokeJoin::Round).then(|| rrect.inflate(width * 0.5))
 }
 
+/// Whether `rect` spans at least one device pixel across each of its axes
+/// under the drawing transform: its edges `x = left` and `x = right` lie
+/// `width * |det| / |M e_y|` device pixels apart, whatever the rotation or
+/// skew. The band shader draws a band thinner than a pixel one pixel wide
+/// about its centre line (`bandCoverage`, `include/sdf.wgsl`), which covers
+/// the band's area only while the box around it is at least a pixel across;
+/// a thinner box would fold both sides of its ring into one pixel.
+fn spans_device_pixel(state: &GpuStateStack, rect: Rect<f64>) -> bool {
+    let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+    let det = (m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x).abs();
+    let across_x = rect.width() * det / m.y_axis.x.hypot(m.y_axis.y);
+    let across_y = rect.height() * det / m.x_axis.x.hypot(m.x_axis.y);
+    across_x >= 1.0 && across_y >= 1.0
+}
+
 impl DrawBatcher {
     /// Records the band of `width` local units inside `outer`, whose
     /// corners are circular. On the grid both edges go through
     /// [`GpuStateStack::fit_ring`] (ADR-0425 §4) and the band is recorded
     /// only when the four fitted insets are one width; `false` when it is
-    /// not, so the caller keeps its tessellated route.
+    /// not, so the caller keeps its tessellated route. Off the grid, a box
+    /// less than one device pixel across an axis keeps the tessellated route
+    /// too ([`spans_device_pixel`]).
     pub(super) fn try_record_concentric_band(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -150,6 +167,7 @@ impl DrawBatcher {
                 )
                 .band(band_units as f32)
             }
+            Err(_) if !spans_device_pixel(state, outer.rect) => return false,
             Err(route) => {
                 let Some(instance) = super::shapes::affine_rect_instance(
                     target.segment,

@@ -85,13 +85,12 @@ fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
-    let field = ellipticalRoundedBoxField(
+    let raw_box_alpha = ellipticalRoundedBoxCoverage(
         centered_pos,
         img_u.bounds.zw * 0.5,
         img_u.corner_radii,
         img_u.corner_radii_y,
     );
-    let raw_box_alpha = sdfToAlpha(field.x, centered_pos, field.yz);
     let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & 4u) != 0u);
 
     let canvas_pt = in.local_pos + img_u.bounds.xy;

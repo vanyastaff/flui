@@ -105,10 +105,14 @@ fn vertexStage(
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // Evaluate derivatives in uniform control flow before per-fragment tile/stop branches.
     let centered_pos = in.local_pos - in.rect_size * 0.5;
-    let field = ellipticalRoundedBoxField(centered_pos, in.rect_size * 0.5, in.corner_radii, in.corner_radii_y);
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
-        sdfToAlpha(field.x, centered_pos, field.yz),
+        ellipticalRoundedBoxCoverage(
+            centered_pos,
+            in.rect_size * 0.5,
+            in.corner_radii,
+            in.corner_radii_y,
+        ),
     );
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,

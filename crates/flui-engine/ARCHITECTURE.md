@@ -586,6 +586,18 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   an optimisation. Fractional `Plus` always takes the portable path. Scratch textures crop to
   conservative bounds and the scissor, keeping the attachment's 2×2 derivative grid, and each
   logical primitive composites before the next overlapping one.
+- **An analytic shape covers its area at any size.** The SDF edge (`sdfToAlpha`) is one device
+  pixel wide, so a shape thinner than that would tend to half coverage. A rectangle, rounded
+  rectangle or oval with an axis under a device pixel is drawn one pixel across on that axis and
+  its coverage scaled by its true area over the drawn one (`subpixelShape`); a shape under two
+  pixels on both axes blends toward a point whose area spreads over the pixels around its centre
+  (`point_coverage`), so a dot sums to its area at every phase. A band under a pixel is drawn one
+  pixel wide about its centre line and scaled by its width (`bandCoverage`); `bands.rs` sends a
+  band whose box is under a pixel across to the tessellated route, since the grown band would
+  cross the box's centre. Readbacks against the exact area in each pixel:
+  `a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
+  `a_circle_or_oval_thinner_than_a_pixel_covers_its_area`; the route:
+  `a_band_is_an_instance_only_around_a_box_a_pixel_across`.
 - **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
   `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
