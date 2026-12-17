@@ -30,10 +30,12 @@ mod tests {
     use super::kernel_radius;
 
     /// The full-resolution Gaussian taps, the halved Gaussian's and the Dual
-    /// Kawase pyramid's reach stay inside what `read_closure` declares for a
-    /// backdrop in every tile mode, which addresses its edge at the read; a
-    /// layer's blur whose tile mode is not `Decal` fills its whole demand and
-    /// is `Closure::Unbounded`.
+    /// Kawase pyramid's reach (the blurs `ImageFilter::desired_kawase_levels`
+    /// sends to the pyramid: near-isotropic past 12 with `Decal` or `Clamp`
+    /// edges, at the shallowest depth from 3 to 5 that draws the sigma) stay
+    /// inside what `read_closure` declares for a backdrop in every tile mode,
+    /// which addresses its edge at the read; a layer's blur whose tile mode is
+    /// not `Decal` fills its whole demand and is `Closure::Unbounded`.
     #[test]
     fn the_renderer_kernel_stays_inside_read_closure() {
         let bounds = Rect::from_xywh(100.0, 100.0, 50.0, 50.0);

@@ -52,7 +52,7 @@
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана, кроме защиты глифов по отправке (код ADR-0305 §1, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
@@ -995,6 +995,26 @@
   - комментарий `the_renderer_kernel_stays_inside_read_closure` называет порог sigma 4, в коде 12
     (`DUAL_KAWASE_MIN_SIGMA`).
 - **Проверка:** `tools/prose-check.sh`; поиск каждого старого имени по `crates/` и `docs/` пуст.
+- **Сделано:** записи сведены с кодом:
+  - `SurfaceLost` и `SurfaceValidation` в `error.rs` описывают разбор `classify`: кадр не показан,
+    слот получает следующее поколение (`SurfaceStale`);
+  - `Critical` в «Idle and memory release» и в `FramePainter::reclaim` перечисляет то, что
+    опустошается, и то, что остаётся (встроенные конвейеры, внешние текстуры, удерживаемая цель);
+  - кэш изображений назван кэшем вытеснения по размеру (`resources.rs`, `texture_cache.rs`,
+    «Frame-aged pools» в `ARCHITECTURE.md`), `LRU` остался за атласом глифов и малыми кэшами;
+  - `docs/gaps.md`: долг импортов внешних поверхностей живёт в записи ADR-0444 §7, запись о
+    DMA-BUF и DXGI называет P010, запись о пределах движка говорит о масках без атласа, запись о
+    сырых замках называет `flui-engine`;
+  - комментарии о плитке SSAA, о модуле `pipeline_cache`, файлах `profiler.rs` и
+    `testing/inspect.rs`, порог сигмы 12 в комментарии теста размытия и «Performance Notes» в
+    `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
+    `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
+    исправила T1.
+- **Не сделано:** запись ADR-0067 (поправка ADR-0305 §1) верна, код нет: `GlyphAtlas::end_frame`
+  идёт раз на показанный кадр, и защита `last_used >= frame` держит только текущий счётчик, так что
+  окно B вытесняет глифы, которые окно A рисовало в последнем кадре. Штамп отправки и защита
+  последнего показанного кадра строятся кодом (`resources/glyph_atlas.rs`, `frame/encode_worker.rs`)
+  остаются открытыми в T23; запись остаётся как есть.
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 

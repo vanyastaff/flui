@@ -2899,7 +2899,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
             }),
         ),
         (
-            "filled path (a supersampled tile)",
+            "filled path",
             Box::new(move |canvas: &mut Canvas| {
                 canvas.draw_path(&triangle(), &Paint::fill(Color::BLUE));
             }),
