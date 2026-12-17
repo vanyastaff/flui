@@ -25,6 +25,8 @@ mod layout;
 mod layout_inputs;
 mod leader_watch;
 mod paint;
+mod paint_panic;
+mod paint_poison;
 mod pass;
 mod placement;
 mod poison;
@@ -46,6 +48,7 @@ pub use counters::PipelineCounters;
 pub use hit_query::HitQuery;
 pub(crate) use leader_watch::LeaderWatches;
 pub use leader_watch::{LeaderGeometry, LeaderWatch};
+pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
 pub use pass::FramePass;
 pub use placement::PresentedPlacement;
 #[cfg(any(test, feature = "testing"))]
@@ -201,6 +204,15 @@ pub struct PipelineOwner {
     /// counters and poison flags per node, owned here (not per-node) so a
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
+
+    /// The render objects whose paint panicked and has not succeeded since: the paint walk
+    /// fills their boxes and leaves their subtrees out until their own state changes
+    /// (ADR-0478 §3). See [`paint_poison::PaintPoison`].
+    paint_poison: paint_poison::PaintPoison,
+
+    /// The paint panics committed and not yet taken
+    /// ([`take_paint_panics`](Self::take_paint_panics)).
+    paint_panics: paint_panic::PaintPanicQueue,
 
     /// The baselines parents' layouts read across a relayout boundary, which
     /// a relayout root's walk compares to mark the reader of a moved line
@@ -952,9 +964,10 @@ mod tests {
     // ========================================================================
     //
     // Verifies that a render object panicking inside a third-party trait
-    // call (paint, perform_layout_raw) surfaces as
-    // RenderError::Poisoned rather than aborting the process, and that
-    // the owner remains usable for a subsequent frame.
+    // call does not abort the process: a `perform_layout_raw` panic surfaces
+    // as RenderError::Poisoned, a paint panic fills the node's box and is
+    // reported (ADR-0478), and the owner remains usable for a subsequent
+    // frame.
 
     /// Direct (non-RenderBox) RenderObject<BoxProtocol> impl whose
     /// `paint` method panics on demand. Used by the catch_unwind tests
@@ -962,7 +975,7 @@ mod tests {
     ///
     /// We bypass the RenderBox blanket impl (whose paint is a no-op)
     /// because we want to exercise the actual third-party paint call
-    /// site the pipeline owner wraps in `catch_unwind`.
+    /// site the pipeline owner catches.
     #[derive(Debug)]
     struct PanickingPaintBox {
         size: flui_foundation::geometry::Size,
@@ -1089,14 +1102,14 @@ mod tests {
         }
     }
 
-    // Panic containment matrix: paint panics and render-entry layout panics become
-    /// poisoned errors and leave the owner usable.
+    /// Panic containment matrix: a paint panic is contained in its frame and reported, and a
+    /// render-entry layout panic becomes a poisoned error; each leaves the owner usable.
     #[test]
     fn frame_panic_containment_matrix() {
         let cases: &[(&str, fn())] = &[
             (
-                "test_run_frame_catches_paint_panic",
-                test_run_frame_catches_paint_panic,
+                "test_run_frame_contains_a_paint_panic",
+                test_run_frame_contains_a_paint_panic,
             ),
             (
                 "test_render_entry_layout_catches_panic",
@@ -1259,7 +1272,7 @@ mod tests {
 
     fn recursive_layout_retires_text_and_recovers(sliver: bool, payload: RecursiveLayoutPayload) {
         use crate::constraints::SliverGeometry;
-        use crate::error::{PoisonPhase, RenderError};
+        use crate::error::RenderError;
 
         let captured = Rc::new(std::cell::Cell::new(SliverGeometry::ZERO));
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
@@ -1302,13 +1315,7 @@ mod tests {
                 "host reports its failed descendant geometry"
             );
         } else {
-            assert!(matches!(
-                result,
-                Err(RenderError::Poisoned {
-                    phase: PoisonPhase::Layout,
-                    ..
-                })
-            ));
+            assert!(matches!(result, Err(RenderError::Poisoned { .. })));
         }
         owner.render_tree_mut().remove_recursive(root);
         let replacement = install(&mut owner, RecursiveLayoutPayload::Healthy);
@@ -1331,12 +1338,13 @@ mod tests {
         }
     }
 
-    /// A panicking `paint` call must surface as
-    /// `RenderError::Poisoned { phase: PoisonPhase::Paint, .. }` and not
-    /// abort. The owner must remain usable for a subsequent frame.
-    fn test_run_frame_catches_paint_panic() {
+    /// A panicking `paint` call is contained in its frame: the frame commits,
+    /// and the owner hands over one report naming the node. The owner stays
+    /// usable: a paint mark of the node paints it once more, and the panic of
+    /// the same failure streak queues no second report.
+    fn test_run_frame_contains_a_paint_panic() {
         use crate::constraints::BoxConstraints;
-        use crate::error::{PoisonPhase, RenderError};
+        use crate::pipeline::PaintPanicSite;
 
         // Silence the default panic hook for the duration of this test
         // so cargo test output isn't polluted by the intentional panic.
@@ -1358,23 +1366,20 @@ mod tests {
 
         std::panic::set_hook(prev);
 
-        // The frame produces an error of the Poisoned variant.
-        let err = result
-            .expect_err("paint should panic, surface as Err")
-            .into_error();
-        match err {
-            RenderError::Poisoned { phase, .. } => {
-                assert_eq!(phase, PoisonPhase::Paint, "phase should be Paint");
-            }
-            other => panic!("expected RenderError::Poisoned, got {other:?}"),
-        }
+        result.expect("a paint panic is contained in its frame");
+        let taken = owner.take_paint_panics();
+        assert_eq!(taken.panics.len(), 1, "one report: {taken:?}");
+        assert_eq!(taken.panics[0].render_id, root_id);
+        assert_eq!(taken.panics[0].render_object, "PanickingPaintBox");
+        assert_eq!(taken.panics[0].site, PaintPanicSite::Paint);
+        assert_eq!(
+            taken.panics[0].payload_text.as_deref(),
+            Some("PanickingPaintBox::paint_raw -- intentional test panic")
+        );
+        assert_eq!(taken.unreported, 0);
 
-        // Owner is reusable for a subsequent frame -- it's back at <Idle>
-        // and another `run_frame` call must not panic. We re-mark the
-        // panicking node dirty to force the paint path to run again,
-        // since the first frame already cleared its paint dirty flag.
-        // The second frame must hit the panic site once more and
-        // surface the same Err(Poisoned).
+        // A paint mark of the node is an invalidation of its own: the next
+        // frame paints it again, which panics again in the same streak.
         owner.mark_needs_paint(root_id);
 
         let prev = std::panic::take_hook();
@@ -1382,17 +1387,19 @@ mod tests {
         let second_result = scene.run_frame(&mut owner);
         std::panic::set_hook(prev);
 
-        let _second_err =
-            second_result.expect_err("re-marked paint should hit the panicking node again");
+        second_result.expect("the repeated panic is contained too");
+        assert!(
+            owner.take_paint_panics().panics.is_empty(),
+            "a streak is reported once"
+        );
 
-        // The owner is still at Idle after the second frame and can be
-        // dropped cleanly -- the catch_unwind plumbing has not left any
-        // resources poisoned.
+        // The owner is back at Idle after the second frame and can be
+        // dropped cleanly.
         drop(owner);
     }
 
     /// A panicking `perform_layout_raw` surfaces as
-    /// `RenderError::Poisoned { phase: PoisonPhase::Layout, .. }` through
+    /// `RenderError::Poisoned { .. }` through
     /// `RenderEntry::layout`. This verifies the catch_unwind wrapper on
     /// the layout call site.
     ///
@@ -1410,7 +1417,7 @@ mod tests {
     }
 
     fn render_entry_layout_catches_text_panic(render_object: PanickingLayoutBox) {
-        use crate::error::{PoisonPhase, RenderError};
+        use crate::error::RenderError;
         use crate::storage::RenderEntry;
         use flui_foundation::geometry::Size;
 
@@ -1433,8 +1440,8 @@ mod tests {
 
         let err = result.expect_err("perform_layout_raw should panic, surface as Err");
         match err {
-            RenderError::Poisoned { phase, .. } => {
-                assert_eq!(phase, PoisonPhase::Layout, "phase should be Layout");
+            RenderError::Poisoned { render_object } => {
+                assert_eq!(render_object, "PanickingLayoutBox");
             }
             other => panic!("expected RenderError::Poisoned, got {other:?}"),
         }

@@ -803,7 +803,7 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
   `OpenError::Panicked` with its text.
 - An installed window is answered at the owner turn after its first frame (`Mounting`): the
   frame-failure handler beside the configuration's (`install_frame_failure_handler_beside`)
-  keeps a panic its tree recovered from before that frame (`FirstMount`), which fails the open
+  keeps a panic its tree recovered from before that frame ended, or a render object's paint panic of that frame (`FirstMount`, ADR-0478 §5), which fails the open
   as `OpenError::Panicked` and closes the window; otherwise the table hears `installed`, and
   `installed` then `closed` when the window closed first. That frame is the first wake of
   `DesktopFrameDriver::turn` that pumps the window's UI runtime, whether the pump returns or

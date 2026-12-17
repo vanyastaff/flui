@@ -1162,8 +1162,8 @@ impl DrawBatcher {
     /// The tessellated outline — fill, stroke or dashed stroke, in local
     /// space — is the coverage; the gradient pipeline evaluates the shader
     /// where it lands, under the current transform, clip and blend mode,
-    /// exactly as it does for a rounded box. The outline is aliased, like the
-    /// solid tessellated route outside SSAA.
+    /// exactly as it does for a rounded box. The outline is antialiased, like
+    /// the solid tessellated route, by the content target's four samples.
     ///
     /// Undashed outlines share the solid route's path cache: an entry is
     /// local geometry, independent of how it is painted.

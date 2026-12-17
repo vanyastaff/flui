@@ -50,8 +50,8 @@ pub(crate) mod window_test_support;
 pub use config::{AppConfig, DiagnosticsProfile, MotionOverride, PointerResampling};
 pub use flui_runtime::frame_failure::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure,
-    SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, PaintPanicSite, PanicText,
+    SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
 };
 pub use flui_runtime::owner_turn::CloseRequestHandler;
 #[cfg(not(target_os = "ios"))]

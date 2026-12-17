@@ -47,7 +47,7 @@
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), предложен | не начата | нет |
-| T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), предложен | не начата | нет |
+| T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
@@ -55,7 +55,7 @@
 | T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
-| T26. Одна таблица режимов смешивания | EC23 | не нужен | не начата | нет |
+| T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
 | T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
@@ -845,7 +845,8 @@
   - очередь отчётов без предела: 10 000 паникующих узлов дают 10 000 текстов
     → `paint_panic_reports_are_bounded_per_take`;
   - текст полезной нагрузки переживает выборку под `FrameFailureDetail::Redacted`
-    → строка release-политики в `a_paint_panic_fills_its_box_and_presents_the_frame`;
+    → `a_paint_panic_report_keeps_its_text_under_verbatim_only` (строки `Verbatim` и `Redacted`
+    в рантайме, где политика применяется);
   - свидетели первого монтирования сопоставляют только `RecoveredPanic`, и окно с паникой
     покраски на первом кадре открывается на одном хосте и падает на другом
     → `a_window_whose_first_frame_paint_panics_fails_its_open` на `flui-app` и `flui-testing`;
@@ -858,12 +859,16 @@
   - набор тестов отката ADR-0258 §6 теряет драйвер и проходит впустую, когда кадр больше не
     падает: новый драйвер (паника в сегменте Tail или Scene) роняет каждую попытку без новой
     отметки, и тесты проверяют рост серии
-    → `a_repeating_paint_panic_backs_off_but_keeps_retrying` под новым именем и комментарий у
+    → `a_repeating_frame_failure_backs_off_but_keeps_retrying` и комментарий у
     драйвера в `crates/flui-testing/tests/headless_host.rs`;
   - тесты проваленного прохода роняют его паникой подписчика после фиксации и не проверяют
     ничего из отказа
-    → `a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update` и соседи проверяют, что
+    → `a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update` и соседи проверяют, что
     очередь покраски сохранилась.
+- **Сделано:** тесты таблицы Targets ADR-0478 (имена разрешаются на `HEAD`), сценарий
+  `a_counter_beside_a_panicking_painter_keeps_updating`; записи раздела Confirmation переписаны
+  под новое правило. Заливка проверяется в той сборке, где идёт тест: `error_fill()` выбирает
+  цвет по `debug_assertions`, и строки отладочной и релизной заливки в одном прогоне не сойдутся.
 - **Проверка:** таблица Targets ADR-0478 и сценарий `flui-testing` с паникующим художником
   рядом со счётчиком, который анимируется дальше, а тест берёт один отчёт; файлы
   `crates/flui-rendering/perf/baseline/` без поднятых чисел
@@ -1074,6 +1079,28 @@
   того же перечисления, что `blend_state_for`.
 - **Проверка:** `blend_oracle.rs`, `coverage_blend_readback.rs`, `gradient_blend_readback.rs`
   без правки ожиданий; тест, что номер каждого режима в WGSL совпадает с Rust.
+- **Сделано:** номер режима в шейдере это индекс объявления варианта `BlendMode`
+  (`shaders::blend_mode_number`, `src/shaders/blend_mode.rs`); `blend_math.wgsl` объявляет
+  константу `BLEND_*` на режим и пишет каждую формулу один раз: `blend_composite` (любой режим),
+  `blend_porter_duff` с множителями `blend_porter_duff_factors`, `blend_porter_duff_covered`
+  (составление с покрытием без деления), `blend_advanced` с `blend_separable` и
+  `blend_non_separable`. `advanced_blend.wgsl`, `color_filter.wgsl` и `portable_coverage.wgsl`
+  (теперь модуль WESL) вызывают их; `mode_to_u32`, `blend_mode_to_u32` и `mode_index` удалены.
+  Тест `shaders::blend_mode::tests::every_blend_mode_has_one_number_in_wgsl_and_rust` читает
+  константы из встроенного текста `blend_math.wgsl` и названных конвейеров (`ADVANCED_BLEND`,
+  `MODE`, `TEXTURE_FILTERED`, `TEXTURE_FILTERED_ISOLATION`, `PORTABLE_COVERAGE`), требует хотя бы
+  одну в каждом, падает на объявлении, которое не разобрал, и падает, если поменять местами два
+  номера; `a_blend_mode_number_is_its_declaration_index` держит порядок.
+  `tests::mode_filter_readback::a_mode_filter_matches_the_cpu_blend_for_every_mode` сверяет слой
+  и изображение с фильтром каждого из 29 режимов с `Color::blend` на полупрозрачных цветах;
+  `a_modulate_filter_clamps_an_extended_range_destination` держит зажим: фильтр `ColorFilter::Mode`
+  зажимает в `[0, 1]` и Modulate, как остальные режимы, а прежде его произведение над
+  назначением выше 1.0 (цель с плавающей точкой) оставалось выше 1.0.
+  `replay::portable_coverage::tests::an_advanced_mode_is_refused_by_the_coverage_composite` держит
+  отказ составления с покрытием для расширенного режима. Ожидания трёх наборов не правились;
+  `cargo heli nextest run -p flui-engine --features testing` проходит, кроме
+  `tracks::the_raster_thread_draws_a_spring_while_the_owner_is_blocked`, который на этом
+  Windows-хосте падает и без правки.
 
 ### T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас
 

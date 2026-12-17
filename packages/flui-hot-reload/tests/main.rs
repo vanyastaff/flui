@@ -16,6 +16,10 @@ mod plugin_pipeline_text;
 #[path = "plugin_pipeline_layout.rs"]
 mod plugin_pipeline_layout;
 
+#[cfg(feature = "app-plugin")]
+#[path = "plugin_pipeline_paint_panic.rs"]
+mod plugin_pipeline_paint_panic;
+
 #[path = "refused_entries.rs"]
 mod refused_entries;
 

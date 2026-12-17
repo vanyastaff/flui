@@ -383,6 +383,32 @@ impl UiRuntime {
         self.frame_failure_detail.set(detail);
     }
 
+    /// Fails every frame of `presentation` in its Scene segment while `fails`
+    /// is set, as a panic there does: the frame is dropped, the runtime marks
+    /// the presentation for a full repaint and arms its retry, so each attempt
+    /// drops again without a new mark until `fails` clears. The driver of a
+    /// test of the dropped frame's retry and backoff (ADR-0258 §6), since a
+    /// render object's paint panic drops no frame (ADR-0478). An unknown
+    /// presentation is left alone.
+    #[cfg(feature = "testing")]
+    pub fn fail_scene_for_test(
+        &self,
+        presentation: flui_foundation::PresentationId,
+        fails: std::rc::Rc<std::cell::Cell<bool>>,
+    ) {
+        if let Some(state) = self.presentations.get(presentation) {
+            state.set_segment_probe(
+                crate::frame_failure::SegmentPhase::Scene,
+                Some(Box::new(move |_| {
+                    assert!(
+                        !fails.get(),
+                        "the test fails this frame in its Scene segment"
+                    );
+                })),
+            );
+        }
+    }
+
     /// The UI runtime's frame-failure text-retention policy.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
@@ -650,6 +676,31 @@ impl UiRuntime {
                     panic_message = %message,
                     context = %context_text,
                     "lifecycle panic contained; frame continued for this presentation"
+                );
+            }
+            FrameFailureKind::PaintPanic {
+                render_object,
+                render_id,
+                site,
+                message,
+                internal_invariant,
+                context,
+                unreported,
+            } => {
+                let context_text = detail.context_text(context);
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    internal_invariant,
+                    render_object,
+                    render_id = render_id.as_u64(),
+                    %site,
+                    panic_message = %message,
+                    context = %context_text,
+                    unreported,
+                    "render object paint panic contained; its box is filled and its subtree \
+                     left out until it is marked again"
                 );
             }
             FrameFailureKind::CallbackPanic {

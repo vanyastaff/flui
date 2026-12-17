@@ -1,6 +1,6 @@
 // Per-pixel ColorFilter::Mode uses shared color_filter arithmetic.
 // Input is a premultiplied layer texel; the filter color is straight sRGB.
-// Blend IDs are encoded by mode::blend_mode_to_u32 (id 14 is unused).
+// The blend mode is `shaders::blend_mode_number` of the filter's mode.
 
 // ─── Uniforms ─────────────────────────────────────────────────────────────────
 
@@ -17,7 +17,7 @@ import package::color_filter::filter_mode;
 struct ModeUniforms {
     /// Filter color in straight sRGB [r, g, b, a] (SRC for the blend).
     color: vec4<f32>,
-    /// Blend mode index — must match `blend_mode_to_u32` in Rust.
+    /// Blend mode number, `shaders::blend_mode_number` of the filter's mode.
     blend_mode: u32,
     _pad0: u32,
     _pad1: u32,

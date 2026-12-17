@@ -194,6 +194,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.counts.nodes_painted += 1;
     }
 
+    /// Whether the pass before this one committed. A pass that unwound spent
+    /// the flags of the nodes it reached, so a flag no longer tells whether a
+    /// node was invalidated since the last commit.
+    pub(super) fn after_commit(&self) -> bool {
+        self.keep_chunks
+    }
+
     /// Starts `owner`'s paint into the innermost content, `clean` when its
     /// chunks keep their recordings by its flags alone; any other paint keeps a
     /// chunk only when its run draws as the previous one.

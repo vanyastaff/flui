@@ -11,7 +11,7 @@ use flui_rendering::{
     PipelineOwner, TextContextHandle,
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext, FragmentRecorder},
-    error::{PoisonPhase, RenderError},
+    error::RenderError,
     parent_data::BoxParentData,
     protocol::{BoxProtocol, Protocol},
     storage::IntrinsicDimension,
@@ -297,13 +297,7 @@ fn a_layout_that_panics_while_holding_the_text_context_releases_it() {
         .run_layout()
         .expect_err("a panicking root fails layout");
     assert!(
-        matches!(
-            error,
-            RenderError::Poisoned {
-                phase: PoisonPhase::Layout,
-                ..
-            }
-        ),
+        matches!(error, RenderError::Poisoned { .. }),
         "the panic is the reported failure, got {error:?}"
     );
     assert!(

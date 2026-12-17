@@ -5,19 +5,23 @@
 //! Each case starts a display server of its own (a headless Weston, an Xvfb,
 //! or the scripted Wayland compositor of `flui-native`'s testing kit) and runs
 //! the application in a child process of this binary whose session names only
-//! that server. The child opens its main window, quits once the window paints
-//! its first frame (or, told so, after a span with a still or an animating
-//! window), and reports the host `current_platform` started, which it reads
-//! from that function's own diagnostic. The case checks the child exited
-//! cleanly on the expected host.
+//! that server. The child opens its main window, which quits once it paints
+//! its first frame unless the case asks for a still or an animating window;
+//! such a window stays until the case closes the child's input ([`child`] has
+//! the combinations). The child reports the host
+//! `current_platform` started, which it reads from that function's own
+//! diagnostic, and the case checks the child exited cleanly on the expected
+//! host.
 //!
 //! A missing Weston or Xvfb skips the case, and fails it where
 //! `FLUI_REQUIRE_WAYLAND` is set, as for the native Wayland suites.
 
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_app::{AppConfig, AppHandle, Application};
@@ -42,14 +46,31 @@ const CHILD_CASE: &str = "native_linux_child";
 /// How long the child may take to start, paint and quit.
 const CHILD_BUDGET: Duration = Duration::from_secs(90);
 
-/// Set in the child's environment to a number of milliseconds: the child's
-/// window animates without end, and the application asks to quit that long
-/// after it is ready, from another thread.
-const QUIT_AFTER: &str = "FLUI_NATIVE_LINUX_QUIT_AFTER_MS";
+/// Set in the child's environment: the application asks to quit once its
+/// standard input closes, which a thread of the child waits for in one
+/// blocking read. It chooses no window: without [`STILL`] or [`ANIMATE`] the
+/// window quits on its first paint.
+const QUIT_AT_EOF: &str = "FLUI_NATIVE_LINUX_QUIT_AT_EOF";
 
-/// Set in the child's environment beside [`QUIT_AFTER`]: the child's window
-/// shows a still color instead of an animation.
+/// Set in the child's environment beside [`QUIT_AT_EOF`]: the child's window
+/// shows a still color.
 const STILL: &str = "FLUI_NATIVE_LINUX_STILL";
+
+/// Set in the child's environment beside [`QUIT_AT_EOF`]: the child's window
+/// animates without end.
+const ANIMATE: &str = "FLUI_NATIVE_LINUX_ANIMATE";
+
+/// Set in the child's environment: the child prints [`WARMED_LINE`] each time
+/// the engine's pipeline warm-up reports it has built every order it was
+/// given.
+const REPORT_WARMUP: &str = "FLUI_NATIVE_LINUX_REPORT_WARMUP";
+
+/// The line the child prints for each report of the pipeline warm-up.
+const WARMED_LINE: &str = "native-linux pipeline warm-up idle";
+
+/// The target of the engine's report that its pipeline warm-up has built every
+/// order and waits for the next, which the worker thread sends.
+const WARMUP_TARGET: &str = "flui_engine::pipelines::warmup";
 
 /// Every display server variable a session can name; the child's session
 /// names only the server its case started.
@@ -79,10 +100,15 @@ pub(crate) fn an_app_runs_on_the_native_wayland_host() {
 /// frame callback, as for a minimized window or one on a hidden workspace)
 /// still turns its owner thread. Its window animates, so the host asks it for
 /// a frame once per callback grace, each a present on a swapchain whose last
-/// frame was never shown; none of them waits for the compositor, so the quit
-/// the application asks for four seconds after it is ready is carried out.
-/// The child draws through Vulkan, whose `Fifo` present on Wayland waits for
-/// that frame callback.
+/// frame was never shown; none of them waits for the compositor, so the
+/// compositor is handed frame after frame, and the quit the application is
+/// asked for after the third is carried out. The child draws through Vulkan,
+/// whose `Fifo` present on Wayland waits for that frame callback.
+///
+/// The graces double from one second, so the third frame comes three seconds
+/// after the first at the earliest, and the first waits for the pipelines the
+/// engine's warm-up builds on lavapipe: the case waits for the frames rather
+/// than a span counted from the application's start.
 ///
 /// The window is drawn on the raster thread, where the Wayland host places
 /// its executor (ADR-0305 §10), and presents one frame per frame callback:
@@ -100,17 +126,22 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
     let lavapipe = lavapipe();
     let compositor = ScriptedCompositor::start(Offer::default().withhold_frame_callbacks())
         .expect("the compositor starts");
-    let child = run_child(
-        &[
-            ("WAYLAND_DISPLAY", path_text(compositor.socket())),
-            (QUIT_AFTER, "4000"),
-            ("WGPU_BACKEND", "vulkan"),
-            ("VK_DRIVER_FILES", lavapipe),
-            ("VK_ICD_FILENAMES", lavapipe),
-        ],
-        Duration::from_secs(45),
-    );
-    assert_host(&child, "Wayland");
+    let mut child = spawn_child(&[
+        ("WAYLAND_DISPLAY", path_text(compositor.socket())),
+        (QUIT_AT_EOF, "1"),
+        (ANIMATE, "1"),
+        ("WGPU_BACKEND", "vulkan"),
+        ("VK_DRIVER_FILES", lavapipe),
+        ("VK_ICD_FILENAMES", lavapipe),
+    ]);
+    let started = Instant::now();
+    while compositor.heard().frames < 3 && started.elapsed() < CHILD_BUDGET {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The child quits once its input closes.
+    drop(child.stdin.take());
+    let output = finish_child(child, Duration::from_secs(45));
+    assert_host(&output, "Wayland");
     let heard = compositor.heard();
     assert!(
         heard.frames >= 3 && heard.withheld >= heard.frames,
@@ -126,6 +157,11 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
 /// timeout sleeps a thousand times.
 const IDLE_WAKEUPS_PER_SECOND: u64 = 25;
 
+/// The longest [`an_idle_window_draws_no_frame_and_sleeps`] waits for the
+/// pipeline warm-up to report it has built every order; lavapipe on a loaded
+/// runner takes seconds.
+const WARMUP_BUDGET: Duration = Duration::from_secs(90);
+
 /// An application whose still window the compositor maps, focuses, hovers,
 /// suspends and shows again draws its first frame and no other, and once
 /// nothing happens its threads sleep. A real compositor tells the surface its
@@ -134,6 +170,13 @@ const IDLE_WAKEUPS_PER_SECOND: u64 = 25;
 /// frame drawn for it would be the same pixels. Fails when a window shown
 /// again repaints its tree (a restored presentation re-dirtying its root), or
 /// when the idle loop wakes on a timer.
+///
+/// The window's slot orders the engine's warm-up of every pipeline its format
+/// may draw with (ADR-0420 §2), the warm-up's one order in this application:
+/// seconds of compiling on lavapipe that end on their own. The quiet span
+/// starts once the warm-up reports it has built that order and waits for the
+/// next, so it measures the application with nothing left to do; a warm-up
+/// that never reports fails the case.
 pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     use flui_native::testing::wayland_compositor::{
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
@@ -141,14 +184,16 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
 
     let lavapipe = lavapipe();
     let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
-    let child = spawn_child(&[
+    let mut child = spawn_child(&[
         ("WAYLAND_DISPLAY", path_text(compositor.socket())),
-        (QUIT_AFTER, "15000"),
+        (QUIT_AT_EOF, "1"),
         (STILL, "1"),
+        (REPORT_WARMUP, "1"),
         ("WGPU_BACKEND", "vulkan"),
         ("VK_DRIVER_FILES", lavapipe),
         ("VK_ICD_FILENAMES", lavapipe),
     ]);
+    let mut lines = OutputLines::follow(&mut child);
     let started = Instant::now();
     while compositor.heard().frames == 0 && started.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
@@ -171,12 +216,23 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
         std::thread::sleep(Duration::from_millis(300));
     }
     std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        lines.wait_for(WARMED_LINE, WARMUP_BUDGET),
+        "the pipeline warm-up did not report within {WARMUP_BUDGET:?} that it had built every \
+         order: it never finishes, or its report left {WARMUP_TARGET}; the child wrote {:?}",
+        lines.read
+    );
     let quiet = Duration::from_secs(2);
-    let before = voluntary_switches(child.id());
+    let before = ThreadSwitches::of(child.id());
     std::thread::sleep(quiet);
-    let wakeups = voluntary_switches(child.id()).saturating_sub(before);
+    let woke = ThreadSwitches::of(child.id()).since(&before);
+    let wakeups: u64 = woke.iter().map(|sleeps| sleeps.count).sum();
+    let by_thread: Vec<String> = woke.iter().map(ThreadSleeps::to_string).collect();
     let heard = compositor.heard();
-    let output = finish_child(child, CHILD_BUDGET);
+    // The child quits once its input closes.
+    drop(child.stdin.take());
+    let mut output = finish_child(child, CHILD_BUDGET);
+    output.stdout = lines.finish();
     assert_host(&output, "Wayland");
     assert_eq!(
         (heard.frames, heard.frame_callbacks),
@@ -185,23 +241,192 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     );
     assert!(
         wakeups <= IDLE_WAKEUPS_PER_SECOND * quiet.as_secs(),
-        "the idle application woke {wakeups} times in {quiet:?}"
+        "the idle application woke {wakeups} times in {quiet:?}, by thread: {by_thread:?}\n{}",
+        describe(&output)
     );
 }
 
-/// How many times the threads of process `pid` gave up the CPU of their own
-/// accord: went to sleep, each to be woken later.
-fn voluntary_switches(pid: u32) -> u64 {
-    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the child's threads");
-    tasks
-        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("status")).ok())
-        .filter_map(|status| {
-            status.lines().find_map(|line| {
-                line.strip_prefix("voluntary_ctxt_switches:")
-                    .and_then(|count| count.trim().parse::<u64>().ok())
+/// The child's standard output, read line by line as the child writes it.
+struct OutputLines {
+    lines: mpsc::Receiver<String>,
+    /// The lines taken so far.
+    read: Vec<String>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+impl OutputLines {
+    /// Takes `child`'s piped output and reads it on a thread of its own.
+    fn follow(child: &mut Child) -> Self {
+        let output = child.stdout.take().expect("the child's output is piped");
+        let (send, lines) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            lines,
+            read: Vec::new(),
+            reader,
+        }
+    }
+
+    /// Waits, bounded by `budget`, for a line that holds `needle`, and
+    /// answers whether one came.
+    fn wait_for(&mut self, needle: &str, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(line) = self.lines.recv_timeout(left) else {
+                return false;
+            };
+            let found = line.contains(needle);
+            self.read.push(line);
+            if found {
+                return true;
+            }
+        }
+    }
+
+    /// Everything the child wrote, once it has exited.
+    fn finish(mut self) -> Vec<u8> {
+        self.reader
+            .join()
+            .expect("the reader ends with the child's output");
+        self.read.extend(self.lines.try_iter());
+        self.read
+            .iter()
+            .flat_map(|line| [line.as_bytes(), b"\n"])
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
+/// The threads of a process by thread id, each with how many times it gave up
+/// the CPU of its own accord: went to sleep, each to be woken later.
+struct ThreadSwitches(BTreeMap<u32, ThreadSleeps>);
+
+/// One thread's sleeps, under its name, and the kernel function it sleeps in
+/// (`wchan`): `futex_wait_queue`, `do_poll`, `ep_poll`, `hrtimer_nanosleep`.
+struct ThreadSleeps {
+    name: String,
+    count: u64,
+    sleeps_in: String,
+}
+
+impl std::fmt::Display for ThreadSleeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} in {}", self.name, self.count, self.sleeps_in)
+    }
+}
+
+impl ThreadSwitches {
+    fn of(pid: u32) -> Self {
+        let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the child's threads");
+        Self(
+            tasks
+                .filter_map(|task| {
+                    let path = task.ok()?.path();
+                    let id = path.file_name()?.to_str()?.parse::<u32>().ok()?;
+                    let read = |file: &str| std::fs::read_to_string(path.join(file)).ok();
+                    let sleeps = ThreadSleeps {
+                        name: read("comm")?.trim_end().to_owned(),
+                        count: voluntary_switches(&read("status")?)?,
+                        sleeps_in: read("wchan").unwrap_or_default(),
+                    };
+                    Some((id, sleeps))
+                })
+                .collect(),
+        )
+    }
+
+    /// The threads that slept since `before`, each with how many times; a
+    /// thread started since then counts every sleep it took.
+    fn since(self, before: &Self) -> Vec<ThreadSleeps> {
+        self.0
+            .into_iter()
+            .filter_map(|(id, mut sleeps)| {
+                let earlier = before.0.get(&id).map_or(0, |earlier| earlier.count);
+                sleeps.count = sleeps.count.saturating_sub(earlier);
+                (sleeps.count > 0).then_some(sleeps)
             })
-        })
-        .sum()
+            .collect()
+    }
+}
+
+/// How many times a thread went to sleep of its own accord, from the text of
+/// its `/proc/<pid>/task/<tid>/status`; `None` when the line is missing.
+fn voluntary_switches(status: &str) -> Option<u64> {
+    status.lines().find_map(|line| {
+        line.strip_prefix("voluntary_ctxt_switches:")
+            .and_then(|count| count.trim().parse::<u64>().ok())
+    })
+}
+
+/// A thread's sleeps are read from the `voluntary_ctxt_switches` line of its
+/// status, not from the `nonvoluntary_ctxt_switches` line that ends the same
+/// way, and a status without the line reads as nothing.
+pub(crate) fn a_threads_sleeps_are_read_from_its_status() {
+    let status = "Name:\tflui (pipe) w\n\
+                  State:\tS (sleeping)\n\
+                  nonvoluntary_ctxt_switches:\t3\n\
+                  voluntary_ctxt_switches:\t56\n";
+    assert_eq!(voluntary_switches(status), Some(56));
+    assert_eq!(
+        voluntary_switches("Name:\tflui-io\nnonvoluntary_ctxt_switches:\t3\n"),
+        None
+    );
+}
+
+/// The child's global subscriber when [`REPORT_WARMUP`] is set: it prints
+/// [`WARMED_LINE`] for each report the engine's pipeline warm-up sends from its
+/// own thread, where the child's log capture, which records only the thread
+/// that runs the application, does not see it. The managed application keeps
+/// a subscriber already installed.
+struct WarmupReports;
+
+impl WarmupReports {
+    fn watches(metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target() == WARMUP_TARGET
+    }
+}
+
+impl tracing::Subscriber for WarmupReports {
+    fn register_callsite(
+        &self,
+        metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        if Self::watches(metadata) {
+            tracing::subscriber::Interest::always()
+        } else {
+            tracing::subscriber::Interest::never()
+        }
+    }
+
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        Self::watches(metadata)
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if Self::watches(event.metadata()) {
+            println!("{WARMED_LINE}");
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
 }
 
 /// The ICD of Mesa's lavapipe Vulkan driver, which presents to `wl_shm`, the
@@ -229,18 +454,21 @@ pub(crate) fn an_app_runs_on_the_native_x11_host() {
     assert_host(&child, "X11");
 }
 
-/// The child's side: run the application with a window that quits once it
-/// paints, or with an animating one that quits after [`QUIT_AFTER`], and
-/// print the host `current_platform` started. It does nothing unless
-/// [`CHILD`] is set.
+/// The child's side: run the application and print the host
+/// `current_platform` started. Its window shows a still color under
+/// [`STILL`], animates under [`ANIMATE`], and otherwise quits once it paints;
+/// [`QUIT_AT_EOF`] asks the application to quit once the input closes, and
+/// [`REPORT_WARMUP`] prints the pipeline warm-up's reports. It does nothing
+/// unless [`CHILD`] is set.
 pub(crate) fn child() {
     if std::env::var_os(CHILD).is_none() {
         return;
     }
-    let quit_after = std::env::var(QUIT_AFTER)
-        .ok()
-        .and_then(|millis| millis.parse::<u64>().ok())
-        .map(Duration::from_millis);
+    if std::env::var_os(REPORT_WARMUP).is_some() {
+        tracing::subscriber::set_global_default(WarmupReports)
+            .expect("the child installs the first global subscriber");
+    }
+    let quits_at_eof = std::env::var_os(QUIT_AT_EOF).is_some();
     let (result, log) = flui_testing::log_capture::capture(|| {
         let application = Application::new()
             .config(AppConfig::new().title("native linux"))
@@ -250,10 +478,12 @@ pub(crate) fn child() {
                         .request_show_main_window()
                         .expect("the ready application shows its main window"),
                 );
-                if let Some(delay) = quit_after {
+                if quits_at_eof {
                     let handle = handle.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(delay);
+                        // Blocked in a read until the parent closes the
+                        // input or exits; a failed read quits as well.
+                        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
                         handle
                             .request_quit()
                             .expect("the application accepts the quit while it runs");
@@ -264,7 +494,7 @@ pub(crate) fn child() {
             application.run_resident(|_: &AppHandle| {
                 flui_widgets::ColoredBox::new(flui_painting::styling::Color::rgb(200, 40, 40))
             })
-        } else if quit_after.is_some() {
+        } else if std::env::var_os(ANIMATE).is_some() {
             application.run_resident(|_: &AppHandle| flui_widgets::ActivityIndicator::new())
         } else {
             application.run_resident(|handle: &AppHandle| QuitOnPaint {
@@ -294,6 +524,7 @@ fn spawn_child(session: &[(&str, &str)]) -> Child {
     command
         .args([CHILD_CASE, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for variable in SESSION_VARIABLES {
