@@ -352,8 +352,8 @@ impl super::FramePainter {
         paint: &flui_painting::paint::Paint,
     ) {
         // Material surfaces retain their exact rounded-rectangle source in
-        // Path. Keep that geometry on the direct shape route instead of
-        // creating a supersampled attachment, resolve and composite per card.
+        // Path. Keep that geometry on the direct shape route, which draws it as
+        // one instance, instead of a tessellated outline per card.
         // A rounded rectangle whose radii fit its box as given takes it with
         // circular or elliptical corners (`BoxCorners::of_unbuilt`); a rounded
         // superellipse only with circular ones. Strokes and other Paint

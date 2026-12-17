@@ -323,8 +323,8 @@ fn warm_path_recording(c: &mut Criterion) {
         }
     }
     path.close();
-    // Strokes use the normal tessellated path rather than allocating an SSAA
-    // segment per draw. The benchmark measures the actual cache consumer.
+    // A stroke takes the tessellated route, so the benchmark measures the path
+    // cache that route consumes.
     let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
     let mut painter = FramePainter::with_shared_device(
         device,

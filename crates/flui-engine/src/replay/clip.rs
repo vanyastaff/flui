@@ -808,7 +808,7 @@ mod tests {
                 region((0, 4), (12, 12)),
             ),
             (
-                "a supersampled tile: half-pixel scale, translated",
+                "an attachment at half the pixel scale, translated",
                 Some(Rect::from_ltrb(110.0, 210.0, 130.0, 230.0)),
                 [0.5, 0.0, 0.0, 0.5, 100.0, 200.0],
                 damage(0, 0, 40, 80, (80, 80), (0, 0)),

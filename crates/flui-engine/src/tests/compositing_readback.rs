@@ -633,7 +633,7 @@ fn optimized_fxc_tessellated_clip_readback() {
             Color::RED
         };
         // A mesh reaches the failing Specialized Shape Pipeline directly;
-        // a large filled Path instead detours through supersampled replay.
+        // a large filled Path is tessellated and drawn at the content target's four samples.
         canvas.draw_vertices(
             vertices.clone(),
             None,

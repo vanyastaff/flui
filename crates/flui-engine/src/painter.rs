@@ -461,10 +461,12 @@ impl FramePainter {
     /// Give back GPU and CPU cache memory the next frames can rebuild, for `level`.
     ///
     /// [`Moderate`](MemoryPressureLevel::Moderate) trims free vertex/index
-    /// buffers, offscreen pool targets, cached paths, oversized uniform rings,
+    /// and standalone image textures not drawn in the last frame.
     /// and image textures not drawn in the last frame.
-    /// [`Critical`](MemoryPressureLevel::Critical) empties every pool and cache,
-    /// resets the glyph atlas and releases the image atlas texture.
+    /// [`Critical`](MemoryPressureLevel::Critical) empties the painter's pools and
+    /// caches, resets the glyph atlas, drops every image texture with its atlas
+    /// pages, the kept recordings and the fragment programs; its built-in pipelines
+    /// stay.
     /// Call between frames, after the last submit, when every pooled buffer is
     /// free.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {

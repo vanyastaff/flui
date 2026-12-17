@@ -7,7 +7,7 @@
 //! order costs one Rust stack frame per level, and a stack overflow in Rust is
 //! a process abort rather than a recoverable panic: a deep composited chain,
 //! which `flui-layer`'s own diagnostic walkers already treat as ordinary
-//! (`testing/inspect.rs` walks 10 000 levels on a 64 KiB stack), would take
+//! (`a_deep_layer_chain_snapshots_without_recursion` walks 30 000 levels), would take
 //! the render path down with it.
 //!
 //! A version is walked as the tree `SceneVersion::flatten` would build from
@@ -559,9 +559,9 @@ mod tests {
     /// The property the module exists for: a deep chain walks on a small
     /// stack, because the walk allocates its work on the heap.
     ///
-    /// Same depth and stack budget as `flui-layer`'s own diagnostic-walker
-    /// test (`testing/inspect.rs::walkers_survive_a_deep_chain_on_a_small_stack`),
-    /// so the two walkers are held to one standard.
+    /// `flui-layer`'s diagnostic walkers are held to the same standard, at a
+    /// greater depth, by `a_deep_layer_chain_snapshots_without_recursion`
+    /// (`flui-layer/tests/inspect.rs`).
     #[test]
     fn a_deep_chain_survives_a_small_stack() {
         const DEPTH: usize = 10_000;
