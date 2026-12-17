@@ -695,7 +695,8 @@ impl DrawBatcher {
     /// # AA note
     ///
     /// A rounded box is shader-AA (analytic SDF). A mesh's coverage is its
-    /// triangles, aliased like the solid tessellated route outside SSAA.
+    /// triangles, antialiased like the solid tessellated route by the content
+    /// target's four samples (ADR-0454).
     ///
     /// The paint style is the caller's: a rounded box is a fill, a mesh is
     /// whatever outline the caller tessellated.
