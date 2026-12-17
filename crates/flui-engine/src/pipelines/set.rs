@@ -102,6 +102,8 @@ pub(crate) struct PipelineSet {
     /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444).
     pub(super) external_yuv: Option<crate::pipelines::external_yuv::ExternalYuvPipeline>,
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
+    /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
+    pub(super) background_clear: Option<crate::replay::background_clear::BackgroundClearPipeline>,
     pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
     pub(super) surface_format: wgpu::TextureFormat,
@@ -314,6 +316,20 @@ impl PipelineSet {
         let format = self.surface_format;
         self.path_shadow
             .get_or_insert_with(|| crate::replay::path_shadow::PathShadowPipeline::new(gpu, format))
+    }
+
+    /// The pipeline of a partial frame's background clear, built the first
+    /// time a frame draws one the warm-up has not reached.
+    pub(crate) fn background_clear(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &crate::replay::background_clear::BackgroundClearPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let format = self.surface_format;
+        self.background_clear.get_or_insert_with(|| {
+            crate::replay::background_clear::BackgroundClearPipeline::new(gpu, format)
+        })
     }
 
     /// The tessellated shape pipeline of `key`, built the first time a frame
@@ -828,6 +844,7 @@ impl PipelineSet {
             portable_coverage: None,
             external_yuv: None,
             path_shadow: None,
+            background_clear: None,
             clip_mask,
             surface_format,
             driver_cache: gpu.owned_cache(),

@@ -311,9 +311,9 @@ impl GpuContext {
         let mut window = WindowSlot::attach(
             &self.gpu(),
             surface,
-            config.surface_color,
-            config.display_color,
+            (config.surface_color, config.display_color),
             config.frame_latency,
+            config.may_show_material,
         )?;
         window.set_shown(config.visibility.is_shown());
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
@@ -509,7 +509,11 @@ impl GpuContext {
                     .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
                 painter.render_to_texture_with_load(
                     &texture,
-                    wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
+                    // An offscreen texture keeps alpha: a transparent
+                    // background reads as alpha 0 (ADR-0469 §2).
+                    wgpu::LoadOp::Clear(
+                        crate::frame::clear::ClearColor::offscreen(scene.background()).wgpu(),
+                    ),
                     &mut encoder,
                 )?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {

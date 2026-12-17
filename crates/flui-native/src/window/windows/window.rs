@@ -879,6 +879,10 @@ impl WindowsWindow {
         // thread (the caller, `WindowsWindow::try_new`); the call reads the
         // stack-local `margins` through the typed pointer for its duration.
         let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) };
+        // A window that opens on Mica has a backdrop no `SetMaterial` put
+        // there: the first snapshot, sampled after this, reads it from the
+        // window manager (`backdrop::draws_backdrop`), so its frames clear
+        // to transparent from the first (ADR-0469 §1).
         if let Ok(gate) = material {
             let _ = super::backdrop::apply_material(hwnd, gate, WindowMaterial::System);
         }
@@ -1646,16 +1650,22 @@ impl PlatformWindow for WindowsWindow {
                 self.close_window();
                 return Ok(());
             }
-            // The material is no fact of the snapshot: nothing to publish. A
-            // build below the gate has the capability `Unavailable`, so
-            // admission refused the command before it came here.
+            // A build below the gate has the capability `Unavailable`, so
+            // admission refused the command before it came here. The snapshot
+            // reads the backdrop the window manager holds (`backdrop`) and is
+            // published on every exit, so a refusal leaves the fact as it was.
             WindowCommand::SetMaterial(material) => {
                 let Ok(gate) = self.windows.material else {
                     return Err(crate::window::state::not_carried_out(
                         &WindowCommand::SetMaterial(material),
                     ));
                 };
-                return super::backdrop::apply_material(self.hwnd, gate, material);
+                let applied = super::backdrop::apply_material(self.hwnd, gate, material);
+                super::proc::with_window_context(self.hwnd, "set_material", |ctx| {
+                    ctx.publish_window_state(self.hwnd);
+                })
+                .ok_or(ApplyError::Closed)?;
+                return applied;
             }
             // The snapshot says what the window holds on every exit, a
             // refusal included: the grab let go before the refused one, the

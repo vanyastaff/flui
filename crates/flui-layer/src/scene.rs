@@ -1,6 +1,7 @@
 //! The scene: the [`Scene`] the raster side draws, a persistent
 //! [`SceneVersion`] its [`SceneOwner`] changes by typed patches (ADR-0304).
 
+mod background;
 mod content;
 mod footprint;
 mod from_tree;
@@ -12,6 +13,7 @@ mod pending;
 mod table;
 mod version;
 
+pub use background::SceneBackground;
 pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
 pub use footprint::TextureDamageScratch;
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};

@@ -103,6 +103,12 @@ pub(crate) struct WindowSlot {
     latency: FrameLatency,
     frame: FrameProtocol,
     shown: bool,
+    /// Whether the window can draw a material, given at attach: its surface
+    /// asks for premultiplied alpha (ADR-0469 §3).
+    may_show_material: bool,
+    /// Whether the held surface logged that it cannot show a transparent
+    /// background; a surface attached after a release logs it again.
+    background_downgrade_warned: bool,
     /// What each acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
@@ -110,6 +116,10 @@ pub(crate) struct WindowSlot {
     /// The damage each present was handed, in order, kept for a test.
     #[cfg(all(test, feature = "testing"))]
     presented_damage: Vec<PresentDamage>,
+    /// What each frame drawn to the surface cleared to, in order, kept for a
+    /// test.
+    #[cfg(all(test, feature = "testing"))]
+    presented_clears: Vec<crate::frame::clear::ClearColor>,
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
     #[cfg(all(test, feature = "testing"))]
@@ -120,7 +130,9 @@ pub(crate) struct WindowSlot {
 }
 
 impl WindowSlot {
-    /// A slot over `surface`, which the adapter must present to.
+    /// A slot over `surface`, which the adapter must present to; its
+    /// surfaces carry premultiplied alpha where offered when
+    /// `may_show_material` (ADR-0469 §3).
     ///
     /// # Errors
     /// [`Error::IncompatibleSurface`] when the adapter cannot present
@@ -128,9 +140,9 @@ impl WindowSlot {
     pub(crate) fn attach(
         gpu: &SlotDevice<'_>,
         surface: PendingSurface,
-        color: SurfaceColor,
-        display: Option<DisplayColor>,
+        (color, display): (SurfaceColor, Option<DisplayColor>),
         latency: FrameLatency,
+        may_show_material: bool,
     ) -> Result<Self> {
         let PendingSurface { lease, target } = surface;
         presentable(gpu, &lease)?;
@@ -146,10 +158,14 @@ impl WindowSlot {
             latency,
             frame: FrameProtocol::new(),
             shown: true,
+            may_show_material,
+            background_downgrade_warned: false,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: None,
             #[cfg(all(test, feature = "testing"))]
             presented_damage: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            presented_clears: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
@@ -212,10 +228,14 @@ impl WindowSlot {
             latency: FrameLatency::default(),
             frame: FrameProtocol::new(),
             shown: true,
+            may_show_material: false,
+            background_downgrade_warned: false,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
             #[cfg(all(test, feature = "testing"))]
             presented_damage: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            presented_clears: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
@@ -283,6 +303,7 @@ impl WindowSlot {
             self.lease.release();
         }
         self.configured = None;
+        self.background_downgrade_warned = false;
         self.frame.release_target();
         self.frame.surface_changed();
     }
@@ -540,11 +561,19 @@ impl WindowSlot {
             .texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
         let domain = Arc::clone(painter.domain());
+        let clear = frame_clear(
+            scene.version().background(),
+            configured.config.alpha_mode,
+            &mut self.background_downgrade_warned,
+        );
+        #[cfg(all(test, feature = "testing"))]
+        self.presented_clears.push(clear);
         let mut steps = SwapchainFrame {
             painter,
             offscreen,
             output: configured.color.output(),
             scene,
+            clear,
         };
         let damage = self.frame.run(
             plan,
@@ -666,6 +695,7 @@ impl WindowSlot {
             height,
             self.latency,
             self.color,
+            self.may_show_material,
         )?;
         let validate_real_adapter = {
             #[cfg(all(test, feature = "testing"))]
@@ -718,6 +748,7 @@ fn derive_surface_config(
     height: u32,
     latency: FrameLatency,
     color: ColorRequest,
+    may_show_material: bool,
 ) -> Result<(wgpu::SurfaceConfiguration, bool, ResolvedSurfaceColor)> {
     let surface_caps = &offer.capabilities;
     let surface_color = ResolvedSurfaceColor::resolve(
@@ -760,7 +791,11 @@ fn derive_surface_config(
         width,
         height,
         present_mode: select_present_mode(surface_caps, pacing),
-        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        // Chosen from what the surface offers and whether the window can
+        // draw a material, both fixed while the surface is held, so a held
+        // surface never changes it: DX12 cannot change the alpha mode of a
+        // swapchain it holds (ADR-0469 §3).
+        alpha_mode: alpha_mode(&surface_caps.alpha_modes, may_show_material),
         view_formats: vec![],
         // The window's `FrameLatency` (ADR-0347), `Balanced` unless the window asked for
         // `Low`. The value only takes effect at `Surface::configure`: a configuration is
@@ -772,6 +807,47 @@ fn derive_surface_config(
     };
 
     Ok((config, supports_copy_src, surface_color))
+}
+
+/// The alpha mode of a surface that offers `offered`, for a window that can
+/// draw a material behind its content when `may_show_material` (ADR-0469 §3):
+/// `PreMultiplied` there when offered, else `Opaque` when offered, else
+/// `Auto`. The engine writes premultiplied alpha, so `PostMultiplied` is never
+/// chosen, nor `Inherit`, which leaves alpha's meaning to the window system.
+pub(crate) fn alpha_mode(
+    offered: &[wgpu::CompositeAlphaMode],
+    may_show_material: bool,
+) -> wgpu::CompositeAlphaMode {
+    use wgpu::CompositeAlphaMode::{Auto, Opaque, PreMultiplied};
+    if may_show_material && offered.contains(&PreMultiplied) {
+        PreMultiplied
+    } else if offered.contains(&Opaque) {
+        Opaque
+    } else {
+        Auto
+    }
+}
+
+/// What a frame of `background` clears to on a surface configured with
+/// `alpha_mode`: only a `PreMultiplied` surface shows a transparent
+/// background, and any other clears to its fallback colour so the window
+/// shows that and not black. The first such frame of a held surface logs
+/// `background_downgraded`, and `warned` keeps the rest quiet (ADR-0469 §3).
+fn frame_clear(
+    background: flui_layer::SceneBackground,
+    alpha_mode: wgpu::CompositeAlphaMode,
+    warned: &mut bool,
+) -> crate::frame::clear::ClearColor {
+    let shows_backdrop = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+    if background.is_transparent() && !shows_backdrop && !std::mem::replace(warned, true) {
+        tracing::warn!(
+            target: "flui.gpu",
+            event = "background_downgraded",
+            ?alpha_mode,
+            "the surface cannot show a transparent background; it clears to the fallback colour"
+        );
+    }
+    crate::frame::clear::ClearColor::of(background, shows_backdrop)
 }
 
 /// The present mode of a surface offering `surface_caps` and paced by
@@ -910,6 +986,26 @@ impl WindowSlot {
         std::mem::take(&mut self.presented_damage)
     }
 
+    /// What each frame drawn to the surface since the last call cleared to,
+    /// in order.
+    pub(crate) fn take_presented_clears(&mut self) -> Vec<crate::frame::clear::ClearColor> {
+        std::mem::take(&mut self.presented_clears)
+    }
+
+    /// The slot as if attached for a window that can draw a material: its
+    /// next configuration asks for premultiplied alpha where offered.
+    pub(crate) fn showing_material(mut self) -> Self {
+        self.may_show_material = true;
+        self
+    }
+
+    /// The alpha mode of the held configuration; `None` while unconfigured.
+    pub(crate) fn configured_alpha_mode(&self) -> Option<wgpu::CompositeAlphaMode> {
+        self.configured
+            .as_ref()
+            .map(|configured| configured.config.alpha_mode)
+    }
+
     /// Pay the damage owed, as a presented frame does.
     pub(crate) fn settle_presented(&mut self) {
         let _plan = self.frame.plan(self.needs_intermediate());
@@ -943,5 +1039,104 @@ impl WindowSlot {
     /// Whether the next frame of an unchanged scene would render.
     pub(crate) fn needs_frame(&mut self) -> bool {
         self.frame.plan(self.needs_intermediate()) != crate::frame::damage::FramePlan::Skip
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flui_layer::SceneBackground;
+    use flui_painting::styling::OpaqueColor;
+    use wgpu::CompositeAlphaMode::{Auto, Inherit, Opaque, PostMultiplied, PreMultiplied};
+
+    use super::{FrameLatency, FramePacing, SurfaceOffer, derive_surface_config, frame_clear};
+    use crate::surface::color::{ColorRequest, SurfaceColor};
+    use crate::tests::support::EventCounter;
+
+    /// A surface offering 8-bit sRGB and `alpha_modes`.
+    fn offer(alpha_modes: &[wgpu::CompositeAlphaMode]) -> SurfaceOffer {
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        SurfaceOffer {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: vec![format],
+                format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
+                    format,
+                    color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                }],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes: alpha_modes.to_vec(),
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        }
+    }
+
+    /// The alpha mode a surface offering `alpha_modes` is configured with,
+    /// for a window that can draw a material when `material`.
+    fn configured(
+        alpha_modes: &[wgpu::CompositeAlphaMode],
+        material: bool,
+    ) -> wgpu::CompositeAlphaMode {
+        let (config, _, _) = derive_surface_config(
+            &offer(alpha_modes),
+            FramePacing::Display,
+            16,
+            16,
+            FrameLatency::default(),
+            ColorRequest {
+                requested: SurfaceColor::Srgb8,
+                display: None,
+            },
+            material,
+        )
+        .expect("an sRGB surface configures");
+        config.alpha_mode
+    }
+
+    #[test]
+    fn alpha_mode_is_chosen_at_attach() {
+        for (offered, material, chosen) in [
+            (&[Opaque, PreMultiplied][..], true, PreMultiplied),
+            (&[Opaque, PreMultiplied][..], false, Opaque),
+            (&[Opaque][..], true, Opaque),
+            (&[Inherit][..], true, Auto),
+            (&[PostMultiplied, Inherit][..], true, Auto),
+        ] {
+            assert_eq!(
+                configured(offered, material),
+                chosen,
+                "{offered:?}, material: {material}"
+            );
+        }
+    }
+
+    #[test]
+    fn downgraded_transparent_clears_to_fallback_once() {
+        let transparent = SceneBackground::for_window(OpaqueColor::BLACK, true);
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut warned = false;
+        tracing::subscriber::with_default(
+            EventCounter::new("background_downgraded", Arc::clone(&count)),
+            || {
+                for _ in 0..3 {
+                    assert_eq!(
+                        frame_clear(transparent, Opaque, &mut warned).rgba(),
+                        [0.0, 0.0, 0.0, 1.0],
+                        "an opaque surface clears to the fallback"
+                    );
+                }
+                assert_eq!(
+                    frame_clear(transparent, PreMultiplied, &mut warned).rgba(),
+                    [0.0; 4],
+                    "a premultiplied surface shows the backdrop"
+                );
+                let white = SceneBackground::default();
+                assert_eq!(frame_clear(white, Opaque, &mut warned).rgba(), [1.0; 4]);
+            },
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 1, "the warning fires once");
     }
 }

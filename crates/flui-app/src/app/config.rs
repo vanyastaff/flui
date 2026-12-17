@@ -165,6 +165,8 @@ pub struct AppConfig {
     /// back toward `Srgb8` for the rest and logs a `surface_color_downgraded`
     /// warning on the `flui.gpu` target when it does.
     pub(crate) surface_color: flui_engine::SurfaceColor,
+    /// The colour each window clears to under its content; see [`Self::background`].
+    pub(crate) background: flui_painting::styling::OpaqueColor,
 
     /// The per-window close-request veto; see [`Self::close_request_handler`].
     pub(crate) close_request_handler: Option<CloseRequestHandler>,
@@ -244,6 +246,7 @@ impl Default for AppConfig {
             frame_failure_detail: FrameFailureDetail::default(),
             pointer_resampling: PointerResampling::Disabled,
             surface_color: flui_engine::SurfaceColor::Srgb8,
+            background: flui_painting::styling::OpaqueColor::WHITE,
             close_request_handler: None,
             #[cfg(not(target_arch = "wasm32"))]
             services: Vec::new(),
@@ -330,6 +333,18 @@ impl AppConfig {
     #[must_use]
     pub fn surface_color(mut self, color: flui_engine::SurfaceColor) -> Self {
         self.surface_color = color;
+        self
+    }
+
+    /// Set the colour each window clears to under its content from its open,
+    /// white by default (ADR-0469 §1). Where the window draws a material
+    /// behind its content, its frames clear to transparent instead, and to
+    /// this colour where the surface cannot show the material. A widget
+    /// changes it later through `WindowHandle::set_background`, as
+    /// `MaterialApp` and `CupertinoApp` do with their theme's background.
+    #[must_use]
+    pub fn background(mut self, color: flui_painting::styling::OpaqueColor) -> Self {
+        self.background = color;
         self
     }
 

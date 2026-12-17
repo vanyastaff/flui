@@ -933,6 +933,8 @@ impl X11Window {
                 interaction: flui_platform::WindowInteraction::Unknown,
                 cursor_grab,
                 level,
+                // No material: the server draws nothing behind the content.
+                backdrop: false,
             }
             .onto(state)
         })

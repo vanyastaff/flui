@@ -294,6 +294,10 @@ fn scene_apply_contract() {
                 s::a_patch_is_empty_until_an_op_is_buffered,
             ),
             (
+                "a_background_change_is_a_patch_and_damages_the_whole_frame",
+                s::a_background_change_is_a_patch_and_damages_the_whole_frame,
+            ),
+            (
                 "a_slot_naming_its_own_ancestor_is_refused",
                 s::a_slot_naming_its_own_ancestor_is_refused,
             ),

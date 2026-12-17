@@ -713,9 +713,14 @@ impl UiRuntime {
                     })
                 })
         };
+        // The background the window asks for, read before the scene's patch
+        // opens: a version that clears to another one is published with full
+        // damage even when the pipeline paints nothing.
+        let background = presentation.scene_background();
         let painted = {
             let pipeline = presentation.pipeline();
             scene.produce(
+                background,
                 |writer| pipeline.run_frame(writer),
                 banner,
                 || pipeline.scene_frame_node(),

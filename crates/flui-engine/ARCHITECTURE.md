@@ -291,7 +291,7 @@ Three triggers release memory between frames, each on the executor's mutator:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, images not drawn in the last frame; the recording epoch advances. `Critical`: every pool and cache, the glyph atlas, the image atlas, fragment programs and the presentation pipelines |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | At either level the recording epoch advances, which evicts every kept recording. `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, the colour LUTs and 3D scenes not drawn recently, standalone image textures not drawn in the last frame. `Critical`: the painter's pools and caches (buffers, uniform rings, layer targets, colour LUTs, 3D scenes, cached paths, batch and segment scratch, clip masks), the glyph atlas, every image texture with its atlas pages and the fragment programs, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a presentation's retained target stay |
 | No slot is shown | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | The transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and replay's transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and 3D scenes |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient pools |
 
@@ -320,6 +320,9 @@ Three triggers release memory between frames, each on the executor's mutator:
   most recently returned allocations and evicts the oldest when full, so a resized working set
   replaces the old dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an
   allocation never touches a texture a submitted command references.
+- **The image texture cache evicts by size, not by age.** At a frame's end, over its byte budget,
+  it drops the textures the frame did not draw, the largest first, until the overshoot is freed;
+  a texture drawn that frame is never dropped, and an atlas entry gives its slot back to its page.
 
 ## Recording and replay
 
@@ -871,8 +874,34 @@ and a glyph run is a primitive family of the segment.
 - **Presentation copies when it can.** The blit copies bytes when the surface supports
   `COPY_DST` and matches format and extent, and otherwise draws through the shader blit
   (`retained_presentation_preserves_bytes_and_fallbacks`).
-- **Clears paint one constant**, `frame::protocol::BACKGROUND`; a pass of a partial frame clears
-  its rect with an opaque fill (`damage::begin_partial`).
+- **Every clear of a frame writes the scene's background**
+  ([ADR-0469](../../docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)
+  §2): `frame::clear::ClearColor` is the version's `SceneBackground` as the target shows it,
+  `(0, 0, 0, 0)` for a transparent background on a premultiplied surface or an offscreen texture
+  and the fallback colour on any other surface. The full clear, the offscreen and headless
+  clears and a window's present blit read it; a render or a test or bench blit with no scene's
+  version clears to `ClearColor::default`, white. A partial frame clears each damage rect with
+  one triangle over the attachment under the rect's scissor, blending off, so a transparent
+  background needs no dual-source blending, and every such clear is drawn in the pass that
+  seeds the 4x target from the retained image, so a partial frame opens no pass for it: the
+  region's rects are disjoint, so clearing them all before any content equals clearing each as
+  its pass opens. The seed pass resolves into the destination when no item follows, or when the
+  first item does not open a pass that resolves before it reads the destination
+  (`replay::first_pass_resolves_before_a_read`), so a backdrop or a destination-reading blend
+  inside a cleared rect reads the background (`damage::begin_partial`,
+  `replay::background_clear`, `GpuReplay::seed_msaa`; `a_frame_counts_the_gpu_work_it_encodes`,
+  `transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
+  `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`,
+  `a_destination_reading_first_draw_sees_the_damage_cleared`,
+  `opaque_background_and_headless_default`).
+- **A window slot chooses its surface's alpha mode at attach** (ADR-0469 §3): `PreMultiplied`
+  for a window whose material is available now (`SlotConfig::may_show_material`, which the app
+  runner sets from `capabilities.material().is_available()`) on a surface offering it, else
+  `Opaque` when offered, else `Auto`, never `Inherit` or `PostMultiplied`
+  (`alpha_mode_is_chosen_at_attach`). A transparent background on any other mode clears to its
+  fallback and logs `background_downgraded` once per attached surface, reset when the surface is
+  released (`downgraded_transparent_clears_to_fallback_once`,
+  `a_window_clears_its_frames_to_the_background_its_surface_can_show`).
 - **Damage rounds outward** by a pixel for anti-aliasing (`DamageRect::try_covering`).
 - **A lent scene repaints in full.** `RasterExecutor::render_immediate` renders a scene no
   producer accounted for, invalidates the target and makes the next frame full, since the owner

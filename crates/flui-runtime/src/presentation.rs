@@ -45,6 +45,7 @@ use crate::ui_runtime::text_preparation::TextPreparation;
 
 mod accessibility;
 mod assembly;
+mod background;
 mod close;
 mod embedded_surfaces;
 mod frame_demand;
@@ -215,6 +216,7 @@ pub struct PresentationWindow {
     gesture_profiles: flui_interaction::gesture::GestureProfiles,
     platform: flui_platform::TargetPlatform,
     occluded_surface: flui_platform::OccludedSurface,
+    background: flui_painting::styling::OpaqueColor,
 }
 
 impl std::fmt::Debug for PresentationWindow {
@@ -227,6 +229,7 @@ impl std::fmt::Debug for PresentationWindow {
             .field("gesture_profiles", &self.gesture_profiles)
             .field("platform", &self.platform)
             .field("occluded_surface", &self.occluded_surface)
+            .field("background", &self.background)
             .finish()
     }
 }
@@ -247,6 +250,7 @@ impl PresentationWindow {
             ),
             platform: flui_platform::TargetPlatform::Unknown,
             occluded_surface: flui_platform::OccludedSurface::Discarded,
+            background: flui_painting::styling::OpaqueColor::WHITE,
         }
     }
 
@@ -269,6 +273,16 @@ impl PresentationWindow {
     #[must_use]
     pub fn with_platform(mut self, platform: flui_platform::TargetPlatform) -> Self {
         self.platform = platform;
+        self
+    }
+
+    /// The colour the window's frames clear to under its content from its
+    /// open, white by default: the window's handle takes it when the window
+    /// is installed, and `WindowHandle::set_background` changes it later
+    /// (ADR-0469 §1).
+    #[must_use]
+    pub fn with_background(mut self, background: flui_painting::styling::OpaqueColor) -> Self {
+        self.background = background;
         self
     }
 
@@ -684,6 +698,13 @@ pub struct PresentationState {
     /// Set by the first platform redraw request this presentation makes for
     /// the next frame; reopened when a pump samples the presentation.
     redraw_poked: Arc<AtomicBool>,
+    /// Asks for a frame as a mark of the tree does: the scheduler's visual
+    /// update and the window's redraw, one poke per frame. What a change of
+    /// what the window's frames clear to runs (`UiRuntime::install_window`).
+    pub(crate) request_frame: Rc<dyn Fn()>,
+    /// The colour the window clears to from its open, which its handle
+    /// takes when the window is installed (`UiRuntime::install_window`).
+    pub(crate) opening_background: flui_painting::styling::OpaqueColor,
     /// The driver of this presentation's controller registry; its tree holds
     /// only handles, and the presentation keeps the binding for its whole lifetime.
     vsync_driver: VsyncDriver,
@@ -862,8 +883,8 @@ impl PresentationState {
     /// so a frame that never reached the host leaves it for the next. A
     /// target change owes nothing here: the repaint it causes carries the
     /// update, and a repaint that fails leaves no texture work to spin on.
-    /// The one predicate the runner's gate, sampling admission and the
-    /// frame's republish read; `false` while a frame holds the scene.
+    /// The frame gates read it through [`Self::owes_publication`]; `false`
+    /// while a frame holds the scene.
     pub(crate) fn owes_texture_frame(&self) -> bool {
         let target = self.pipeline.with(|owner| {
             owner.root_constraints().map(|constraints| {

@@ -322,3 +322,29 @@ pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
     );
     t.finish();
 }
+
+/// The window a `CupertinoApp` is presented in clears to its theme's resolved
+/// scaffold background, so a dark theme shows no white frame (ADR-0469 §1).
+///
+/// Red-check: hand `WindowBackground` no colour in `CupertinoApp::build` and
+/// the frame clears to white.
+pub fn the_window_clears_to_the_scaffold_background() {
+    use flui_layer::SceneBackground;
+    use flui_sdk::painting::styling::OpaqueColor;
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+
+    let mut theme = CupertinoThemeData::default();
+    theme.brightness = Some(Brightness::Dark);
+    let app = CupertinoApp::new(SizedBox::shrink()).theme(theme);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
+    host.attach(&app).expect("a fresh window");
+    let _ = host.pump(std::time::Duration::from_millis(16));
+    let background = host
+        .sink()
+        .version()
+        .expect("the first frame published a version")
+        .background();
+    // The dark system background, `CupertinoColors.systemBackground`'s dark variant.
+    let black = OpaqueColor::try_new(Color::rgb(0, 0, 0)).expect("opaque");
+    assert_eq!(background, SceneBackground::Opaque(black));
+}

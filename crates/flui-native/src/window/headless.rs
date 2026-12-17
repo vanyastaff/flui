@@ -56,6 +56,10 @@ pub struct HeadlessWindowPolicy {
     /// Whether the host declines to maximize a window: the maximize request
     /// is accepted and the window stays as it was.
     pub refuses_maximize: bool,
+    /// The material the host draws behind a window it opens, before any
+    /// [`WindowCommand::SetMaterial`], as Win32 opens a window on Mica.
+    /// [`WindowMaterial::Opaque`], none, by default.
+    pub opening_material: WindowMaterial,
 }
 
 #[cfg(feature = "scripted")]
@@ -71,6 +75,13 @@ impl HeadlessWindowPolicy {
     #[must_use]
     pub const fn refusing_maximize(mut self) -> Self {
         self.refuses_maximize = true;
+        self
+    }
+
+    /// Open windows on `material`.
+    #[must_use]
+    pub const fn opening_material(mut self, material: WindowMaterial) -> Self {
+        self.opening_material = material;
         self
     }
 }
@@ -439,7 +450,8 @@ pub struct HeadlessWindowSystem {
     /// ([`HeadlessPlatform::with_input_availability`](crate::testing::HeadlessPlatform::with_input_availability)).
     pub input_capabilities: flui_platform::input::capabilities::InputCapabilities,
     /// The material the simulated system draws behind the window: the last
-    /// [`WindowCommand::SetMaterial`] it applied, `Opaque` before any.
+    /// [`WindowCommand::SetMaterial`] it applied, the one it opened on
+    /// ([`HeadlessWindowPolicy::opening_material`]) before any.
     pub material: WindowMaterial,
     /// The grab the simulated system holds for the window.
     pub cursor_grab: CursorGrab,
@@ -727,6 +739,8 @@ struct HeadlessHostWindowState {
     timed_frame_requests: Vec<Option<flui_platform::EventTime>>,
     /// Every [`WindowCommand::SetMaterial`] the window applied, in order.
     materials: Vec<WindowMaterial>,
+    /// The material the simulated system draws behind the window now.
+    material: WindowMaterial,
     title: String,
     /// The outer top-left corner, in the logical pixels of the window's
     /// [`display`](Self::display) from its corner. This host draws no frame,
@@ -1002,6 +1016,7 @@ fn sample_window_state(model: &HeadlessHostWindowState, hovered: bool) -> Sample
             interaction: model.interaction,
             cursor_grab: model.cursor_grab,
             level: model.level,
+            backdrop: model.material != WindowMaterial::Opaque,
         }
         .onto(state)
     })
@@ -1059,6 +1074,7 @@ impl HeadlessHostWindow {
             frame_rate_hints: Vec::new(),
             timed_frame_requests: Vec::new(),
             materials: Vec::new(),
+            material: limits.opening_material,
             title: options.title.clone(),
             position,
             size: opening.content.get(),
@@ -1359,7 +1375,7 @@ impl HeadlessHostWindow {
         let state = self.state.borrow_mut();
         HeadlessWindowSystem {
             input_capabilities,
-            material: state.materials.last().copied().unwrap_or_default(),
+            material: state.material,
             metrics: flui_foundation::geometry::WindowMetrics::from_logical(
                 state.size,
                 state.scale_factor,
@@ -1744,7 +1760,10 @@ impl PlatformWindow for HeadlessHostWindow {
                     state.cursor_grab = CursorGrab::None;
                 }
                 WindowCommand::Activate => state.focused = true,
-                WindowCommand::SetMaterial(material) => state.materials.push(material),
+                WindowCommand::SetMaterial(material) => {
+                    state.material = material;
+                    state.materials.push(material);
+                }
                 // Only a window with the focus takes a grab, as the native
                 // window systems grant one.
                 WindowCommand::SetCursorGrab(grab) => {

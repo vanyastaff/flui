@@ -50,9 +50,10 @@ mod tests {
 
     use super::kernel_radius;
 
-    /// Both the separable Gaussian taps (`sigma <= 4`) and the Dual Kawase pyramid
-    /// reach (`sigma > 4`) stay inside what `read_closure` declares, and non-`Decal`
-    /// blur tile modes yield `Closure::Unbounded`.
+    /// Both the separable Gaussian taps and the Dual Kawase pyramid reach (the
+    /// blurs `ImageFilter::desired_kawase_levels` sends to the pyramid) stay
+    /// inside what `read_closure` declares, and non-`Decal` blur tile modes
+    /// yield `Closure::Unbounded`.
     #[test]
     fn the_renderer_kernel_stays_inside_read_closure() {
         let bounds = Rect::from_xywh(100.0, 100.0, 50.0, 50.0);

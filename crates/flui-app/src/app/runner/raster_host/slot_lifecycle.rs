@@ -24,7 +24,7 @@ use flui_engine::{
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_layer::RasterBase;
-use flui_platform::{DisplayColor, PlatformWindow, RedrawRequester, SurfaceTarget};
+use flui_platform::{DisplayColor, PlatformWindow, SurfaceTarget};
 
 impl RasterHost {
     /// A host whose executor will be placed on `factory`'s backend, turned
@@ -70,38 +70,43 @@ impl RasterHost {
         // for frames through it, and so does a device request's answer on
         // every placement (ADR-0305 §8).
         let redraw = Some(window.redraw_requester());
-        self.attach_target(surface_target, redraw, address, config, textures, display)
-    }
-
-    /// Give the window whose surfaces are made over `surface_target` a slot,
-    /// as [`attach`](Self::attach) does.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the web attaches on a context it awaited, with attach_bootstrapped"
-        )
-    )]
-    pub(super) fn attach_target(
-        &mut self,
-        surface_target: Arc<dyn SurfaceTarget>,
-        redraw: Option<Arc<dyn RedrawRequester>>,
-        address: PresentationAddress,
-        config: &crate::app::AppConfig,
-        textures: Option<flui_layer::TextureRegistry>,
-        display: Option<DisplayColor>,
-    ) -> Result<(), EngineError> {
-        let slot_config = SlotConfig::new()
-            .surface_color(config.surface_color)
-            .display_color(display)
-            .frame_latency(config.frame_latency);
         self.attach_on(
             WindowHandles {
                 surface_target,
                 redraw,
             },
             address,
-            slot_config,
+            slot_config(
+                window,
+                (config.surface_color, config.frame_latency),
+                display,
+            ),
+            textures,
+            display,
+            None,
+        )
+    }
+
+    /// Give the window whose surfaces are made over `surface_target` a slot,
+    /// as [`attach`](Self::attach) does for a window without a material: a
+    /// test's window that is only a surface target.
+    #[cfg(test)]
+    pub(super) fn attach_target(
+        &mut self,
+        surface_target: Arc<dyn SurfaceTarget>,
+        redraw: Option<Arc<dyn flui_platform::RedrawRequester>>,
+        address: PresentationAddress,
+        config: &crate::app::AppConfig,
+        textures: Option<flui_layer::TextureRegistry>,
+        display: Option<DisplayColor>,
+    ) -> Result<(), EngineError> {
+        self.attach_on(
+            WindowHandles {
+                surface_target,
+                redraw,
+            },
+            address,
+            surface_config((config.surface_color, config.frame_latency), display),
             textures,
             display,
             None,
@@ -630,4 +635,40 @@ impl RasterHost {
         // Reached from a window's `Drop`, which may run during an unwind.
         resume_unless_unwinding(caught);
     }
+}
+
+/// The slot configuration of `window` for an application asking for
+/// `surface_color` and `frame_latency`, on a display reporting `display`:
+/// every runner's window slot, the web's included, is configured here.
+pub(crate) fn slot_config(
+    window: &dyn PlatformWindow,
+    (surface_color, frame_latency): (flui_engine::SurfaceColor, flui_engine::FrameLatency),
+    display: Option<DisplayColor>,
+) -> SlotConfig {
+    surface_config((surface_color, frame_latency), display)
+        .may_show_material(may_show_material(window))
+}
+
+/// What a slot asks of its surface for an application asking for
+/// `surface_color` and `frame_latency` on a display reporting `display`.
+fn surface_config(
+    (surface_color, frame_latency): (flui_engine::SurfaceColor, flui_engine::FrameLatency),
+    display: Option<DisplayColor>,
+) -> SlotConfig {
+    SlotConfig::new()
+        .surface_color(surface_color)
+        .display_color(display)
+        .frame_latency(frame_latency)
+}
+
+/// Whether `window` can draw a material behind its content: its material
+/// capability is available here, as [`WindowState::backdrop`] can then be
+/// true. Its slot then asks the surface for premultiplied alpha, once at
+/// attach, since DX12 cannot change it on a held swapchain (ADR-0469 §3).
+/// A window whose material is absent, for this platform, this device or this
+/// host, keeps an opaque surface.
+///
+/// [`WindowState::backdrop`]: flui_platform::WindowState::backdrop
+fn may_show_material(window: &dyn PlatformWindow) -> bool {
+    window.state().capabilities.material().is_available()
 }

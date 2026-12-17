@@ -318,8 +318,7 @@ fn bootstrap_ios<V>(
 where
     V: View + Clone + 'static,
 {
-    let presentation_window = super::presentation_window(Rc::clone(&host))
-        .with_pointer_resampling(config.pointer_resampling);
+    let presentation_window = super::configured_presentation_window(Rc::clone(&host), &config);
     let window = Rc::clone(presentation_window.window());
 
     // 0. Wire the wall-clock-wake hook to the runtime's deadlines, which

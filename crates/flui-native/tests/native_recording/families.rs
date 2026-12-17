@@ -1298,6 +1298,66 @@ fn app_title_bar_snapshots_keep_their_wire_values_and_replay() {
     }
 }
 
+/// A snapshot's backdrop, whether the window system draws one behind the
+/// window, is written as it was, left out when there is none, and replays: a
+/// window that turns its material on publishes `true` after `false`.
+///
+/// Red-check: write `backdrop: false` in `window_state_to_wire`, or read it
+/// so in `window_state_from_wire`, and the second row reads or replays
+/// `false`.
+fn backdrop_snapshots_keep_their_wire_values_and_replay() {
+    use flui_native::journal::codec::{Backend, Header, Stream};
+    use flui_platform::{PlatformWindow as _, WindowCommand, WindowMaterial};
+    use flui_testing::window_commands::AdmitAndApply as _;
+
+    let recorded = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (window, _) = headless_window(&recorded);
+    let mut recording = NativeRecording {
+        header: Header::for_stream(Backend::Headless, Stream::WindowState),
+        rows: Vec::new(),
+    };
+    for material in [WindowMaterial::Opaque, WindowMaterial::System] {
+        window
+            .admit_and_apply(WindowCommand::SetMaterial(material))
+            .expect("the headless host draws a material");
+        recording.rows.push(Row::State {
+            state: RecordedWindowState::of(window.state()),
+            redacted: false,
+        });
+    }
+    let mut written = Vec::new();
+    recording.write(&mut written).expect("snapshots write");
+    let written = String::from_utf8(written).expect("JSON Lines are UTF-8");
+    let backdrops = written
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).expect("a JSON row");
+            row["state"]["backdrop"].clone()
+        })
+        .collect::<Vec<serde_json::Value>>();
+    // A window with no backdrop leaves the field out.
+    assert_eq!(
+        backdrops,
+        [serde_json::Value::Null, serde_json::json!(true)]
+    );
+
+    let decoded = NativeRecording::read(written.as_bytes()).expect("snapshots read");
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (replay_window, _) = headless_window(&owner);
+    let labels = Labels::default();
+    let mut target = WindowStateTarget::new(replay_window, &labels);
+    whole(decoded.replay_into(&mut target).expect("snapshots replay"));
+    assert_eq!(
+        target
+            .published
+            .iter()
+            .map(|state| state.backdrop)
+            .collect::<Vec<bool>>(),
+        [false, true]
+    );
+}
+
 /// A snapshot's keyboard is written with the inset a docked one covers or the
 /// frame a floating one has, reads back as the placement it was, moving or
 /// at rest, and replays; a row that names both an inset and a floating frame
@@ -1612,7 +1672,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 18] = [
+pub(super) const CASES: [(&str, fn()); 19] = [
     (
         "a_key_row_with_a_spelling_this_build_lacks_is_refused",
         a_key_row_with_a_spelling_this_build_lacks_is_refused,
@@ -1652,6 +1712,10 @@ pub(super) const CASES: [(&str, fn()); 18] = [
     (
         "keyboard_placements_keep_their_wire_values_and_replay",
         keyboard_placements_keep_their_wire_values_and_replay,
+    ),
+    (
+        "backdrop_snapshots_keep_their_wire_values_and_replay",
+        backdrop_snapshots_keep_their_wire_values_and_replay,
     ),
     (
         "app_recordings_replay_on_the_headless_host",
