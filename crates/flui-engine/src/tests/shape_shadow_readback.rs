@@ -281,12 +281,12 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
 /// A quarter turn of a shape turns its shadow: a 48 by 20 rounded rectangle,
 /// rounded superellipse and oval drawn upright match the same shapes drawn
 /// 20 by 48 and turned, within [`TURN_TOLERANCE`], and both match the
-/// convolution (flutter#192189, where the long side of a tall box is pushed
-/// out instead of pulled in).
+/// convolution (flutter#192189, where Impeller's formula treats a box's width
+/// and height apart).
 ///
-/// Red-check: Impeller's sign (`rSize += NegPos(delta)`, the short side
-/// lengthened when it is the height) moves the turned rounded rectangle's
-/// pixels by more than a level.
+/// Red-check: scale Levien's formula by the box's width instead of its long
+/// side and the turned rounded rectangle moves; integrate the oval's rows
+/// across its local y whatever its sides and the turned oval moves.
 #[test]
 fn a_quarter_turn_turns_the_shadow() {
     if crate::tests::support::renderer_or_skip().is_none() {

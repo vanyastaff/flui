@@ -82,17 +82,18 @@ fn blurredRectCoverage(p: vec2<f32>, b: vec2<f32>, sd: f32) -> f32 {
     return 0.25 * along_x * along_y;
 }
 
-/// Levien's blurred rounded box ("Blurred rounded rectangles", 2020) as Vello's
-/// `blurred_rounded_rect.wesl` and Impeller's `rrect_blur.frag` evaluate it: the shortest
-/// side's slab `erf((min_edge + d) / sd) - erf(d / sd)` over a power distance `d` whose level
-/// sets round the corner by `r1`, scaled by the long side's profile. `q = abs(p)`; `pulled` is
-/// the half extent with the long side pulled in (Vello's sign, so a 90-degree turn of the
-/// shape turns its shadow: flutter#192189). A superellipse corner raises the exponent toward
-/// its own 4 as the radius outgrows the blur and removes a third of a circular corner's area.
+/// Levien's blurred rounded box ("Blurred rounded rectangles", 2020) with Vello's parameters
+/// (`blurred_rounded_rect.wesl`, as Impeller's `rrect_blur.frag`): the shortest side's slab
+/// `erf((min_edge + d) / sd) - erf(d / sd)` over a power distance `d` whose level sets round
+/// the corner by `r1`, scaled by the long side's profile; `q = abs(p)`. Their pull of the long
+/// side is left out: under `blurredBoxCoverage`'s ratio it moves no result by a tenth of a
+/// level, and without it the formula is symmetric in its axes, so a quarter turn of the shape
+/// turns its shadow (Impeller's sign of that pull breaks it: flutter#192189). A superellipse
+/// corner raises the exponent toward its own 4 as the radius outgrows the blur and removes a
+/// third of a circular corner's area.
 fn levienBoxCoverage(
     q: vec2<f32>,
     b: vec2<f32>,
-    pulled: vec2<f32>,
     r: f32,
     r_scale: f32,
     sd: f32,
@@ -107,7 +108,7 @@ fn levienBoxCoverage(
         exponent += 2.0 * r * r / (r * r + 4.0 * sd * sd);
         corner_cut = 0.17;
     }
-    let adj = q - (pulled - vec2<f32>(r1));
+    let adj = q - (b - vec2<f32>(r1));
     var d_pos = max(max(adj.x, adj.y), 0.0);
     if (adj.x > 0.0 && adj.y > 0.0) {
         let hi = max(adj.x, adj.y);
@@ -115,7 +116,7 @@ fn levienBoxCoverage(
         d_pos = hi * pow(1.0 + pow(lo / hi, exponent), 1.0 / exponent);
     }
     let d = d_pos + min(max(adj.x, adj.y), 0.0) - r1;
-    let scale = 0.5 * erf7((max(pulled.x, pulled.y) - 0.5 * corner_cut * r_scale) / sd);
+    let scale = 0.5 * erf7((max(b.x, b.y) - 0.5 * corner_cut * r_scale) / sd);
     return scale * (erf7((2.0 * r_max + d) / sd) - erf7(d / sd));
 }
 
@@ -208,12 +209,9 @@ fn blurredBoxCoverage(
         select(r_all.x, r_all.y, p.x >= 0.0),
         p.y < 0.0,
     );
-    let eccentricity = exp(-(b / sd) * (b / sd));
-    let delta = 1.25 * sd * (eccentricity.x - eccentricity.y);
-    let pulled = b + 0.5 * vec2<f32>(min(delta, 0.0), -max(delta, 0.0));
     let q = abs(p);
-    let rounded = levienBoxCoverage(q, b, pulled, r, r_scale, sd, is_superellipse);
-    let square = levienBoxCoverage(q, b, pulled, 0.0, 0.0, sd, false);
+    let rounded = levienBoxCoverage(q, b, r, r_scale, sd, is_superellipse);
+    let square = levienBoxCoverage(q, b, 0.0, 0.0, sd, false);
     if (square <= 1e-6) {
         return rounded;
     }

@@ -79,8 +79,8 @@ side to all of it, at 289 points a shape out to three σ, as the largest error i
 | Shape | Option 1 | Option 2 | Option 3, 8 rows | §5 |
 |-------|----------|----------|------------------|----|
 | Rectangle | 142.7 | 16.9 | 0.7 | 0.1 |
-| Circular corners | 147.5 | 23.3 | 7.2 | 21.4 |
-| Superellipse corners | | 19.0 | 11.5 | 12.6 |
+| Circular corners | 147.5 | 23.3 | 7.2 | 21.5 |
+| Superellipse corners | | 19.0 | 11.5 | 12.7 |
 | Elliptical corners, sides up to 2.5:1 | | 45.6 | 8.0 | 8.0 |
 | Elliptical corners, thinner | | 106.3 | 17.3 | 17.3 |
 
@@ -174,14 +174,15 @@ half extent `b`:
 - Circular corners (each corner's `rx` and `ry` within 1e-3 of each other in the frame) take
   Levien's formula `scale (erf((2 r_max + d)/s) - erf(d/s))` with Vello's parameters: `r_max` the
   short half side, `r0 = min(hypot(r, 1.15 s), r_max)`, `r1 = min(hypot(r, 2 s), r_max)`, the
-  power distance `d` of exponent `2 r1 / r0` to the box whose long side is pulled in by
-  `1.25 s (exp(-(bx/s)²) - exp(-(by/s)²))`, and `scale = ½ erf((long half side - ½ cut r̄)/s)`.
-  The pull takes Vello's sign, which shortens whichever side is longer; Impeller's lengthens a
-  tall box and breaks a quarter turn (flutter#192189). `r` is the corner of the point's quadrant
-  and `r̄` the mean of the four. The result multiplies the exact sharp box by
-  `min(L(r) / L(0), 1)`, the fraction the formula says the rounding removes, so a box is exact
-  as its radius leaves zero and the formula's own error on the box's middle cancels: the mean
-  error over the sweep is 0.4 of a level against 0.8 for the formula alone.
+  power distance `d` of exponent `2 r1 / r0`, and `scale = ½ erf((long half side - ½ cut r̄)/s)`.
+  `r` is the corner of the point's quadrant and `r̄` the mean of the four. The result multiplies
+  the exact sharp box by `min(L(r) / L(0), 1)`, the fraction the formula says the rounding
+  removes, so a box is exact as its radius leaves zero and the formula's own error on the box's
+  middle cancels: the mean error over the sweep is 0.4 of a level against 0.8 for the formula
+  alone. Vello and Impeller also pull the long side in by `1.25 s (exp(-(bx/s)²) - exp(-(by/s)²))`;
+  under the ratio that term moves the sweep's largest error by a tenth of a level, so it is left
+  out, and the formula is symmetric in its axes: a quarter turn of a shape turns its shadow,
+  which Impeller's sign of the pull breaks (flutter#192189).
 - A rounded superellipse corner (ADR-0231's quartic arc) takes the same formula with its
   exponent raised by `2 r² / (r² + 4 s²)`, which reaches the arc's own 4 once the radius
   outgrows the blur, and `cut = 0.17` where a circular corner has 0.5: a quartic corner removes
@@ -193,7 +194,7 @@ half extent `b`:
   the longer side through its two corner arcs. The rows run along the longer side, so a turned
   shape samples the same rows.
 
-The largest error of each route is the last column of the table above: 0.1, 21.4, 12.6 and 8.0
+The largest error of each route is the last column of the table above: 0.1, 21.5, 12.7 and 8.0
 to 17.3 levels of 255, at a small σ on the tip of a thin shape. On the shapes
 `shape_blurs_match_the_convolution_of_each_shape` draws it is 7.3 levels, where the old field
 was 52 to 135 on its rectangles and rounded rectangles. A plain blur (`MaskFilter` `Normal`, a drop shadow) evaluates no distance field;
