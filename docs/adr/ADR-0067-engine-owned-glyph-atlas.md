@@ -93,7 +93,7 @@ below are unchanged.
 **Superseded in part by ADR-0122.** `GlyphImage` now establishes its byte-layout
 invariant through a fallible constructor and exposes read-only accessors. The
 engine consumes that invariant rather than repeating data-length validation.
-Atlas placement, replay dimension/content checks and allocation lifetime remain
+Atlas placement, device limits and allocation lifetime remain
 the engine's responsibility.
 
 Originally rasterization sat behind painting's font-system door to keep
@@ -107,8 +107,8 @@ outside shaping and without that font lock; it does not restore the old ambient 
   bitmaps — packed by `etagere`'s bucketed shelf allocator, keyed by
   `GlyphKey` in an `FxHashMap`. A slot is stamped with the frame it was last
   used in; on a full page every slot not used this frame is evicted, and
-  only then does the page grow (doubling to the device limit) with live
-  glyphs re-uploaded at the positions they hold. `end_frame` advances the
+  only then does the page grow (doubling to the device limit), its texels
+  copied from its CPU copy to the positions they hold. `end_frame` advances the
   counter once per presented frame.
 - `DrawBatcher::draw_paragraph` records a `GlyphInstance` per inked glyph
   into `DrawSegment::glyph_batch` under the active scissor run, the SDF clip

@@ -1633,17 +1633,17 @@ jobs:
   # `--all-targets` pass would hide a library that compiles only because a
   # dev-dependency enabled a feature for it.
   #
-  # The per-feature passes run as cargo-hack `--partition k/5` shards: its
+  # The per-feature passes run as cargo-hack `--partition k/10` shards: its
   # command list splits into contiguous blocks, so the shards cover every
   # package and feature exactly once with no hand-kept package lists. That
   # holds only while every shard runs the same cargo-hack, hence the exact
   # version pin. A local run over the crates a change touched takes the same
-  # two lines with `-p <crate>` in place of `--workspace --partition`. Five,
-  # not three or four: the facade and
-  # the engine sit next to each other in the command list, and with fewer
-  # contiguous blocks one shard takes both (three shards took 11, 22 and
-  # 18 min on main); with five the slowest should take about 15 min, beside
-  # `test`.
+  # two lines with `-p <crate>` in place of `--workspace --partition`. Ten,
+  # not five: the blocks are equal in commands, not in cost. The facade's
+  # features alone take about 18 min, the engine and `flui-sdk` sit beside
+  # it, and five blocks took 9, 10, 17, 17 and over 30 min (run
+  # 50096300366); at ten the facade spans three shards and the slowest
+  # took 21 min (run 50119882810).
   # ─────────────────────────────────────────────────────────────────────────
   feature-matrix:
     name: feature-matrix (${{ matrix.slice }})
@@ -1654,7 +1654,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: ["1/5", "2/5", "3/5", "4/5", "5/5", combinations]
+        slice: ["1/10", "2/10", "3/10", "4/10", "5/10", "6/10", "7/10", "8/10", "9/10", "10/10", combinations]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -34,8 +34,9 @@ impl DrawBatcher {
     /// Each run takes the route [`ParagraphRoute::for_run`] gives it. On the
     /// device grid of a frame at rest and uniformly scaled, a run whose
     /// device size is at most 64 pixels per em is rasterised at
-    /// `font_size × scale` as hinted masks, snapped to the device grid with
-    /// quarter-pixel `SubpixelBin`s. Under a moving scale or rotation, a
+    /// `font_size × scale` rounded to `GlyphKey::SIZE_STEP` as hinted masks,
+    /// snapped to the device grid with quarter-pixel `SubpixelBin`s. Under a
+    /// moving scale or rotation, a
     /// rotated, sheared or non-uniform transform, or above that size, vector
     /// glyphs are canonical 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`)
     /// placed at exact floating-point coordinates, so a zoom or a spin asks
@@ -43,9 +44,10 @@ impl DrawBatcher {
     /// colour image on either route.
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
-    /// colour wins. A [`GlyphInk::Silhouette`]
-    /// paints every glyph in `color`, a colour glyph's coverage included, as
-    /// a text shadow does (ADR-0309 §3).
+    /// colour wins, and the same colour is the foreground of a `COLR` glyph
+    /// whose paint reads one, on either route (`ink_key`). A
+    /// [`GlyphInk::Silhouette`] paints every glyph in `color`, a colour
+    /// glyph's coverage included, as a text shadow does (ADR-0309 §3).
     ///
     /// A run whose face the rasterizer cannot register (its blob holds no
     /// face at the run's index) is not drawn; the rest of the paragraph is.
@@ -119,7 +121,9 @@ impl DrawBatcher {
                     offset,
                 } => {
                     for glyph in run.placed_glyphs(key, whole, offset, scale) {
-                        let Some(slot) = atlas.slot(glyph.key) else {
+                        let glyph_key =
+                            ink_key(atlas, ink, glyph.key, glyph.color.unwrap_or(color));
+                        let Some(slot) = atlas.slot(glyph_key) else {
                             continue;
                         };
                         if slot.is_empty() {
@@ -175,11 +179,15 @@ impl DrawBatcher {
                         if !glyph.x.is_finite() || !glyph.dy.is_finite() {
                             continue;
                         }
-                        let msdf_key =
+                        let msdf_key = ink_key(
+                            atlas,
+                            ink,
                             GlyphKey::new(key.face(), glyph.id, msdf_size, SubpixelBin::Zero)
                                 .with_variation(key.variation())
                                 .with_synthesis(synthesis)
-                                .with_msdf(true);
+                                .with_msdf(true),
+                            run_color.unwrap_or(color),
+                        );
                         let Some(slot) = atlas.slot(msdf_key) else {
                             continue;
                         };
@@ -281,6 +289,27 @@ fn field_edge_bias(synthesis: Synthesis, font_size: f32, linear: [f32; 4]) -> f3
 }
 
 #[inline]
+/// The atlas key of `key` drawn in `ink`, `fill` being the colour a text
+/// glyph is painted in.
+///
+/// Text keys a `COLR` glyph whose paint reads the foreground with `fill`
+/// ([`FontRegistry::colr_foreground`]); every other glyph keeps its key, so
+/// a colour animation misses the atlas only for those glyphs. A silhouette
+/// keeps every key: it reads the image's alpha alone, which an opaque
+/// foreground leaves as the rasterizer's opaque default does, so a text
+/// shadow rasterizes a colour glyph once whatever its colour.
+///
+/// [`FontRegistry::colr_foreground`]: flui_painting::glyphs::FontRegistry::colr_foreground
+fn ink_key(atlas: &mut TextAtlas, ink: GlyphInk, key: GlyphKey, fill: Color) -> GlyphKey {
+    match ink {
+        GlyphInk::Text => atlas
+            .rasterizer_mut()
+            .fonts_mut()
+            .colr_foreground(key, fill),
+        GlyphInk::Silhouette => key,
+    }
+}
+
 fn resolve_fill_rgba(
     ink: GlyphInk,
     glyph_color: Option<Color>,

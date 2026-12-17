@@ -130,8 +130,9 @@ ends when the budget holds or no holder made progress.
 
 Nothing is pushed from one holder to another when an entry goes. Every image entry and glyph slot
 carries a `Generation` that changes whenever its texels can change (eviction, a re-placement by
-the atlas's own LRU or growth, an atlas reset), and a recording stores the generation of each
-image and glyph it names. A splice checks each against its holder: all present at the same
+the atlas's own LRU, an atlas reset; a glyph page that grows keeps every slot's texels), and a
+recording stores the generation of each image and glyph it names. A splice checks each against
+its holder: all present at the same
 generation, the recording is spliced and each entry is marked used at the current tick, which
 also keeps it from eviction for the rest of the frame; otherwise the recording is dropped and the
 chunk records again. The replay's image bind groups are keyed by key and generation, so a

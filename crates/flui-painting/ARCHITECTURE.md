@@ -32,7 +32,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing.rs`, `testing/colr_font.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and `colrv1_gradient_font`, a generated `COLRv1` face that draws a colour glyph on any host (`testing` feature) |
+| Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground) and `sbix_strike_font` (an `sbix` bitmap strike), written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
@@ -277,12 +277,22 @@ truncated, which placed a glyph differently on each side of 0. The atlas draws t
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
 use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
-glyph id, exact size bits, an interned variation instance, a horizontal
+glyph id, the size rounded to `GlyphKey::SIZE_STEP` (a quarter pixel, so a font size
+animated through layout rasterizes once per step, not once per frame,
+`a_font_size_animation_rasterizes_one_glyph_per_size_step` in flui-engine), an interned
+variation instance, a `COLR` foreground (the text's colour made opaque, set by
+`FontRegistry::colr_foreground` on every route and only for a glyph whose paint reads `CPAL`
+index `0xFFFF`; a shadow keys none, `a_colr_foreground_glyph_paints_in_its_runs_colour` and
+`a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground` in
+flui-engine), a horizontal
 quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
 identity of the `FontRegistry` that minted it, so a rasterizer over another
 registry refuses it instead of drawing its own instance at the same index. It
 drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs and embedded
-bitmap strikes with `zeno`'s analytic scanline coverage, matching the recorded
+bitmap strikes (a strike drawn smaller than its size averaged over the area each pixel
+covers, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, and one drawn larger
+interpolated, `a_strike_drawn_larger_interpolates_between_its_texels`) with `zeno`'s
+analytic scanline coverage, matching the recorded
 bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed

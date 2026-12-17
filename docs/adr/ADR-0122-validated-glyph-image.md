@@ -13,13 +13,13 @@
 `GlyphImage` exposed six mutable public fields. Its documented relationship
 between dimensions, content and byte length was a convention a safe Rust
 producer could violate. The engine therefore checked the relationship before
-initial upload and again while rebuilding an atlas page. Multiplying a color
-bitmap's texel count by four also required overflow handling.
+each upload. Multiplying a color bitmap's texel count by four also required
+overflow handling.
 
 The bitmap crosses the painting/engine boundary through `GlyphRasterizer`.
 Validation belongs to the value's construction rather than each downstream
-upload. Re-rasterizing a key can still fail or return a different valid image:
-one image's byte-layout invariant does not prove same-key determinism.
+upload. A rasterizer can still answer a key with `None`: one image's
+byte-layout invariant says nothing about the next call.
 
 ## Decision
 
@@ -49,11 +49,10 @@ constructor error at their own boundary or map it to the same `None` outcome.
 
 The engine consumes the established byte-layout invariant and removes its
 duplicate data-length check. It still owns device limits, packer capacity,
-upload placement and page lifetime. Atlas growth still rejects a re-rasterized
-image whose dimensions or content differ from the recorded slot, even though
-that image is individually valid. `None` and mismatched replay remove the
-cache entry and allow a later attempt. Allocations referenced by recorded
-draws remain retired until the frame ends, rather than being reused early.
+upload placement and page lifetime. Atlas growth copies the texels the page
+already holds and rasterizes nothing, so no replayed image can differ from
+its recorded slot; a key the rasterizer answers with `None` is not cached and
+is asked for again at its next use.
 
 All unaffected decisions in ADR-0067 and in ADR-0416 §4 and §5 (which superseded ADR-0092) remain binding: painting
 shapes into neutral runs, the engine shapes no text, the raster side owns its
@@ -93,8 +92,9 @@ unchecked arithmetic. Compile-fail consumer cases establish that a struct
 literal or direct field mutation cannot bypass construction.
 
 Existing raster determinism and recorded bitmap oracles use read-only accessors.
-The engine's replay recovery family uses valid alternate dimensions/content and
-`None`, covering retry and retention of regions referenced by the current frame.
+The engine's atlas growth case (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`)
+shows a grow keeps every slot's texels and rasterizes no glyph, and
+`glyphs_placed_before_a_page_grows_draw_after_it` draws them from the grown texture.
 Malformed bitmap cases belong at the constructor boundary because a safe
 rasterizer can no longer return one. Execution and production-control results
 are recorded in the task's validation report; this decision asserts no measured

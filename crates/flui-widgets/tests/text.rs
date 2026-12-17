@@ -223,8 +223,15 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
                             let key = registry.prepare_run(&run).expect("real icon face");
                             for glyph in run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0) {
                                 assert_ne!(glyph.key.glyph_id(), 0, "the icon must not be tofu");
+                                // The painted key holds the run's size,
+                                // rounded to the key's step.
                                 assert_eq!(
-                                    f64::from(glyph.key.size()),
+                                    glyph.key.size(),
+                                    flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
+                                    "the painted icon is keyed at its run's size"
+                                );
+                                assert_eq!(
+                                    f64::from(run.font_size()),
                                     expected,
                                     "painted icon retains resolved size under constraints: theme={theme_size:?}, explicit={explicit_size:?}, scaling={scaling:?}, tight={tight}"
                                 );
