@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-17 — §1's glyph atlas rule: a full page evicts what aged out, else grows,
+- **Revised:** 2026-12-17. §1's glyph atlas rule: a full page evicts what aged out, else grows,
   and at the device limit evicts the least recently used glyph, after a read found that keeping
   each shown slot's latest frame shrinks to a partial frame's damage and drops glyphs at the
   limit; the submission stamp the first text named was never built.

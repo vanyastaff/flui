@@ -16,7 +16,7 @@ wire are gone.*
 - **Amended:** 2026-11-03 — by
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1: one
   atlas per `GpuContext` serves every window.
-- **Revised:** 2026-12-17 — the growth rule: a full page evicts the slots that aged out, else
+- **Revised:** 2026-12-17. The growth rule: a full page evicts the slots that aged out, else
   grows, and at the device limit evicts any slot the current frame has not used, where it evicted
   every such slot before growing; with one atlas serving every window, that rule made two windows
   that overflow a page together evict each other's glyphs on every frame (ADR-0305 §1 weighs the
