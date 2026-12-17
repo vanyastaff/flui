@@ -28,7 +28,7 @@
 //! A slot is claimed the first frame its glyph is drawn and stamped with the
 //! frame counter on every later use. One atlas serves every slot of a
 //! `GpuContext` (ADR-0305 §1), and [`GlyphAtlas::end_frame`] advances the
-//! counter once per frame any of them submits, so an age in frames counts the
+//! counter once per frame of any of them, so an age in frames counts the
 //! frames of every window. When a page cannot fit a new glyph, the atlas
 //! (ADR-0067, after Skia's `DrawAtlas::addRect`):
 //!
