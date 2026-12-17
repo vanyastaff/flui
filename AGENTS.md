@@ -153,6 +153,10 @@ conversation:
   `design.md`, `tasks.md`). `tasks.md` is where the next session resumes: its status line, the
   checked tasks and the validation evidence. Requirement and task IDs live only there. Once the
   feature is on `main`, its spec is deleted.
+- A trap a read found that leaves the decision standing goes into its task in `tasks.md`, as
+  "trap → the test or the commented line that will hold it". The task is checked only when every
+  such line resolves at `HEAD` (`rg` finds the test, the comment stands at its line), so when the
+  spec is deleted the trap lives on in a test or beside the code it guards.
 - A decision that outlives the task goes into an ADR or the crate's `ARCHITECTURE.md`. Plans,
   roadmaps, research, reviews and session notes stay out of the public repository.
 - **Build what is accepted before designing further.** `docs/gaps.md` lists the accepted ADR
@@ -453,7 +457,10 @@ answer:
 - **The author answers each finding** the judge confirms or leaves unaccounted for, and every
   reader's finding when no judge could be started, under `## Review` in the PR body, below the
   line that names the head read: fixed, with its class (item 12), or refuted by the line or the
-  test that shows the scenario cannot happen. That it is unlikely is not a refutation.
+  test that shows the scenario cannot happen. That it is unlikely is not a refutation. A design
+  read's finding fixed in the record changes the decision; one that leaves it standing but names
+  a way the code can go wrong also becomes a trap of its task ("Working here"), since the read
+  itself is not kept in the repository.
 - **A fix is read again, by the lenses that found something.** A change pushed after the review
   gets its preflight again with `--since`, and the lenses whose findings the judge confirmed or
   left unaccounted for, starting from the fix: the workflow's `since`, set to the head the review
