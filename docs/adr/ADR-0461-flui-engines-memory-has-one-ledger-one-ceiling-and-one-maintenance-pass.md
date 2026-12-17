@@ -84,9 +84,8 @@ charge has one class:
 - **Transient:** what only saves an allocation: the buffer, uniform and layer texture pools, the
   multisample and early-Z attachments between frames, and the frame's
   `DrawItem` metadata.
-- **Spare:** each slot's spare retained target, which a partial frame reuses (ADR-0464). It lives
-  in the slot's `FrameProtocol`, out of the painter's reach, so it is counted outside the budget,
-  as pinned bytes are, and its slot drops it when it goes unused for 120 of the slot's frames;
+- **Retained:** each slot's one retained image (ADR-0464). It lives in the slot's `FrameProtocol`,
+  out of the painter's reach, so it is counted outside the budget, as pinned bytes are;
   `GpuContext::reclaim` walks the slots for every reclaim (§4), after the painter's eviction and
   once the frame that may hold the painter has returned it, the out-of-memory reclaim of ADR-0460
   §2 included.
@@ -162,7 +161,7 @@ same eviction:
 |---|---|
 | idle release, no window shown (`reclaim_transient`) | the transient class |
 | `Moderate` | the transient class, and the cache class down to half the budget |
-| `Critical` | the transient and cache classes, every spare target, the retained target of every slot not shown and every invalidated target |
+| `Critical` | the transient and cache classes, the retained image of every slot not shown and every invalidated one |
 
 A window that is shown keeps its committed target under `Critical`: it is what the screen shows,
 and dropping it would make the next frame allocate the largest object the window holds while the

@@ -1,0 +1,149 @@
+# ADR-0464: A retained frame draws into its retained image in place, inside its one submission
+
+- **Status:** Proposed (2026-12-16)
+- **Date:** 2026-12-16
+- **Related:** [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md) (its second
+  paragraph, a distinct candidate seeded from the committed image, is what this record replaces;
+  the change that accepts it adds `Supersedes:` and rewrites that paragraph),
+  [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
+  (a partial frame's rect-sized pass: kept, with the retained image in the candidate's place),
+  [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
+  §3 (a faulted frame's owed damage comes back as a full repaint: kept),
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  §1 (its `Spare` class goes with the spare),
+  [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §9 (the
+  partial region and its cost: unchanged)
+- **Sources:** `gfx-rs/wgpu@v31.0.1` (`wgpu-core/src/device/queue.rs:1681-1720`)
+
+## Context and problem statement
+
+What a retained frame costs and promises at `origin/main`:
+
+| Fact | Evidence |
+|---|---|
+| A frame encodes its plan, content and blit into one encoder and submits once | `frame/encoder.rs` module doc, `frame/protocol.rs:491-535` |
+| wgpu 31 runs none of a submission's command buffers once one fails validation | `wgpu-core/src/device/queue.rs:1681-1720` |
+| A retained frame draws into a candidate: the spare when its size, format and device match, else a new texture | `frame/retained_target.rs:150-186` |
+| A partial candidate is seeded by a copy of the whole committed image | `retained_target.rs:212-231` |
+| A commit makes the candidate the committed image and keeps the replaced one as the spare | `retained_target.rs:236-245` |
+| A partial frame's content pass then copies the whole candidate into a pool texture, draws it into a whole-surface 4× attachment and resolves the whole attachment back | `painter.rs:684-726`, `replay/flush.rs:1004-1046` |
+| ADR-0454's accepted partial pass (a rect-sized attachment, a rect-sized resolve scratch copied into the candidate) is not built | `docs/gaps.md`, ADR-0454 entry |
+
+A caret blinking on a 3840 × 2160 `Rgba8` window therefore copies 33 MB into the candidate, copies
+33 MB again into the seed, writes 133 MB of samples, resolves 33 MB and blits 33 MB, and the
+window holds two full images. These are bytes the commands name, not a measurement.
+
+The candidate exists because ADR-0100 was written when a frame made several submissions, so a
+failure after the first could leave a half-written image. A frame now makes one submission: a
+failure before it writes nothing, a failure in its validation runs nothing.
+
+The question: where does a retained frame draw?
+
+## Decision drivers
+
+- **A partial frame writes bytes in proportion to its damage,** apart from the blit to the
+  swapchain, which wgpu 31 leaves whole because it reports no buffer age.
+- **The image a window shows is never a half-written frame:** a frame that fails is not presented,
+  and the retained image it may have touched is not presented again before a full frame redraws it.
+- **One image per window,** not two.
+- **One state:** no record of what a second image lags behind.
+
+## Considered options
+
+1. Keep the candidate and its whole-image seed.
+2. Keep the candidate, and seed it from the spare with only the region the spare lags behind.
+3. Draw into the retained image in place, inside the frame's one submission.
+4. Seed a candidate with only the frame's own rects.
+
+## Decision
+
+Chosen option: 3, because the one submission already gives the atomicity the candidate was made
+for, and it removes the second image, the seed and the lag record, where option 2 keeps all three.
+
+### §1. One retained image per slot
+
+`RetainedTarget` holds one image and its `valid` flag. A retained frame draws into it: a full frame
+as its resolve target, a partial frame through ADR-0454's rect-sized pass, whose rect is seeded
+from the retained image and whose resolve scratch is copied into the retained image when the pass
+ends. Every read the frame makes, a backdrop across a rect's border included, reads the retained
+image, as ADR-0454 says of the candidate. The candidate, the spare, `begin_encoded`'s seed copy and
+the `objects: 4` footprint of two images go.
+
+### §2. Validity follows the submission
+
+The frame clears `valid` immediately before its submission and sets it once the submission
+returns success, where `commit` stands today. A frame that fails before the submission wrote
+nothing and leaves the image valid; a submission wgpu refuses ran nothing; a frame that faults
+after the submission (a GPU fault answered late, a panic between the submission and the commit)
+leaves `valid` clear. In each case the frame's `OwedDamage` comes back as `Full` (ADR-0460 §3),
+so the next frame redraws the whole image, and nothing presents a retained image whose `valid` is
+clear. A device loss promises no image, as in ADR-0100.
+
+### §3. Writers of the retained image
+
+Only the frame writes the retained image. A test hook that writes it (`HeadlessRenderer::
+paint_retained`, `headless.rs:727`) keeps `valid` as it is, so a test can still stand for a stale
+image.
+
+### §4. What it removes from the content pass
+
+With the rect-sized pass, a partial frame no longer seeds the whole 4× attachment: the whole-image
+copy into the pool texture and the whole-surface seed draw of `painter.rs:684-726` go with the
+candidate. A full frame clears and needs no seed.
+
+### Consequences
+
+- Good, because a caret frame on a 4K window writes the caret's rect, rounded up to 64 px, and
+  blits the image: the candidate seed, the pool seed and the whole resolve go.
+- Good, because a window holds one 33 MB image at 4K instead of two, and ADR-0461's `Spare` class
+  goes.
+- Bad, because a frame that fails after its submission costs a full frame, where the candidate
+  kept the last committed image: failures after a submission are GPU faults and device losses,
+  which ADR-0460 already answers with a full frame.
+- Bad, because the order of work inside the one encoder is now what keeps a half-written image
+  off the screen: a second submission inside a frame would break §2, so the frame path keeps its
+  one submission as a rule.
+
+### Confirmation
+
+- `GpuWork` gains `copied_bytes` and `resolved_bytes`, counted from the extents the frame encodes.
+  A test through `HeadlessRenderer` draws a 3840 × 2160 scene, then 10 frames whose damage is one
+  8 × 16 rect: each frame's `copied_bytes` and `resolved_bytes` are those of the rect rounded up
+  to 64 px, and its image equals a full frame of the same scene (`region_frames_match_a_full_frame`
+  keeps passing).
+- A test that a frame faulted after its submission (`FrameErrors::inject`, ADR-0460) leaves
+  `valid` clear, that the slot does not present the retained image, and that the next frame is
+  full and its image equals a full frame.
+- `retained_frame_submits_once_and_recovers_without_changing_committed_pixels` is rewritten to
+  the rule of §2: a frame refused before its submission leaves the image as it was; the change
+  says why the old expectation no longer holds.
+- `rg "CandidateTarget|begin_encoded|spare"` over `crates/flui-engine/src/frame/` finds nothing.
+
+## Pros and cons of the options
+
+### 1. Candidate with a whole seed
+
+- Good, because a fault after the submission keeps the last committed image.
+- Bad, because every partial frame copies the whole image, and the window holds two.
+
+### 2. Candidate seeded by the spare's lag
+
+- Good, because the seed follows recent damage.
+- Bad, because it keeps both images, adds a record of what the spare lags behind that every writer
+  must keep, and saves nothing until the content pass stops re-copying the whole candidate.
+
+### 3. In place
+
+- Good, because it writes only the damage and holds one image.
+- Bad, because a fault after the submission loses the last committed image and costs a full frame.
+
+### 4. Seed only the frame's rects
+
+- Bad, because a fresh candidate needs what lies outside the frame's rects, which this does not
+  copy.
+
+## More information
+
+- `present_with_damage` carries the redrawn rects to the compositor where the backend supports it
+  (`frame/present_damage.rs`); it does not tell the engine what a swapchain image holds, so the
+  blit stays whole.
