@@ -47,7 +47,7 @@
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), предложен | не начата | нет |
-| T18. Изоляция паники слоя | EC17 | новый | не начата | нет |
+| T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), предложен | не начата | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
@@ -785,14 +785,12 @@
 
 ### T18. Изоляция паники слоя
 
-- **Что:** ADR на стороне `flui-rendering`: панику покраски узла содержит рисование узла, узел
-  оставляет свои последние опубликованные куски или дыру, паника доставляется владельцу; он
-  отменяет правило `crates/flui-rendering/ARCHITECTURE.md` (около строки 1405), `PoisonPhase::Paint`
-  отбрасывает весь кадр. Запись движка паник не изолирует: она не выполняет пользовательского
-  кода, а паника в ней остаётся ошибкой кадра (ADR-0463 §2), так что изоляция там скрыла бы
-  дефект движка.
-- **Проверка:** паника в покраске одного узла: остальные узлы показаны, паника доставлена
-  владельцу, следующий кадр рисует узел заново; цена кадра без паники в perf-сценарии.
+- **Что:** код ADR-0478: узел, чья покраска паникует, выпадает из кадра со своим поддеревом,
+  отравлен до новой отметки и сообщён как содержащаяся паника; правило
+  `crates/flui-rendering/ARCHITECTURE.md` «Isolation is deliberately strict» переписывается.
+  Запись движка паник не изолирует (ADR-0463 §2).
+- **Проверка:** тесты раздела подтверждения ADR-0478 и сценарий `flui-testing` с паникующим
+  художником рядом со счётчиком; цена кадра без паники в perf-сценарии.
 
 ### T19. Режим показа от приложения и растровый поток хостов
 
