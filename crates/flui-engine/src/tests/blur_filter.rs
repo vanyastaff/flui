@@ -737,15 +737,15 @@ mod gpu_tests {
     /// An animated sigma draws one width across each change of route: from
     /// the truncated Gaussian to the Dual Kawase pyramid past 12, from one
     /// pyramid depth to the next, and from depth 5 to the Gaussian over a
-    /// halved input past 66.4. On each side of a change the drawn edge's
-    /// width per sigma agrees within 1.2% at 12, where a Gaussian pass that
-    /// weights its taps by the sigma itself, unwidened for its truncation,
-    /// draws 1.7% narrower than the pyramid, and within 2% at the others,
-    /// where a pyramid at its largest tap offset draws up to 1.3% wider than
-    /// the next depth (lavapipe; 0.9% on a desktop GPU). Each width stays
-    /// within one 8-bit step of the width of the ideal edge rounded to 8
-    /// bits: a width `δ` off moves the edge by `255 φ(1) δ / σ` levels where
-    /// it moves most.
+    /// halved input past 66.4. Each width stays within one 8-bit step of the
+    /// width of the ideal edge rounded to 8 bits, and across each change the
+    /// width per sigma moves by less than one 8-bit level where the edge moves
+    /// most: a change `Δ` in width per sigma moves the edge by `255 φ(1) Δ`
+    /// levels there. A Gaussian pass that weights its taps by the sigma
+    /// itself, unwidened for its truncation, draws 1.7% narrower than the
+    /// pyramid at 12, past that level; a pyramid at its largest tap offset
+    /// draws 0.5% to 0.9% wider than the next depth on a desktop GPU and
+    /// 1.3% on lavapipe at 16.5, inside it.
     #[test]
     fn an_animated_sigma_draws_one_width_across_each_route_change() {
         use flui_painting::paint::{ImageFilter, TileMode};
@@ -762,11 +762,11 @@ mod gpu_tests {
             crate::filters::blur::kawase_pyramid_plan(sigma, sigma, TileMode::Decal, (1024, 1024))
                 .map(|(levels, _)| levels)
         };
-        for (below, above, routes, agree) in [
-            (11.9_f64, 12.1_f64, (None, Some(3)), 0.012),
-            (16.4, 16.6, (Some(3), Some(4)), 0.02),
-            (33.0, 33.3, (Some(4), Some(5)), 0.02),
-            (66.3, 66.5, (Some(5), None), 0.02),
+        for (below, above, routes) in [
+            (11.9_f64, 12.1_f64, (None, Some(3))),
+            (16.4, 16.6, (Some(3), Some(4))),
+            (33.0, 33.3, (Some(4), Some(5))),
+            (66.3, 66.5, (Some(5), None)),
         ] {
             assert_eq!(
                 (depth(below), depth(above)),
@@ -802,8 +802,9 @@ mod gpu_tests {
                 width_per_sigma.push(drawn_width / sigma);
             }
             assert!(
-                (width_per_sigma[0] - width_per_sigma[1]).abs() <= agree,
-                "sigmas {below} and {above} draw {width_per_sigma:?} of their sigma: the width jumps where the route changes"
+                (width_per_sigma[0] - width_per_sigma[1]).abs()
+                    < 1.0 / (255.0 * NORMAL_DENSITY_AT_ONE),
+                "sigmas {below} and {above} draw {width_per_sigma:?} of their sigma: the edge jumps by an 8-bit level or more where the route changes"
             );
         }
     }
