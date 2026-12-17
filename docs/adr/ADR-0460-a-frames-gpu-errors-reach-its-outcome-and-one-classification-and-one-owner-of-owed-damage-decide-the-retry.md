@@ -130,7 +130,7 @@ reset by a shown frame and by a rebuilt device. A frame with a fault, `n` its pl
 
 | `n` | The backend, before it returns | Status |
 |---|---|---|
-| 1 | resets the painter as a contained panic does (caches, atlas, retained target and spare dropped, `note_painter_reset`); an `OutOfMemory` fault also reclaims under `ReclaimMode::Pressure(Critical)` | `Retry` |
+| 1 | resets the painter as a contained panic does (caches, atlas, retained target and spare dropped, `note_painter_reset`); an `OutOfMemory` fault also reclaims as under `Critical` pressure (ADR-0461 §4) | `Retry` |
 | 2 | the same | `Failed`, on the ADR-0334 backoff |
 | 3 | marks the domain lost | `DeviceLost`, rebuilt and given up under ADR-0267 |
 
