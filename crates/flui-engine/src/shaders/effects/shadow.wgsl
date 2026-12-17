@@ -120,12 +120,14 @@ fn levienBoxCoverage(
     return scale * (erf7((2.0 * r_max + d) / sd) - erf7(d / sd));
 }
 
-/// How far a corner's arc lies inside the side at height `ay` (zero along the straight part).
-fn cornerArcInset(ay: f32, by: f32, rx: f32, ry: f32, is_superellipse: bool) -> f32 {
-    if (rx <= 0.0 || ry <= 0.0) {
+/// How far a corner's arc lies inside its side on the row `from_edge` in from the corner's top or
+/// bottom edge (zero past the corner's band). A corner may reach past the middle of its side
+/// when the corner beside it is smaller; the two bands never overlap (`RRect::normalized`).
+fn cornerArcInset(from_edge: f32, rx: f32, ry: f32, is_superellipse: bool) -> f32 {
+    if (rx <= 0.0 || ry <= 0.0 || from_edge >= ry) {
         return 0.0;
     }
-    let t = clamp((ay - (by - ry)) / ry, 0.0, 1.0);
+    let t = clamp(1.0 - from_edge / ry, 0.0, 1.0);
     var k: f32;
     if (is_superellipse) {
         k = sqrt(sqrt(max(1.0 - t * t * t * t, 0.0)));
@@ -137,7 +139,8 @@ fn cornerArcInset(ay: f32, by: f32, rx: f32, ry: f32, is_superellipse: bool) -> 
 
 /// The convolution integrated row by row (Evan Wallace's "fast rounded rectangle shadows"):
 /// exact along the long side, eight midpoint rows across the short one within three sigma.
-/// It takes the corners Levien's formula has no form for: elliptical radii and ovals.
+/// It takes the corners Levien's formula has no form for: elliptical radii, ovals, and a corner
+/// past the short half side.
 fn rowIntegratedCoverage(
     p_in: vec2<f32>,
     b_in: vec2<f32>,
@@ -169,10 +172,16 @@ fn rowIntegratedCoverage(
     var sum = 0.0;
     for (var i = 0u; i < 8u; i++) {
         let y = lo + (f32(i) + 0.5) * step;
-        let top = y < 0.0;
-        let ay = abs(y);
-        let right = b.x - cornerArcInset(ay, b.y, select(rx.z, rx.y, top), select(ry.z, ry.y, top), is_superellipse);
-        let left = b.x - cornerArcInset(ay, b.y, select(rx.w, rx.x, top), select(ry.w, ry.x, top), is_superellipse);
+        let from_top = y + b.y;
+        let from_bottom = b.y - y;
+        let right = b.x - max(
+            cornerArcInset(from_top, rx.y, ry.y, is_superellipse),
+            cornerArcInset(from_bottom, rx.z, ry.z, is_superellipse),
+        );
+        let left = b.x - max(
+            cornerArcInset(from_top, rx.x, ry.x, is_superellipse),
+            cornerArcInset(from_bottom, rx.w, ry.w, is_superellipse),
+        );
         let row = 0.5 * (erf7((right - p.x) / sd) + erf7((left + p.x) / sd));
         let dy = (y - p.y) / sigma;
         sum += row * exp(-0.5 * dy * dy);
@@ -184,7 +193,7 @@ fn rowIntegratedCoverage(
 /// Coverage of the box `b` with corner radii `rx`, `ry` (`[tl, tr, br, bl]`) at `p`, blurred
 /// by `sigma`; all in device pixels of the shape's axes. A sharp box is exact; circular
 /// corners correct it by the fraction Levien's formula says their rounding removes, so the
-/// result is continuous as a radius leaves zero; elliptical corners integrate rows.
+/// result is continuous as a radius leaves zero; any other corner integrates rows.
 fn blurredBoxCoverage(
     p: vec2<f32>,
     b: vec2<f32>,
@@ -197,8 +206,12 @@ fn blurredBoxCoverage(
     if (all(rx <= vec4<f32>(0.0)) || all(ry <= vec4<f32>(0.0))) {
         return blurredRectCoverage(p, b, sd);
     }
+    // Levien's formula takes one corner a quadrant: a corner past the short half side (its
+    // neighbour smaller) reaches into the next quadrant, which only the rows follow.
+    let r_short = min(b.x, b.y) * (1.0 + 1e-3);
     let circular = abs(rx - ry) <= 1e-3 * max(max(rx, ry), vec4<f32>(1.0));
-    if (!all(circular)) {
+    let within_quadrant = max(rx, ry) <= vec4<f32>(r_short);
+    if (!all(circular) || !all(within_quadrant)) {
         return rowIntegratedCoverage(p, b, rx, ry, sigma, is_superellipse);
     }
     let sharp = blurredRectCoverage(p, b, sd);

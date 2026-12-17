@@ -189,9 +189,11 @@ half extent `b`:
   a third of a circular one's area. Impeller instead adds a retraction measured on its own
   superellipse, whose degree varies with the side; FLUI's degree is fixed, so the exponent
   carries it.
-- Elliptical corners, an oval among them, have no form in Levien's formula; they take Wallace's
-  row integration: eight midpoint rows across the shorter side within three σ, each exact along
-  the longer side through its two corner arcs. The rows run along the longer side, so a turned
+- Elliptical corners, an oval among them, have no form in Levien's formula, and neither has a
+  corner larger than the short half side (its neighbour smaller, so it reaches into the next
+  quadrant, as a 56-pixel corner of a 64-pixel box does); they take Wallace's row integration:
+  eight midpoint rows across the shorter side within three σ, each exact along the longer side
+  through the corner arcs its two ends cross. The rows run along the longer side, so a turned
   shape samples the same rows.
 
 The largest error of each route is the last column of the table above: 0.1, 21.5, 12.7 and 8.0
@@ -252,4 +254,5 @@ inset shadow's outer clip. An inset shadow lights its hole by the same convoluti
   holds a 48 by 20 rounded rectangle, superellipse and oval to the same pixels upright and turned.
   `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`
   (`path_shadow_readback.rs`) holds the analytic rectangle to the path shadow's convolution at
-  every pixel.
+  every pixel. `inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass`
+  (`inset_shadow_readback.rs`) lights a hole whose one corner is larger than its short half side.
