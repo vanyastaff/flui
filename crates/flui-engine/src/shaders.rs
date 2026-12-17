@@ -497,7 +497,9 @@ mod tests {
 
     /// The glyph shaders read an MSDF slot over the distance range the atlas
     /// generated it with: their `MSDF_PX_RANGE` is
-    /// `GlyphContent::MSDF_PX_RANGE`.
+    /// `GlyphContent::MSDF_PX_RANGE`. It reads the texts through naga's WGSL
+    /// front, which a wasm32 build leaves out.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn msdf_px_range_matches_the_atlas() {
         use flui_painting::glyphs::GlyphContent;

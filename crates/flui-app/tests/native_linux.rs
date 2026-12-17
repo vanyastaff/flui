@@ -14,6 +14,7 @@
 //! A missing Weston or Xvfb skips the case, and fails it where
 //! `FLUI_REQUIRE_WAYLAND` is set, as for the native Wayland suites.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
@@ -172,9 +173,11 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     }
     std::thread::sleep(Duration::from_secs(1));
     let quiet = Duration::from_secs(2);
-    let before = voluntary_switches(child.id());
+    let before = ThreadSwitches::of(child.id());
     std::thread::sleep(quiet);
-    let wakeups = voluntary_switches(child.id()).saturating_sub(before);
+    let woke = ThreadSwitches::of(child.id()).since(&before);
+    let wakeups: u64 = woke.iter().map(|sleeps| sleeps.count).sum();
+    let by_thread: Vec<String> = woke.iter().map(ThreadSleeps::to_string).collect();
     let heard = compositor.heard();
     let output = finish_child(child, CHILD_BUDGET);
     assert_host(&output, "Wayland");
@@ -185,23 +188,65 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     );
     assert!(
         wakeups <= IDLE_WAKEUPS_PER_SECOND * quiet.as_secs(),
-        "the idle application woke {wakeups} times in {quiet:?}"
+        "the idle application woke {wakeups} times in {quiet:?}, by thread: {by_thread:?}\n{}",
+        describe(&output)
     );
 }
 
-/// How many times the threads of process `pid` gave up the CPU of their own
-/// accord: went to sleep, each to be woken later.
-fn voluntary_switches(pid: u32) -> u64 {
-    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the child's threads");
-    tasks
-        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("status")).ok())
-        .filter_map(|status| {
-            status.lines().find_map(|line| {
-                line.strip_prefix("voluntary_ctxt_switches:")
-                    .and_then(|count| count.trim().parse::<u64>().ok())
+/// The threads of a process by thread id, each with how many times it gave up
+/// the CPU of its own accord: went to sleep, each to be woken later.
+struct ThreadSwitches(BTreeMap<u32, ThreadSleeps>);
+
+/// One thread's sleeps, under its name, and the kernel function it sleeps in
+/// (`wchan`): `futex_wait_queue`, `do_poll`, `ep_poll`, `hrtimer_nanosleep`.
+struct ThreadSleeps {
+    name: String,
+    count: u64,
+    sleeps_in: String,
+}
+
+impl std::fmt::Display for ThreadSleeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} in {}", self.name, self.count, self.sleeps_in)
+    }
+}
+
+impl ThreadSwitches {
+    fn of(pid: u32) -> Self {
+        let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the child's threads");
+        Self(
+            tasks
+                .filter_map(|task| {
+                    let path = task.ok()?.path();
+                    let id = path.file_name()?.to_str()?.parse::<u32>().ok()?;
+                    let read = |file: &str| std::fs::read_to_string(path.join(file)).ok();
+                    let count = read("status")?.lines().find_map(|line| {
+                        line.strip_prefix("voluntary_ctxt_switches:")
+                            .and_then(|count| count.trim().parse::<u64>().ok())
+                    })?;
+                    let sleeps = ThreadSleeps {
+                        name: read("comm")?.trim_end().to_owned(),
+                        count,
+                        sleeps_in: read("wchan").unwrap_or_default(),
+                    };
+                    Some((id, sleeps))
+                })
+                .collect(),
+        )
+    }
+
+    /// The threads that slept since `before`, each with how many times; a
+    /// thread started since then counts every sleep it took.
+    fn since(self, before: &Self) -> Vec<ThreadSleeps> {
+        self.0
+            .into_iter()
+            .filter_map(|(id, mut sleeps)| {
+                let earlier = before.0.get(&id).map_or(0, |earlier| earlier.count);
+                sleeps.count = sleeps.count.saturating_sub(earlier);
+                (sleeps.count > 0).then_some(sleeps)
             })
-        })
-        .sum()
+            .collect()
+    }
 }
 
 /// The ICD of Mesa's lavapipe Vulkan driver, which presents to `wl_shm`, the

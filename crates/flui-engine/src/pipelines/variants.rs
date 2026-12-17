@@ -6,9 +6,8 @@
 //! has built before; it also owns the viewport and clip bind-group layouts
 //! every variant is created against. [`PipelineKey::from_paint`] decides which
 //! variant a [`Paint`] needs, and the free functions are the mode tables for how
-//! a mode blends (`blend_state_for`, `coverage_blend_state_for`) and whether it
-//! can draw into a supersampled tile (`is_tile_safe_for_ssaa`,
-//! `is_ssaa_eligible`). The name is `Variants`, not `Cache`, because
+//! a mode blends (`blend_state_for`, `coverage_blend_state_for`). The name is
+//! `Variants`, not `Cache`, because
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
