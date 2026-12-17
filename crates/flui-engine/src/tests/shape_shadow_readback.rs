@@ -45,7 +45,7 @@ fn erf(x: f64) -> f64 {
 
 /// The standard normal distribution function.
 fn normal_cdf(z: f64) -> f64 {
-    0.5 * (1.0 + erf(z / SQRT_2))
+    f64::midpoint(1.0, erf(z / SQRT_2))
 }
 
 /// The corner every corner of a shape drawn here has.
@@ -98,7 +98,7 @@ impl Shape {
     /// The convolution of the shape, centred on the origin, with a Gaussian
     /// of `sigma`, at `(x, y)`: each row is exact along x, the rows of the
     /// straight part integrate in closed form and each corner band by
-    /// Simpson's rule over `t = 1 - u^4`, which leaves no singular slope where
+    /// Simpson's rule over `1 - along^4`, which leaves no singular slope where
     /// the arc meets the side.
     fn blurred_coverage(self, sigma: f64, x: f64, y: f64) -> f64 {
         let (half_w, half_h) = (self.width * 0.5, self.height * 0.5);
@@ -117,23 +117,23 @@ impl Shape {
         for side in [-1.0, 1.0] {
             let mut band = 0.0;
             for index in 0..=STEPS {
-                let u = f64::from(index) * step;
-                let t = 1.0 - u.powi(4);
+                let along = f64::from(index) * step;
+                let into_band = 1.0 - along.powi(4);
                 let reach = if quartic {
-                    (1.0 - t.powi(4)).max(0.0).powf(0.25)
+                    (1.0 - into_band.powi(4)).max(0.0).powf(0.25)
                 } else {
-                    (1.0 - t * t).max(0.0).sqrt()
+                    (1.0 - into_band * into_band).max(0.0).sqrt()
                 };
-                let row_y = side * (straight + ry * t);
+                let row_y = side * (straight + ry * into_band);
                 let gaussian =
                     (-0.5 * ((row_y - y) / sigma).powi(2)).exp() / (sigma * (2.0 * PI).sqrt());
                 let weight = match index {
-                    0 => 1.0,
-                    i if i == STEPS => 1.0,
-                    i if i % 2 == 1 => 4.0,
+                    0 | STEPS => 1.0,
+                    odd if odd % 2 == 1 => 4.0,
                     _ => 2.0,
                 };
-                band += weight * gaussian * row(half_w - rx + rx * reach) * ry * 4.0 * u.powi(3);
+                band +=
+                    weight * gaussian * row(half_w - rx + rx * reach) * ry * 4.0 * along.powi(3);
             }
             coverage += band * step / 3.0;
         }
@@ -187,7 +187,9 @@ fn render(shape: Shape, sigma: f64, quarter_turns: f64) -> Vec<u8> {
     renderer
         .render_scene(&builder.build(), (SIDE, SIDE))
         .expect("render the blurred shape")
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| pixel[0])
         .collect()
 }
