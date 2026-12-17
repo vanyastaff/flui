@@ -1642,7 +1642,7 @@ jobs:
   # not five: the blocks are equal in commands, not in cost. The facade's
   # 22 features alone take about 18 min, the engine and `flui-sdk` sit
   # beside it, and five blocks took 9, 10, 17, 17 and over 30 min on main;
-  # at ten the facade spans two shards and the slowest is about 18 min.
+  # at ten the facade spans three shards and the slowest took 21 min.
   # ─────────────────────────────────────────────────────────────────────────
   feature-matrix:
     name: feature-matrix (${{ matrix.slice }})
