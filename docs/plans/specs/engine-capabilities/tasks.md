@@ -79,7 +79,7 @@
 | 2 | Измерение и диагностика | 23 | M50–M54 | T5, T14, T15, T33 | E: запись предложена | IMPROVE | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md) |
 | 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | E: запись предложена; код после слияния T1 | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
-| 5 | Бэкенды | 21 | M46 | T32 | | | |
+| 5 | Бэкенды | 21 | M46 | T32 | D: запись не нужна, код T32 | KEEP | нет |
 | 6 | Поверхности и показ | 22 | M43–M45 | T19 | | | |
 | 7 | Шейдеры, кэш конвейеров, прогрев | 10, 14 | M48 | T2, T26 | | | |
 | 8 | Граф сцены у движка | 3 | M34 | нет | | | |
@@ -541,9 +541,15 @@
 
 ### T32. Отчёт о понижении устройства
 
-- **Что:** устройство сообщает хосту урезанные лимиты, программный адаптер и типизированную
-  причину отказа каждого бэкенда (`BackendFailure.reason` сегодня строка).
-- **Проверка:** тест выбора устройства с урезанными лимитами адаптера.
+- **Что:** выбранное устройство сообщает хосту `DeviceReport`: бэкенд, имя адаптера, его вид
+  (`Discrete`, `Integrated`, `Virtual`, `Software`; программным считается и WARP, и адаптер
+  Vulkan или GL с `DeviceType::Cpu`, например lavapipe и llvmpipe) и набор лимитов, которые
+  `required_limits` урезал по адаптеру (`or_worse_values_from`, `device/adapter.rs:279`).
+  `BackendFailure::reason` из строки становится типом `BackendRefusal` (`NoAdapter`,
+  `SurfaceUnsupported`, `DeviceRefused`) с исходным текстом wgpu рядом. Запись не нужна:
+  порядок бэкендов не меняется, это отчёт и тип ошибки внутри одного крейта и его фасада.
+- **Проверка:** тест выбора устройства с урезанными лимитами адаптера сообщает урезанные поля;
+  тест на lavapipe сообщает `Software`; таблица отказов по каждому варианту `BackendRefusal`.
 
 ### T33. Устойчивость золотых кадров
 
