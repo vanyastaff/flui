@@ -50,7 +50,7 @@
 | T18. Изоляция паники слоя | EC17 | новый | не начата | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
-| T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-lcd-text-draws-where-the-display-reports-a-horizontal-subpixel-order-on-an-opaque-resting-target-through-dual-source-blending.md), предложен | не начата | T20 |
+| T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | нужен (запасная форма и рендер документа) | не начата | T20 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
@@ -110,7 +110,7 @@
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
 | 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | E: открытые решения в отчёте | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: запись нужна (T10, T42) | IMPROVE | нет |
-| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: запись нужна (T20) | IMPROVE | нет |
+| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 (T20), ADR-0475 (T21: LCD нет), запись SVG (T22) | IMPROVE | нет |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
 | 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись нужна (T12) | REPLACE (путь приложения) | нет |
 | 24 | 3D внутри 2D-кадра | нет | M55 | T44 | E: запись нужна (T44) | IMPROVE | нет |
@@ -852,12 +852,11 @@
 
 ### T21. LCD-сглаживание текста
 
-- **Что:** код ADR-0475: `SubpixelOrder` в `DisplayDescription` и его чтение на каждом хосте
-  (Win32, Wayland, X11; `None` у AppKit, UIKit, Android и браузера); условия §2; растр в три
-  раза шире с пятиточечным фильтром FreeType; страница атласа `Rgba8Unorm` и поле
-  `GlyphKey::lcd`; второй выход шейдера и смешивание двумя источниками; ключ записи с порядком,
-  прозрачностью фона и возможностью двух источников; строки `platform-parity.toml`.
-- **Проверка:** тесты раздела подтверждения ADR-0475.
+- **Что:** ADR-0475 оставляет текст в оттенках серого и называет, что должно появиться, чтобы
+  LCD вернулся (свойство поддерева, известное при записи; порядок субпикселей из настроек
+  пользователя с поворотом выхода; переносимое смешивание по каналам; строки таблицы ADR-0471 по
+  каналам). Кода задача не несёт, кроме теста `glyph_masks_are_one_channel`.
+- **Проверка:** `glyph_masks_are_one_channel`.
 
 ### T22. SVG-глифы
 
