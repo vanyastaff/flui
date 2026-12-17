@@ -97,6 +97,10 @@ window is a `CrossThreadMutex<Option<OpenWindow>>`, locked twice per frame and o
   (`GpuFault`: `OutOfMemory`, `Validation`, `Internal`) and wgpu's message. Later errors are
   counted, not kept. On any other thread, or with no window open, it logs as today. The message is
   the only allocation, made on the error path.
+- The `flui-encode` worker records only command encoders from handles and plain values the frame
+  thread prepared (`frame/encode_worker.rs:40-46`, `scene3d/recording.rs:302`, `scene3d/ahead.rs:66-90`):
+  every buffer and texture a frame creates is created on the frame thread, under the window. An
+  error in a worker's encoding resurfaces when the frame thread submits the command buffer.
 - `FrameScope::fault(&self) -> Option<&CapturedFault>` is read after the frame's last submit and
   before its commit. With a fault, the frame does not commit its retained candidate, keeps its
   full-frame mark, drops its acquired texture unpresented, and returns
@@ -153,10 +157,15 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
 
 - **Scene side:** `ExecutorSlot::full_redraw` stays the slot's debt until a frame is shown, as
   ADR-0304 has it: it covers frames that never reach the backend (stale, hidden, refused).
-- **Raster side:** the slot's `DamageTracker` owns what its next frame must draw: rectangles, a
-  full repaint as `Option<FullReason>`, and (ADR-0459 §4) the overlay rectangles.
-  `FrameProtocol::force_full_next_frame` becomes the tracker's in-flight mark: a frame that begins
-  arms it, and only a commit after a window with no fault withdraws it.
+- **Raster side:** the slot's `DamageTracker` owns what its next frames must draw: rectangles, a
+  full repaint as `Option<FullReason>`, and (ADR-0459 §4) the overlay rectangles. Its `plan` is a
+  read. A frame that begins takes what it will draw out of the tracker by move, as an
+  `OwedDamage` value, and carries it to its end: a commit consumes it; a fault, a refusal or an
+  unwind drops it, and its `Drop` gives it back to the tracker as `Full` with the frame's reason.
+  A mark made while the frame runs (a "target went" event, ADR-0461 §4; an external texture
+  registered, ADR-0463 §3; a fault answered late on wasm32) goes into the emptied tracker and is
+  owed to the next frame untouched. `FrameProtocol::force_full_next_frame`, the in-flight mark and
+  `DamageTracker::reset` go; one value, moved, replaces the three.
 - The host's `RasterBase` is not a debt: it records what the screen shows, the base the next
   frame is diffed against.
 
@@ -176,6 +185,9 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
 
 ### Confirmation
 
+- A test that a full repaint marked while a frame runs is owed to the next frame after the
+  commit, that a faulted frame gives its `OwedDamage` back as `Full`, and that asking `plan`
+  twice changes nothing.
 - **Each row of §2**, by `FrameErrors::inject` in an executor test: the first faulted frame
   settles `Retry`, is neither presented nor committed, and the next frame is full with a reset
   painter; the second settles `Failed`; the third settles `DeviceLost` with the domain lost; a
