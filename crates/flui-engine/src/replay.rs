@@ -148,8 +148,8 @@ pub(super) struct GpuReplay {
     /// submit with one of the `flush_texture_batch*` methods.
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
     /// The glyph atlas' bind group for the submit in progress, taken at
-    /// the top of [`Self::submit`] so every `flush_segment` — including
-    /// the ones an offscreen reaches — samples the same pages.
+    /// the top of [`Self::submit`] so every `flush_segment`, including
+    /// the ones an offscreen reaches, samples the same pages.
     pub(super) glyph_bind_group: Option<wgpu::BindGroup>,
 }
 
