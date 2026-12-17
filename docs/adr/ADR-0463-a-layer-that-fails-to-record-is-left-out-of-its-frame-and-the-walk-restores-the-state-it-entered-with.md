@@ -70,7 +70,9 @@ budget's, so nothing of it outlives the chunk.
 
 On a fault, `finish` rewinds to the entry: it closes the compositor layers the list opened
 (their segments and pooled targets go back to the pool), truncates the draw order to the entry's
-length, truncates every arena and tail of the open segment to its `SegmentMark` (a
+length (if the list sealed the open segment, which a full clip table or a shader fill does, the
+segment the entry marked is taken back from the draw order as the open one), truncates every
+arena and tail of that segment to its `SegmentMark` (a
 `SegmentMark::rewind` beside the capture's slicing), restores the painter's save depth and
 clip, gives back the budget's charges for what it truncated, and releases the glyph slots the
 chunk retained. Clip-table entries the chunk added stay unreferenced and go with the frame.
