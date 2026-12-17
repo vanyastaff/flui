@@ -176,7 +176,8 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     let before = ThreadSwitches::of(child.id());
     std::thread::sleep(quiet);
     let woke = ThreadSwitches::of(child.id()).since(&before);
-    let wakeups: u64 = woke.iter().map(|(_, count)| count).sum();
+    let wakeups: u64 = woke.iter().map(|sleeps| sleeps.count).sum();
+    let by_thread: Vec<String> = woke.iter().map(ThreadSleeps::to_string).collect();
     let heard = compositor.heard();
     let output = finish_child(child, CHILD_BUDGET);
     assert_host(&output, "Wayland");
@@ -187,15 +188,28 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     );
     assert!(
         wakeups <= IDLE_WAKEUPS_PER_SECOND * quiet.as_secs(),
-        "the idle application woke {wakeups} times in {quiet:?}, by thread: {woke:?}\n{}",
+        "the idle application woke {wakeups} times in {quiet:?}, by thread: {by_thread:?}\n{}",
         describe(&output)
     );
 }
 
-/// How many times each thread of a process gave up the CPU of its own accord:
-/// went to sleep, each to be woken later. Keyed by thread id, with the
-/// thread's name.
-struct ThreadSwitches(BTreeMap<u32, (String, u64)>);
+/// The threads of a process by thread id, each with how many times it gave up
+/// the CPU of its own accord: went to sleep, each to be woken later.
+struct ThreadSwitches(BTreeMap<u32, ThreadSleeps>);
+
+/// One thread's sleeps, under its name, and the kernel function it sleeps in
+/// (`wchan`): `futex_wait_queue`, `do_poll`, `ep_poll`, `hrtimer_nanosleep`.
+struct ThreadSleeps {
+    name: String,
+    count: u64,
+    sleeps_in: String,
+}
+
+impl std::fmt::Display for ThreadSleeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} in {}", self.name, self.count, self.sleeps_in)
+    }
+}
 
 impl ThreadSwitches {
     fn of(pid: u32) -> Self {
@@ -205,13 +219,17 @@ impl ThreadSwitches {
                 .filter_map(|task| {
                     let path = task.ok()?.path();
                     let id = path.file_name()?.to_str()?.parse::<u32>().ok()?;
-                    let name = std::fs::read_to_string(path.join("comm")).ok()?;
-                    let status = std::fs::read_to_string(path.join("status")).ok()?;
-                    let count = status.lines().find_map(|line| {
+                    let read = |file: &str| std::fs::read_to_string(path.join(file)).ok();
+                    let count = read("status")?.lines().find_map(|line| {
                         line.strip_prefix("voluntary_ctxt_switches:")
                             .and_then(|count| count.trim().parse::<u64>().ok())
                     })?;
-                    Some((id, (name.trim_end().to_owned(), count)))
+                    let sleeps = ThreadSleeps {
+                        name: read("comm")?.trim_end().to_owned(),
+                        count,
+                        sleeps_in: read("wchan").unwrap_or_default(),
+                    };
+                    Some((id, sleeps))
                 })
                 .collect(),
         )
@@ -219,13 +237,13 @@ impl ThreadSwitches {
 
     /// The threads that slept since `before`, each with how many times; a
     /// thread started since then counts every sleep it took.
-    fn since(&self, before: &Self) -> Vec<(String, u64)> {
+    fn since(self, before: &Self) -> Vec<ThreadSleeps> {
         self.0
-            .iter()
-            .filter_map(|(id, (name, count))| {
-                let earlier = before.0.get(id).map_or(0, |(_, earlier)| *earlier);
-                let slept = count.saturating_sub(earlier);
-                (slept > 0).then(|| (name.clone(), slept))
+            .into_iter()
+            .filter_map(|(id, mut sleeps)| {
+                let earlier = before.0.get(&id).map_or(0, |earlier| earlier.count);
+                sleeps.count = sleeps.count.saturating_sub(earlier);
+                (sleeps.count > 0).then_some(sleeps)
             })
             .collect()
     }
