@@ -226,7 +226,8 @@ glyphs (id and logical position). Nothing in it names Parley, fontique, `skrifa`
 ### §5. A glyph key carries font identity; rasterization is a raster-side trait
 
 `flui_painting::glyphs::GlyphKey` is the face (`FaceKey`: blob id and face index), the glyph id,
-the exact size bits, an interned variation instance (`VariationId`, which carries the identity of
+the size rounded to a quarter device pixel (`GlyphKey::SIZE_STEP`), an interned variation instance
+(`VariationId`, which carries the identity of
 the `FontRegistry` that minted it), a horizontal quarter-pixel bin, hinting, the MSDF flag and
 synthesis. It has no vertical bin, since placement floors the row before binning.
 

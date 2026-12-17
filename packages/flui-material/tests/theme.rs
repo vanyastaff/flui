@@ -254,7 +254,7 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
                         [expected[0], expected[0], expected[2], 14.0][color_index]
                     };
                     assert_eq!(
-                        f64::from(glyph.key.size()),
+                        f64::from(run.font_size()),
                         wanted,
                         "painted role {}",
                         names[index]

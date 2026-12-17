@@ -127,7 +127,7 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
                 for glyph in run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0) {
                     assert_ne!(glyph.key.glyph_id(), 0, "role glyph must exist");
                     assert_eq!(
-                        f64::from(glyph.key.size()),
+                        f64::from(run.font_size()),
                         expected[index],
                         "painted role {}",
                         names[index]

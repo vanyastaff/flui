@@ -277,12 +277,19 @@ truncated, which placed a glyph differently on each side of 0. The atlas draws t
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
 use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
-glyph id, exact size bits, an interned variation instance, a horizontal
+glyph id, the size rounded to `GlyphKey::SIZE_STEP` (a quarter pixel, so a font size
+animated through layout rasterizes once per step, not once per frame,
+`a_font_size_animation_rasterizes_one_glyph_per_size_step` in flui-engine), an interned
+variation instance, a `COLR` foreground (the run's resolved colour, set by
+`RunKey::colr_foreground` on every route, `a_colr_foreground_glyph_paints_in_its_runs_colour`
+in flui-engine), a horizontal
 quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
 identity of the `FontRegistry` that minted it, so a rasterizer over another
 registry refuses it instead of drawing its own instance at the same index. It
 drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs and embedded
-bitmap strikes with `zeno`'s analytic scanline coverage, matching the recorded
+bitmap strikes (a strike drawn smaller than its size averaged over the area each pixel
+covers, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`) with `zeno`'s
+analytic scanline coverage, matching the recorded
 bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed

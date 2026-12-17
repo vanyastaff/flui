@@ -1400,3 +1400,80 @@ fn colrv1_scaled_color_glyph_filters_premultiplied_without_dark_edge_halo() {
         "Early-Z axis-aligned COLRv1 red stem over red backdrop must have no dark fringe, got min red {min_ez_red}"
     );
 }
+
+/// A `COLR` glyph that paints `CPAL` index `0xFFFF` paints in its run's
+/// resolved colour (ADR-0471 §2): the span's colour, or the paragraph's
+/// where the span has none, on the device grid at rest and in a distance
+/// field under a rotation. A key without the foreground draws it grey.
+#[test]
+fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(flui_painting::testing::colrv1_foreground_font())
+        .expect("the generated COLRv1 foreground font registers");
+    let paragraph_colour = Color::rgb(0, 160, 0);
+    let span_colour = Color::rgb(0, 0, 255);
+    // (row, span colour, rotation in radians: 0 rests on the grid)
+    let rows: [(&str, Option<Color>, f64); 4] = [
+        ("grid, the span's colour", Some(span_colour), 0.0),
+        ("grid, the paragraph's colour", None, 0.0),
+        ("field, the span's colour", Some(span_colour), 0.3),
+        ("field, the paragraph's colour", None, 0.3),
+    ];
+    let mut failed = Vec::new();
+    for (row, span, rotation) in rows {
+        // The root's colour is the paragraph's, which the paint passes
+        // beside the runs; a child span's own colour is its run's.
+        let root = TextStyle::new()
+            .with_font_size(48.0)
+            .with_font_family("ColrForeground");
+        let child = span.map_or_else(TextStyle::new, |colour| TextStyle::new().with_color(colour));
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::with_children(vec![TextSpan::styled("A", child)]).with_style(root))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(
+                &mut flui_painting::TextContext::new(&fonts),
+                0.0,
+                f64::INFINITY,
+            )
+            .expect("the COLR fixture has valid layout inputs");
+        let paragraph = recorded(&painter);
+        assert!(
+            paragraph
+                .runs()
+                .all(|run| run.color() == span && run.glyphs().iter().all(|glyph| glyph.id == 1)),
+            "{row}: precondition: the run is the generated font's 'A' in the span's colour"
+        );
+        let mut canvas = Canvas::new();
+        canvas.translate(64.0, 40.0);
+        canvas.rotate(rotation);
+        canvas.draw_paragraph(&paragraph, Offset::ZERO, paragraph_colour);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let pixels = renderer
+            .render_scene(&builder.build(), WIDE)
+            .expect("the COLR paragraph renders");
+
+        let want = span.unwrap_or(paragraph_colour).to_rgba8();
+        let near = |p: [u8; 4], c: [u8; 4]| (0..3).all(|i| p[i].abs_diff(c[i]) <= 24);
+        let painted = ink_in(&pixels, 0.0..f64::from(WIDE.1), everywhere(), inked)
+            .into_iter()
+            .map(|(x, y)| pixel(&pixels, x, y))
+            .collect::<Vec<[u8; 4]>>();
+        let in_colour = painted.iter().filter(|p| near(**p, want)).count();
+        let in_grey = painted
+            .iter()
+            .filter(|p| near(**p, [128, 128, 128, 255]))
+            .count();
+        if in_colour < 400 || in_grey > 0 {
+            failed.push(format!(
+                "{row}: {in_colour} pixels in {want:?}, {in_grey} in the grey default"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

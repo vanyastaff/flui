@@ -862,7 +862,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                         let key = registry.prepare_run(&run).expect("actual submitted font");
                         sizes.extend(
                             run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
-                                .map(|glyph| f64::from(glyph.key.size())),
+                                .map(|_| f64::from(run.font_size())),
                         );
                     }
                     painted.push((paragraph.text().to_owned(), sizes));

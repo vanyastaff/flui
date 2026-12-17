@@ -157,6 +157,15 @@ fn caret_contract() {
         ],
     );
 }
+#[path = "bitmap_strike.rs"]
+mod bitmap_strike;
+
+/// A colour bitmap strike drawn smaller than its size is area-filtered
+/// (ADR-0471 §2).
+#[test]
+fn a_strike_drawn_smaller_averages_the_texels_each_pixel_covers() {
+    bitmap_strike::a_strike_drawn_smaller_averages_the_texels_each_pixel_covers();
+}
 #[path = "support/cases.rs"]
 mod cases;
 #[path = "color_blend.rs"]

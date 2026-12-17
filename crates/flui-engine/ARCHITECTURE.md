@@ -744,10 +744,10 @@ and a glyph run is a primitive family of the segment.
   `ordinary_fonts_retain_sources_after_replacement`).
 - **Bounded glyph placement.** Bearings widen to `i64` before forming a quad
   (`extreme_glyph_bearings_do_not_overflow_before_clipping`). A bitmap past the device's texture
-  limit is refused before eviction or growth. A glyph that fails a grow's re-rasterisation check
-  leaves the cache, and its region is freed only at frame end if the frame drew from it
-  (`rasterized_glyphs_land_and_equal_keys_share_a_slot`,
-  `failed_glyph_replay_retries_without_reusing_recorded_regions`).
+  limit is refused before eviction or growth (`rasterized_glyphs_land_and_equal_keys_share_a_slot`,
+  `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
+  shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
+  (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
 
 ## Layers, effects and compositing
 

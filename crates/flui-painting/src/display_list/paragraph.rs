@@ -368,7 +368,11 @@ impl<'a> ShapedRun<'a> {
     /// quarter-pixel bin ([`SubpixelBin::split`]); its baseline row is
     /// `round(baseline × scale)` plus the floor of the fraction plus
     /// `dy × scale`; both then add the whole pixels of `whole` and `offset`.
-    /// Its bitmap is rasterized at `font_size × scale`.
+    /// Its bitmap is rasterized at `font_size × scale` rounded to
+    /// [`GlyphKey::SIZE_STEP`]. A glyph of a span with a colour is keyed
+    /// with it as its `COLR` foreground ([`RunKey::colr_foreground`]); a
+    /// renderer that paints the other glyphs in the paragraph's colour keys
+    /// them with that colour the same way.
     ///
     /// A glyph's column, row and bin thus depend on the bits of `offset`
     /// alone: two calls with the same `offset` and `whole`s that differ by
@@ -425,10 +429,8 @@ impl<'a> ShapedRun<'a> {
             let mut glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
                 .with_variation(key.variation)
                 .with_synthesis(synthesis);
-            if key.has_colr
-                && let Some(c) = color
-            {
-                glyph_key = glyph_key.with_foreground(c.to_rgba8());
+            if let Some(c) = color {
+                glyph_key = key.colr_foreground(glyph_key, c);
             }
             Some(PlacedGlyph {
                 key: glyph_key,

@@ -4,9 +4,10 @@ use rustc_hash::FxHashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Arc;
 
-use super::key::{FaceKey, VariationId};
+use super::key::{FaceKey, GlyphKey, VariationId};
 use crate::display_list::ShapedRun;
 use crate::error::RegisterFaceError;
+use crate::styling::Color;
 
 /// A font file's bytes, shared with whoever else holds them.
 pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -33,6 +34,22 @@ impl RunKey {
     #[must_use]
     pub const fn variation(self) -> Option<VariationId> {
         self.variation
+    }
+
+    /// `key` drawn in `color`, the run's resolved fill (its span colour, or
+    /// the paragraph's where it has none): with `color` as the foreground a
+    /// `COLR` glyph's `CPAL` index `0xFFFF` paints in when the run's face has
+    /// a `COLR` table, and `key` unchanged otherwise, so a face without one
+    /// rasterizes no bitmap per colour (ADR-0471 §2). Every route keys a
+    /// glyph through this, so a colour glyph paints the same foreground on
+    /// the grid and in a distance field.
+    #[must_use]
+    pub fn colr_foreground(self, key: GlyphKey, color: Color) -> GlyphKey {
+        if self.has_colr {
+            key.with_foreground(color.to_rgba8())
+        } else {
+            key
+        }
     }
 }
 

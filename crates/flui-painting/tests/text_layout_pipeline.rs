@@ -235,7 +235,7 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
                 .placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
                 .next()
                 .expect("painted glyph");
-            (glyph.key.size(), glyph.color)
+            (run.font_size(), glyph.color)
         })
         .collect();
     for size in [24.25, 21.5, 17.75, 28.125] {

@@ -43,7 +43,8 @@ impl DrawBatcher {
     /// colour image on either route.
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
-    /// colour wins. A [`GlyphInk::Silhouette`]
+    /// colour wins, and the same colour is a `COLR` glyph's foreground on
+    /// either route (`RunKey::colr_foreground`). A [`GlyphInk::Silhouette`]
     /// paints every glyph in `color`, a colour glyph's coverage included, as
     /// a text shadow does (ADR-0309 §3).
     ///
@@ -119,7 +120,9 @@ impl DrawBatcher {
                     offset,
                 } => {
                     for glyph in run.placed_glyphs(key, whole, offset, scale) {
-                        let Some(slot) = atlas.slot(glyph.key) else {
+                        let glyph_key =
+                            key.colr_foreground(glyph.key, glyph.color.unwrap_or(color));
+                        let Some(slot) = atlas.slot(glyph_key) else {
                             continue;
                         };
                         if slot.is_empty() {
@@ -175,11 +178,13 @@ impl DrawBatcher {
                         if !glyph.x.is_finite() || !glyph.dy.is_finite() {
                             continue;
                         }
-                        let msdf_key =
+                        let msdf_key = key.colr_foreground(
                             GlyphKey::new(key.face(), glyph.id, msdf_size, SubpixelBin::Zero)
                                 .with_variation(key.variation())
                                 .with_synthesis(synthesis)
-                                .with_msdf(true);
+                                .with_msdf(true),
+                            run_color.unwrap_or(color),
+                        );
                         let Some(slot) = atlas.slot(msdf_key) else {
                             continue;
                         };
