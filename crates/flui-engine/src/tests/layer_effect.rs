@@ -830,16 +830,12 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         )),
     );
-    assert!(
-        matches!(
-            renderer.render_layer_tree(&huge, (SIDE, SIDE)),
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "cumulative effect sampling work",
-                ..
-            })
-        ),
-        "huge sigma is rejected before filter encoding"
-    );
+    // A huge sigma halves its input until its pass reads a bounded kernel,
+    // so it draws inside the frame's sampling budget.
+    let drawn = renderer
+        .render_layer_tree(&huge, (SIDE, SIDE))
+        .expect("a huge sigma draws through its halvings");
+    expect_pixel(&drawn, (32, 32), [0, 0, 0, 255]);
     expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
 }
 fn arbitrary_affine_terminal_shader_matches_direct_paint(renderer: &HeadlessRenderer) {
