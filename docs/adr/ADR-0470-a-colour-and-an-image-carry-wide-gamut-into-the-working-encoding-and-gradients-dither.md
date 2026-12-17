@@ -115,9 +115,9 @@ pub enum ImagePixels {
 `Image::pixels()` answers it. A 16-bit PNG with an sRGB profile or none decodes to RGBA8, as
 today. `MAX_DECODED_IMAGE_BYTES` bounds the decoded output at its stored depth, so an
 `Rgba16Float` image is refused at half the pixels. The texture cache uploads either format and
-charges its bytes to ADR-0461's ledger. A CICP tag is not read until `image` exposes one; a PNG
-`cICP` chunk without an ICC profile decodes as sRGB, and that stays in `docs/gaps.md`. PQ and HLG
-images and gain maps are not decided here.
+charges its bytes to ADR-0461's ledger. PNG decodes through `png` and reads `cICP`, and PQ, HLG
+and gain-map images follow ADR-0477; another CICP value is converted by `moxcms` like a
+profile.
 
 ### §4. Gradients dither
 
