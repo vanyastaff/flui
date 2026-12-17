@@ -38,7 +38,7 @@
 | T10. Цвет источников и дизеринг | EC7 | новый, дополняет ADR-0256 | не начата | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | новый | не начата | нет |
-| T13. Потолок памяти движка | EC11 | новый | не начата | нет |
+| T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Трудные фильтры и маска шейдером | EC15 | новый | не начата | T9 |
@@ -78,7 +78,7 @@
 | 1 | Архитектура движка: модули, владельцы, направление зависимостей | 1 | нет | T31, T23 | E: запись предложена; код после слияния T1 | REDESIGN (модули) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) |
 | 2 | Измерение и диагностика | 23 | M50–M54 | T5, T14, T15, T33 | E: запись предложена | IMPROVE | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md) |
 | 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | E: запись предложена; код после слияния T1 | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
-| 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | | | |
+| 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
 | 5 | Бэкенды | 21 | M46 | T32 | | | |
 | 6 | Поверхности и показ | 22 | M43–M45 | T19 | | | |
 | 7 | Шейдеры, кэш конвейеров, прогрев | 10, 14 | M48 | T2, T26 | | | |
@@ -334,22 +334,24 @@
 - **Проверка:** readback снимка против кадра окна; снимок во время восстановления устройства
   получает типизированный отказ.
 
-### T13. Потолок памяти движка
+### T13. Одна книга памяти движка: потолок, один проход, давление
 
-- **Что:** ADR об общем потолке поверх бюджетов кэшей; ограниченный и переиспользуемый атлас
-  масок отсечения; метаданные `DrawItem` в бюджете; строки о них уходят из записи «The engine's
-  limits its code does not lift yet».
-- **Проверка:** сценарий с 10 000 масок держит потолок, в который входят многосэмпловые
-  вложения целей; память движка в счётчиках кадра.
-- **Из аудита:** у памяти сегодня нет одного владельца (таблица кэшей в отчёте аудита: около 25
-  кэшей и пулов, каждый со своей константой). ADR задачи даёт одного владельца учёта, через
-  которого проходят все бюджеты, и один проход обслуживания вместо пяти (`settle_recording_cache`,
-  `end_frame_maintenance`, `recording_cache.end_frame`, `texture_pool.end_frame`,
-  `reclaim`/`reclaim_transient_pools`). `reclaim(Critical)` доходит до удержанных целей окна
-  (`RetainedTarget` и его `spare`). Кэш изображений считает страницы атласа и копию на CPU,
-  вытесняет по давности. Атлас масок отсечения уже ограничен на отправку (`replay/clip.rs:51,135`,
-  учёт в журнале `clip_mask.rs:762`), но не переживает кадр: строка `docs/gaps.md` о
-  неограниченном атласе исправляется в T23.
+- **Что:** код ADR-0461:
+  - `device::memory::MemoryLedger` контекста и типаж `MemoryHolder` у каждого держателя (кэши,
+    пулы, атласы, маски отсечения, удержанные цели, подготовленные ресурсы); байтовые константы
+    держателей уходят, пределы по числу остаются;
+  - потолок: больше из 256 МиБ и суммы `ширина × высота × 4 × 12` по показанным слотам, или
+    `EngineConfig::memory_ceiling`; `MemoryBudgetThresholds::for_resource_creation = 90` на
+    Direct3D 12 и Vulkan;
+  - один проход в конце кадра вместо пяти: `end_frame` держателей, вытеснение по возрасту 120
+    кадров, вытеснение до потолка по давности поперёк держателей;
+  - `Moderate` до половины потолка; `Critical` всё вытесняемое, запасные и удержанные цели, с
+    долгом полного кадра;
+  - `RasterCounters::memory` по держателям.
+
+  Строка «no cap covers the engine's whole memory» уходит из `docs/gaps.md`; атлас масок,
+  переживающий кадр, остаётся за T23.
+- **Проверка:** раздел Confirmation ADR-0461.
 
 ### T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи
 
