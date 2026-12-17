@@ -97,6 +97,17 @@ Targets, each held by a test in Confirmation:
 - When `paint.shader` is not `Shader::Image`, `draw_vertices` continues to draw colored triangles
   with `wgpu::IndexFormat::Uint32`.
 
+- `VertexMesh` gains `mode: VertexMode` (`Triangles`, `TriangleStrip`, `TriangleFan`), and
+  `Canvas::draw_vertices` takes it. Recording expands a strip or a fan to a triangle list over the
+  same `u32` indices (a strip of `n` indices gives `n − 2` triangles, alternate ones wound back),
+  so the GPU draws one topology and a mesh of any mode batches with its neighbours.
+- `Canvas::draw_vertices` takes `blend_mode: BlendMode`, the mode that combines each vertex's
+  colour (the destination) with the paint's shader sampled at its texture coordinate (the source),
+  as Flutter's `Canvas.drawVertices(vertices, blendMode, paint)` does; the paint's own blend mode
+  composites the result over the canvas. `Modulate` gives today's product; with no shader the
+  vertex colour is drawn, with no colours the shader is. The modes the textured pipeline supports
+  are the separable ones; an advanced mode is refused with `RecordError::Geometry`.
+
 ### §3. Apron-padded tiling for oversized images
 
 - When a decoded `Image`'s width or height exceeds `max_texture_dimension_2d` (or a test-injected
@@ -130,4 +141,9 @@ Targets, each held by a test in Confirmation:
   - `oversized_image_tiles_without_seams` (uses a lowered tile limit to tile a gradient/checker
     image across 2x2 tiles and verifies 0 seam error along both interior tile boundaries under
     `Low` and `High`).
+  - `vertex_modes_draw_as_their_triangle_lists` (a strip and a fan over the same points read back
+    as the triangle list they expand to, both windings included).
+  - `vertex_blend_mode_combines_colours_with_the_shader` (`Modulate`, `Src`, `Dst` and `SrcOver`
+    over a textured mesh with vertex colours read back as the mode's formula; an advanced mode
+    records `RecordError::Geometry`).
 - `flui-painting`: `FilterQuality` doc comments match the engine's exact behavior.
