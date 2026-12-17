@@ -196,11 +196,11 @@ pub(crate) struct Refused {
     pub(crate) detail: String,
 }
 
-impl BackendRefusal {
-    /// The refusal at this step, with `error`'s text as its detail.
-    pub(crate) fn of(self, error: impl fmt::Display) -> Refused {
-        Refused {
-            reason: self,
+impl Refused {
+    /// A refusal at `reason`, with `error`'s text as its detail.
+    pub(crate) fn new(reason: BackendRefusal, error: impl fmt::Display) -> Self {
+        Self {
+            reason,
             detail: error.to_string(),
         }
     }
@@ -254,8 +254,8 @@ pub(crate) fn attempts(order: &[Attempt], forced: Option<wgpu::Backends>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::{
-        Attempt, BackendFailure, BackendRefusal, Family, GpuBackend, attempts, first_answering,
-        web_order,
+        Attempt, BackendFailure, BackendRefusal, Family, GpuBackend, Refused, attempts,
+        first_answering, web_order,
     };
 
     /// Answers the attempts in `answering` with a device and fails the rest,
@@ -275,7 +275,7 @@ mod tests {
                     if answers {
                         Ok(())
                     } else {
-                        Err(BackendRefusal::NoAdapter.of("no adapter"))
+                        Err(Refused::new(BackendRefusal::NoAdapter, "no adapter"))
                     }
                 }
             },
@@ -405,7 +405,9 @@ mod tests {
         for (refusal, text) in rows {
             let failure = pollster::block_on(first_answering(
                 &Family::Vulkan.order()[..1],
-                |_: Attempt| async move { Err::<(), _>(refusal.of("no Vulkan adapter found")) },
+                |_: Attempt| async move {
+                    Err::<(), _>(Refused::new(refusal, "no Vulkan adapter found"))
+                },
             ))
             .expect_err("the one attempt refuses");
             assert_eq!(

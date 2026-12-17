@@ -183,10 +183,17 @@ impl GpuContext {
 
     /// The device this context draws on now: its backend, its adapter and
     /// the limits the adapter lowered, read from the adapter, so after a
-    /// rebuild it names the adapter the rebuild got. `None` for a context of
-    /// offscreen slots, whose device no backend attempt chose.
+    /// rebuild it names the adapter the rebuild got.
+    ///
+    /// `None` while the device is lost, from the loss until a rebuild or an
+    /// adopted device is installed (a given-up device included), since no
+    /// device draws then; and `None` for a context of offscreen slots, whose
+    /// device no backend attempt chose.
     #[must_use]
     pub fn device_report(&self) -> Option<crate::device::DeviceReport> {
+        if self.rebuilding || self.domain.is_lost() {
+            return None;
+        }
         self.recipe.report(&self.adapter)
     }
 
@@ -995,6 +1002,10 @@ impl RasterBackend for GpuContext {
 
     fn is_device_lost(&self) -> bool {
         self.rebuilding || self.domain.is_lost()
+    }
+
+    fn device_report(&self) -> Option<crate::device::DeviceReport> {
+        GpuContext::device_report(self)
     }
 
     fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {

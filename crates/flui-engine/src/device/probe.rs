@@ -126,7 +126,7 @@ impl GpuContext {
         })
         .await;
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (backend, answered) = answered.map_err(|tried| {
+        let (_, answered) = answered.map_err(|tried| {
             tracing::warn!(
                 target: "flui.gpu",
                 event = "gpu_probe",
@@ -135,17 +135,6 @@ impl GpuContext {
             );
             Error::NoSupportedGpu { tried }
         })?;
-        let report = DeviceReport::of(answered.attempt, &answered.adapter);
-        tracing::info!(
-            target: "flui.gpu",
-            event = "gpu_probe",
-            %backend,
-            adapter = %report.adapter,
-            kind = %report.kind,
-            reduced_limits = ?report.reduced_limits,
-            elapsed_ms,
-            "GPU backend selected"
-        );
         let Answered {
             instance,
             adapter,
@@ -161,14 +150,29 @@ impl GpuContext {
             _ => None,
         };
         let factory = SurfaceFactory::new(instance.clone(), display);
+        let device = GpuDevice {
+            instance,
+            adapter,
+            device,
+            queue,
+            recipe: DeviceRecipe::Probed(attempt),
+        };
+        // The report of the device handed on, so the log and the host read
+        // one answer.
+        if let Some(report) = device.report() {
+            tracing::info!(
+                target: "flui.gpu",
+                event = "gpu_probe",
+                backend = %report.backend,
+                adapter = %report.adapter,
+                kind = %report.kind,
+                reduced_limits = ?report.reduced_limits,
+                elapsed_ms,
+                "GPU backend selected"
+            );
+        }
         Ok(DeviceProbe {
-            device: GpuDevice {
-                instance,
-                adapter,
-                device,
-                queue,
-                recipe: DeviceRecipe::Probed(attempt),
-            },
+            device,
             factory,
             first_surface,
         })
@@ -198,7 +202,7 @@ async fn answer(
             .map(|target| {
                 instance
                     .create_surface(Arc::clone(target))
-                    .map_err(|error| BackendRefusal::SurfaceUnsupported.of(error))
+                    .map_err(|error| Refused::new(BackendRefusal::SurfaceUnsupported, error))
             })
             .transpose()
     };
@@ -238,10 +242,10 @@ async fn adapter_and_device(
 ) -> std::result::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), Refused> {
     let adapter = crate::device::adapter::adapter_for(instance, attempt, surface)
         .await
-        .map_err(|error| BackendRefusal::NoAdapter.of(error))?;
+        .map_err(|error| Refused::new(BackendRefusal::NoAdapter, error))?;
     let (_, device, queue) = crate::device::adapter::device_on(&adapter)
         .await
-        .map_err(|error| BackendRefusal::DeviceRefused.of(error))?;
+        .map_err(|error| Refused::new(BackendRefusal::DeviceRefused, error))?;
     Ok((adapter, device, queue))
 }
 
@@ -299,11 +303,78 @@ mod tests {
             Ok(answered) => answered,
             Err(refused) => panic!("WARP ships with Windows: {refused:?}"),
         };
-        let report = crate::device::report::DeviceReport::of(warp, &answered.adapter);
+        let report = crate::device::report::DeviceReport::from_adapter(warp, &answered.adapter);
         assert_eq!(report.backend, GpuBackend::Dx12Warp);
         assert_eq!(
             report.kind,
             crate::device::AdapterKind::Software,
+            "{report}"
+        );
+    }
+
+    /// What drivers name a rasterizer that runs on the CPU: Mesa's lavapipe
+    /// (Vulkan, named after its llvmpipe core) and llvmpipe (GL), Google's
+    /// SwiftShader, and WARP.
+    const CPU_RASTERIZERS: [&str; 4] = [
+        "llvmpipe",
+        "lavapipe",
+        "SwiftShader",
+        "Microsoft Basic Render Driver",
+    ];
+
+    /// The device the probe hands on reports what it is: a backend of the
+    /// host's order, software exactly when the adapter is a CPU rasterizer
+    /// (CI's lavapipe, WARP) and on WARP's backend whenever it is WARP, and
+    /// the limits the created device was granted below what the engine asks
+    /// for. Without a GPU it fails under `FLUI_REQUIRE_GPU`, which CI's GPU
+    /// step sets over lavapipe, and is skipped otherwise.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_probed_device_reports_the_adapter_and_limits_it_was_granted() {
+        use crate::device::{
+            AdapterKind,
+            adapter::{GpuCapabilities, negotiated_limits},
+            backend::Family,
+        };
+
+        let display: Arc<dyn DisplayConnection> = Arc::new(crate::testing::NoDisplay);
+        let probe = match pollster::block_on(crate::GpuContext::probe(display, None)) {
+            Ok(probe) => probe,
+            Err(error) => {
+                assert!(
+                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                    "FLUI_REQUIRE_GPU is set, but the probe gave no device: {error}"
+                );
+                eprintln!("skipped: no GPU device ({error})");
+                return;
+            }
+        };
+        let device = probe.device;
+        let report = device.report().expect("a device the probe chose reports");
+        assert!(
+            Family::CURRENT
+                .order()
+                .iter()
+                .any(|attempt| attempt.backend == report.backend),
+            "{report}"
+        );
+        assert_eq!(report.adapter, device.adapter.get_info().name);
+        let on_the_cpu = CPU_RASTERIZERS
+            .iter()
+            .any(|name| report.adapter.contains(name));
+        assert_eq!(report.kind == AdapterKind::Software, on_the_cpu, "{report}");
+        if report.adapter.contains("Microsoft Basic Render Driver") {
+            assert_eq!(report.backend, GpuBackend::Dx12Warp, "{report}");
+        }
+        // The device holds the limits it was asked for: what the engine
+        // wants of it falls short exactly where the report says.
+        let granted = GpuCapabilities {
+            features: device.device.features(),
+            limits: device.device.limits(),
+        };
+        assert_eq!(
+            report.reduced_limits,
+            negotiated_limits(&granted).reduced,
             "{report}"
         );
     }

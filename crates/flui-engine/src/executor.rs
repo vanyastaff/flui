@@ -62,7 +62,9 @@ pub use command::{
 pub use device_health::DeviceHealth;
 pub use device_request::{DeviceRequestId, DeviceWaker};
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
-pub use sender::{DeviceRetryStats, DeviceSnapshot, PainterEpoch, RasterSender};
+pub use sender::{
+    DeviceReportReader, DeviceRetryStats, DeviceSnapshot, PainterEpoch, RasterSender,
+};
 pub(crate) use slot::SlotMint;
 pub use slot::{SlotDomain, SlotId};
 use surface::SurfaceEvent;
@@ -204,6 +206,10 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     device_answered: DeviceWaker,
     /// One request ID per device request, never reissued.
     request_ids: IdMint<NonZeroU64>,
+    /// Whether the device was lost when the backend's report was last read
+    /// into the shared record; `None` until it is first read and after a
+    /// device was installed, so the next publication reads it again.
+    report_read: std::cell::Cell<Option<bool>>,
     /// Since when no slot drew, until the backend's transient pools were given back.
     idle: idle::Idle,
     slots: Vec<Option<ExecutorSlot>>,
@@ -275,6 +281,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             device_answered,
             request_ids: IdMint::new(),
             idle: idle::Idle::Released,
+            report_read: std::cell::Cell::new(None),
             slots: Vec::new(),
         }
     }
@@ -854,10 +861,25 @@ impl<B: RasterBackend> RasterExecutor<B> {
     ) -> DeviceHealth {
         let health = self.rebuilds.health();
         let retry_at = self.rebuilds.next_attempt_at(now);
+        // Read again only when the device was lost or found since the last
+        // read, or another was installed: a turn that moves nothing
+        // allocates nothing. A backend whose report panics publishes none.
+        let lost = health.is_lost();
+        let report = (self.report_read.get() != Some(lost)).then(|| {
+            self.report_read.set(Some(lost));
+            if lost {
+                None
+            } else {
+                first.contain(|| self.backend.device_report()).flatten()
+            }
+        });
         let replaced = {
             let mut record = self.shared.device();
             record.snapshot.health = health;
             record.snapshot.retry_at = retry_at;
+            if let Some(report) = report {
+                record.report = report;
+            }
             if let Some(ServedRetry { adopted }) = served {
                 let retries = &mut record.snapshot.retries;
                 retries.served = retries.served.saturating_add(1);
@@ -890,6 +912,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
     fn after_rebuild(&mut self, refused: Vec<(SlotId, Error)>, first: &mut FirstPanic) {
         // The new device draws with a new painter.
         self.shared.note_painter_reset();
+        // The installed device may be another adapter's.
+        self.report_read.set(None);
         for slot in self.slots.iter_mut().flatten() {
             slot.owe_full(RESET);
             let mut state = slot.inbox.lock();

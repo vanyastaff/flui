@@ -1152,6 +1152,59 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
     join_ok_after_close(started);
 }
 
+/// The application's handle reports the device its windows draw on, from
+/// any thread: none while the device is lost, the adapter the rebuild
+/// answered on once it is back, and none once the application shut down.
+pub(crate) fn the_handle_reports_the_device_the_windows_draw_on() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    let handle = started.handle.clone();
+    let first = std::thread::spawn(move || handle.device_report())
+        .join()
+        .expect("the handle answers off the owner's thread")
+        .expect("the first window placed a device");
+    assert_ne!(first.adapter, "rebuilt adapter");
+
+    started.renderer.name_adapter("rebuilt adapter");
+    started.renderer.fail_recoveries(1);
+    started.renderer.lose_device();
+    observed.schedule_rebuild();
+    started.run.run_owner_turn();
+    assert!(
+        !device_reports(&observed).is_empty(),
+        "the window met the lost device"
+    );
+    assert_eq!(
+        started.handle.device_report(),
+        None,
+        "no device draws while it is lost"
+    );
+
+    let deadline = started
+        .run
+        .wake_deadline()
+        .expect("the failed rebuild asks to be woken for the next");
+    wake_at(&started, deadline);
+    let rebuilt = started
+        .handle
+        .device_report()
+        .expect("the rebuilt device reports");
+    assert_eq!(rebuilt.adapter, "rebuilt adapter");
+    assert_eq!(
+        (rebuilt.backend, rebuilt.kind, &rebuilt.reduced_limits),
+        (first.backend, first.kind, &first.reduced_limits),
+        "only the adapter moved"
+    );
+
+    let handle = started.handle.clone();
+    join_ok_after_close(started);
+    assert_eq!(
+        handle.device_report(),
+        None,
+        "a closed application draws on nothing"
+    );
+}
+
 /// Close the last window and join the run.
 /// Every window of a run draws on the run's one device (ADR-0305): a lost
 /// device fails the frames of both windows, one rebuild brings it back for
@@ -1799,6 +1852,10 @@ fn runner_close() {
             (
                 "a_lost_device_waits_out_its_rebuild_backoff",
                 a_lost_device_waits_out_its_rebuild_backoff,
+            ),
+            (
+                "the_handle_reports_the_device_the_windows_draw_on",
+                the_handle_reports_the_device_the_windows_draw_on,
             ),
             (
                 "two_windows_draw_on_one_device",

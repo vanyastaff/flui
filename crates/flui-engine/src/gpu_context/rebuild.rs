@@ -30,7 +30,7 @@ impl DeviceRecipe {
     /// offscreen device, which no backend attempt chose.
     pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
         match self {
-            Self::Probed(attempt) => Some(DeviceReport::of(attempt, adapter)),
+            Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
             Self::Offscreen(_) => None,
         }
     }
@@ -316,16 +316,6 @@ impl GpuContext {
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&self.domain, self.loss_wake.clone());
-        // A rebuild asks the same backend again, which may answer with
-        // another adapter than the lost device's.
-        if let Some(report) = self.device_report() {
-            tracing::info!(
-                target: "flui.gpu",
-                event = "gpu_device_installed",
-                %report,
-                "GPU device installed"
-            );
-        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.pipeline_store = self
@@ -368,7 +358,20 @@ impl GpuContext {
             self.warm_slot(id);
         }
         let slots = &self.slots;
-        self.refusals.take(|id| slots.get(id).is_some())
+        let refused = self.refusals.take(|id| slots.get(id).is_some());
+        // Logged once the install is committed: a subscriber is code the
+        // context does not own, and one that panics here leaves a context
+        // that renders. A rebuild asks the same backend again, which may
+        // answer with another adapter than the lost device's.
+        if let Some(report) = self.device_report() {
+            tracing::info!(
+                target: "flui.gpu",
+                event = "gpu_device_installed",
+                %report,
+                "GPU device installed"
+            );
+        }
+        refused
     }
 }
 

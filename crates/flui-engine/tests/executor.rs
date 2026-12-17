@@ -1988,6 +1988,95 @@ fn a_device_rebuild_refuses_the_frames_stamped_before_it_and_redraws_in_full() {
     );
 }
 
+/// The device's report reaches any thread from the executor's first turn,
+/// is withdrawn while the device is lost, names the device a rebuild
+/// installed, and is withdrawn once the executor stopped; a turn that moves
+/// nothing reads it again for nothing.
+#[test]
+fn the_device_report_follows_the_device_the_executor_draws_on() {
+    use flui_engine::device::{AdapterKind, GpuBackend};
+    use flui_engine::testing::{device_report, limit_reduction};
+
+    let mut rig = rig();
+    let reader = rig.sender.device_report_reader();
+    let first = device_report(
+        GpuBackend::Vulkan,
+        "first",
+        AdapterKind::Discrete,
+        Vec::new(),
+    );
+    let rebuilt = device_report(
+        GpuBackend::Vulkan,
+        "rebuilt",
+        AdapterKind::Software,
+        vec![limit_reduction("max_inter_stage_shader_variables", 16, 15)],
+    );
+    rig.backend.report_device(Some(first.clone()));
+    assert_eq!(reader.current(), None, "no turn read it yet");
+    let _ = rig.executor.step();
+    let from_thread = {
+        let reader = reader.clone();
+        std::thread::spawn(move || reader.current())
+            .join()
+            .expect("the reader reads off the owner's thread")
+    };
+    assert_eq!(from_thread, Some(first.clone()));
+
+    // The backend's answer moves, the device's health does not.
+    rig.backend.report_device(Some(rebuilt.clone()));
+    let _ = rig.executor.step();
+    assert_eq!(reader.current(), Some(first), "a turn that moves nothing");
+
+    // A device lost and rebuilt within one turn leaves the health healthy,
+    // and the report still names the device installed.
+    let at_once = device_report(
+        GpuBackend::Vulkan,
+        "rebuilt at once",
+        AdapterKind::Integrated,
+        Vec::new(),
+    );
+    rig.backend.report_device(Some(at_once.clone()));
+    rig.backend.lose_device();
+    let _ = rig.executor.step();
+    assert_eq!(
+        rebuilds(&rig.backend),
+        1,
+        "rebuilt in the turn that saw the loss"
+    );
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+    assert_eq!(
+        reader.current(),
+        Some(at_once),
+        "the device installed in the turn"
+    );
+    rig.backend.report_device(Some(rebuilt.clone()));
+
+    rig.backend.hold_device_requests();
+    rig.backend.lose_device();
+    let _ = rig.executor.step();
+    assert_eq!(
+        rig.sender.device().health,
+        DeviceHealth::Rebuilding { attempts: 0 }
+    );
+    assert_eq!(reader.current(), None, "no device draws while it is lost");
+
+    assert!(rig.backend.answer_device_request());
+    let _ = rig.executor.step();
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+    assert_eq!(
+        reader.current(),
+        Some(rebuilt),
+        "the device the rebuild installed"
+    );
+
+    rig.executor.shutdown();
+    assert_eq!(
+        reader.current(),
+        None,
+        "a stopped executor draws on nothing"
+    );
+}
+
 /// A size still pending when the device is rebuilt keeps its barrier: frames
 /// laid out for a size the slot does not have are not rendered.
 #[test]

@@ -113,7 +113,7 @@ pub use app::{
 };
 pub use flui_engine::{
     FrameLatency, GpuBackend,
-    device::{BackendFailure, BackendRefusal},
+    device::{AdapterKind, BackendFailure, BackendRefusal, DeviceReport, LimitReduction},
 };
 // The recording hook (ADR-0215 §1): `AppConfig::input_tap` installs a tap
 // per runtime; the serialiser for its records lives in `flui-testing`.

@@ -1,7 +1,5 @@
 //! The engine's integration suite, through the public API.
 
-#[cfg(not(target_arch = "wasm32"))]
-mod device_report;
 mod executor;
 #[cfg(not(target_arch = "wasm32"))]
 mod parallel_encoding;
