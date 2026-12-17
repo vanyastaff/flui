@@ -2,9 +2,10 @@
 //! the image's pixel allocation ([`TextureKey`]), so an image drawn again is
 //! not uploaded again.
 //!
-//! Small uncompressed non-mipmapped images (`<= 256x256`) pack into a
+//! Small uncompressed non-mipmapped RGBA8 images (`<= 256x256`) pack into a
 //! multi-page dynamic `etagere::AtlasAllocator` (`atlas_pages`) with individual
-//! slot deallocation on eviction. A decoded image drawn at `FilterQuality::Medium`
+//! slot deallocation on eviction; an `Rgba16Float` image never packs and gets a
+//! standalone texture of its format. A decoded image drawn at `FilterQuality::Medium`
 //! or `High` gets a standalone texture whose mip chain [`GpuMipmapGenerator`]
 //! generates once, charged to the cache's budget at four thirds of its level
 //! zero; a cache rebuilt for a new device generates it again on the next such

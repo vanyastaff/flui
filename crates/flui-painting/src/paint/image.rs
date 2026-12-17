@@ -223,7 +223,7 @@ impl Image {
     ///
     /// // One pixel of extended-range red (1.25, -0.25, 0.0) at full alpha, as half floats.
     /// let bits: [u16; 4] = [0x3D00, 0xB400, 0x0000, 0x3C00];
-    /// let data = bits.iter().flat_map(|channel| channel.to_le_bytes()).collect();
+    /// let data: Vec<u8> = bits.iter().flat_map(|channel| channel.to_le_bytes()).collect();
     /// let image = Image::try_from_pixels(1, 1, data, ImagePixels::Rgba16Float)
     ///     .expect("eight bytes of finite channels");
     /// assert_eq!(image.pixels(), ImagePixels::Rgba16Float);

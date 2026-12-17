@@ -1356,6 +1356,23 @@ fn image_profile_contract() {
                 "a_float_image_refuses_a_channel_that_is_not_finite",
                 image_profile::a_float_image_refuses_a_channel_that_is_not_finite,
             ),
+            (
+                "a_reduced_icc_tagged_png_converts_at_its_size",
+                image_profile::a_reduced_icc_tagged_png_converts_at_its_size,
+            ),
+            (
+                "a_grey_profile_converts_at_decode",
+                image_profile::a_grey_profile_converts_at_decode,
+            ),
+            (
+                "a_float_sky_projects_its_own_radiance",
+                image_profile::a_float_sky_projects_its_own_radiance,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "an_image_serde_form_carries_its_pixels",
+                image_profile::an_image_serde_form_carries_its_pixels,
+            ),
         ],
     );
 }

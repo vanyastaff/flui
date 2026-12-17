@@ -31,20 +31,23 @@ fn png_tagged(pixels: &image::RgbaImage, profile: Vec<u8>) -> Vec<u8> {
     png
 }
 
-/// A 16-bit RGBA PNG of `pixels` carrying `profile`.
+/// A 16-bit RGBA PNG of `pixels`, carrying `profile` where there is one.
 fn png16_tagged(
     pixels: &image::ImageBuffer<image::Rgba<u16>, Vec<u16>>,
-    profile: Vec<u8>,
+    profile: Option<Vec<u8>>,
 ) -> Vec<u8> {
     let mut png = Vec::new();
     let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
-    encoder
-        .set_icc_profile(profile)
-        .expect("the PNG encoder writes a profile");
+    if let Some(profile) = profile {
+        encoder
+            .set_icc_profile(profile)
+            .expect("the PNG encoder writes a profile");
+    }
     let bytes: Vec<u8> = pixels
         .as_raw()
         .iter()
-        .flat_map(|word| word.to_be_bytes())
+        // `image` takes 16-bit samples in native order and writes them big-endian.
+        .flat_map(|word| word.to_ne_bytes())
         .collect();
     encoder
         .write_image(
@@ -153,18 +156,129 @@ pub(crate) fn an_icc_tagged_png_converts_at_decode() {
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
     assert_eq!(decoded.data(), colours.as_raw().as_slice());
 
-    // A 16-bit P3 source converts from its own depth: a red just short of full P3 red
-    // keeps the precision its 16 bits carry.
+    // A 16-bit P3 source converts from its own depth: a red of 32768/65535, half way
+    // between two 8-bit codes, keeps the value no RGBA8 copy holds (127 or 128 land
+    // about 0.002 away once converted).
     let deep = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(
         1,
         1,
-        image::Rgba([65_535, 0, 0, 65_535]),
+        image::Rgba([32_768, 0, 0, 65_535]),
     );
     let decoded =
-        Image::decode(&png16_tagged(&deep, display_p3_profile())).expect("the PNG decodes");
+        Image::decode(&png16_tagged(&deep, Some(display_p3_profile()))).expect("the PNG decodes");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba16Float);
+    let want = Color::display_p3(32_768.0 / 65_535.0, 0.0, 0.0, 1.0).red_f32();
     let red = float_pixel(&decoded, 0);
-    assert!((red[0] - expected[0]).abs() < 4e-3, "{red:?}");
+    assert!((red[0] - want).abs() < 1e-3, "{red:?} against {want}");
+
+    // A 16-bit image with an sRGB profile or none is no conversion: RGBA8, as before.
+    let ramp = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_fn(4, 1, |x, _| {
+        let level = u16::try_from(x * 20_000).expect("fits");
+        image::Rgba([level, 65_535 - level, 32_768, 65_535])
+    });
+    for (what, profile) in [("sRGB", Some(srgb_profile())), ("untagged", None)] {
+        let decoded = Image::decode(&png16_tagged(&ramp, profile)).expect("the PNG decodes");
+        assert_eq!(decoded.pixels(), ImagePixels::Rgba8, "{what}");
+        let narrowed: Vec<u8> = ramp
+            .as_raw()
+            .iter()
+            .map(|&word| u8::try_from((u32::from(word) + 128) / 257).expect("fits"))
+            .collect();
+        for (got, want) in decoded.data().iter().zip(&narrowed) {
+            assert!(got.abs_diff(*want) <= 1, "{what}: {got} against {want}");
+        }
+    }
+}
+
+/// A profile converts at the size `decode_at` reduces to: a Display P3 red image, 8-bit
+/// or 16-bit, reduced to half its size still holds the extended red as `Rgba16Float`.
+pub(crate) fn a_reduced_icc_tagged_png_converts_at_its_size() {
+    let expected = Color::display_p3(1.0, 0.0, 0.0, 1.0).to_rgba_f32_array();
+    let narrow = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+    let deep = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_pixel(
+        4,
+        4,
+        image::Rgba([65_535, 0, 0, 65_535]),
+    );
+    for (what, png) in [
+        ("8-bit", png_tagged(&narrow, display_p3_profile())),
+        ("16-bit", png16_tagged(&deep, Some(display_p3_profile()))),
+    ] {
+        let decoded = Image::decode_at(&png, |_| (2, 2)).expect("the PNG decodes");
+        assert_eq!(decoded.source_size, (4, 4), "{what}");
+        let image = decoded.pixels;
+        assert_eq!((image.width(), image.height()), (2, 2), "{what}");
+        assert_eq!(image.pixels(), ImagePixels::Rgba16Float, "{what}");
+        for index in 0..4 {
+            let red = float_pixel(&image, index);
+            for (channel, (got, want)) in red.into_iter().zip(expected).enumerate() {
+                assert!(
+                    (got - want).abs() < 4e-3,
+                    "{what} pixel {index} channel {channel}: {got} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A grey image tagged with a grey profile converts through it: a linear grey of
+/// 128/255 is 0.502 in linear light and lands at the sRGB code of that light, 188,
+/// in every channel.
+pub(crate) fn a_grey_profile_converts_at_decode() {
+    let linear_grey = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+        .encode()
+        .expect("moxcms encodes a grey profile");
+    let mut png = Vec::new();
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+    encoder
+        .set_icc_profile(linear_grey)
+        .expect("the PNG encoder writes a profile");
+    encoder
+        .write_image(&[128, 128], 2, 1, image::ExtendedColorType::L8)
+        .expect("a grey image encodes as PNG");
+    let warnings = Arc::new(PaintingWarnings::default());
+    let decoded = tracing::subscriber::with_default(Arc::clone(&warnings), || {
+        tracing::callsite::rebuild_interest_cache();
+        Image::decode(&png)
+    })
+    .expect("the PNG decodes");
+    assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
+    for pixel in decoded.data().as_chunks::<4>().0 {
+        assert!(
+            pixel[..3].iter().all(|channel| channel.abs_diff(188) <= 1) && pixel[3] == 255,
+            "{pixel:?}"
+        );
+    }
+    assert_eq!(
+        warnings.refusals.load(Ordering::Relaxed),
+        0,
+        "a grey profile is not refused"
+    );
+}
+
+/// `Image`'s serde form carries its pixel format: an `Rgba16Float` image round-trips
+/// as itself, and a form written before the format was carried reads as RGBA8.
+#[cfg(feature = "serde")]
+pub(crate) fn an_image_serde_form_carries_its_pixels() {
+    let half_white: Vec<u8> = [0x00, 0x3C].repeat(4 * 2);
+    let wide = Image::try_from_pixels(2, 1, half_white, ImagePixels::Rgba16Float)
+        .expect("finite half floats");
+    let json = serde_json::to_string(&wide).expect("an image serializes");
+    let back: Image = serde_json::from_str(&json).expect("an image deserializes");
+    assert_eq!(back.pixels(), ImagePixels::Rgba16Float);
+    assert_eq!(back.data(), wide.data());
+    assert_eq!((back.width(), back.height()), (2, 1));
+
+    let narrow = Image::from_rgba8(1, 1, vec![1, 2, 3, 4]);
+    let mut value = serde_json::to_value(&narrow).expect("an image serializes");
+    value
+        .as_object_mut()
+        .expect("an image serializes as a map")
+        .remove("pixels")
+        .expect("the form names its pixels");
+    let older: Image = serde_json::from_value(value).expect("an older form deserializes");
+    assert_eq!(older.pixels(), ImagePixels::Rgba8);
+    assert_eq!(older.data(), [1, 2, 3, 4]);
 }
 
 /// Counts the warnings on `flui.painting`, and those named `image_profile_refused`.
@@ -364,7 +478,7 @@ pub(crate) fn a_float_image_is_bounded_at_its_stored_depth() {
 /// pixel, and a buffer of the wrong length by its byte count.
 pub(crate) fn a_float_image_refuses_a_channel_that_is_not_finite() {
     let image_of = |pixels: &[[u16; 4]]| {
-        let data = pixels
+        let data: Vec<u8> = pixels
             .iter()
             .flatten()
             .flat_map(|channel| channel.to_le_bytes())
@@ -399,4 +513,52 @@ pub(crate) fn a_float_image_refuses_a_channel_that_is_not_finite() {
             actual: 8,
         })
     );
+}
+
+/// An `Rgba16Float` sky projects through its own half floats: a uniform sky of
+/// sRGB-encoded 0.5 projects as its RGBA8 twin of code 128 does within the byte's
+/// rounding, and one of 1.25 per channel, which no RGBA8 sky holds, projects
+/// `L(0,0) = 4π Y(0,0)` times its linear radiance.
+pub(crate) fn a_float_sky_projects_its_own_radiance() {
+    use flui_painting::scene3d::RadianceSh9;
+    /// `Y(0,0)`, the constant spherical harmonic.
+    const Y00: f64 = 0.282_094_791_773_878_14;
+    let sky = |bits: u16| {
+        let data: Vec<u8> = std::iter::repeat_n([bits, bits, bits, 0x3C00], 32 * 16)
+            .flatten()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let image = Image::try_from_pixels(32, 16, data, ImagePixels::Rgba16Float)
+            .expect("finite half floats");
+        *RadianceSh9::try_from_equirect(&image)
+            .expect("the image has pixels")
+            .coefficients()
+    };
+    let encoded_to_linear = |encoded: f64| ((encoded + 0.055) / 1.055).powf(2.4);
+
+    let half = sky(0x3800);
+    let twin = *RadianceSh9::try_from_equirect(&Image::from_rgba8(
+        32,
+        16,
+        [128, 128, 128, 255].repeat(32 * 16),
+    ))
+    .expect("the image has pixels")
+    .coefficients();
+    for (index, (float, bytes)) in half.iter().zip(&twin).enumerate() {
+        for (float, bytes) in float.iter().zip(bytes) {
+            assert!(
+                (float - bytes).abs() < 0.02 * bytes.abs().max(1e-3),
+                "coefficient {index}: {float} against {bytes}"
+            );
+        }
+    }
+
+    let bright = sky(0x3D00);
+    let want = 4.0 * std::f64::consts::PI * Y00 * encoded_to_linear(1.25);
+    for value in bright[0] {
+        assert!(
+            (f64::from(value) - want).abs() < 5e-3 * want,
+            "L(0,0) {value} against {want}"
+        );
+    }
 }

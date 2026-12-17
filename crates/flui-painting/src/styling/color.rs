@@ -948,6 +948,24 @@ impl Color {
         Self::from_rgba_f32_array(converted.components)
     }
 
+    /// Converted from Oklab with the extended range kept: a channel within half a code
+    /// step (`1/510`) of `0.0..=1.0` is conversion round-off and lands in the range, as a
+    /// converted image's does (ADR-0470 §3); one further out is a wide colour.
+    fn from_oklab_extended(lab: Oklab, alpha: f32) -> Self {
+        const ROUND_OFF: f32 = 1.0 / 510.0;
+        let converted = color::AlphaColor::<color::Oklab>::new([lab.l, lab.a, lab.b, alpha])
+            .convert::<color::Srgb>();
+        let [r, g, b, alpha] = converted.components;
+        let snapped = |channel: f32| {
+            if (-ROUND_OFF..=1.0 + ROUND_OFF).contains(&channel) {
+                channel.clamp(0.0, 1.0)
+            } else {
+                channel
+            }
+        };
+        Self::from_extended_rgba([snapped(r), snapped(g), snapped(b), alpha])
+    }
+
     /// A mix of `from` and `to` converted from Oklab, each channel clipped to the range
     /// `0.0..=1.0` and the two endpoints span together.
     fn from_oklab_between(lab: Oklab, alpha: f32, from: Color, to: Color) -> Self {
@@ -985,7 +1003,9 @@ impl Color {
     }
 
     /// Converts a premultiplied Oklab vector back to a colour: the components are divided
-    /// by `alpha`, which saturates into `[0, 1]`, and out-of-gamut channels clamp.
+    /// by `alpha`, which saturates into `[0, 1]`. A channel outside `0.0..=1.0` keeps its
+    /// extended value (ADR-0470 §1), so a spring over a wide colour stays wide; one within
+    /// half a code step (`1/510`) of the range is round-off and lands in it.
     ///
     /// A vector with no positive alpha (zero, negative or NaN) carries no colour and
     /// returns [`Color::TRANSPARENT`]. Inverts [`Color::to_premultiplied_oklab`] up to
@@ -1012,7 +1032,7 @@ impl Color {
             b: premultiplied.b / alpha,
         };
         // Direct division above avoids overflowing 1/alpha for subnormal alpha.
-        Color::from_oklab_normalized(lab, alpha)
+        Color::from_oklab_extended(lab, alpha)
     }
 
     /// Samples a multi-stop color ramp at position `t` (clamped to

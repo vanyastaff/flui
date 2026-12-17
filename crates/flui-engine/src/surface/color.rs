@@ -953,6 +953,34 @@ mod tests {
         };
         assert_eq!(white_of(Some(240.0)), 240.0);
         assert_eq!(white_of(None), PQ_REFERENCE_WHITE_NITS);
+
+        // The surface's figures count for nothing once the platform reports the
+        // display's own headroom, so a PQ pair is taken beside a white that is no
+        // luminance, which must not become the PQ white.
+        let platform_hdr = DisplayColor::High(
+            flui_platform::ColorGamut::Rec2020,
+            Ok(Headroom::from_luminance(1000.0, 250.0).expect("headroom")),
+        );
+        for nits in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+            let hdr = wgpu::DisplayHdrInfo {
+                luminance: Some(wgpu::DisplayLuminance {
+                    max_nits: Some(1000.0),
+                    sdr_white_nits: Some(nits),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let resolved = resolve_on(platform_hdr, &offered, &hdr);
+            assert_eq!(
+                resolved.color_space(),
+                wgpu::SurfaceColorSpace::Bt2100Pq,
+                "{nits}"
+            );
+            let OutputEncoding::Transform(transform) = resolved.output() else {
+                panic!("a PQ surface converts in the blit");
+            };
+            assert_eq!(transform.white_nits, PQ_REFERENCE_WHITE_NITS, "{nits}");
+        }
     }
 
     #[test]
@@ -1250,6 +1278,13 @@ mod tests {
                 headroom: 4.0,
                 white_nits: PQ_REFERENCE_WHITE_NITS,
             },
+            // A display whose SDR white is not the reference one (ADR-0470 §5).
+            OutputTransform {
+                gamut: Gamut::Rec2020,
+                transfer: Transfer::Pq,
+                headroom: 4.0,
+                white_nits: 240.0,
+            },
         ];
         for transform in transforms {
             let (target, view) = crate::tests::support::create_sampleable_target(
@@ -1282,6 +1317,64 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// ADR-0470 §5: the blit writes SDR white to a PQ surface at the display's
+    /// SDR white, the PQ code of 400 nits on a display that reports 400, not of
+    /// the 203-nit reference.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn the_presentation_blit_places_pq_white_at_the_display_white() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("present PQ white")
+        else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let (source, _) =
+            crate::tests::support::create_sampleable_target(&device, "PQ source", 1, 1, format);
+        let white: Vec<u16> = [1.0_f32; 4].iter().map(|&v| f16_bits(v)).collect();
+        queue.write_texture(
+            source.as_image_copy(),
+            bytemuck::cast_slice(&white),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            source.size(),
+        );
+        let mut presenter = crate::blit::SurfaceBlitter::new(
+            std::sync::Arc::clone(&device),
+            std::sync::Arc::clone(&queue),
+        );
+        let (target, view) =
+            crate::tests::support::create_sampleable_target(&device, "PQ target", 1, 1, format);
+        presenter
+            .present_to_surface(
+                &source,
+                &target,
+                &view,
+                OutputEncoding::Transform(OutputTransform {
+                    gamut: Gamut::Rec2020,
+                    transfer: Transfer::Pq,
+                    headroom: 4.0,
+                    white_nits: 400.0,
+                }),
+            )
+            .expect("presentation submits");
+        let bytes = crate::tests::support::readback_texels(&device, &queue, &target, 1, 1, 8);
+        let (halves, _) = bytes.as_chunks::<2>();
+        let at_display = pq_encode(400.0 / 10_000.0);
+        let at_reference = pq_encode(PQ_REFERENCE_WHITE_NITS / 10_000.0);
+        assert!(at_display - at_reference > 0.02, "the two whites differ");
+        for half in &halves[..3] {
+            let actual = f16_value(u16::from_le_bytes(*half));
+            assert!(
+                (actual - at_display).abs() < 3e-3,
+                "{actual} against {at_display}, the reference white is {at_reference}"
+            );
         }
     }
 

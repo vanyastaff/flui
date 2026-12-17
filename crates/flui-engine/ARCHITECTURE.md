@@ -686,8 +686,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
   sources use the hardware sampler. The colour contract is extended-range sRGB encoding blended in
   encoded space: an image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8
-  atlas, with its own mip pipeline (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`);
-  sRGB views, linear-light and HDR inputs are refused.
+  atlas (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a
+  downsample pipeline of its own, built by the first wide image that takes one, so an adapter that
+  cannot render `Rgba16Float` never builds it (`a_wide_image_with_a_mip_chain_keeps_its_range`).
+  sRGB views, linear-light and HDR inputs are refused. A CPU frame of an external texture is
+  RGBA8: an `Rgba16Float` frame is refused with `UnsupportedFormat`
+  (`a_float_frame_is_refused_and_keeps_the_previous_image`).
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`,
   transform each texel before premultiplication, interpolation and tint, and batch only when
   texture, scissor, blend and filter agree. `color_filter.wgsl` owns the arithmetic layer effects

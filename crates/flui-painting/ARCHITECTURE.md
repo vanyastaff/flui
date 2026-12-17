@@ -766,7 +766,11 @@ two Display P3 colours stays wide, one of two sRGB colours stays in sRGB), and a
 the beginning.
 `Color::lerp` clamps `t`; `Lerp for Color` is the same path without the clamp.
 Everything that lerps a colour inherits it: `Tween<Color>`, border sides,
-shadows, decorations and gradient stops. Locked by
+shadows, decorations and gradient stops. A spring over a colour runs on the same
+Oklab vectors and converts back through `from_premultiplied_oklab`, which has no
+endpoints to bound by: it keeps a channel outside `0.0..=1.0` and lands one within
+half a code step of it in the range (`a_spring_keeps_a_display_p3_colour_wide`,
+`flui-animation`). Locked by
 `color_lerp_is_premultiplied_oklab` (`tests/main.rs`).
 
 ### 14. `TextPainter` measures through the context it is given
@@ -1493,10 +1497,12 @@ continues the linear segment below zero. A profile that takes sRGB ramps and sec
 themselves within half a code step converts nothing. The result stays RGBA8 where every channel
 lands within `1/510` of `0.0..=1.0`, and is otherwise written again as `Rgba16Float`, which
 `MAX_DECODED_IMAGE_BYTES` bounds at eight bytes a pixel before it is allocated. A 16-bit source
-converts from its own depth when it keeps its size. A profile over 1 MiB, or one `moxcms`
+converts from its own depth when it keeps its size, and a reduced one from its RGBA8 reduction. A
+grey profile converts the grey, which `moxcms` reads only as grey channels. A profile over 1 MiB, or one `moxcms`
 refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.painting`
 (`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
-`a_float_image_is_bounded_at_its_stored_depth`).
+`a_float_image_is_bounded_at_its_stored_depth`, `a_reduced_icc_tagged_png_converts_at_its_size`,
+`a_grey_profile_converts_at_decode`).
 
 `ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
 or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.

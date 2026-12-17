@@ -405,8 +405,11 @@ mod tests {
         assert_eq!(
             built.take_pipeline_builds(),
             FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
-            "a library a frame builds whole reports the set and the downsampler of each image format"
+            "a library a frame builds whole reports the set and the RGBA8 downsampler"
         );
+        // An adapter that cannot render `Rgba16Float` builds a library: the float
+        // downsampler waits for the first wide image with a mip chain.
+        assert!(!built.mipmaps().has_wide_pipeline());
     }
 
     #[test]

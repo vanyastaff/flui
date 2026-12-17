@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use moxcms::{ColorProfile, Layout, ToneReprCurve, TransformF32Executor, TransformOptions};
+use moxcms::{
+    ColorProfile, DataColorSpace, Layout, ToneReprCurve, TransformF32Executor, TransformOptions,
+};
 
 use super::ImageDecodeError;
 use super::half_float;
@@ -21,6 +23,9 @@ const RGBA8_TOLERANCE: f32 = 1.0 / 510.0;
 /// A profile's conversion into linear sRGB, the step before the working encoding.
 pub(super) struct WorkingConversion {
     transform: Arc<TransformF32Executor>,
+    /// The layout the transform reads: `GrayAlpha` for a grey profile, which `moxcms`
+    /// converts only from grey channels, `Rgba` otherwise.
+    source: Layout,
 }
 
 impl WorkingConversion {
@@ -53,8 +58,14 @@ impl WorkingConversion {
             allow_extended_range_rgb_xyz: true,
             ..TransformOptions::default()
         };
+        // A grey image decodes with equal colour channels, so its grey is the red.
+        let source = if profile.color_space == DataColorSpace::Gray {
+            Layout::GrayAlpha
+        } else {
+            Layout::Rgba
+        };
         let transform = match profile.create_transform_f32(
-            Layout::Rgba,
+            source,
             &linear_srgb_profile(),
             Layout::Rgba,
             options,
@@ -65,7 +76,7 @@ impl WorkingConversion {
                 return None;
             }
         };
-        let conversion = Self { transform };
+        let conversion = Self { transform, source };
         match conversion.is_identity() {
             Ok(true) => None,
             Ok(false) => Some(conversion),
@@ -96,20 +107,41 @@ impl WorkingConversion {
             }
         }
         let mut converted = vec![0.0; probe.len()];
-        self.transform.transform(&probe, &mut converted)?;
+        self.transform
+            .transform(&self.source_channels(&probe), &mut converted)?;
         Ok(probe
             .as_chunks::<4>()
             .0
             .iter()
             .zip(converted.as_chunks::<4>().0)
             .all(|(source, linear)| {
-                source[..3]
-                    .iter()
-                    .zip(&linear[..3])
-                    .all(|(&source, &linear)| {
-                        (linear_to_srgb(linear) - source).abs() <= RGBA8_TOLERANCE
-                    })
+                // A grey profile reads the red as the grey and writes it to every channel.
+                let expected = if self.source == Layout::GrayAlpha {
+                    [source[0]; 3]
+                } else {
+                    [source[0], source[1], source[2]]
+                };
+                expected.iter().zip(&linear[..3]).all(|(&source, &linear)| {
+                    (linear_to_srgb(linear) - source).abs() <= RGBA8_TOLERANCE
+                })
             }))
+    }
+
+    /// RGBA `pixels` in the layout the transform reads: grey and alpha pairs for a grey
+    /// profile, the pixels as they are otherwise.
+    fn source_channels<'a>(&self, pixels: &'a [f32]) -> std::borrow::Cow<'a, [f32]> {
+        if self.source == Layout::GrayAlpha {
+            std::borrow::Cow::Owned(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[grey, _, _, alpha]| [grey, alpha])
+                    .collect::<Vec<f32>>(),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(pixels)
+        }
     }
 
     /// `source` converted into the working encoding: RGBA8 where every channel lands
@@ -132,7 +164,7 @@ impl WorkingConversion {
         let mut convert_row = |y: u32, encoded: &mut [f32]| -> Result<(), ImageDecodeError> {
             source.read_row(y, &mut row);
             self.transform
-                .transform(&row, encoded)
+                .transform(&self.source_channels(&row), encoded)
                 .map_err(|error| malformed(&error))?;
             for pixel in encoded.as_chunks_mut::<4>().0 {
                 for channel in &mut pixel[..3] {

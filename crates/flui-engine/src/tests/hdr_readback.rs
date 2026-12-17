@@ -378,3 +378,95 @@ fn a_wide_image_keeps_its_range_on_a_float_target() {
         );
     }
 }
+
+/// ADR-0470 §3: an `Rgba16Float` image drawn minified at `FilterQuality::Medium`
+/// samples a mip chain the float downsample pipeline generated, and its levels keep
+/// the extended channels.
+#[test]
+fn a_wide_image_with_a_mip_chain_keeps_its_range() {
+    use flui_painting::paint::FilterQuality;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // (1.25, -0.25, 0.5, 1.0) as little-endian half floats, a 32x32 image.
+    let pixel: [u16; 4] = [0x3D00, 0xB400, 0x3800, 0x3C00];
+    let data: Vec<u8> = std::iter::repeat_n(pixel, 32 * 32)
+        .flatten()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let image = flui_painting::paint::Image::try_from_pixels(
+        32,
+        32,
+        data,
+        flui_painting::paint::ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats");
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_image(
+        image,
+        Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+        Some(&Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium)),
+    );
+    builder.add_picture(canvas.finish());
+
+    let wide = renderer
+        .render_scene_rgba16f(&builder.build(), (4, 4))
+        .expect("Rgba16Float capture succeeds");
+    for pixel in &wide {
+        assert!(
+            (pixel[0] - 1.25).abs() < 4e-3
+                && (pixel[1] + 0.25).abs() < 4e-3
+                && (pixel[2] - 0.5).abs() < 4e-3
+                && (pixel[3] - 1.0).abs() < 4e-3,
+            "a minified wide image keeps its range: {pixel:?}"
+        );
+    }
+}
+
+/// Two 3D instances share one recorded surface only when their whole background
+/// matches: a Display P3 red and an sRGB red clip to the same bytes, and each quad
+/// still shows its own on a float target (ADR-0470 §1).
+#[test]
+fn wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces() {
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    use std::sync::Arc;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    assert_eq!(p3_red.to_rgba8(), Color::RED.to_rgba8());
+    let list = Arc::new(Canvas::new().finish());
+    let quad = |background: Color, x: f64| {
+        MeshInstance3d::new(
+            Mesh3d::quad(0.9, 0.9),
+            PbrMaterial::default()
+                .try_live_2d_surface(Arc::clone(&list), 16, 16, background)
+                .expect("valid surface depth"),
+            Matrix4::translation(x, 0.0, 0.0),
+        )
+    };
+    let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0, 0.0, 0.0], 45.0_f64.to_radians());
+    let scene3d = Scene3d::new(camera)
+        .with_instance(quad(p3_red, -0.5))
+        .with_instance(quad(Color::RED, 0.5));
+    let viewport = Rect::from_xywh(0.0, 0.0, 64.0, 32.0);
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(viewport, scene3d);
+    builder.add_picture(canvas.finish());
+
+    let wide = renderer
+        .render_scene_rgba16f(&builder.build(), (64, 32))
+        .expect("Rgba16Float capture succeeds");
+    // The quads mirror each other about the camera's axis, so mirrored texels are lit
+    // alike and differ only by their surfaces.
+    let at = |x: usize| wide[16 * 64 + x];
+    let (left, right) = (at(24), at(39));
+    assert!(
+        right[0] > 0.05 && left[1] < right[1] - 0.01,
+        "the P3 quad shows its own background: {left:?} against {right:?}"
+    );
+}

@@ -491,11 +491,16 @@
 - **Половина ADR-0470 построена.** Ловушки ADR-0470 держат: `color_extended_range_is_finite_and_hashable`
   (`color_contract`), `paint_fingerprint_distinguishes_extended_colours` (`recording_contract`),
   `an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
-  `a_float_image_is_bounded_at_its_stored_depth`, `a_float_image_refuses_a_channel_that_is_not_finite`
+  `a_float_image_is_bounded_at_its_stored_depth`, `a_float_image_refuses_a_channel_that_is_not_finite`,
+  `a_reduced_icc_tagged_png_converts_at_its_size`, `a_grey_profile_converts_at_decode`,
+  `a_float_sky_projects_its_own_radiance`, `an_image_serde_form_carries_its_pixels`
   (`image_profile_contract`), `a_dithered_ramp_tracks_the_exact_ramp`,
-  `display_p3_red_keeps_its_gamut_in_a_wide_target`, `a_wide_image_keeps_its_range_on_a_float_target`
-  (`tests/hdr_readback.rs`), `wide_gamut_prefers_a_deeper_p3_pair`, `pq_white_follows_the_display`
-  (`surface/color.rs`); комментарий у `paint/image_decode.rs:decode_at` и запись про AVIF, HEIF и
+  `display_p3_red_keeps_its_gamut_in_a_wide_target`, `a_wide_image_keeps_its_range_on_a_float_target`,
+  `a_wide_image_with_a_mip_chain_keeps_its_range`, `wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces`
+  (`tests/hdr_readback.rs`), `wide_gamut_prefers_a_deeper_p3_pair`, `pq_white_follows_the_display`,
+  `the_presentation_blit_places_pq_white_at_the_display_white` (`surface/color.rs`),
+  `a_float_frame_is_refused_and_keeps_the_previous_image` (`resources/external_textures.rs`),
+  `a_spring_keeps_a_display_p3_colour_wide` (`flui-animation`, `animated_value`); комментарий у `paint/image_decode.rs:decode_at` и запись про AVIF, HEIF и
   JPEG XL в `docs/gaps.md`. `cICP` PNG не читается: `image` его не отдаёт, и PNG пойдёт через `png`
   с ADR-0477 §1. T10 остаётся открытой для ADR-0477.
 
