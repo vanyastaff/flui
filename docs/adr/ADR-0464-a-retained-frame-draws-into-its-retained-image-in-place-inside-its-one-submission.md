@@ -67,7 +67,9 @@ as its resolve target, a partial frame through ADR-0454's rect-sized pass, whose
 from the retained image and whose resolve scratch is copied into the retained image when the pass
 ends. Every read the frame makes, a backdrop across a rect's border included, reads the retained
 image, as ADR-0454 says of the candidate. The candidate, the spare, `begin_encoded`'s seed copy and
-the `objects: 4` footprint of two images go.
+the `objects: 4` footprint of two images go. The change that builds this record builds ADR-0454 §3's
+rect-sized pass with it: no earlier change does, and without it a partial frame still seeds and
+resolves an attachment the size of the image.
 
 ### §2. Validity follows the submission
 
