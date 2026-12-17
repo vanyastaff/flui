@@ -424,22 +424,24 @@ surface the error instead:
 | Method | Returns | Use for |
 |--------|---------|---------|
 | `try_run_layout()` | `Result<LayoutRun, RenderError>` | Layout errors (`UnboundedConstraint`, `ContractViolation`, …) |
-| `try_run_frame()` | `Result<FrameRun, RenderError>` | Paint panics captured as `RenderError::Poisoned` |
+| `try_run_frame()` | `Result<FrameRun, RenderError>` | Layout errors, and a frame in which a paint panicked: the run is returned and `FrameRun::paint_panics` lists the panics |
 
-A render object whose `paint_raw` panics surfaces as `RenderError::Poisoned` — the pipeline
-wraps every paint body with `catch_unwind`:
+A render object whose `paint_raw` panics does not fail the frame (ADR-0478): the walk fills its
+box with `flui_rendering::error::error_fill`, leaves its subtree out, and the owner reports it.
+`run_frame` and `FrameRun::pump` panic on such a report; `try_run_frame` and
+`FrameRun::try_pump` keep it:
 
 ```rust
-use flui_rendering::error::RenderError;
 use flui_rendering::testing::{RenderTester, box_node};
 
 // PanicPaintBox is any RenderObject whose paint_raw panics.
-let err = RenderTester::mount(box_node(PanicPaintBox::new()))
+let run = RenderTester::mount(box_node(PanicPaintBox::new()))
     .with_size(flui_foundation::geometry::Size::new(10.0, 10.0))
     .try_run_frame()
-    .expect_err("a panicking paint must yield Err");
+    .expect("a paint panic is contained in its node");
 
-assert!(matches!(err, RenderError::Poisoned { .. }));
+assert_eq!(run.paint_panics().len(), 1);
+assert_eq!(run.paint_panics()[0].render_object, "PanicPaintBox");
 ```
 
 #### Reading an overflow answer

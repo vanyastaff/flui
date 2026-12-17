@@ -714,7 +714,7 @@ struct FailingPaint(bool);
 
 impl CustomPainter for FailingPaint {
     fn paint(&self, _ctx: &mut CustomPaintContext<'_>) {
-        assert!(!self.0, "the frame the end's settle runs fails");
+        assert!(!self.0, "the painter panics");
     }
 
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
@@ -792,7 +792,7 @@ fn a_panic_while_the_end_settles_still_unmounts_and_is_the_failure_raised() {
         let message = payload_text(&*payload).unwrap_or_default().to_owned();
         let disposed = disposed.get();
         assert!(
-            message.contains("panicked during paint"),
+            message.contains("panicked in paint: the painter panics"),
             "the application's panic is the failure (observed: {observed}): {message}"
         );
         assert!(disposed, "the root was unmounted (observed: {observed})");
@@ -981,16 +981,18 @@ fn the_end_lets_go_of_the_view_it_could_replace() {
     }
 }
 
-/// A panic in the frame that replaces the root (the replacement's paint, the drop of the state it
-/// replaces) unwinds out of `replace_root` as a pump's does, and poisons the tester: its `Drop`
-/// checks nothing and names the step.
+/// A panic in the frame that replaces the root unwinds out of the step that raises it, and
+/// poisons the tester: its `Drop` checks nothing and names the step. The drop of the state the
+/// replacement replaces unwinds out of `replace_root` as a pump's does; the replacement's paint
+/// panic presents its frame (ADR-0478), and the step after `replace_root` raises it.
 ///
 /// Fails against a replacement that contains the frame's panic, or that runs outside the step's
 /// guard.
 #[test]
 fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
     type Root = fn() -> BoxedView;
-    let rows: [(&str, Root, Root, &str); 2] = [
+    type Step = fn(&mut Tester<Headless>, BoxedView);
+    let rows: [(&str, Root, Root, Step, &str, &str); 2] = [
         (
             "the replacement's paint",
             || Text::new("Shown").into_view().boxed(),
@@ -1001,19 +1003,26 @@ fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
                     .into_view()
                     .boxed()
             },
-            "panicked during paint",
+            |t, view| {
+                t.replace_root(view);
+                t.pump();
+            },
+            "panicked in paint",
+            "pump",
         ),
         (
             "the drop of the replaced state",
             || PanicsOnDispose.into_view().boxed(),
             || Text::new("Shown").into_view().boxed(),
+            |t, view| t.replace_root(view),
             "a drop failed",
+            "replace_root",
         ),
     ];
-    for (row, mounted, replacement, failure) in rows {
+    for (row, mounted, replacement, step, failure, step_name) in rows {
         let ((), log) = capture(|| {
             let mut t = Tester::mount(mounted());
-            let caught = catch_unwind(AssertUnwindSafe(|| t.replace_root(replacement())));
+            let caught = catch_unwind(AssertUnwindSafe(|| step(&mut t, replacement())));
             let payload = caught.expect_err("the replacing frame panics");
             let message = payload_text(&*payload).unwrap_or_default().to_owned();
             assert!(
@@ -1024,7 +1033,7 @@ fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
         });
         let skipped = skipped_because(&log).expect("the end says its checks did not run");
         assert!(
-            skipped.contains("poisoned") && skipped.contains("replace_root"),
+            skipped.contains("poisoned") && skipped.contains(step_name),
             "{row}: the reason names the poison and the step: {skipped}"
         );
     }

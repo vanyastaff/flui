@@ -9,10 +9,10 @@ queued.*
 
 ## Context
 
-`run_paint`'s error arm returns **before** `clear_paint_queue()` and before
-every commit (retained captures, layer patches, flag clears). That is
-deliberate: the root descent is all-or-nothing, so a poisoned `paint_raw`
-abandons the whole frame, and the queue has to survive for the retry.
+A paint pass that unwinds (a panic outside a render object's own paint, which the walk contains
+since ADR-0478) leaves `run_paint` **before** `clear_paint_queue()` and before every commit
+(retained captures, layer patches, flag clears). The root descent is all-or-nothing, so the
+queue has to survive for the retry.
 
 But `paint_subtree_impl` clears node flags **as it walks** — `NEEDS_PAINT` is
 cleared before the node paints, which is what makes `mark_needs_paint`'s

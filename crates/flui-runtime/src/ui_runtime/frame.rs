@@ -144,9 +144,9 @@ impl UiRuntime {
 
             // The presentation-frame transaction boundary (ADR-0048): a
             // panic that escaped every inner recovery layer (per-element
-            // build recovery substitutes an `ErrorView`; the pipeline's own
-            // `catch_unwind` surfaces layout/paint panics as
-            // `RenderError::Poisoned`) is caught HERE, per presentation, so
+            // build recovery substitutes an `ErrorView`; the pipeline contains
+            // a render object's layout panic as `RenderError::Poisoned` and
+            // its paint panic in the node, ADR-0478) is caught HERE, per presentation, so
             // it poisons at most this presentation's own frame. Without
             // this seam the unwind aborts every later sibling's segment in
             // this same loop and then kills the process through the
@@ -222,6 +222,18 @@ impl UiRuntime {
                     .get()
                     .recovered_panic_kind(recovered);
                 self.report_frame_failure(presentation, kind);
+            }
+            // The paint panics the pipeline committed, in the same place: a
+            // Tail or Scene unwind after paint loses none, and the detail
+            // policy applies before any text leaves the drain (ADR-0478 §5).
+            let paint_panics = presentation
+                .pipeline()
+                .with_mut(flui_rendering::PipelineOwner::take_paint_panics);
+            if !paint_panics.panics.is_empty() {
+                let detail = self.frame_failure_detail.get();
+                for kind in detail.paint_panic_kinds(paint_panics) {
+                    self.report_frame_failure(presentation, kind);
+                }
             }
 
             let result = match attempt {

@@ -314,63 +314,18 @@ fn pipeline_frames_diff_to_the_changed_boundary_rect() {
     );
 }
 
-/// A leaf whose paint panics while it is armed.
-#[derive(Debug)]
-struct PanicsWhenArmed(Arc<std::sync::atomic::AtomicBool>);
-
-impl flui_foundation::inspect::Inspect for PanicsWhenArmed {
-    fn kind(&self) -> &'static str {
-        "PanicsWhenArmed"
-    }
-
-    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
-}
-
-impl flui_rendering::traits::RenderBox for PanicsWhenArmed {
-    type Arity = flui_foundation::Leaf;
-    type ParentData = flui_rendering::parent_data::BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut flui_rendering::context::BoxLayoutContext<
-            '_,
-            flui_foundation::Leaf,
-            flui_rendering::parent_data::BoxParentData,
-        >,
-    ) -> flui_rendering::RenderResult<Size> {
-        Ok(ctx.constrain(Size::new(10.0, 10.0)))
-    }
-
-    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Leaf>) {
-        assert!(
-            !self.0.load(std::sync::atomic::Ordering::Relaxed),
-            "PanicsWhenArmed: armed, failing this paint on purpose",
-        );
-    }
-
-    fn hit_test(
-        &self,
-        _ctx: &mut flui_rendering::context::BoxHitTestContext<
-            '_,
-            flui_foundation::Leaf,
-            flui_rendering::parent_data::BoxParentData,
-        >,
-    ) -> bool {
-        false
-    }
-}
-
-/// A paint that panics applies nothing: the scene keeps the version it held, every boundary keeps
-/// its content, and the next frame paints what was owed into that version (ADR-0304 §10).
+/// A paint pass that unwinds applies nothing: the scene keeps the version it held, every boundary
+/// keeps its content, the queue keeps what the pass owed, and the next frame paints it into that
+/// version (ADR-0304 §10). A render object's paint panic fails no pass (ADR-0478); a `tracing`
+/// subscriber that panics after the walk still does.
 #[test]
-fn a_paint_panic_applies_no_patch_and_keeps_the_presented_version() {
-    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+fn a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version() {
     let (owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
                 box_node(RenderRepaintBoundary::new())
                     .label("failing")
-                    .child(box_node(PanicsWhenArmed(Arc::clone(&armed))).label("leaf")),
+                    .child(leaf().label("leaf")),
             )
             .child(
                 box_node(RenderRepaintBoundary::new())
@@ -389,14 +344,14 @@ fn a_paint_panic_applies_no_patch_and_keeps_the_presented_version() {
         content(&scene, &owner, other),
     );
 
-    armed.store(true, std::sync::atomic::Ordering::Relaxed);
     owner.mark_needs_paint(leaf_id);
     owner.mark_needs_paint(other);
-    let result = scene.run_frame(&mut owner);
-    assert!(
-        result.is_err(),
-        "precondition: the armed leaf fails the paint"
+    let queued = owner.queued_for_paint();
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || scene.run_frame(&mut owner),
     );
+    assert_eq!(owner.queued_for_paint(), queued, "the queue is kept");
     assert_eq!(scene.version().id(), presented, "no patch was applied");
     assert!(Arc::ptr_eq(
         &failing_before,
@@ -404,7 +359,6 @@ fn a_paint_panic_applies_no_patch_and_keeps_the_presented_version() {
     ));
     assert!(Arc::ptr_eq(&other_before, &content(&scene, &owner, other)));
 
-    armed.store(false, std::sync::atomic::Ordering::Relaxed);
     let result = scene.run_frame(&mut owner);
     result.expect("the retry paints").expect("a patch");
     assert_ne!(scene.version().id(), presented);
@@ -1088,25 +1042,22 @@ fn a_chunk_that_read_its_paint_anchor_is_a_new_recording() {
     }
 }
 
-/// A paint pass that fails after painting a changed render object clears its
-/// flag and commits nothing, so the retry finds it unmarked beside a record
-/// of its old output: the retry keeps no recording on the strength of a flag,
-/// and the changed chunk is a new one.
+/// A paint pass that unwinds after painting a changed render object cleared its flag and
+/// commits nothing, so the retry finds it unmarked beside a record of its old output: the retry
+/// keeps no recording on the strength of a flag, and the changed chunk is a new one.
 ///
-/// Red-check: trust the flags on the pass after one that failed.
+/// Red-check: trust the flags on the pass after one that unwound.
 #[test]
-fn the_pass_after_a_failed_one_keeps_no_chunk() {
-    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+fn the_pass_after_one_that_unwound_keeps_no_chunk() {
     let (owner, registry) = mount(
         box_node(RenderRepaintBoundary::new()).label("root").child(
             box_node(RenderFlex::row())
                 .child(leaf().label("a"))
-                .child(box_node(PanicsWhenArmed(Arc::clone(&armed))).label("panics")),
+                .child(leaf().label("b")),
         ),
     );
     let root = registry.get("root").expect("labelled");
     let a = registry.get("a").expect("labelled");
-    let panics = registry.get("panics").expect("labelled");
     let mut scene = SceneHost::new();
     let mut owner = frame(&mut scene, owner);
     let before = chunk_version(&content(&scene, &owner, root), a);
@@ -1114,15 +1065,11 @@ fn the_pass_after_a_failed_one_keeps_no_chunk() {
     update_render_object::<RenderColoredBox>(&mut owner, a, |leaf| {
         leaf.set_color([0.0, 0.0, 1.0, 1.0])
     });
-    armed.store(true, std::sync::atomic::Ordering::Relaxed);
-    owner.mark_needs_paint(panics);
-    let failed = scene.run_frame(&mut owner);
-    assert!(
-        failed.is_err(),
-        "precondition: the pass fails after painting \"a\""
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || scene.run_frame(&mut owner),
     );
 
-    armed.store(false, std::sync::atomic::Ordering::Relaxed);
     owner = frame(&mut scene, owner);
     assert_ne!(
         chunk_version(&content(&scene, &owner, root), a),

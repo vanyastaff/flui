@@ -202,8 +202,6 @@ struct Strip {
     flood: bool,
     /// Whether the strip rises by 30 px for each unit of the pixel ratio above 1.
     by_ratio: bool,
-    /// Whether the paint panics.
-    panics: bool,
 }
 
 impl flui_foundation::inspect::Inspect for Strip {
@@ -227,7 +225,6 @@ impl RenderBox for Strip {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         self.paints.fetch_add(1, Ordering::Relaxed);
-        assert!(!self.panics, "the fixture's paint panics");
         if self.anchored {
             let _ = ctx.paint_anchor();
         }
@@ -276,7 +273,6 @@ impl Strips {
             anchored: false,
             flood: false,
             by_ratio: false,
-            panics: false,
         })
         .label(label)
     }
@@ -1041,7 +1037,6 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         anchored: false,
         flood: false,
         by_ratio: false,
-        panics: false,
     }));
     Stage::of(root, strips)
 }
@@ -1767,7 +1762,6 @@ fn loose_strip() -> TreeNode {
         anchored: false,
         flood: false,
         by_ratio: false,
-        panics: false,
     })
 }
 
@@ -2024,10 +2018,10 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
     );
 }
 
-/// A paint pass that fails forgets every reach, not only those of the children it reached:
+/// A paint pass that unwinds forgets every reach, not only those of the children it reached:
 /// it cleared their paint flags and took a layer request no commit applied, and the pass
 /// after it has to walk to them again.
-pub(crate) fn a_paint_that_fails_forgets_every_reach() {
+pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
     let mut strips = Strips::default();
     let mut window = box_node(Window {
         scroll: 45.0,
@@ -2055,30 +2049,25 @@ pub(crate) fn a_paint_that_fails_forgets_every_reach() {
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    let panics = |stage: &mut Stage, panics: bool| {
-        update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |strip| {
-            strip.panics = panics;
-            RenderUpdateImpact::PAINT
-        });
-    };
     update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
-    panics(&mut stage, true);
-    assert!(
-        stage.scene.run_frame(&mut stage.owner).is_err(),
-        "strip 3 panics in its paint",
+    update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |_| {
+        RenderUpdateImpact::PAINT
+    });
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || stage.scene.run_frame(&mut stage.owner),
     );
     assert_eq!(
         stage.paints(),
-        [2, 1, 2, 2, 1],
-        "the pass painted the hidden strip 0 for its opacity, and stopped at strip 3",
+        [2, 1, 2, 2, 2],
+        "the pass painted the hidden strip 0 for its opacity and the shown strips, then unwound",
     );
 
-    panics(&mut stage, false);
     let (pictures, _, _) = frame_after_failures(&mut stage);
     assert_eq!(pictures, shown);
     assert_eq!(
         stage.paints(),
-        [3, 2, 3, 3, 2],
+        [3, 2, 3, 3, 3],
         "the retry walked every strip, the hidden ones included",
     );
 

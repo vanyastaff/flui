@@ -1,36 +1,25 @@
-//! The error a render operation returns instead of panicking.
+//! The error a render operation returns instead of panicking, and the fill
+//! that stands in for a render object whose build or paint failed.
 
 use flui_foundation::RenderId;
+use flui_painting::styling::Color;
 use thiserror::Error;
 
-/// The pipeline phase whose `catch_unwind` wrapper caught a render object's
-/// (or its own effect-layer build's) panic, carried by
-/// [`RenderError::Poisoned`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PoisonPhase {
-    /// `perform_layout_raw` panicked
-    /// ([`RenderEntry::layout_leaf_only`](crate::storage::RenderEntry::layout_leaf_only),
-    /// and the non-leaf box/sliver layout walks in
-    /// `pipeline::owner::subtree_arena`).
-    Layout,
-    /// `paint_raw`, a node's own `paint_effects`, or the walk's resolution
-    /// of a `PaintClip::PathTarget` it reports panicked during an ordinary
-    /// paint (`PipelineOwner::<PaintPhase>::paint_subtree_impl`).
-    Paint,
-    /// A retained boundary's own effect layers panicked while being
-    /// rebuilt for a composited-layer-update patch
-    /// (`PipelineOwner::<PaintPhase>::layer_patches_for`).
-    LayerUpdate,
-}
+/// [`error_fill`] in a debug build: dark red.
+const DEBUG_ERROR_FILL: Color = Color::from_argb(0xF090_0000);
 
-impl core::fmt::Display for PoisonPhase {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Layout => "layout",
-            Self::Paint => "paint",
-            Self::LayerUpdate => "layer-update",
-        })
+/// [`error_fill`] in a release build: a neutral grey.
+const RELEASE_ERROR_FILL: Color = Color::from_argb(0xF0C0_C0C0);
+
+/// The colour that fills the box of a render object whose paint panicked
+/// (ADR-0478 §1) and the background of the error box a failed build shows:
+/// dark red in a debug build, grey in a release one.
+#[must_use]
+pub const fn error_fill() -> Color {
+    if cfg!(debug_assertions) {
+        DEBUG_ERROR_FILL
+    } else {
+        RELEASE_ERROR_FILL
     }
 }
 
@@ -167,25 +156,20 @@ pub enum RenderError {
         render_object: &'static str,
     },
 
-    /// A render object's `perform_layout_raw` panicked
-    /// ([`PoisonPhase::Layout`]); or a panic occurred while painting it —
-    /// in `paint_raw`, in its own `paint_effects`, or in the walk's
-    /// resolution of a `PaintClip::PathTarget` it reports
-    /// ([`PoisonPhase::Paint`]); or while rebuilding a retained boundary's
-    /// own effect layers for a composited-layer-update patch
-    /// ([`PoisonPhase::LayerUpdate`]). The pipeline catches the panic,
-    /// drops the in-flight frame, and surfaces this variant so the caller
-    /// can decide (drop the node, retry next frame, abort).
+    /// A render object's `perform_layout_raw` panicked. The pipeline catches
+    /// the panic, poisons the node's layout and surfaces this variant, and
+    /// the frame is dropped.
     ///
     /// [`RenderEntry::layout_leaf_only`](crate::storage::RenderEntry::layout_leaf_only)
-    /// holds the layout wrapper and `PipelineOwner::<PaintPhase>` the paint
-    /// and layer-update wrappers.
-    #[error("render object {render_object} panicked during {phase}")]
+    /// and the box and sliver layout walks of `pipeline::owner::subtree_arena`
+    /// hold the catch. A panic in a render object's paint is no error: the
+    /// paint walk fills the node's box and leaves its subtree out of the
+    /// frame, and [`PipelineOwner::take_paint_panics`](crate::PipelineOwner::take_paint_panics)
+    /// reports it (ADR-0478).
+    #[error("render object {render_object} panicked during layout")]
     Poisoned {
         /// Static debug name of the offending render object.
         render_object: &'static str,
-        /// Phase during which the panic occurred.
-        phase: PoisonPhase,
     },
 
     /// A pipeline walk reached a node whose protocol does not match the
@@ -300,11 +284,8 @@ impl RenderError {
 
     /// Creates a [`Poisoned`](Self::Poisoned) error.
     #[must_use]
-    pub fn poisoned(render_object: &'static str, phase: PoisonPhase) -> Self {
-        Self::Poisoned {
-            render_object,
-            phase,
-        }
+    pub fn poisoned(render_object: &'static str) -> Self {
+        Self::Poisoned { render_object }
     }
 
     /// Creates a [`LayoutCycle`](Self::LayoutCycle) error.

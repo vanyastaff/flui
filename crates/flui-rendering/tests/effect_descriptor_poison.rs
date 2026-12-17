@@ -1,23 +1,18 @@
-//! A panic while building a node's own paint-effects descriptor -- in
-//! `paint_effects` itself, or in the walk's resolution of a
-//! `PaintClip::PathTarget` it reports -- poisons the frame rather than
-//! propagating raw: `RenderError::Poisoned` carries a `PoisonPhase` that
-//! tells the poison points apart (an ordinary repaint vs. a
-//! composited-layer-update patch), and a node the paint walk gates out
-//! before painting never builds a descriptor it will not use.
+//! A panic while building a node's own paint-effects descriptor, in `paint_effects` itself or
+//! in the walk's resolution of a `PaintClip::PathTarget` it reports, is contained in the node as
+//! a panic in its paint is (ADR-0478): the frame commits with the node's box filled and its
+//! subtree left out, the owner reports it once, and a node the paint walk gates out before
+//! painting never builds a descriptor it will not use.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::cell::Cell;
+use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary};
 use flui_rendering::{
     constraints::BoxConstraints,
-    error::PoisonPhase,
-    pipeline::PipelineOwner,
+    pipeline::{PaintPanicSite, PipelineOwner},
     testing::{
         Probe, RenderTester, SceneHost, box_node, edit_render_object, inspect::opacity_alphas, tree,
     },
@@ -29,8 +24,8 @@ use flui_rendering::{
 /// `skip_paint` gates the walk out before `paint_effects` runs at all.
 #[derive(Debug)]
 struct PoisonedDescriptor {
-    armed: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
+    armed: Rc<Cell<bool>>,
+    calls: Rc<Cell<usize>>,
     alpha: u8,
     skip_paint: bool,
 }
@@ -83,9 +78,9 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
     }
 
     fn paint_effects(&self, _size: Size) -> flui_rendering::traits::PaintEffects {
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.calls.set(self.calls.get() + 1);
         assert!(
-            !self.armed.load(Ordering::Relaxed),
+            !self.armed.get(),
             "PoisonedDescriptor: armed, poisoning descriptor build on purpose",
         );
         flui_rendering::traits::PaintEffects::NONE.with_opacity(
@@ -99,8 +94,8 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
 /// tight at 200x200, and returns the owner (still at frame 0, `run_frame`
 /// not yet called) plus `fx`'s id.
 fn mount(
-    armed: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
+    armed: Rc<Cell<bool>>,
+    calls: Rc<Cell<usize>>,
     alpha: u8,
     skip_paint: bool,
 ) -> (PipelineOwner, RenderId) {
@@ -126,55 +121,59 @@ fn mount(
     (owner, fx)
 }
 
-/// The paint-phase twin of the test above: a panic while building the SAME
-/// kind of descriptor, reached via an ordinary repaint rather than a
-/// layer-only patch, poisons the frame with phase [`PoisonPhase::Paint`] --
-/// once -- and a disarmed retry paints cleanly.
-pub(crate) fn a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase() {
-    let armed = Arc::new(AtomicBool::new(false));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (mut owner, fx) = mount(Arc::clone(&armed), Arc::clone(&calls), 128, false);
+/// A panic while building the descriptor of an ordinary repaint is contained in the node: the
+/// frame commits without the node's opacity and without its child, the descriptor runs once,
+/// one report names the node at the paint site, and the paint mark that follows the fix paints
+/// it again.
+pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
+    let armed = Rc::new(Cell::new(false));
+    let calls = Rc::new(Cell::new(0));
+    let (mut owner, fx) = mount(Rc::clone(&armed), Rc::clone(&calls), 128, false);
 
     let mut scene = SceneHost::new();
     let result = scene.run_frame(&mut owner);
     result.expect("first frame paints cleanly");
-    let calls_before_arm = calls.load(Ordering::Relaxed);
+    let calls_before_arm = calls.get();
 
     edit_render_object::<PoisonedDescriptor, _>(&mut owner, fx, |object| {
-        object.armed.store(true, Ordering::Relaxed);
+        object.armed.set(true);
     });
     owner.mark_needs_paint(fx);
 
-    let result = scene.run_frame(&mut owner);
-    let observed = format!("{result:?}");
-    let Err(flui_rendering::error::RenderError::Poisoned { phase, .. }) =
-        result.map_err(flui_foundation::TreeError::into_error)
-    else {
-        panic!(
-            "precondition: the armed descriptor must poison this pass \
-             (paint); got {observed}"
-        );
-    };
+    let tree = scene
+        .run_frame(&mut owner)
+        .expect("a descriptor's panic is contained in its node")
+        .expect("the frame paints the fill");
     assert_eq!(
-        phase,
-        PoisonPhase::Paint,
-        "a panic while recording an ordinary repaint's own effect layers \
-         must surface as the paint phase, not the layer-update phase",
+        opacity_alphas(&tree),
+        Vec::<f64>::new(),
+        "the filled node draws without its effects"
+    );
+    let taken = owner.take_paint_panics();
+    assert_eq!(taken.panics.len(), 1, "one report: {taken:?}");
+    assert_eq!(taken.panics[0].render_id, fx);
+    assert_eq!(taken.panics[0].render_object, "PoisonedDescriptor");
+    assert_eq!(
+        taken.panics[0].site,
+        PaintPanicSite::Paint,
+        "a panic while recording an ordinary repaint's own effect layers is a paint panic, \
+         not a layer update's",
     );
     assert_eq!(
-        calls.load(Ordering::Relaxed) - calls_before_arm,
+        calls.get() - calls_before_arm,
         1,
-        "the panicking descriptor must run exactly once for this poisoned \
-         pass",
+        "the panicking descriptor runs exactly once in the pass",
     );
 
     edit_render_object::<PoisonedDescriptor, _>(&mut owner, fx, |object| {
-        object.armed.store(false, Ordering::Relaxed);
+        object.armed.set(false);
     });
+    owner.mark_needs_paint(fx);
     let result = scene.run_frame(&mut owner);
     let tree = result
         .expect("the retry paints cleanly")
         .expect("the retry produces a layer tree");
+    assert!(owner.take_paint_panics().panics.is_empty());
     drop(owner);
 
     assert_eq!(
@@ -183,20 +182,19 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_pa
             .map(|a| (a * 100.0).round())
             .collect::<Vec<f64>>(),
         [50.0],
-        "the disarmed retry must produce a correct, ordinary repaint",
+        "the fixed node's paint is an ordinary repaint",
     );
 }
 
-/// A frame the descriptor poisons painted nothing, so the run reads it empty: no opacity, no
-/// picture, not painted, instead of the layers of the frame before it.
-pub(crate) fn a_failed_frame_reads_as_a_frame_that_painted_nothing() {
-    let armed = Arc::new(AtomicBool::new(false));
+/// A frame that unwinds out of the pipeline painted nothing, so the run reads it empty: no
+/// opacity, no picture, not painted, instead of the layers of the frame before it.
+pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(RenderRepaintBoundary::new()).child(
                 box_node(PoisonedDescriptor {
-                    armed: Arc::clone(&armed),
-                    calls: Arc::new(AtomicUsize::new(0)),
+                    armed: Rc::new(Cell::new(false)),
+                    calls: Rc::new(Cell::new(0)),
                     alpha: 128,
                     skip_paint: false,
                 })
@@ -219,13 +217,16 @@ pub(crate) fn a_failed_frame_reads_as_a_frame_that_painted_nothing() {
     );
     assert_eq!(run.paint().pictures(), 1, "precondition: the box paints");
 
-    run.update_paint::<PoisonedDescriptor>(fx, |object| {
-        object.armed.store(true, Ordering::Relaxed);
-    });
-    run.try_pump()
-        .expect_err("precondition: the armed descriptor poisons the frame");
+    run.mark_needs_paint(fx);
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::PATCH_STAGED,
+        || run.try_pump(),
+    );
 
     assert_eq!(run.paint().opacities(), Vec::<f64>::new());
     assert_eq!(run.paint().pictures(), 0);
-    assert!(!run.painted(), "the failed frame produced no layer tree");
+    assert!(
+        !run.painted(),
+        "the frame that unwound produced no layer tree"
+    );
 }

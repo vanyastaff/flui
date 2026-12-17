@@ -254,4 +254,16 @@ impl PipelineOwner {
     pub fn is_layout_poisoned(&self, id: RenderId) -> bool {
         self.layout_poison.is_poisoned(id)
     }
+
+    /// Whether `id` is in the paint-poison table: its paint panicked and it
+    /// has not painted since (ADR-0478 §3).
+    ///
+    /// Test-only oracle, gated as [`is_layout_poisoned`](Self::is_layout_poisoned)
+    /// is: the paint walk, the hit test and the semantics walk read the table
+    /// directly.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn is_paint_poisoned(&self, id: RenderId) -> bool {
+        self.paint_poison.contains(id)
+    }
 }

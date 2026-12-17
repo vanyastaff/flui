@@ -1,6 +1,6 @@
 # ADR-0478: A render object whose paint panics is left out of its frame, poisoned until it is marked again, and reported as a contained panic
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-17
 - **Related:**
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (panic containment),
@@ -112,15 +112,18 @@ and costs nothing on a frame without a panic.
 - **Form.** One `flui_foundation::panic::catch` per node wraps `paint_raw`, `paint_effects` and
   `own_effect_layers`; its `CaughtPanic` keeps the text, and the
   `#[expect(clippy::disallowed_methods)]` at the two catch sites goes.
-- **Recorder.** On a panic the walk clears the node's effects and calls
-  `FragmentRecorder::abandon`, as today.
+- **Recorder.** On a panic the walk takes the node's effects and calls
+  `FragmentRecorder::abandon`, which hands back what the node recorded; the walk records the
+  panic first and then drops both under containment
+  (`flui_foundation::panic::drop_contained`), so a destructor that panics is discarded and the
+  paint's panic stays the one reported.
 - **The fill.** The walk records one run for the node: its box filled with
   `flui_rendering::error::error_fill()`, at the node's origin and without its effects. The box is
   a box node's committed size, or a sliver's paint extent across its cross-axis extent on the
-  side its axis direction paints. `error_fill` returns the debug or release colour, the two
-  constants `RenderErrorBox` holds today (`DEBUG_BACKGROUND`, `RELEASE_BACKGROUND`), which move
-  to `flui-rendering` and which `RenderErrorBox` then reads. No text is drawn; the text is in
-  the report (§5).
+  side its axis direction paints. `error_fill` returns the debug or the release colour
+  (`DEBUG_ERROR_FILL`, `RELEASE_ERROR_FILL` in `flui-rendering`'s `error` module), which
+  `RenderErrorBox` reads as its background too. No text is drawn; the text is in the report
+  (§5).
 - **Children.** None is painted. The walk ends as for a node that painted no child: the node's
   entry in `last_child_paint_orders` becomes the empty order, and the pass commits it with the
   bump of `hit_records_revision` every commit makes.
@@ -155,15 +158,21 @@ and costs nothing on a frame without a panic.
   one writer. `LayoutPoison` and its readers are unchanged and never read it, and
   `is_layout_poisoned` keeps its meaning; a node poisoned in both phases has an entry in each,
   and each phase lifts only its own.
-- **Inside a pass.** The walk holds `&self`, so a catch writes the pass's record: the node's id
-  goes into the caught set of the composer's work, with its report. Every serve of the pass reads
-  that set before it calls a paint, so a node is caught once per pass however often the pass
-  reaches it (the layer-update repaint, a boundary a take-back unserved, a boundary served after
-  the frame's repaint).
-- **Commit.** Where the pass commits its child orders and consumed updates, the caught nodes
-  enter `PaintPoison`, their reports enter the owner's queue (§5), and the poisoned nodes that
-  painted without a panic leave the table. A pass that unwinds commits nothing, and its retry
-  catches the node again.
+- **Inside a pass.** The walk holds `&self`, so the pass keeps its own record of what each
+  node's paint came to, in the composer's work: caught, with its report, or, for a node
+  poisoned when the pass began, painted without a panic. That record owns the node's status
+  for the rest of the pass, since the first reach spent the node's flags: a later reach (the
+  layer-update repaint, a boundary a take-back unserved and a later placement served again,
+  a child its parent paints twice) fills a caught node without calling its paint, and paints a
+  node that recovered, though the table holds it until the commit.
+- **Commit.** Where the pass commits its child orders and consumed updates, in one step that
+  runs no code the owner does not own, the caught nodes enter `PaintPoison`, their reports
+  enter the owner's queue (§5), the poisoned nodes that painted without a panic leave the
+  table, and each node that entered or left is queued for semantics (§4). The wake those marks
+  owe goes out after the pass has run the rest of its code. A pass that unwinds before the
+  commit commits nothing: its retry catches a node it caught again, and paints every poisoned
+  node it reaches, whose own invalidation the unwound pass may have spent; one that unwinds
+  after it leaves the table, the queue and the semantics marks in step.
 - **Skip and retry.** The walk takes and clears the node's flags first, as for every node, and
   records a pending composited-layer update as consumed. Then a node in `PaintPoison` is painted
   again only when it carries an invalidation of its own: `laid_out`, `paint_changed` or
@@ -190,9 +199,10 @@ and costs nothing on a frame without a panic.
 
 ### §4. What is not drawn is not reached
 
-- **Pointer.** The node's descendants leave hit testing, input regions and the presented walk
-  through the node's empty order. The node stays hittable: its slot is in its parent's order, it
-  drew its fill, and its hit test is its own code, which did not fail.
+- **Pointer.** The node's descendants leave input regions and the presented walk through the
+  node's empty order, and hit testing, whose walk reads no paint order, through `PaintPoison`:
+  the walk hands the node's hit test no child. The node stays hittable: its slot is in its
+  parent's order, it drew its fill, and its hit test is its own code, which did not fail.
 - **Semantics.** The semantics walk visits no child of a node in `PaintPoison`, beside its
   placement and `visits_child_for_semantics` skips (`semantics.rs:850-870`,
   `semantics/graft.rs:236-245`); the node keeps its own semantics node. A node that enters or
@@ -284,18 +294,26 @@ PaintPanic {
 - **Why a kind of its own.** `RecoveredPanic`'s fields name a view and its lifecycle hook, so a
   render object's panic would be recorded against a view and a hook that did not panic, and the
   agent would journal it as a `ViewPanic`.
+- **Every host takes them.** A host that drives an owner takes its reports after each frame
+  attempt, success or failure: the UI runtime for its windows, `PluginPipeline::take_paint_panics`
+  for a scene plugin, which `flui-hot-reload`'s `app_plugin!` writes where it writes a frame
+  error, and the render-object test kit (below). A report no host takes waits in the owner's
+  bounded queue.
 - **A window's open.** `FirstMount::witness` (flui-app) and `MountWatch::witness` (flui-testing)
   match `PaintPanic` as they match `RecoveredPanic`: a window opened through `Windows` whose first
   frame paints a panic fails its open with `OpenError::Panicked`, as one whose tree panicked
   while mounting does (ADR-0446). Its opener asked for that content and learns that it did not
   mount whole; a window already open keeps running.
 - **Test hosts raise it.** `HeadlessHost` and `flui_testing::scenario::Tester` keep each
-  `PaintPanic` report they receive. `take_paint_panics()` on each returns and forgets them as
+  `PaintPanic` report they receive, at most `PAINT_PANIC_REPORT_BOUND` with a count of the rest.
+  `take_paint_panics()` on each returns and forgets them as
   `PaintPanicSeen { render_object, render_id, site, message: String }`. The next pump of
   `HeadlessHost`, before it frames, and the next verb or the end of a `Tester` raise the first
   one still kept, so a test fails on a paint panic unless it takes it, as `takeException` lets a
-  Flutter test. `RenderTester::run_frame` panics on a frame with a paint panic as it does on a
-  `RenderError`; `try_run_frame` returns the run, and `FrameRun::paint_panics()` lists them.
+  Flutter test. Every `RenderTester` runner without a `try_` form (`run_frame`, `run_to_paint`,
+  `run_to_semantics`, `edit_and_run_again`, `FrameRun::pump`) panics on a frame with a paint
+  panic as it does on a `RenderError`; `try_run_frame` returns the run, `try_pump` keeps the
+  reports of a frame that failed after its paint, and `FrameRun::paint_panics()` lists them.
 - **What goes.** `PoisonPhase::Paint` and `PoisonPhase::LayerUpdate` lose their producers.
   `PoisonPhase` is removed, and `RenderError::Poisoned { render_object }` is the panic of a
   `perform_layout`, its only producer left.
@@ -304,10 +322,10 @@ PaintPanic {
 
 | Target | Bar | Held by |
 |---|---|---|
-| One node panics in `paint` beside two siblings; rows: a box, a sliver in each axis direction, the debug and release fill, `Verbatim` and `Redacted` detail | the frame presented, the siblings drawn, the node's box filled with `error_fill()`, its subtree absent; one report with its kind and id, and its text under `Verbatim` only | `a_paint_panic_fills_its_box_and_presents_the_frame` |
+| One node panics in `paint` beside two siblings; rows: a box, a sliver in each axis direction, the fill of the build under test, `Verbatim` and `Redacted` detail | the frame presented, the siblings drawn, the node's box filled with `error_fill()`, its subtree absent; one report with its kind and id, and its text under `Verbatim` only | `a_paint_panic_fills_its_box_and_presents_the_frame`; the detail rows in the runtime, which applies the policy: `a_paint_panic_report_keeps_its_text_under_verbatim_only` |
 | A sibling repaints the boundary every frame, 60 frames | the poisoned node's paint runs once; one report | `a_poisoned_node_is_skipped_when_a_sibling_repaints_its_boundary` |
 | A descendant of the poisoned node marks paint every frame, 60 frames | the node's paint runs once; one report; no frame requested by the descendant once it is flagged | `a_descendants_mark_does_not_retry_a_poisoned_node` |
-| An own invalidation; rows: `mark_needs_paint`, a cross-thread mark drained, a relayout under new constraints, a composited-layer update, a relocation, `reassemble` | each row paints the node once more; a second panic queues no report | `a_poisoned_node_retries_on_each_own_invalidation` |
+| An own invalidation; rows: `mark_needs_paint`, a cross-thread mark drained, a relayout under new constraints, a composited-layer update, a relocation, `reassemble` | each row paints the node once more; a second panic queues no report, except after `reassemble`, whose clear of the table starts a new streak | `a_poisoned_node_retries_on_each_own_invalidation` |
 | An animation marks the node every frame and its paint always panics, 60 frames | 60 attempts, one report | `a_node_marked_every_frame_reports_its_panic_once` |
 | A paint that succeeds after a panic, then panics again | the fill gone after the success; two reports | `a_recovered_node_reports_its_next_panic` |
 | A layer update whose first target panics, beside a second target | the boundary repainted once; the first target filled and its subtree out, its `paint_effects` run once; the second target's effects current, its flag clear, its next update applied; one report, site `LayerUpdate` | `a_layer_update_panic_repaints_the_boundary_without_the_node` |
@@ -319,6 +337,16 @@ PaintPanic {
 | A Scene-segment panic in the frame of a contained paint panic | the paint report delivered once; the frame dropped as `SegmentPanic`; its retry reports no second paint panic | `a_paint_panic_is_reported_when_the_frame_unwinds_after_paint` |
 | `HeadlessHost` and `Tester` with a panicking painter | the next pump or verb raises it; taken, the test passes | `a_paint_panic_fails_the_test_unless_taken` |
 | A window opened through `Windows` whose first frame panics in paint, on both hosts | `OpenError::Panicked` with the text | `a_window_whose_first_frame_paint_panics_fails_its_open` |
+| A poisoned node a parent paints twice in the pass that marks it; rows: it paints at both reaches, it paints then panics | both copies drawn and the poison lifted; or the first drawn, the second filled, the node still poisoned and no new report | `a_poisoned_node_that_paints_is_painted_at_each_reach_of_its_pass`, `a_poisoned_node_that_paints_then_panics_in_one_pass_stays_poisoned` |
+| A pass that unwinds after its walk; rows: a node caught then failing again, caught then painting, poisoned then painting | the pass reports and poisons nothing; the retry paints the node, reports once at most, and the table and the frame follow the retry | `a_pass_that_unwinds_after_its_walk_leaves_the_retry_whole` |
+| A pass that unwinds after its commit, in a residue event | the poison, its report and its semantics marks kept together; the retry's semantics leave the hole's subtree out | `a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks` |
+| A repaint boundary inside a hole, queued in the pass the node panics in | left out of the frame; its entry cleared without a warning; back when the node paints | `a_boundary_inside_a_hole_stays_out_until_its_node_paints` |
+| A sliver hole over its child; a box hole of no area; a node whose recording's destructor panics; a removed poisoned node | the child not hit; no fill; the paint's panic reported and the node poisoned; the node out of the table | `a_sliver_hole_hits_none_of_its_children`, `a_paint_panic_at_no_area_draws_no_fill`, `a_recording_whose_destructor_panics_keeps_the_paints_panic`, `a_removed_poisoned_node_leaves_the_table` |
+| Ten new panics in each of two passes between takes; 20 in one runtime frame; 20 on a test host | 16 reports and 4 counted; the runtime's last report carries the 4, the others 0; the host keeps 16 and its raise counts 19 more | `paint_panic_reports_are_bounded_across_passes`, `a_frame_past_the_report_bound_counts_the_rest_on_its_last_report`, `a_frame_past_the_report_bound_keeps_sixteen_and_counts_the_rest` |
+| A paint panic in the window's journal, each site, with and without a path | a `paint_panic` entry with its site, text, path and invariant | `each_kind_of_failure_is_an_entry_of_its_kind` |
+| Every `RenderTester` runner without a `try_` form; a frame that fails after its paint | each panics naming the object; `try_pump` keeps the failed frame's report | `every_runner_without_a_try_form_refuses_a_paint_panic`, `a_failed_frame_keeps_its_paint_panics_in_its_run` |
+| Each scenario verb after an untaken paint panic; a plugin frame | each verb raises it; the plugin frame presents, hands the report over once, and the frame `app_plugin!` draws takes it | `every_tester_verb_raises_an_untaken_paint_panic`, `a_plugin_frame_whose_paint_panics_presents_and_hands_the_panic_over_once`, `the_plugin_entry_frame_takes_its_paint_panics` |
+| A flow whose delegate panics partway | the flow filled, no child drawn or hit; its children back once the delegate paints | `harness_flow_whose_delegate_panics_is_a_hole_until_it_paints` |
 | A frame without a panic | 0 allocations and 0 passes added: the counts in `crates/flui-rendering/perf/baseline/` stay as they are | `perf_scaling_a_repaint_inside_a_boundary_costs_the_same_on_any_tree_size`, `perf_the_first_frame_of_1000_rows` |
 
 ### Consequences
@@ -342,60 +370,46 @@ PaintPanic {
 
 ### Confirmation
 
-The Targets' tests confirm it, with a `flui-testing` scenario that mounts a panicking painter
-beside a counter, keeps the counter animating and takes the one report. Each test below uses a
-paint panic to fail a pass or drop a frame, which no paint panic does after this change, and is
-rewritten in the change that builds it:
+The Targets' tests confirm it (`crates/flui-rendering/tests/paint_panic.rs`, the runtime's
+`ui_runtime/frame_failure_paint_tests.rs`, `crates/flui-testing/tests/paint_panic.rs`,
+`opened_windows.rs` and `crates/flui-app/tests/runner_windows.rs`), with the `flui-testing`
+scenario `a_counter_beside_a_panicking_painter_keeps_updating`, which mounts a panicking painter
+beside a counter, keeps the counter updating and takes the one report. Every `RenderTester`
+runner without a `try_` form panics on a paint panic and `try_run_frame` and `try_pump` keep it, so a
+render object's test sees one unless it asks for it.
 
-- **To the contained outcome:** `test_run_frame_catches_paint_panic`
-  (`crates/flui-rendering/src/pipeline/owner.rs:1337`),
-  `a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase`
-  (`crates/flui-rendering/tests/effect_descriptor_poison.rs:133`) and
-  `harness_custom_paint_unbalanced_save_poisons_the_paint_phase`
-  (`crates/flui-objects/tests/render_object_harness.rs:1411`), renamed for what they assert.
-- **A pass that fails:** `a_paint_panic_applies_no_patch_and_keeps_the_presented_version`
-  (`crates/flui-rendering/tests/boundary_contents.rs:366`),
-  `a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update` and
-  `a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded`
-  (`tests/retained_boundary_layers.rs:441,803`), `a_paint_that_fails_forgets_every_reach`
-  (`tests/paint_reach.rs:2030`) and
-  `harness_flow_keeps_hitting_its_last_presentation_after_a_failed_repaint`
-  (`render_object_harness.rs:13084`) fail their pass with a panic that unwinds out of the walk,
-  a `tracing` subscriber that panics on one of the walk's events as `tests/frame_unwind.rs`
-  does, and assert the paint queue kept.
+A paint panic fails no pass and drops no frame, so the tests of what a pass that fails keeps and
+of a dropped frame's retry take other drivers:
+
+- **A pass that unwinds:** `a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version`
+  (`crates/flui-rendering/tests/boundary_contents.rs`),
+  `a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update` and
+  `a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded`
+  (`tests/retained_boundary_layers.rs`), `a_paint_that_unwinds_forgets_every_reach`
+  (`tests/paint_reach.rs`) and `harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound`
+  (`crates/flui-objects/tests/render_object_harness.rs`) unwind out of the walk through
+  `flui_rendering::testing::unwind::unwinds_under`, a `tracing` subscriber that panics on one of
+  the walk's events, as `tests/frame_unwind.rs` does.
 - **A frame that drops:** the headless host's `tripwire_ui_runtime`
-  (`crates/flui-testing/tests/headless_host.rs:87`) behind
+  (`crates/flui-testing/tests/headless_host.rs`) behind
   `a_contained_frame_failure_is_raised_after_the_pump`,
-  `a_repeating_paint_panic_backs_off_but_keeps_retrying`,
-  `a_single_paint_panic_redraws_without_input`, `a_pointer_move_does_not_bypass_the_backoff` and
-  `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`; `TripwireBox` in
-  `crates/flui-testing/tests/runtime_driver.rs:275`; `FailingPaint` and `FailsLater` in
-  `tests/tester_scenario.rs:713-760`; and `the_runner_sleeps_until_the_failure_retry_deadline`
-  (`crates/flui-app/tests/runner_close.rs:530`). Their frames drop through a panic in the Tail
-  or Scene segment, which the runtime marks for a repaint before its retry
-  (`ui_runtime/frame.rs:299`), so each property of ADR-0258 §6 keeps a frame that drops on
-  every attempt without a new mark, and the tests take names for that driver.
-
-A Proposed record supersedes nothing. The change that accepts and builds this one rewrites, in
-the same pull request, each record that states the frame discard at `dee25441e2`, or gives its
-section `Superseded-by:` this record:
-
-- `crates/flui-rendering/ARCHITECTURE.md`: `:1073-1081` (a patch that panics poisons the frame),
-  `:1135-1138` and `:1166-1168` (a paint that panics applies no patch, and its test), `:1392`
-  (the rule), `:1397-1398` (the two catch sites), `:1403` (`PoisonPhase` as a closed set) and
-  `:1405` ("Isolation is deliberately strict");
-- `crates/flui-rendering/docs/TESTING.md:427-440` (`try_run_frame` and the `Poisoned` example);
-- `docs/PANIC-POLICY.md:93` (the "Layout or paint" row);
-- ADR-0048 `:40-44` (the pipeline's `Poisoned` as the paint layer of the failure model) and
-  ADR-0062 `:12-15` (a poisoned `paint_raw` abandons the whole frame);
-- ADR-0304 `:90`, §10's first row (`:709`) and `:775` (its test), and ADR-0258 §6 `:278-281`
-  and `:422-424` (its tests' driver);
-- the Proposed ADR-0423 `:261` and ADR-0447 `:1132`;
-- the doc comments of `PoisonPhase` and `RenderError::Poisoned`
-  (`crates/flui-rendering/src/error.rs`), of the two catches and `layer_patches_for`'s
-  `# Errors` (`paint.rs`), of `SegmentPanic`, which names `Poisoned` a containment layer
-  (`crates/flui-runtime/src/frame_failure.rs`), and the "Failures" section of
-  `crates/flui-testing/src/host.rs`.
+  `a_repeating_frame_failure_backs_off_but_keeps_retrying`,
+  `a_single_frame_failure_redraws_without_input`, `a_pointer_move_does_not_bypass_the_backoff`
+  and `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`, and `armed_tripwire` in
+  `crates/flui-testing/tests/runtime_driver.rs`, panic in the Scene segment through
+  `HeadlessHost::fail_frames_while` and `LaidOut::fail_frames_while`. The runtime marks a
+  repaint before a dropped frame's retry, so each property of ADR-0258 §6 keeps a frame that
+  drops on every attempt without a new mark. `the_runner_sleeps_until_the_failure_retry_deadline`
+  (`crates/flui-app/tests/runner_close.rs`) drops its frame through `panics_once_under`, a
+  subscriber that panics as the paint pass opens, which the runtime contains.
+- **To the contained outcome:** `test_run_frame_contains_a_paint_panic`
+  (`crates/flui-rendering/src/pipeline/owner.rs`),
+  `a_panicking_descriptor_under_a_repaint_fills_its_box_once`
+  (`crates/flui-rendering/tests/effect_descriptor_poison.rs`),
+  `harness_custom_paint_unbalanced_save_reports_a_paint_panic`
+  (`render_object_harness.rs`) and the scenario tester's
+  `a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester`
+  (`crates/flui-testing/tests/tester_scenario.rs`).
 
 The engine's own entry in `docs/gaps.md` ("a panic in one layer's paint fails the whole frame")
 stays: it is the engine side, which ADR-0463 §2 keeps a frame error.
