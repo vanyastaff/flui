@@ -31,7 +31,7 @@ What holds memory in `flui-engine`, at `00d5190a92`:
 | The device's ledger admits prepared resources against 256 MiB GPU and 128 MiB CPU; a window's retained target and its spare reserve through it, and so do the early-Z depth attachments, per frame; pools and caches are outside it | `device/domain.rs:1-2,11-57`, `frame/retained_target.rs` |
 | `reclaim(Critical)` reaches the painter and the blit, never a window's retained target or spare | `gpu_context.rs:964-971` |
 | The end of a frame runs five maintenance passes: `end_frame_maintenance`, `settle_recording_cache`, the recording cache's `end_frame`, the texture pool's `end_frame`, and, when idle or when no window is shown, `reclaim_transient_pools`, which keeps glyphs, pipelines and recordings warm | `painter.rs:492,872,1282`, `record/cache.rs:552`, `resources/texture_pool.rs:353` |
-| Evicting an image or resetting an atlas advances the recording cache's epoch and the bind-group epochs, so a kept recording never samples a slot another image took | `painter.rs:895-905` |
+| Evicting any image or resetting an atlas advances the recording cache's epoch, which drops every kept recording, those of shapes and text included, and the bind-group epochs; an image budget that evicts each frame keeps the cache empty | `painter.rs:897-902`, `record/cache.rs:218-228` |
 | A frame reports the recording cache's bytes and nothing else about memory | `flui-foundation/src/raster_counters.rs:129` |
 | `DrawItem` metadata of a frame's records is in no budget | `docs/gaps.md`, "The engine's limits its code does not lift yet" |
 
@@ -112,8 +112,13 @@ frame.
 one order: transient before cache, oldest tick first, never the current tick. If nothing older is
 left the charge is admitted over the budget and the excess reported, since the open frame needs
 it. Eviction asks a holder `evict_oldest(before: DrawTick) -> Evicted`, where
-`Evicted { bytes, invalidates: Invalidation }` names what dependents lose (`RecordingEpoch`,
-`BindGroupEpoch`, `GlyphSlots`); the ledger applies those to their holders in the same call. An
+`Evicted { bytes, invalidates: Invalidation }` names what dependents lose: the image keys and
+glyph slots it took, or a whole atlas when an atlas is reset. The recording cache keeps a reverse
+index from each image key and glyph slot to the recordings that name them, and drops only those;
+only an atlas reset drops every recording that samples that atlas and advances the bind-group
+epochs. The ledger applies the invalidation to its holders in the same call, except while a
+recording is being spliced: the splice borrows it, so an eviction its charges cause is applied
+when the chunk ends. An
 atlas evicts and reports by page, so an eviction that frees no page frees no bytes and ends the
 holder's turn. A loop over holders ends when the budget holds or no holder made progress.
 
@@ -164,8 +169,10 @@ any time, after a reclaim included. `RasterCounters::recording_cache_bytes` goes
   0 texture creations on its warm frames.
 - A test through `HeadlessRenderer` with wgpu's `counters` feature: the ledger's GPU total and
   wgpu's buffer and texture bytes agree within 5 % after a scenario that fills every holder.
-- An evicted image or glyph page advances the recording and bind-group epochs in the same call,
-  and a kept recording that sampled it is re-recorded.
+- An evicted image or glyph slot drops the recordings that name it and no other, in the same
+  call, and a kept recording that sampled it is re-recorded; an atlas reset drops every recording
+  that samples the atlas. Under an image budget that evicts every frame, chunks of shapes and text
+  alone keep their recordings.
 - The idle release leaves recordings, glyphs, images and pipelines in place
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays` keeps passing).
 - `Critical` leaves cache and transient at zero, keeps the shown target, drops the hidden one, and
