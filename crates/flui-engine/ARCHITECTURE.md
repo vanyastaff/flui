@@ -753,6 +753,13 @@ and a glyph run is a primitive family of the segment.
   `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
+- **Every shown slot keeps its latest frame's glyphs** (ADR-0305 §1). A frame lists the glyphs it
+  draws, each once, by node and key (`GlyphWorkingSet`); a slot's record keeps the list of its
+  latest submitted frame, and before another slot's frame records `GpuContext` stamps the listed
+  glyphs of every other shown slot with the current frame (`GlyphAtlas::protect`), skipping a node
+  that now holds another key. A hidden or detached slot protects nothing
+  (`a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once`,
+  `a_slot_that_stops_presenting_protects_no_glyph`).
 
 ## Layers, effects and compositing
 

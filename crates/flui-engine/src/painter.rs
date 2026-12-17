@@ -20,7 +20,7 @@ use crate::{
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
     resources::GpuResources,
-    resources::glyph_atlas::{GlyphAtlas, TextAtlas},
+    resources::glyph_atlas::{GlyphAtlas, TextAtlas, TextWorkingSet},
 };
 
 /// Maximum number of parked `DrawSegment` arenas recycled across frames.
@@ -552,6 +552,27 @@ impl FramePainter {
     #[cfg(test)]
     pub(crate) fn mark_image_atlas_full(&mut self) {
         self.resources.texture_cache_mut().mark_atlas_full();
+    }
+
+    /// The glyph atlas frame this painter's next or current frame records.
+    pub(crate) fn glyph_frame(&self) -> crate::resources::glyph_atlas::GlyphFrame {
+        self.glyph_atlas.frame()
+    }
+
+    /// Keeps the glyphs `set` lists from eviction for the frame recording
+    /// now ([`GlyphAtlas::protect`]).
+    pub(crate) fn protect_glyphs(&mut self, set: &TextWorkingSet) {
+        self.glyph_atlas.protect(set);
+    }
+
+    /// Replaces `set` with the glyphs glyph atlas frame `frame` drew, once
+    /// the frame is finished ([`GlyphAtlas::take_working_set`]).
+    pub(crate) fn take_glyph_working_set(
+        &mut self,
+        frame: crate::resources::glyph_atlas::GlyphFrame,
+        set: &mut TextWorkingSet,
+    ) -> bool {
+        self.glyph_atlas.take_working_set(frame, set)
     }
 
     /// The glyph atlas's misses and evictions since it was made.

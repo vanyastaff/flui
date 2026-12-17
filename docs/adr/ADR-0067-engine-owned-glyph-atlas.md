@@ -15,10 +15,10 @@ wire are gone.*
 - **Amended:** 2026-10-11 — original cosmic-text surfaces are identified as historical; ADR-0092 owns current neutral runs and font identity.
 - **Amended:** 2026-11-03 — by
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1: one
-  atlas per `GpuContext` serves every window, and the frame a slot is stamped with is a queue
-  submission: the counter advances once per submission, and a slot used at or after the start of
-  the oldest shown window's latest frame is immune from eviction. Eviction before growth and the
-  growth rule are unchanged.
+  atlas per `GpuContext` serves every window, the counter advances once per frame of any window,
+  and every shown window keeps the glyphs its latest submitted frame drew, which each other
+  window's frame stamps with its own before it records. Eviction before growth and the growth
+  rule are unchanged.
 - **Deciders:** @vanyastaff
 - **Original scope (2026-09-18):** `flui_painting::{TextLayout::placed_glyphs, SharedFontSystem::rasterize, GlyphKey, PlacedGlyph, GlyphImage}`;
   `flui_engine::{resources::glyph_atlas, record::batches::text, GlyphInstance, DrawSegment::glyph_batch, Phase::Glyph}`.
@@ -106,10 +106,12 @@ outside shaping and without that font lock; it does not restore the old ambient 
 - `GlyphAtlas`: two pages — `R8Unorm` coverage masks, `Rgba8Unorm` colour
   bitmaps — packed by `etagere`'s bucketed shelf allocator, keyed by
   `GlyphKey` in an `FxHashMap`. A slot is stamped with the frame it was last
-  used in; on a full page every slot not used this frame is evicted, and
-  only then does the page grow (doubling to the device limit), its texels
-  copied from its CPU copy to the positions they hold. `end_frame` advances the
-  counter once per presented frame.
+  used in, by a draw or by another window's protection (ADR-0305 §1); a full
+  page evicts slots not stamped with this frame, oldest first, until the glyph
+  fits, and only then does the page grow (doubling to the device limit), its
+  texels copied from its CPU copy to the positions they hold. `end_frame`
+  advances the counter once per frame and closes the list of the glyphs the
+  frame drew.
 - `DrawBatcher::draw_paragraph` records a `GlyphInstance` per inked glyph
   into `DrawSegment::glyph_batch` under the active scissor run, the SDF clip
   (`active_clip` interned into `ClipTable`), matching every other instanced

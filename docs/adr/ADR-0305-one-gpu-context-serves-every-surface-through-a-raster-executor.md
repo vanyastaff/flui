@@ -37,7 +37,7 @@
   `SurfaceFactory`, and the instance's display is the platform's connection);
   [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md) (the rebuild is
   the context's, once per context); [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (one atlas
-  per context, aged by queue submission); [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
+  per context, and each shown slot keeps the glyphs its latest frame drew); [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
   decision 4 (the per-window frame latency is the slot's setting)
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (the scene state a frame carries, which a coalesced frame folds);
@@ -202,12 +202,19 @@ pub struct GpuContext {
   lost device's data is not saved, and a rebuild starts a cold cache on the new device. This is
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
-- **An atlas entry ages by queue submission.** The glyph atlas and the image cache stamp an entry
-  with the submission that last used it; the counter advances once per `queue.submit`, and an
-  entry used at or after the start of the oldest shown slot's latest frame is immune from
-  eviction. Work recorded and not yet submitted therefore never loses an entry, every shown
-  window keeps its working set, and an upload into an evicted region reaches the GPU after every
-  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged.
+- **Every shown slot keeps what its latest frame drew in the shared atlases.** The glyph atlas
+  stamps a glyph with the frame that last used it; the counter advances once per frame of any
+  slot, and a glyph stamped with the current frame is immune from eviction. A frame lists each
+  glyph it draws once (`GlyphWorkingSet`, by node and key), and the slot's record keeps the list
+  of its latest submitted frame: the next submitted frame replaces it, a frame that fails before
+  its submit leaves it, and a hidden or detached slot's list protects nothing. Before a slot's
+  frame records, the context stamps with the current frame each glyph on every other shown
+  slot's list that still holds the key the list names (`GlyphAtlas::protect`). Work recorded and
+  not yet submitted therefore never loses a glyph, every shown window keeps its working set and
+  no more, and an upload into an evicted region reaches the GPU after every submission that read
+  it, in queue order. The growth rule of ADR-0067 is unchanged: what no frame protects is evicted
+  before a page grows. The image cache follows the same rule for the images a frame draws
+  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 §2. **The owner makes surfaces through a factory over the context's instance, and the instance's
 display is the platform's connection.**
@@ -767,7 +774,13 @@ the facade. Every production use of `with_backend` becomes:
     `a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold`,
     `a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter`,
     `a_saved_pipeline_cache_seeds_the_next_context`
-    and `a_device_rebuild_restarts_the_pipeline_cache_cold`.
+    and `a_device_rebuild_restarts_the_pipeline_cache_cold`;
+  - the glyphs each shown slot keeps (§1), in `gpu_context/glyph_protection_tests.rs`:
+    `a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once`,
+    `a_glyph_becomes_evictable_once_its_slot_submits_a_frame_without_it`,
+    `a_slot_that_stops_presenting_protects_no_glyph`,
+    `a_frame_that_fails_before_its_submit_keeps_the_list_of_the_last_submitted_frame` and
+    `a_list_protects_no_node_placed_again_under_another_key`.
 - Tests to be added through the public API, without a GPU, in `flui-engine`'s `tests/` against
   the testing backend: `a_full_lifecycle_queue_returns_the_command`,
   `a_stale_slot_id_is_refused_after_detach`,
@@ -898,6 +911,30 @@ the facade. Every production use of `with_backend` becomes:
   user the code has; the narrow CPU oracles already check the rules that need one.
 - Bad, because moving the contract to `flui-layer` served only the optional move ADR-0091 §6 made
   conditional on it, which this decision withdraws.
+
+### What a shared atlas keeps for each window (§1)
+
+One atlas serves every slot, and its frame counter advances with each slot's frame, so the current
+frame alone leaves a shown window's glyphs to whichever window draws next. Window B's frame, on a
+page the two windows' glyphs overflow together and fit apart, evicts the glyphs window A drew a
+frame earlier instead of growing the page (eviction comes before growth), and each window
+rasterizes its glyphs again on every frame.
+
+- **Each shown slot's latest submitted frame, listed (chosen).** Good, because the protected set
+  is exactly the shown windows' working sets: a glyph a window stopped drawing is evictable from
+  that window's next frame. Good, because the cost is one list push per glyph a frame draws for
+  the first time and, per frame, one stamp per glyph on the other shown windows' lists. Bad,
+  because each slot holds a list as long as its frame's distinct glyphs.
+- **A stamp floor: every glyph used at or after the start of the oldest shown slot's latest
+  frame.** Good, because it needs no list. Bad, because a shown window that does not redraw (a
+  settings window beside the main one: FLUI draws on damage) freezes the floor, and every glyph
+  any window draws after it stays immune, the other window's stale glyphs included. That window's
+  pages grow with everything it drew since, to the 4096-texel page limit, and then its glyphs are
+  dropped until the idle window draws again.
+- **The stamp floor, with protected glyphs evicted once a page is at its limit.** Good, because no
+  glyph is dropped for another window's protection. Bad, because the idle window still grows
+  every page to its limit (16 MiB for masks, 64 MiB for colour) where one window's working set
+  fits a fraction of it, and the immunity the floor states holds only below the limit.
 
 ## Migration
 

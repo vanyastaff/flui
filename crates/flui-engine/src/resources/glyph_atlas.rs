@@ -35,8 +35,20 @@
 //! texels from the page's CPU shadow to the positions they already hold so
 //! no glyph is rasterized again and an instance recorded before the grow
 //! still points at the right texels. [`GlyphAtlas::end_frame`]
-//! advances the counter once per presented frame; it never touches the texture
-//! a frame in flight is sampling.
+//! advances the counter once per frame; it never touches the texture a frame
+//! in flight is sampling.
+//!
+//! # Several presentations on one atlas
+//!
+//! One atlas serves every slot of a context (ADR-0305 §1), and the counter
+//! advances once per frame of any of them, so the current frame alone would
+//! leave a shown slot's glyphs to whichever slot draws next. Each frame lists
+//! the glyphs it drew, each once, in a [`GlyphWorkingSet`] that
+//! [`GlyphAtlas::end_frame`] closes. The context keeps a slot's list from its
+//! latest submitted frame and, before another slot's frame, hands it to
+//! [`GlyphAtlas::protect`], which stamps those glyphs with the current frame.
+//! A shown slot therefore keeps exactly the glyphs its latest frame drew, and
+//! a glyph its slot stopped drawing is evictable from that slot's next frame.
 
 use std::sync::Arc;
 
@@ -119,7 +131,12 @@ struct AtlasNode<K> {
     slot: GlyphSlot,
     /// `None` for an empty glyph, which occupies no atlas space.
     alloc: Option<AllocId>,
+    /// The last frame that drew the slot or protected it; slots used in the
+    /// current frame are immune to eviction.
     last_used: u64,
+    /// The last frame that drew the slot, which lists it in that frame's
+    /// [`GlyphWorkingSet`] once.
+    drawn: u64,
     prev: Option<u32>,
     next: Option<u32>,
 }
@@ -539,6 +556,9 @@ fn create_page_texture(
 /// their runs carry.
 pub(crate) type TextAtlas = GlyphAtlas<FontRasterizer>;
 
+/// The glyphs one frame drew on a [`TextAtlas`].
+pub(crate) type TextWorkingSet = GlyphWorkingSet<flui_painting::glyphs::GlyphKey>;
+
 /// The rasterised-glyph cache the glyph pipeline samples.
 ///
 /// Generic over where bitmaps come from: the engine's is a [`TextAtlas`],
@@ -558,6 +578,13 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     bind_group: wgpu::BindGroup,
     /// The current frame; slots used this frame are immune to eviction.
     frame: u64,
+    /// The glyphs the current frame drew, each once.
+    drawn: GlyphWorkingSet<R::Key>,
+    /// The glyphs the frame [`Self::end_frame`] last closed drew, until
+    /// [`Self::take_working_set`] hands them on.
+    finished: GlyphWorkingSet<R::Key>,
+    /// The frame `finished` lists; `None` once it was handed on.
+    finished_frame: Option<GlyphFrame>,
     /// Whether a glyph was dropped this frame because a page could not grow.
     reported_full: bool,
     /// Whether a slot was freed (evicted, or the atlas reset) since
@@ -588,6 +615,33 @@ pub(crate) struct GlyphChurn {
     pub(crate) evictions: u64,
     pub(crate) mask_grows: u64,
     pub(crate) color_grows: u64,
+}
+
+/// One frame of an atlas, as [`GlyphAtlas::frame`] names it while the frame
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GlyphFrame(u64);
+
+/// The glyphs one frame drew, each once: the arena index of its node and the
+/// key the node held, so a node freed and placed again under another key is
+/// not taken for the glyph the frame drew.
+#[derive(Debug)]
+pub(crate) struct GlyphWorkingSet<K> {
+    nodes: Vec<(u32, K)>,
+}
+
+impl<K> Default for GlyphWorkingSet<K> {
+    fn default() -> Self {
+        Self { nodes: Vec::new() }
+    }
+}
+
+impl<K> GlyphWorkingSet<K> {
+    /// How many glyphs the frame drew.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
+    }
 }
 
 /// The glyphs a recording placed, kept while a log is open.
@@ -641,6 +695,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             layout: layout.clone(),
             bind_group,
             frame: 0,
+            drawn: GlyphWorkingSet::default(),
+            finished: GlyphWorkingSet::default(),
+            finished_frame: None,
             reported_full: false,
             slots_lost: false,
             slot_log: SlotLog::default(),
@@ -692,25 +749,41 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.slot_miss(key)
     }
 
+    /// Marks node `idx` drawn this frame, listing it in the frame's working
+    /// set the first time.
     #[inline]
     fn touch_node(&mut self, idx: u32) -> GlyphSlot {
         let frame = self.frame;
-        let (slot, color_page, needs_relink) = {
-            let node = self.arena.nodes[idx as usize]
-                .as_mut()
-                .expect("BUG: live atlas node");
-            let changed = node.last_used != frame;
-            node.last_used = frame;
-            (node.slot, node.slot.kind.uses_color_page(), changed)
-        };
-        if needs_relink {
-            let page = page_mut(&mut self.mask, &mut self.color, color_page);
-            if page.lru_tail != Some(idx) {
-                page.unlink(&mut self.arena.nodes, idx);
-                page.link_tail(&mut self.arena.nodes, idx);
-            }
+        let node = self.arena.nodes[idx as usize]
+            .as_mut()
+            .expect("BUG: live atlas node");
+        let slot = node.slot;
+        if node.drawn != frame {
+            node.drawn = frame;
+            self.drawn.nodes.push((idx, node.key));
         }
+        self.stamp_node(idx);
         slot
+    }
+
+    /// Stamps node `idx` with the current frame, which no eviction this
+    /// frame passes, moving it to the newest end of its page's queue.
+    #[inline]
+    fn stamp_node(&mut self, idx: u32) {
+        let frame = self.frame;
+        let node = self.arena.nodes[idx as usize]
+            .as_mut()
+            .expect("BUG: live atlas node");
+        if node.last_used == frame {
+            return;
+        }
+        node.last_used = frame;
+        let color_page = node.slot.kind.uses_color_page();
+        let page = page_mut(&mut self.mask, &mut self.color, color_page);
+        if page.lru_tail != Some(idx) {
+            page.unlink(&mut self.arena.nodes, idx);
+            page.link_tail(&mut self.arena.nodes, idx);
+        }
     }
 
     fn insert_node(
@@ -725,6 +798,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot,
             alloc,
             last_used: self.frame,
+            drawn: self.frame,
             prev: None,
             next: None,
         };
@@ -739,6 +813,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         };
         page_mut(&mut self.mask, &mut self.color, color_page).link_tail(&mut self.arena.nodes, idx);
         self.arena.entries.insert(key, idx);
+        self.drawn.nodes.push((idx, key));
     }
 
     #[cold]
@@ -898,12 +973,56 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.held_full = full;
     }
 
-    /// Once per presented frame, after its submit: slots the next frame does
-    /// not touch become reclaimable.
+    /// The frame recording now, which [`Self::take_working_set`] names once
+    /// it is closed.
+    pub(crate) fn frame(&self) -> GlyphFrame {
+        GlyphFrame(self.frame)
+    }
+
+    /// Stamps each glyph of `set` that is still placed under the key the set
+    /// names with the current frame, so no eviction this frame frees it.
+    pub(crate) fn protect(&mut self, set: &GlyphWorkingSet<R::Key>) {
+        for &(idx, key) in &set.nodes {
+            let placed = self
+                .arena
+                .nodes
+                .get(idx as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|node| node.key == key);
+            if placed {
+                self.stamp_node(idx);
+            }
+        }
+    }
+
+    /// Once per frame, after its last submit: closes the list of the glyphs
+    /// it drew, and slots the next frame neither draws nor protects become
+    /// reclaimable.
     pub(crate) fn end_frame(&mut self) {
+        std::mem::swap(&mut self.drawn, &mut self.finished);
+        self.drawn.nodes.clear();
+        self.finished_frame = Some(GlyphFrame(self.frame));
         // A u64 frame count at one frame per microsecond lasts 584 000 years.
         self.frame += 1;
         self.reported_full = false;
+    }
+
+    /// Replaces `set` with the glyphs `frame` drew, when `frame` is the one
+    /// [`Self::end_frame`] closed last and no call took its list yet; `set`'s
+    /// earlier list is dropped. `false`, with `set` unchanged, otherwise.
+    pub(crate) fn take_working_set(
+        &mut self,
+        frame: GlyphFrame,
+        set: &mut GlyphWorkingSet<R::Key>,
+    ) -> bool {
+        if self.finished_frame != Some(frame) {
+            return false;
+        }
+        self.finished_frame = None;
+        std::mem::swap(set, &mut self.finished);
+        // The emptied list keeps its capacity for a later frame.
+        self.finished.nodes.clear();
+        true
     }
 
     /// Give back every glyph and both pages' textures: the pages start again at

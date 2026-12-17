@@ -52,7 +52,7 @@
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана, кроме защиты глифов по отправке (код ADR-0305 §1, ниже) | нет |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once`, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
@@ -1010,11 +1010,19 @@
     `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
     `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
     исправила T1.
-- **Не сделано:** запись ADR-0067 (поправка ADR-0305 §1) верна, код нет: `GlyphAtlas::end_frame`
-  идёт раз на показанный кадр, и защита `last_used >= frame` держит только текущий счётчик, так что
-  окно B вытесняет глифы, которые окно A рисовало в последнем кадре. Штамп отправки и защита
-  последнего показанного кадра строятся кодом (`resources/glyph_atlas.rs`, `frame/encode_worker.rs`)
-  остаются открытыми в T23; запись остаётся как есть.
+- **Защита глифов:** порог по штампу старейшего показанного кадра отвергнут (простаивающее окно
+  замораживает порог, и страницы другого окна растут до предела, а потом теряют глифы), ADR-0305 §1
+  и ADR-0067 переписаны на рабочие множества: каждый кадр перечисляет свои глифы
+  (`GlyphWorkingSet`), запись слота держит список последнего отправленного кадра, а кадр другого
+  слота перед записью штампует списки показанных слотов (`GlyphAtlas::protect`, с проверкой ключа
+  узла). Проверка в `gpu_context/glyph_protection_tests.rs`:
+  `a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once` (на правиле
+  origin/main окно A растеризует 20 глифов в каждом раунде),
+  `a_glyph_becomes_evictable_once_its_slot_submits_a_frame_without_it`,
+  `a_slot_that_stops_presenting_protects_no_glyph`,
+  `a_frame_that_fails_before_its_submit_keeps_the_list_of_the_last_submitted_frame`,
+  `a_list_protects_no_node_placed_again_under_another_key`. Кэш изображений по тому же правилу не
+  построен: запись ADR-0305 §1 в `docs/gaps.md`.
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 
