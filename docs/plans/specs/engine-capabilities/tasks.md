@@ -195,7 +195,7 @@
 | 21 | Бэкенды | KEEP | понижение лимитов и программный адаптер не сообщаются хосту; причина отказа бэкенда строкой | T32 |
 | 22 | Интеграция с платформой | IMPROVE | `DeviceDomain` держит сырые `parking_lot::Mutex`, а запись `docs/gaps.md` о сырых замках не называет `flui-engine` | T23 |
 | 23 | Диагностика | IMPROVE | два механизма меток времени GPU (`device/timer.rs`, `device/pass_profiler.rs`), два `tracing`-атрибута на весь движок, Tracy нет | T14 |
-| 24 | Ошибки и восстановление | REDESIGN | работа кадра не стоит под `push_error_scope`, `on_uncaptured_error` только пишет в лог (подтверждено: `gpu_context/rebuild.rs:128`): нехватка памяти GPU даёт `FrameStatus::Presented`; исход кадра разложен по семи типам; таймаут и паника дают один `Retry` | T24 |
+| 24 | Ошибки и восстановление | REDESIGN | работа кадра не стоит под окном ошибок, `on_uncaptured_error` только пишет в лог (`gpu_context/rebuild.rs:128`): нехватка памяти GPU даёт `FrameStatus::Presented`, а `run` фиксирует удержанную цель до любой проверки; две классификации ошибки расходятся; таймаут и паника дают один статус `Retry`, но паника несёт свою запись | T24 |
 
 Пересборка устройства проверена: `GpuContext::install` сбрасывает painter, конвейеры, blit,
 прогрев, таймеры слотов и внешние текстуры, ни один кэш не держит старое устройство (KEEP).
@@ -464,14 +464,19 @@
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 
 - **Что:** код ADR-0460:
-  - `device::FrameErrors` домена: окно ошибок кадра на его потоке, обработчик неперехваченных
-    ошибок пишет в него первую ошибку каждого вида; кадр с ошибкой не показывается; на wasm32
-    три области ошибок с ответом по эпохе;
-  - `Error::frame_status` вместо `Recoverability` и `classify`; `FrameOutcome::gpu_error`;
-    нехватка памяти освобождает пулы и даёт `Retry`, вторая подряд `Failed`;
-  - `DamageTracker` слота единственный владелец долга: `force_full_next_frame`,
-    `ExecutorSlot::full_redraw` и `HeadlessRenderer::mark_full_repaint` уходят;
+  - `device::FrameErrors` домена, открытое `begin_frame_scope` на всех путях кадра: первая по
+    времени ошибка потока кадра; вердикт до фиксации, кадр с ошибкой не фиксируется и не
+    показывается и возвращает `Error::Gpu`; `reach()` для Metal; `inject` и `RefusedCalls` в
+    `testing`; на wasm32 три области с ответом, которым владеет слот;
+  - `executor::verdict::status_of` вместо `Recoverability` и `classify`; `FaultStreak` слота:
+    сброс пейнтера и `Retry`, затем `Failed`, затем `DeviceLost`;
+  - `flui_foundation::GpuFault` рядом с `SubmitVerdict` и `FrameFailureKind::GpuFault` в
+    рантайме;
+  - `force_full_next_frame` уходит в `DamageTracker` с `Option<FullReason>`;
   - `Drawn::Shown` хранит `PresentOutcome` бэкенда.
+
+  Переписываются правило 5 и правило долга в ARCHITECTURE.md движка, документация `error.rs` и
+  `executor/draw.rs`, упоминание `Recoverability` в ADR-0447.
 - **Проверка:** раздел Confirmation ADR-0460. Ошибки исполнения буфера команд на Metal (wgpu
   9545) становятся строкой `platform-parity.toml`.
 
