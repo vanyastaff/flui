@@ -7,8 +7,8 @@
 //! the application in a child process of this binary whose session names only
 //! that server. The child opens its main window, which quits once it paints
 //! its first frame unless the case asks for a still or an animating window;
-//! such a window stays until a span has passed or the child's input closes
-//! ([`child`] has the combinations). The child reports the host
+//! such a window stays until the case closes the child's input ([`child`] has
+//! the combinations). The child reports the host
 //! `current_platform` started, which it reads from that function's own
 //! diagnostic, and the case checks the child exited cleanly on the expected
 //! host.
@@ -46,20 +46,19 @@ const CHILD_CASE: &str = "native_linux_child";
 /// How long the child may take to start, paint and quit.
 const CHILD_BUDGET: Duration = Duration::from_secs(90);
 
-/// Set in the child's environment to a number of milliseconds: the
-/// application asks to quit that long after it is ready, from another thread,
-/// and its window animates without end unless [`STILL`] is set.
-const QUIT_AFTER: &str = "FLUI_NATIVE_LINUX_QUIT_AFTER_MS";
-
 /// Set in the child's environment: the application asks to quit once its
 /// standard input closes, which a thread of the child waits for in one
-/// blocking read. It chooses no window: without [`STILL`] or [`QUIT_AFTER`]
-/// the window quits on its first paint.
+/// blocking read. It chooses no window: without [`STILL`] or [`ANIMATE`] the
+/// window quits on its first paint.
 const QUIT_AT_EOF: &str = "FLUI_NATIVE_LINUX_QUIT_AT_EOF";
 
-/// Set in the child's environment: the child's window shows a still color,
-/// whichever of [`QUIT_AFTER`] and [`QUIT_AT_EOF`] ends the run.
+/// Set in the child's environment beside [`QUIT_AT_EOF`]: the child's window
+/// shows a still color.
 const STILL: &str = "FLUI_NATIVE_LINUX_STILL";
+
+/// Set in the child's environment beside [`QUIT_AT_EOF`]: the child's window
+/// animates without end.
+const ANIMATE: &str = "FLUI_NATIVE_LINUX_ANIMATE";
 
 /// Set in the child's environment: the child prints [`WARMED_LINE`] each time
 /// the engine's pipeline warm-up reports it has built every order it was
@@ -101,10 +100,15 @@ pub(crate) fn an_app_runs_on_the_native_wayland_host() {
 /// frame callback, as for a minimized window or one on a hidden workspace)
 /// still turns its owner thread. Its window animates, so the host asks it for
 /// a frame once per callback grace, each a present on a swapchain whose last
-/// frame was never shown; none of them waits for the compositor, so the quit
-/// the application asks for four seconds after it is ready is carried out.
-/// The child draws through Vulkan, whose `Fifo` present on Wayland waits for
-/// that frame callback.
+/// frame was never shown; none of them waits for the compositor, so the
+/// compositor is handed frame after frame, and the quit the application is
+/// asked for after the third is carried out. The child draws through Vulkan,
+/// whose `Fifo` present on Wayland waits for that frame callback.
+///
+/// The graces double from one second, so the third frame comes three seconds
+/// after the first at the earliest, and the first waits for the pipelines the
+/// engine's warm-up builds on lavapipe: the case waits for the frames rather
+/// than a span counted from the application's start.
 ///
 /// The window is drawn on the raster thread, where the Wayland host places
 /// its executor (ADR-0305 §10), and presents one frame per frame callback:
@@ -122,17 +126,22 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
     let lavapipe = lavapipe();
     let compositor = ScriptedCompositor::start(Offer::default().withhold_frame_callbacks())
         .expect("the compositor starts");
-    let child = run_child(
-        &[
-            ("WAYLAND_DISPLAY", path_text(compositor.socket())),
-            (QUIT_AFTER, "4000"),
-            ("WGPU_BACKEND", "vulkan"),
-            ("VK_DRIVER_FILES", lavapipe),
-            ("VK_ICD_FILENAMES", lavapipe),
-        ],
-        Duration::from_secs(45),
-    );
-    assert_host(&child, "Wayland");
+    let mut child = spawn_child(&[
+        ("WAYLAND_DISPLAY", path_text(compositor.socket())),
+        (QUIT_AT_EOF, "1"),
+        (ANIMATE, "1"),
+        ("WGPU_BACKEND", "vulkan"),
+        ("VK_DRIVER_FILES", lavapipe),
+        ("VK_ICD_FILENAMES", lavapipe),
+    ]);
+    let started = Instant::now();
+    while compositor.heard().frames < 3 && started.elapsed() < CHILD_BUDGET {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The child quits once its input closes.
+    drop(child.stdin.take());
+    let output = finish_child(child, Duration::from_secs(45));
+    assert_host(&output, "Wayland");
     let heard = compositor.heard();
     assert!(
         heard.frames >= 3 && heard.withheld >= heard.frames,
@@ -447,10 +456,10 @@ pub(crate) fn an_app_runs_on_the_native_x11_host() {
 
 /// The child's side: run the application and print the host
 /// `current_platform` started. Its window shows a still color under
-/// [`STILL`], animates under [`QUIT_AFTER`] alone, and otherwise quits once it
-/// paints; [`QUIT_AFTER`] and [`QUIT_AT_EOF`] each also ask the application to
-/// quit, and [`REPORT_WARMUP`] prints the pipeline warm-up's reports. It does
-/// nothing unless [`CHILD`] is set.
+/// [`STILL`], animates under [`ANIMATE`], and otherwise quits once it paints;
+/// [`QUIT_AT_EOF`] asks the application to quit once the input closes, and
+/// [`REPORT_WARMUP`] prints the pipeline warm-up's reports. It does nothing
+/// unless [`CHILD`] is set.
 pub(crate) fn child() {
     if std::env::var_os(CHILD).is_none() {
         return;
@@ -459,10 +468,6 @@ pub(crate) fn child() {
         tracing::subscriber::set_global_default(WarmupReports)
             .expect("the child installs the first global subscriber");
     }
-    let quit_after = std::env::var(QUIT_AFTER)
-        .ok()
-        .and_then(|millis| millis.parse::<u64>().ok())
-        .map(Duration::from_millis);
     let quits_at_eof = std::env::var_os(QUIT_AT_EOF).is_some();
     let (result, log) = flui_testing::log_capture::capture(|| {
         let application = Application::new()
@@ -473,15 +478,6 @@ pub(crate) fn child() {
                         .request_show_main_window()
                         .expect("the ready application shows its main window"),
                 );
-                if let Some(delay) = quit_after {
-                    let handle = handle.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(delay);
-                        handle
-                            .request_quit()
-                            .expect("the application accepts the quit while it runs");
-                    });
-                }
                 if quits_at_eof {
                     let handle = handle.clone();
                     std::thread::spawn(move || {
@@ -498,7 +494,7 @@ pub(crate) fn child() {
             application.run_resident(|_: &AppHandle| {
                 flui_widgets::ColoredBox::new(flui_painting::styling::Color::rgb(200, 40, 40))
             })
-        } else if quit_after.is_some() {
+        } else if std::env::var_os(ANIMATE).is_some() {
             application.run_resident(|_: &AppHandle| flui_widgets::ActivityIndicator::new())
         } else {
             application.run_resident(|handle: &AppHandle| QuitOnPaint {
