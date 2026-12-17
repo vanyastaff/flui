@@ -142,7 +142,8 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
   `BlurStyle` in two unused bits of `ShadowInstance::flags` (`shaders/effects/shadow.wgsl`,
   bits 2 and 3; bits 0 and 1 hold `SHADOW_FLAG_INSET` and `SHADOW_FLAG_SUPERELLIPSE`). Because
   `ShadowInstance` already carries four independent elliptical radii (`outer_radii_x`,
-  `outer_radii_y`), an inverse 2x2 affine (`inv_linear`), `device_blur_sigma`, and `erf_approx`,
+  `outer_radii_y`), an inverse 2x2 affine (`inv_linear`), `device_blur_sigma` and the
+  convolution of ADR-0427 §5,
   analytic `MaskFilter` adds zero new pipelines (keeping ADR-0420's first set unchanged) and
   zero extra render passes:
   - `Normal`: `blur_alpha`

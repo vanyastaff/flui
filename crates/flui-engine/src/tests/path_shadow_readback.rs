@@ -179,13 +179,14 @@ fn a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant() {
 
 /// The blurred path and the analytic instance draw one shadow: a rectangle
 /// spelled as four lines, which no analytic instance takes, matches
-/// `Path::rectangle` of the same rectangle within [`TOLERANCE`] beside each
-/// side. Within three sigma of a corner they part by design: `shadow.wgsl`
-/// blurs by the distance to the shape, which darkens a corner's penumbra
-/// past the separable Gaussian the path's blur computes (ADR-0428).
+/// `Path::rectangle` of the same rectangle within [`TOLERANCE`] at every
+/// pixel, its corners included, since both are the separable convolution
+/// (ADR-0427 §5, ADR-0428).
 ///
 /// Red-check: change the path shadow's sigma, offset or alpha in
-/// `DrawBatcher::draw_shadow` and the two differ.
+/// `DrawBatcher::draw_shadow` and the two differ; blur the analytic
+/// rectangle by its distance to the edge and they part within three sigma of
+/// each corner.
 #[test]
 fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -199,19 +200,12 @@ fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
         (rect.left(), rect.bottom()),
     ]);
     assert!(lines.rect_hint().is_none(), "precondition: no analytic fit");
-    let reach = 3.0 * ELEVATION;
     let blurred = render(&lines);
     let analytic = render(&Path::rectangle(rect));
     let side = SIDE as usize;
     let mut differing = Vec::new();
     for y in 0..side {
         for x in 0..side {
-            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-            let beside_a_side = (rect.left() + reach..rect.right() - reach).contains(&px)
-                || (rect.top() + 2.0 + reach..rect.bottom() + 2.0 - reach).contains(&py);
-            if !beside_a_side {
-                continue;
-            }
             let error = (red(&blurred, x, y) - red(&analytic, x, y)).abs();
             if error > TOLERANCE {
                 differing.push((x, y, red(&blurred, x, y), red(&analytic, x, y)));

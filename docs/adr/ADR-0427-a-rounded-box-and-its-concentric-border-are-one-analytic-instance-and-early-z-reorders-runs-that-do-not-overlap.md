@@ -8,7 +8,14 @@
   (a band's edges go through `fit_ring` like any ring)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
-  crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
+  crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`); for the shadow (§5): Raph Levien, "Blurred
+  rounded rectangles" (2020); `flutter/flutter@5605b71427f1`
+  `engine/src/flutter/impeller/entity/contents/solid_rrect_like_blur_contents.cc`,
+  `impeller/compiler/shader_lib/impeller/rrect.glsl` and `impeller/entity/shaders/rsuperellipse_blur.frag`;
+  flutter#192189; `linebender/vello@237b71a3e096`
+  `vello_gpu_shaders/shaders/helpers/blurred_rounded_rect.wesl` and `vello_common/src/encode.rs`;
+  Evan Wallace, "Fast Rounded Rectangle Shadows" (madebyevan.com); Skia Graphite's
+  `src/gpu/graphite/render/AnalyticBlurRenderStep.cpp`
 
 ## Context and problem statement
 
@@ -47,7 +54,7 @@ For the shape:
    rectangles from one instance layout.
 3. A border pipeline of its own beside the fill pipeline: a second family breaks every card's run
    in two.
-4. An uber-shader that also evaluates the shadow's `erf_approx` and four elliptical corners:
+4. An uber-shader that also evaluates the shadow's convolution and four elliptical corners:
    one family fewer, but every rectangle pays the shadow's registers, which lowers occupancy on
    tiling GPUs where the rectangle is most of the fragments.
 
@@ -65,10 +72,38 @@ For the order:
 4. A compute rasterizer that resolves every primitive's coverage in one dispatch (Vello): no
    draw-call count at all, but no WebGL2 target, and a second renderer to keep exact.
 
+For the blur of a shape (a drop shadow, an inset shadow's hole, a `MaskFilter` blur), measured
+against the convolution over σ 0.5 to 20, sides 4 to 100, radii from a tenth of the short half
+side to all of it, at 289 points a shape out to three σ, as the largest error in levels of 255:
+
+| Shape | Option 1 | Option 2 | Option 3, 8 rows | §5 |
+|-------|----------|----------|------------------|----|
+| Rectangle | 142.7 | 16.9 | 0.7 | 0.1 |
+| Circular corners | 147.5 | 23.3 | 7.2 | 21.4 |
+| Superellipse corners | | 19.0 | 11.5 | 12.6 |
+| Elliptical corners, sides up to 2.5:1 | | 45.6 | 8.0 | 8.0 |
+| Elliptical corners, thinner | | 106.3 | 17.3 | 17.3 |
+
+1. `0.5 - 0.5 erf(d / (σ√2))` of the distance `d` to the edge (main before): a straight edge's
+   profile everywhere, so a sharp corner gets a half where the convolution gives a quarter and a
+   box near σ in size is lit as though it were wide.
+2. Levien's formula as Impeller and Vello ship it: two `erf` terms, the shortest side's slab over
+   a power distance whose exponent and corner radius grow with σ. It has no form for elliptical
+   corners (Impeller refuses them), so those rows read it per axis (radius and clamp per axis,
+   the box's distance as a floor); the superellipse row adds §5's superellipse terms and leaves
+   out its rectangle ratio.
+3. Wallace's row integration: exact along one axis, midpoint rows along the other. Any corner arc
+   takes it, and it is the most accurate here, at about twice the transcendental operations of
+   §5's circular path; with 4 rows it reaches 15.8 levels on circular corners and 34.7 on
+   superellipses.
+4. A sampled profile texture, as Skia Graphite's `AnalyticBlurRenderStep` reads: a texture and a
+   binding per σ class, which the instance pipeline has neither of.
+
 ## Decision
 
 Chosen: shape option 2 and order option 2, because they keep the rounded box's shader at one
-distance field, need no new pass, and reorder only where the result cannot change.
+distance field, need no new pass, and reorder only where the result cannot change. The blur of
+a shape is §5, which column 4 measures.
 
 ### §1 One rounded-box instance draws fills and concentric bands
 
@@ -85,7 +120,7 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
 - a stroked `draw_rrect` with a solid `SrcOver` paint, no dash, circular corners that are all
   rounded or a round join: the outer shape is the rounded box inflated by half the width.
 
-Every other ring keeps its route. Shadows keep their own pipeline (`erf_approx`). A circle or oval
+Every other ring keeps its route. Shadows keep their own pipeline (§5). A circle or oval
 is a rounded box whose radius is half its side and draws through the same instance, and an
 eccentric `DRRect` with four independent elliptical radii is a light variant beside it; both are
 listed in [`docs/gaps.md`](../gaps.md) until built.
@@ -123,6 +158,48 @@ unclipped ones, so the common case pays no clip arithmetic.
 meaning, as ADR-0455 §3 states: a limit of 1 or less bevels every join and a non-finite limit
 fails the stroke.
 
+### §5 A shape's shadow is its convolution with the Gaussian
+
+`shadow.wgsl` blurs a rectangle, a rounded rectangle, an oval and a rounded superellipse by an
+isotropic Gaussian of `σ` device pixels, in the shape's axes scaled to device pixels: a local
+axis is scaled by `1 / |row of the inverse linear map|`, so the distance to each face is exact
+under any affine map and the frame is exact (the Gaussian stays isotropic) when the map's columns
+are orthogonal: rotation, reflection and per-axis scale. A skew keeps the faces exact and
+approximates the corners. With `s = σ√2`, `erf7` (Vello's and Impeller's, 2.4e-4) and the box's
+half extent `b`:
+
+- A sharp box is the exact product of its edges:
+  `¼ (erf((bx - x)/s) + erf((bx + x)/s)) (erf((by - y)/s) + erf((by + y)/s))`, so a sharp corner
+  far from the others is a quarter.
+- Circular corners (each corner's `rx` and `ry` within 1e-3 of each other in the frame) take
+  Levien's formula `scale (erf((2 r_max + d)/s) - erf(d/s))` with Vello's parameters: `r_max` the
+  short half side, `r0 = min(hypot(r, 1.15 s), r_max)`, `r1 = min(hypot(r, 2 s), r_max)`, the
+  power distance `d` of exponent `2 r1 / r0` to the box whose long side is pulled in by
+  `1.25 s (exp(-(bx/s)²) - exp(-(by/s)²))`, and `scale = ½ erf((long half side - ½ cut r̄)/s)`.
+  The pull takes Vello's sign, which shortens whichever side is longer; Impeller's lengthens a
+  tall box and breaks a quarter turn (flutter#192189). `r` is the corner of the point's quadrant
+  and `r̄` the mean of the four. The result multiplies the exact sharp box by
+  `min(L(r) / L(0), 1)`, the fraction the formula says the rounding removes, so a box is exact
+  as its radius leaves zero and the formula's own error on the box's middle cancels: the mean
+  error over the sweep is 0.4 of a level against 0.8 for the formula alone.
+- A rounded superellipse corner (ADR-0231's quartic arc) takes the same formula with its
+  exponent raised by `2 r² / (r² + 4 s²)`, which reaches the arc's own 4 once the radius
+  outgrows the blur, and `cut = 0.17` where a circular corner has 0.5: a quartic corner removes
+  a third of a circular one's area. Impeller instead adds a retraction measured on its own
+  superellipse, whose degree varies with the side; FLUI's degree is fixed, so the exponent
+  carries it.
+- Elliptical corners, an oval among them, have no form in Levien's formula; they take Wallace's
+  row integration: eight midpoint rows across the shorter side within three σ, each exact along
+  the longer side through its two corner arcs. The rows run along the longer side, so a turned
+  shape samples the same rows.
+
+The largest error of each route is the last column of the table above: 0.1, 21.4, 12.6 and 8.0
+to 17.3 levels of 255, at a small σ on the tip of a thin shape. On the shapes
+`shape_blurs_match_the_convolution_of_each_shape` draws it is 7.3 levels, where the old field
+was 52 to 135 on its rectangles and rounded rectangles. A plain blur (`MaskFilter` `Normal`, a drop shadow) evaluates no distance field;
+the field draws the shape's own edge for the other mask styles, a shadow of no blur and an
+inset shadow's outer clip. An inset shadow lights its hole by the same convolution.
+
 ### Consequences
 
 - Good, because 100 cards draw in at most four calls with no tessellation (held below).
@@ -136,6 +213,14 @@ fails the stroke.
   that each clip their content span two segments and draw in up to eight calls.
 - Neutral, because the scan is quadratic in runs up to its bound; a grid replaces it if a scene
   shows the bound in a profile.
+- Good, because a shadow is the convolution of its shape to the bound §5 measures, and the
+  analytic rectangle and the path shadow of ADR-0428 cast one shadow, corners included.
+- Bad, because a rounded corner's shadow evaluates two Levien terms and the sharp box, about ten
+  `erf7` per pixel where the field took one `erf`, and an elliptical corner sixteen; no frame time
+  is measured until the shader timing of the engine-capabilities spec lands. Rows on every
+  rounded corner would be about twice as accurate on circular ones at about twice the cost.
+- Bad, because a skewed shape's corners are approximate, and a radius that turns a corner from
+  circular to elliptical switches route, which moves a pixel by at most the two routes' errors.
 
 ### Confirmation
 
@@ -159,3 +244,11 @@ fails the stroke.
   §2. §4 gets a stroke readback of a sharp join under a limit below its miter ratio when it is
   built ([`docs/gaps.md`](../gaps.md)).
 - The `const` size assertions on `RectInstance`, `ArcInstance` and the compact instances.
+- `shape_blurs_match_the_convolution_of_each_shape`
+  (`crates/flui-engine/src/tests/shape_shadow_readback.rs`) reads back a 40 by 40 card at σ 12
+  and a 10 by 10 chip at σ 8, each sharp, rounded and superellipse, a sharp-cornered box and an
+  oval against the convolution computed in the test, within 9 levels; `a_quarter_turn_turns_the_shadow`
+  holds a 48 by 20 rounded rectangle, superellipse and oval to the same pixels upright and turned.
+  `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`
+  (`path_shadow_readback.rs`) holds the analytic rectangle to the path shadow's convolution at
+  every pixel.

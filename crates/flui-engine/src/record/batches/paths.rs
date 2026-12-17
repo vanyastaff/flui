@@ -154,11 +154,10 @@ impl DrawBatcher {
             return;
         }
 
-        // Rounded-rectangle shadows (Material Card / FAB / Dialog / Chip, …)
-        // Unedited rectangles, ovals, rounded rectangles, and rounded superellipses
-        // take the analytical single-pass Gaussian path (`shadow.wgsl`): one instance
-        // with per-corner elliptical radii and exact `n = 2` / `n = 4` distance under
-        // the full 2D affine CTM.
+        // Unedited rectangles, ovals, rounded rectangles and rounded superellipses take
+        // one analytic instance (`shadow.wgsl`) with per-corner elliptical radii under
+        // the full 2D affine CTM, which convolves the shape with the Gaussian
+        // (ADR-0427 §5).
         let orient_rect = |rect: flui_foundation::geometry::Rect<f64>| {
             flui_foundation::geometry::Rect::from_ltrb(
                 rect.left().min(rect.right()),
