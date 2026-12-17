@@ -135,10 +135,9 @@ impl GpuResources {
     /// mipmap downsampler is built here, outside the driver's cache.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
-        let mipmaps = mipmap::GpuMipmapGenerator::new(
-            crate::pipelines::PipelineDevice::uncached(domain.device()),
-            texture_cache::IMAGE_TEXTURE_FORMAT,
-        );
+        let mipmaps = mipmap::GpuMipmapGenerator::new(crate::pipelines::PipelineDevice::uncached(
+            domain.device(),
+        ));
         Self::with_mipmaps(domain, mipmaps)
     }
 

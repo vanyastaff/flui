@@ -47,7 +47,7 @@ For the shape:
    rectangles from one instance layout.
 3. A border pipeline of its own beside the fill pipeline: a second family breaks every card's run
    in two.
-4. An uber-shader that also evaluates the shadow's `erf_approx` and four elliptical corners:
+4. An uber-shader that also evaluates the shadow's blur ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)) and four elliptical corners:
    one family fewer, but every rectangle pays the shadow's registers, which lowers occupancy on
    tiling GPUs where the rectangle is most of the fragments.
 
@@ -85,7 +85,7 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
 - a stroked `draw_rrect` with a solid `SrcOver` paint, no dash, circular corners that are all
   rounded or a round join: the outer shape is the rounded box inflated by half the width.
 
-Every other ring keeps its route. Shadows keep their own pipeline (`erf_approx`). A circle or oval
+Every other ring keeps its route. Shadows keep their own pipeline ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)). A circle or oval
 is a rounded box whose radius is half its side and draws through the same instance, and an
 eccentric `DRRect` with four independent elliptical radii is a light variant beside it; both are
 listed in [`docs/gaps.md`](../gaps.md) until built.

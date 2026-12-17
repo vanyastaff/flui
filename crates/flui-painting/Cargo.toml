@@ -37,6 +37,9 @@ serde = { workspace = true, optional = true, features = ["rc"] }
 image = { workspace = true, optional = true }
 # A decode reduced to a smaller size (`Image::decode_at`, feature `decode`).
 fast_image_resize = { workspace = true, optional = true }
+# An image's ICC profile converted into the working encoding at decode
+# (`Image::decode_at`, feature `decode`, ADR-0470 §3).
+moxcms = { workspace = true, optional = true }
 # BC7, ETC2 and ASTC 4x4 blocks decoded to RGBA8 on the CPU (feature
 # `ktx2-software-decode`).
 texture2ddecoder = { workspace = true, optional = true }
@@ -123,10 +126,12 @@ material-icons = []
 cupertino-icons = []
 
 # decode: `Image::decode` and `Image::decode_at`, encoded PNG, JPEG and GIF bytes
-# as RGBA8 pixels, at the source's size or reduced to a smaller one, with
-# the decoded size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is
-# decoded. The one image decoder: flui-assets and flui-widgets decode through it.
-decode = ["dep:image", "dep:fast_image_resize"]
+# as pixels, at the source's size or reduced to a smaller one, with the decoded
+# size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is decoded, and an
+# ICC profile converted into the working encoding (RGBA8, or `Rgba16Float` for
+# an image wider than sRGB). The one image decoder: flui-assets and flui-widgets
+# decode through it.
+decode = ["dep:image", "dep:fast_image_resize", "dep:moxcms"]
 
 # ktx2-software-decode: `Ktx2Image::decode_level_rgba8` decodes BC7, ETC2 and
 # ASTC 4x4 too, so every `Ktx2Format` shows on an adapter without the

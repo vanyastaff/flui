@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-10-26)
 - **Date:** 2026-10-26
+- **Superseded-by:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
+  for §2 only in the pair `WideGamut` takes (a 10-bit or FP16 `DisplayP3` pair before the 8-bit
+  one), and for §4 only in the PQ white (the display's reported SDR white, 203 nits without one).
 - **Related:** [ADR-0254](ADR-0254-window-contract.md) (the per-window configuration the request
   joins), [ADR-0244](ADR-0244-os-version-floors-and-gates.md) (capabilities are asked for, never
   derived from a version)
@@ -57,8 +60,8 @@ at `warn` on target `flui.gpu` (`event = "surface_color_downgraded"`) and `is_do
 
 `ResolvedSurfaceColor::resolve(requested, caps, display, hdr, working_renderable)` is the one place the pair
 is chosen. For `Hdr`, in order: `Rgba16Float` with `ExtendedDisplayP3`, `ExtendedSrgbLinear`,
-`ExtendedSrgb`, then `Rgb10a2Unorm` with `Bt2100Pq`. `WideGamut` takes an 8-bit format with
-`DisplayP3`. `Srgb8` takes `Bgra8Unorm`, `Rgba8Unorm` or `Rgb10a2Unorm` and paints into it; a surface that lists only `Bgra8UnormSrgb` or `Rgba8UnormSrgb` is painted through an `Rgba8Unorm` working target and the blit writes the decoded values for the format to encode again. Three conditions skip the wider pairs and fall back:
+`ExtendedSrgb`, then `Rgb10a2Unorm` with `Bt2100Pq`. `WideGamut` takes `Rgb10a2Unorm` or `Rgba16Float` with
+`DisplayP3` where the surface lists one, then an 8-bit format with `DisplayP3`. `Srgb8` takes `Bgra8Unorm`, `Rgba8Unorm` or `Rgb10a2Unorm` and paints into it; a surface that lists only `Bgra8UnormSrgb` or `Rgba8UnormSrgb` is painted through an `Rgba8Unorm` working target and the blit writes the decoded values for the format to encode again. Three conditions skip the wider pairs and fall back:
 the adapter cannot render to and blend `Rgba16Float`; the display reports no headroom over SDR white
 (`DisplayHdrInfo::tone_map_headroom() <= 1.0`, which wgpu derives from a definitively-SDR display;
 the engine reads the same from a figure it cannot believe: a headroom multiplier that is not
@@ -98,7 +101,7 @@ The blit that writes the retained target to the swapchain (`encode_presentation`
 | `ExtendedDisplayP3` | P3 | sRGB-encoded, range kept |
 | `ExtendedSrgb` | BT.709 | sRGB-encoded, range kept |
 | `ExtendedSrgbLinear` | BT.709 | linear, `1.0` = SDR white |
-| `Bt2100Pq` | BT.2020 | PQ of `linear × 203 / 10000` |
+| `Bt2100Pq` | BT.2020 | PQ of `linear × white / 10000`, `white` the display's reported SDR white in nits, 203 without one |
 
 Blit pipelines are cached per swapchain format. A recreated surface that moves only the swapchain
 format reuses the painter; one that moves the working format rebuilds it, as for any format change.
@@ -160,7 +163,8 @@ layer asks for extended range.
 - `the_presentation_blit_matches_the_reference_conversion` (every transfer and gamut against
   `convert_pixel`, an over-white highlight, a translucent pixel).
 - `a_wide_gamut_frame_reaches_the_surface_through_the_working_target` (the painter in
-  `Rgba16Float`, presented to an 8-bit P3 surface).
+  `Rgba16Float`, presented to a P3 surface), `wide_gamut_prefers_a_deeper_p3_pair` and
+  `pq_white_follows_the_display` (the pair and the PQ white ADR-0470 §5 sets).
 - `hdr_takes_the_first_extended_pair_in_preference_order`,
   `hdr_on_a_display_without_headroom_falls_to_wide_gamut_then_srgb`,
   `an_adapter_that_cannot_blend_the_working_format_gets_srgb8`,

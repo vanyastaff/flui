@@ -3,6 +3,8 @@
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md), the implementation-status deferral of normalized `Color` storage only.
+- **Superseded-by:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md) for the Decision only in the range of the colour
+  channels: they hold extended range (finite, within ±65504), alpha stays in `[0, 1]`.
 - **Related:** [ADR-0149](ADR-0149-interpolation-contracts.md), [ADR-0190](ADR-0190-owner-local-render-invalidation.md).
 
 ## Context
@@ -19,8 +21,9 @@ wide-gamut public color model.
 
 ## Decision
 
-`Color` owns private, finite `f32` straight-alpha sRGB components in `[0, 1]`.
-Construction canonicalizes negative zero. Saturating construction maps NaN and
+`Color` owns private, finite `f32` straight-alpha sRGB components: alpha in `[0, 1]`, the
+colour channels in the extended range ADR-0470 §1 admits.
+Construction canonicalizes negative zero. Saturating construction from normalized units maps NaN and
 negative values to zero and values above one to one. Transparent colors retain
 their authored hidden RGB. Exact equality and hashing compare the admitted
 components; colors with equal byte exports can still be distinct colors.

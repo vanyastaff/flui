@@ -15,7 +15,8 @@ use glam::Vec2;
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct GradientStop {
-    /// RGBA color, straight (not premultiplied), each channel in `0.0..=1.0`.
+    /// RGBA color, straight (not premultiplied): extended-range sRGB encoding, whose
+    /// colour channels may lie outside `0.0..=1.0` (ADR-0470 §1), alpha in `0.0..=1.0`.
     color: [f32; 4],
     /// Position along the gradient, clamped to `0.0..=1.0` at construction.
     position: f32,
@@ -62,7 +63,8 @@ impl GradientStop {
         }
     }
 
-    /// Create a stop from straight RGBA channels, each in `0.0..=1.0`.
+    /// Create a stop from straight RGBA channels, extended-range colour channels and
+    /// alpha in `0.0..=1.0`.
     #[must_use]
     pub(crate) fn from_rgba(rgba: [f32; 4], position: f32) -> Self {
         Self {

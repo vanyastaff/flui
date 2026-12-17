@@ -279,8 +279,10 @@ slot forever, and its 256 MiB body limit; the host's built-in client also gives
 up on a connection and on a silent response after 30 seconds.
 
 Every image decode reads the header first and refuses an
-image whose RGBA8 pixels would pass 256 MiB (128 MiB on Android, iOS and the
-web), which is also the decoder's allocation limit: an image that compresses
+image whose pixels would pass 256 MiB (128 MiB on Android, iOS and the
+web) at their stored depth: four bytes a pixel as RGBA8, eight as the `Rgba16Float`
+copy of an image its profile makes wider than sRGB, which is refused before that copy
+is allocated. This is also the decoder's allocation limit: an image that compresses
 small but decodes huge fails with a typed error instead of allocating. With at
 most four decodes at once, their transient memory stays a few times that.
 `decoded_pixels_are_bounded_before_decoding` decodes a header that declares

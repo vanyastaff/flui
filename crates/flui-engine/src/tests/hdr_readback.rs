@@ -17,7 +17,7 @@ fn display_p3_linear_rgba_and_rgba16f_capture_preserve_precision() {
 
     let srgb_orange = Color::from_rgba_f32_array([0.9, 0.45, 0.15, 1.0]);
     let p3 = srgb_orange.to_display_p3();
-    let round_trip = Color::from_display_p3(p3[0], p3[1], p3[2], p3[3]);
+    let round_trip = Color::display_p3(p3[0], p3[1], p3[2], p3[3]);
     assert!((round_trip.red_f32() - srgb_orange.red_f32()).abs() < 1e-4);
     assert!((round_trip.green_f32() - srgb_orange.green_f32()).abs() < 1e-4);
     assert!((round_trip.blue_f32() - srgb_orange.blue_f32()).abs() < 1e-4);
@@ -34,10 +34,12 @@ fn display_p3_linear_rgba_and_rgba16f_capture_preserve_precision() {
     assert!(mapped.green_f32() < mapped.red_f32() && mapped.blue_f32() < mapped.green_f32());
 
     // `HeadlessRenderer::render_scene_rgba16f` preserves sub-8-bit gradient precision.
+    // A gradient dithers per pixel (ADR-0470 §4), so the steps are read as the means
+    // of whole 8x8 dither cells, over which the dither averages out.
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();
     canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 32.0, 4.0),
+        Rect::from_xywh(0.0, 0.0, 32.0, 8.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
             Offset::new(0.0, 0.0),
             Offset::new(32.0, 0.0),
@@ -47,16 +49,164 @@ fn display_p3_linear_rgba_and_rgba16f_capture_preserve_precision() {
     builder.add_picture(canvas.finish());
 
     let hdr_pixels = renderer
-        .render_scene_rgba16f(&builder.build(), (32, 4))
+        .render_scene_rgba16f(&builder.build(), (32, 8))
         .expect("Rgba16Float capture succeeds");
-    assert_eq!(hdr_pixels.len(), 32 * 4);
-    let p_a = hdr_pixels[5][0];
-    let p_b = hdr_pixels[12][0];
-    let p_c = hdr_pixels[24][0];
+    assert_eq!(hdr_pixels.len(), 32 * 8);
+    let red: Vec<f32> = hdr_pixels.iter().map(|pixel| pixel[0]).collect();
+    let means = cell_means(&red, 32, 8);
     assert!(
-        p_a > 0.0 && p_b > p_a && p_c > p_b && p_c < (2.5 / 255.0),
-        "Rgba16Float ramp preserves sub-LSB monotonic float steps: {p_a} < {p_b} < {p_c}"
+        means[0] > 0.0
+            && means.windows(2).all(|pair| pair[1] > pair[0])
+            && means[3] < (2.5 / 255.0),
+        "Rgba16Float ramp preserves sub-LSB monotonic float steps: {means:?}"
     );
+}
+
+/// The mean of each 8x8 cell of `row_major` (`width` pixels a row), channel 0.
+fn cell_means(row_major: &[f32], width: usize, height: usize) -> Vec<f32> {
+    let mut means = Vec::new();
+    for cell_y in 0..height / 8 {
+        for cell_x in 0..width / 8 {
+            let sum: f32 = (0..8)
+                .flat_map(|y| (0..8).map(move |x| (cell_y * 8 + y) * width + cell_x * 8 + x))
+                .map(|at| row_major[at])
+                .sum();
+            means.push(sum / 64.0);
+        }
+    }
+    means
+}
+
+/// ADR-0470 §4: a gradient from `#202020` to `#242424` across 1024 pixels on an
+/// 8-bit target dithers, so the mean of each 8x8 cell tracks the exact ramp within
+/// `0.1` of a code step where rounding alone is off by up to `0.5`. The dither is
+/// sign-preserving and not clamped: an extended stop keeps its range on a float
+/// target. The presentation blit does not dither, so the capture reads the
+/// working target's values.
+#[test]
+fn a_dithered_ramp_tracks_the_exact_ramp() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    const WIDTH: usize = 1024;
+    const HEIGHT: usize = 8;
+
+    let ramp = |stops: Vec<Color>| {
+        let mut builder = SceneBuilder::new();
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, WIDTH as f64, HEIGHT as f64),
+            &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
+                Offset::new(0.0, 0.0),
+                Offset::new(WIDTH as f64, 0.0),
+                stops,
+            )),
+        );
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+
+    let rgba = renderer
+        .render_scene(
+            &ramp(vec![
+                Color::rgb(0x20, 0x20, 0x20),
+                Color::rgb(0x24, 0x24, 0x24),
+            ]),
+            (WIDTH as u32, HEIGHT as u32),
+        )
+        .expect("RGBA8 capture succeeds");
+    let red: Vec<f32> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| f32::from(pixel[0]))
+        .collect();
+    // The exact ramp at a pixel's centre, in code steps.
+    let exact = |x: f32| 32.0 + 4.0 * (x + 0.5) / WIDTH as f32;
+    let means = cell_means(&red, WIDTH, HEIGHT);
+    let mut worst_cell = 0.0_f32;
+    for (cell, mean) in means.iter().enumerate() {
+        let expected: f32 = (0..8).map(|x| exact((cell * 8 + x) as f32)).sum::<f32>() / 8.0;
+        worst_cell = worst_cell.max((mean - expected).abs());
+    }
+    assert!(
+        worst_cell <= 0.1,
+        "each 8x8 cell's mean is within 0.1 of a code step of the exact ramp: {worst_cell}"
+    );
+    // Undithered, a pixel rounds to the nearest step: some cells sit near a half step off.
+    let rounded_worst = (0..WIDTH / 8)
+        .map(|cell| {
+            let rounded: f32 = (0..8)
+                .map(|x| exact((cell * 8 + x) as f32).round())
+                .sum::<f32>()
+                / 8.0;
+            let expected: f32 = (0..8).map(|x| exact((cell * 8 + x) as f32)).sum::<f32>() / 8.0;
+            (rounded - expected).abs()
+        })
+        .fold(0.0_f32, f32::max);
+    assert!(
+        rounded_worst > 0.4,
+        "the bar is one rounding misses: {rounded_worst}"
+    );
+
+    // An extended stop keeps its range: a ramp to Display P3 red on a float target.
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let wide = renderer
+        .render_scene_rgba16f(&ramp(vec![p3_red, p3_red]), (WIDTH as u32, HEIGHT as u32))
+        .expect("Rgba16Float capture succeeds");
+    let [red, green, blue, _] = p3_red.to_rgba_f32_array();
+    for pixel in &wide {
+        assert!(
+            (pixel[0] - red).abs() < 4e-3
+                && (pixel[1] - green).abs() < 4e-3
+                && (pixel[2] - blue).abs() < 4e-3,
+            "a wide stop is not clipped and stays within the dither: {pixel:?}"
+        );
+        assert!(
+            pixel[0] > 1.0 && pixel[1] < 0.0 && pixel[2] < 0.0,
+            "{pixel:?}"
+        );
+    }
+}
+
+/// ADR-0470 §1, §2: a Display P3 red fill reads outside sRGB on an `Rgba16Float`
+/// working target and clips to `(1, 0, 0)` on an 8-bit one.
+#[test]
+fn display_p3_red_keeps_its_gamut_in_a_wide_target() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 8.0, 8.0), &Paint::fill(p3_red));
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    let wide = renderer
+        .render_scene_rgba16f(&scene, (8, 8))
+        .expect("Rgba16Float capture succeeds");
+    let [red, green, blue, _] = p3_red.to_rgba_f32_array();
+    for pixel in &wide {
+        assert!(
+            (pixel[0] - red).abs() < 2e-3
+                && (pixel[1] - green).abs() < 2e-3
+                && (pixel[2] - blue).abs() < 2e-3
+                && (pixel[3] - 1.0).abs() < 1e-3,
+            "P3 red reads outside sRGB: {pixel:?} against {red} {green} {blue}"
+        );
+    }
+
+    let narrow = renderer
+        .render_scene(&scene, (8, 8))
+        .expect("RGBA8 capture succeeds");
+    for pixel in narrow.as_chunks::<4>().0 {
+        assert_eq!(
+            *pixel,
+            [255, 0, 0, 255],
+            "an 8-bit target clips per channel"
+        );
+    }
 }
 
 #[test]
@@ -176,5 +326,147 @@ fn rgba16f_erode_image_filter_preserves_hdr_channels_above_one_and_shrinks_at_de
     assert!(
         eroded_border[0] < 1e-3 && eroded_border[1] < 1e-3 && eroded_border[2] < 1e-3,
         "erode radius 2 must shrink 2px border against transparent decal edge over black backdrop: got {eroded_border:?}"
+    );
+}
+
+/// ADR-0470 §3: an `Rgba16Float` image uploads at its own depth, outside the RGBA8
+/// atlas, and keeps its extended channels on a float target; an 8-bit target clips
+/// them.
+#[test]
+fn a_wide_image_keeps_its_range_on_a_float_target() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // (1.25, -0.25, 0.5, 1.0) as little-endian half floats, an 8x8 image.
+    let pixel: [u16; 4] = [0x3D00, 0xB400, 0x3800, 0x3C00];
+    let data: Vec<u8> = std::iter::repeat_n(pixel, 64)
+        .flatten()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let image = flui_painting::paint::Image::try_from_pixels(
+        8,
+        8,
+        data,
+        flui_painting::paint::ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats");
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 8.0, 8.0), None);
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    let wide = renderer
+        .render_scene_rgba16f(&scene, (8, 8))
+        .expect("Rgba16Float capture succeeds");
+    for pixel in &wide {
+        assert!(
+            (pixel[0] - 1.25).abs() < 2e-3
+                && (pixel[1] + 0.25).abs() < 2e-3
+                && (pixel[2] - 0.5).abs() < 2e-3,
+            "the image's extended channels reach the target: {pixel:?}"
+        );
+    }
+    let narrow = renderer
+        .render_scene(&scene, (8, 8))
+        .expect("RGBA8 capture succeeds");
+    for pixel in narrow.as_chunks::<4>().0 {
+        // Blue, half way, lands on either code beside 127.5.
+        assert!(
+            pixel[0] == 255 && pixel[1] == 0 && matches!(pixel[2], 127 | 128) && pixel[3] == 255,
+            "an 8-bit target clips per channel: {pixel:?}"
+        );
+    }
+}
+
+/// ADR-0470 §3: an `Rgba16Float` image drawn minified at `FilterQuality::Medium`
+/// samples a mip chain the float downsample pipeline generated, and its levels keep
+/// the extended channels.
+#[test]
+fn a_wide_image_with_a_mip_chain_keeps_its_range() {
+    use flui_painting::paint::FilterQuality;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // (1.25, -0.25, 0.5, 1.0) as little-endian half floats, a 32x32 image.
+    let pixel: [u16; 4] = [0x3D00, 0xB400, 0x3800, 0x3C00];
+    let data: Vec<u8> = std::iter::repeat_n(pixel, 32 * 32)
+        .flatten()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let image = flui_painting::paint::Image::try_from_pixels(
+        32,
+        32,
+        data,
+        flui_painting::paint::ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats");
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_image(
+        image,
+        Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+        Some(&Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium)),
+    );
+    builder.add_picture(canvas.finish());
+
+    let wide = renderer
+        .render_scene_rgba16f(&builder.build(), (4, 4))
+        .expect("Rgba16Float capture succeeds");
+    for pixel in &wide {
+        assert!(
+            (pixel[0] - 1.25).abs() < 4e-3
+                && (pixel[1] + 0.25).abs() < 4e-3
+                && (pixel[2] - 0.5).abs() < 4e-3
+                && (pixel[3] - 1.0).abs() < 4e-3,
+            "a minified wide image keeps its range: {pixel:?}"
+        );
+    }
+}
+
+/// Two 3D instances share one recorded surface only when their whole background
+/// matches: a Display P3 red and an sRGB red clip to the same bytes, and each quad
+/// still shows its own on a float target (ADR-0470 §1).
+#[test]
+fn wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces() {
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    use std::sync::Arc;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    assert_eq!(p3_red.to_rgba8(), Color::RED.to_rgba8());
+    let list = Arc::new(Canvas::new().finish());
+    let quad = |background: Color, x: f64| {
+        MeshInstance3d::new(
+            Mesh3d::quad(0.9, 0.9),
+            PbrMaterial::default()
+                .try_live_2d_surface(Arc::clone(&list), 16, 16, background)
+                .expect("valid surface depth"),
+            Matrix4::translation(x, 0.0, 0.0),
+        )
+    };
+    let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0, 0.0, 0.0], 45.0_f64.to_radians());
+    let scene3d = Scene3d::new(camera)
+        .with_instance(quad(p3_red, -0.5))
+        .with_instance(quad(Color::RED, 0.5));
+    let viewport = Rect::from_xywh(0.0, 0.0, 64.0, 32.0);
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(viewport, scene3d);
+    builder.add_picture(canvas.finish());
+
+    let wide = renderer
+        .render_scene_rgba16f(&builder.build(), (64, 32))
+        .expect("Rgba16Float capture succeeds");
+    // The quads mirror each other about the camera's axis, so mirrored texels are lit
+    // alike and differ only by their surfaces.
+    let at = |x: usize| wide[16 * 64 + x];
+    let (left, right) = (at(24), at(39));
+    assert!(
+        right[0] > 0.05 && left[1] < right[1] - 0.01,
+        "the P3 quad shows its own background: {left:?} against {right:?}"
     );
 }
