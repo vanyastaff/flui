@@ -192,6 +192,98 @@ mod gpu_tests {
         );
     }
 
+    /// A dilate of radius 600 draws what its plan says: the renderer, the
+    /// filter's support and its damage closure all cut the radius at
+    /// `MAX_MORPHOLOGY_RADIUS`, so the drawn edge, the planned output and the
+    /// damage all sit 512 pixels past the content.
+    #[test]
+    fn a_morphology_of_radius_600_draws_what_the_plan_says() {
+        use flui_painting::paint::{ImageFilter, MAX_MORPHOLOGY_RADIUS};
+
+        const WIDTH: u32 = 1400;
+        const HEIGHT: u32 = 8;
+        let content = Rect::from_xywh(700.0, 0.0, 2.0, f64::from(HEIGHT));
+        let (device, queue) = acquire_test_device_and_queue();
+        let (surface_tex, surface_view) = crate::tests::support::create_sampleable_target(
+            &device,
+            "Morphology Radius Limit Surface",
+            WIDTH,
+            HEIGHT,
+            SURFACE_FORMAT,
+        );
+        clear_surface(&device, &queue, &surface_view, wgpu::Color::TRANSPARENT);
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            SURFACE_FORMAT,
+            (WIDTH, HEIGHT),
+        );
+        painter.save_layer_with_image_filter(ImageFilterSpec::Morph {
+            radius: 600.0,
+            op: MorphOp::Dilate,
+        });
+        painter.draw_rect(content, &Paint::fill(Color::WHITE).with_anti_alias(false));
+        painter.restore_layer();
+        let [(input_support, output_support)] = painter.filter_supports()[..] else {
+            panic!("the dilate queues one filter");
+        };
+        assert_eq!(
+            input_support.left() - output_support.left(),
+            MAX_MORPHOLOGY_RADIUS,
+            "the plan grows the input by the limit: {input_support:?} -> {output_support:?}"
+        );
+
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        painter
+            .render(
+                crate::frame::FrameDestination::sampleable(&surface_view, &surface_tex),
+                &mut encoder,
+            )
+            .expect("a radius-600 dilate renders");
+        queue.submit(encoder.finish());
+        let pixels =
+            crate::tests::support::readback_pixels(&device, &queue, &surface_tex, WIDTH, HEIGHT);
+        let row = &pixels[(HEIGHT as usize / 2) * WIDTH as usize..][..WIDTH as usize];
+        let first_lit = row
+            .iter()
+            .position(|pixel| pixel[3] > 0)
+            .expect("the dilate draws");
+        let last_lit = row
+            .iter()
+            .rposition(|pixel| pixel[3] > 0)
+            .expect("the dilate draws");
+        #[expect(clippy::cast_precision_loss, reason = "pixel columns below 1400")]
+        let drawn = (first_lit as f64, (last_lit + 1) as f64);
+        assert_eq!(
+            drawn,
+            (
+                content.left() - MAX_MORPHOLOGY_RADIUS,
+                content.right() + MAX_MORPHOLOGY_RADIUS
+            ),
+            "the dilate draws the limit's radius"
+        );
+        assert!(
+            output_support.left() <= drawn.0 && output_support.right() >= drawn.1,
+            "the plan holds what the dilate draws: {output_support:?} against {drawn:?}"
+        );
+
+        let layer = flui_layer::Layer::from(flui_layer::ImageFilterLayer::new(
+            ImageFilter::dilate(600.0),
+        ));
+        let flui_layer::Closure::Bounded { writes, .. } = flui_layer::read_closure(
+            &layer,
+            &flui_foundation::geometry::Matrix4::IDENTITY,
+            content,
+        ) else {
+            panic!("a dilate's closure is bounded");
+        };
+        assert_eq!(
+            content.left() - writes.left(),
+            MAX_MORPHOLOGY_RADIUS,
+            "the damage grows the content by the limit: {writes:?}"
+        );
+    }
+
     // ── M3: erode opaque — border contracts ───────────────────────────────────
 
     // ── M4: discriminating premul (G2 anti-vacuous) ───────────────────────────

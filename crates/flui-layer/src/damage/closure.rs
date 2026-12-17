@@ -13,7 +13,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect, cover};
 use flui_painting::DamageExtent;
-use flui_painting::paint::ImageFilter;
+use flui_painting::paint::{ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -54,7 +54,8 @@ pub enum Closure {
 ///
 /// `ctm` maps the space the effect's children draw in to the surface, and
 /// `content` is what they draw, in surface pixels. A backdrop filter reads
-/// the kernel's reach around its bounds as the renderer implements it, under
+/// the kernel's reach around its bounds as the renderer implements it,
+/// whatever its tile mode (the edge it addresses is that read's), under
 /// the norm of `ctm`. A foreground image filter writes where its kernel or
 /// transform sends its content and reads only what it writes: it samples its
 /// children, not the surface, but the renderer composites its whole output
@@ -281,7 +282,7 @@ fn filter_reach(filter: &ImageFilter) -> f64 {
             if !radius.is_finite() {
                 return f64::INFINITY;
             }
-            radius.abs()
+            radius.abs().min(MAX_MORPHOLOGY_RADIUS)
         }
         ImageFilter::Compose(filters) => filters.iter().map(filter_reach).sum(),
         _ => 0.0,
@@ -293,16 +294,16 @@ fn filter_reach(filter: &ImageFilter) -> f64 {
 /// growth the GPU renderer gives it.
 ///
 /// The renderer takes a filter's sigma and radius as physical pixels
-/// whatever the transform, and grows its output by the kernel half-width:
-/// `ceil(sqrt(3) x sigma)` for a blur (`flui-engine`'s `kernel_radius`),
-/// `ceil(radius)` for a morphology, summed through a composition. Under a
-/// shrinking transform that exceeds the scaled local reach; under a
+/// whatever the transform, and grows its output by the kernel's reach:
+/// [`ImageFilter::blur_renderer_reach`] for a blur, `ceil(radius)` up to
+/// [`MAX_MORPHOLOGY_RADIUS`] for a morphology, summed through a composition.
+/// Under a shrinking transform that exceeds the scaled local reach; under a
 /// magnifying one the scaled reach is larger. Damage takes whichever is
 /// further, so it covers either reading of the sigma.
-fn device_reach(filter: &ImageFilter, transform: &Matrix4) -> f64 {
+fn device_reach(filter: &ImageFilter, transform: &Matrix4, tiled: TiledBlur) -> f64 {
     let reach = filter_reach(filter);
     let scale = max_scale(transform);
-    let growth = transform_renderer_growth(filter, transform);
+    let growth = transform_renderer_growth(filter, transform, tiled);
     if !reach.is_finite() || !scale.is_finite() || !growth.is_finite() {
         return f64::INFINITY;
     }
@@ -328,7 +329,7 @@ fn backdrop_step(
     }
     match filter {
         ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
-            let reach = device_reach(filter, transform);
+            let reach = device_reach(filter, transform, TiledBlur::ReadsItsReach);
             let next_pad = pad + reach;
             next_pad.is_finite().then_some((quad, next_pad))
         }
@@ -493,22 +494,34 @@ pub(crate) fn device_spread(filter: &ImageFilter, inner: f64) -> f64 {
     }
 }
 
-/// The growth the GPU renderer gives `filter`, in physical pixels.
+/// What a blur whose tile mode is not `Decal` reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TiledBlur {
+    /// A layer's filter: its tile mode fills the whole demand past its
+    /// content, which has no bound.
+    FillsTheDemand,
+    /// A backdrop: it reads the backdrop its kernel's reach around its
+    /// bounds and addresses the tile mode at the edge of that read, so it
+    /// reaches as far as a `Decal` blur.
+    ReadsItsReach,
+}
+
+/// The growth the GPU renderer gives a layer's `filter`, in physical pixels.
 ///
-/// Shares [`ImageFilter::blur_renderer_reach`] with `flui-engine` so separable
+/// Shares [`ImageFilter::blur_renderer_reach`] with `flui-engine` so the
 /// Gaussian and Dual Kawase pyramid blurs report identical kernel footprints.
-/// Non-`Decal` blur tile modes (`Clamp`, `Repeat`, `Mirror`) fill the entire
-/// demand and return `f64::INFINITY` (`Closure::Unbounded`).
+/// A blur whose tile mode is not `Decal` fills the entire demand and returns
+/// `f64::INFINITY` (`Closure::Unbounded`).
 fn renderer_growth(filter: &ImageFilter) -> f64 {
-    transform_renderer_growth(filter, &Matrix4::IDENTITY)
+    transform_renderer_growth(filter, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand)
 }
 
 /// [`renderer_growth`] accounting for `flui-engine`'s per-axis backdrop blur
-/// scaling of `(sigma_x, sigma_y)` by `transform` before Dual Kawase pyramid
-/// level selection (magnifying, shrinking back into Dual Kawase's offset cap,
-/// and anisotropic transforms that make unequal local sigmas isotropic in
-/// device space).
-fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4) -> f64 {
+/// scaling of `(sigma_x, sigma_y)` by `transform` before it picks a route
+/// (magnifying, shrinking back into Dual Kawase's offset cap, and anisotropic
+/// transforms that make unequal local sigmas isotropic in device space), with
+/// a tiled blur reaching as `tiled` says.
+fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: TiledBlur) -> f64 {
     let m = &transform.m;
     let col_x = m[0].hypot(m[1]);
     let col_y = m[4].hypot(m[5]);
@@ -523,7 +536,7 @@ fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4) -> f64 {
         } => {
             if !sigma_x.is_finite()
                 || !sigma_y.is_finite()
-                || *tile_mode != flui_painting::paint::TileMode::Decal
+                || (*tile_mode != TileMode::Decal && tiled == TiledBlur::FillsTheDemand)
             {
                 return f64::INFINITY;
             }
@@ -551,11 +564,11 @@ fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4) -> f64 {
             if !radius.is_finite() {
                 return f64::INFINITY;
             }
-            radius.abs().ceil()
+            radius.abs().min(MAX_MORPHOLOGY_RADIUS).ceil()
         }
         ImageFilter::Compose(filters) => filters
             .iter()
-            .map(|step| transform_renderer_growth(step, transform))
+            .map(|step| transform_renderer_growth(step, transform, tiled))
             .sum(),
         _ => 0.0,
     }
@@ -660,7 +673,7 @@ pub(crate) fn footprint(
             .iter()
             .try_fold(input, |input, filter| footprint(filter, input, transform)),
         _ => {
-            let reach = device_reach(filter, transform);
+            let reach = device_reach(filter, transform, TiledBlur::FillsTheDemand);
             reach
                 .is_finite()
                 .then(|| input.expand(reach))
@@ -860,10 +873,9 @@ mod tests {
             kawase_reads.right() - kawase_writes.right()
         );
 
-        // Shrinking CTM (`0.4x`) scales `blur(80.0)` down to `32.0`, re-entering 4-level
-        // Dual Kawase (`178 px > ceil(80 * sqrt(3)) = 139 px`), and anisotropic CTM
-        // (`1.5125x, 1.0x`) brings `(8.0, 12.1)` to isotropic `(12.1, 12.1)` (3-level Dual
-        // Kawase `73 px > 54.9 px`): `reads` must cover both!
+        // Shrinking CTM (`0.4x`) scales `blur(80.0)` down to `32.0`, re-entering the 4-level
+        // Dual Kawase pyramid, and anisotropic CTM (`1.5125x, 1.0x`) brings `(8.0, 12.1)` to
+        // isotropic `(12.1, 12.1)` (the 3-level pyramid): `reads` must cover both.
         let shrink_ctm = Matrix4::scaling(0.4, 0.4, 1.0);
         let Closure::Bounded {
             reads: shrink_reads,

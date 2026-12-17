@@ -2,7 +2,10 @@
 //
 // Separable Gaussian blur (`fs_main`) and Dual Kawase pyramid blur
 // (`fs_kawase_down`, `fs_kawase_up`) with full `TileMode` boundary addressing
-// (`Decal`, `Clamp`, `Repeat`, `Mirror`).
+// (`Decal`, `Clamp`, `Repeat`, `Mirror`). With a zero sigma `fs_main` reads
+// its input once, bilinearly: into a target half the size along an axis it
+// averages two texels (the halvings before a reduced Gaussian), and into a
+// larger one it interpolates (the upsampling after it).
 //
 // Premultiplied-direct, sRGB-encoded (or linear float when bound to an
 // `Rgba16Float` working target), matching Impeller's Gaussian contract.
@@ -20,8 +23,9 @@ struct BlurUniforms {
     kawase_offset: vec2<f32>,
     // Boundary addressing mode: 0 = Decal, 1 = Clamp, 2 = Repeat, 3 = Mirror.
     tile_mode: u32,
-    // Reserved flags word keeping the uniform block 16-byte aligned (48 bytes).
-    pass_flags: u32,
+    // Texels the Gaussian pass reads on each side: `kernel_radius` on the CPU,
+    // at most `flui_painting::paint::MAX_BLUR_RADIUS`.
+    radius: u32,
 }
 
 @group(0) @binding(0)
@@ -98,7 +102,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let step_uv: vec2<f32> =
         select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5) / u.texture_size;
-    let r: i32 = i32(ceil(u.sigma * 1.7320508));
+    let r: i32 = i32(u.radius);
     let inv_2sigma2: f32 = -0.5 / (u.sigma * u.sigma);
 
     let half_texel: vec2<f32> = vec2<f32>(0.5) / u.texture_size;

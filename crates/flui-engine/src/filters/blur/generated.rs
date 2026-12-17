@@ -19,7 +19,7 @@
 //! | 16          | 16   | `content_rect_uv`  |
 //! | 32          | 8    | `kawase_offset`    |
 //! | 40          | 4    | `tile_mode`        |
-//! | 44          | 4    | `pass_flags`       |
+//! | 44          | 4    | `radius`           |
 //!
 //! Total = 48 bytes. The `const` assertions in `pipeline.rs` enforce this at
 //! compile time.
