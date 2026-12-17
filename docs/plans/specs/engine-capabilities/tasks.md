@@ -1016,8 +1016,8 @@
   (`GlyphWorkingSet`), запись слота держит список последнего отправленного кадра, а кадр другого
   слота перед записью штампует списки показанных слотов (`GlyphAtlas::protect`, с проверкой ключа
   узла). Проверка в `gpu_context/glyph_protection_tests.rs`:
-  `a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once` (на правиле
-  origin/main окно A растеризует 20 глифов в каждом раунде),
+  `a_glyph_another_slot_drew_in_its_latest_frame_survives_and_is_rasterized_once` (на прежнем правиле
+  окно A растеризует 20 глифов в каждом раунде),
   `a_glyph_becomes_evictable_once_its_slot_submits_a_frame_without_it`,
   `a_slot_that_stops_presenting_protects_no_glyph`,
   `a_frame_that_fails_before_its_submit_keeps_the_list_of_the_last_submitted_frame`,
