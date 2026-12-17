@@ -10,7 +10,7 @@
   [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
   §3 (a faulted frame's owed damage comes back as a full repaint: kept),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
-  §1 (its `Spare` class goes with the spare),
+  §1 (its `Retained` class is the one retained image),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §9 (the
   partial region and its cost: unchanged)
 - **Sources:** `gfx-rs/wgpu@v31.0.1` (`wgpu-core/src/device/queue.rs:1681-1720`)
@@ -21,7 +21,7 @@ What a retained frame costs and promises at `origin/main`:
 
 | Fact | Evidence |
 |---|---|
-| A frame encodes its plan, content and blit into one encoder and submits once | `frame/encoder.rs` module doc, `frame/protocol.rs:491-535` |
+| A frame encodes its plan, content and blit into one list of command buffers, the encode worker's included, submitted by one `queue.submit` | `frame/encoder.rs:15-40`, `frame/protocol.rs:463-535` |
 | wgpu 31 runs none of a submission's command buffers once one fails validation | `wgpu-core/src/device/queue.rs:1681-1720` |
 | A retained frame draws into a candidate: the spare when its size, format and device match, else a new texture | `frame/retained_target.rs:150-186` |
 | A partial candidate is seeded by a copy of the whole committed image | `retained_target.rs:212-231` |
@@ -71,32 +71,38 @@ the `objects: 4` footprint of two images go.
 
 ### §2. Validity follows the submission
 
-The frame clears `valid` immediately before its submission and sets it once the submission
-returns success, where `commit` stands today. A frame that fails before the submission wrote
-nothing and leaves the image valid; a submission wgpu refuses ran nothing; a frame that faults
-after the submission (a GPU fault answered late, a panic between the submission and the commit)
-leaves `valid` clear. In each case the frame's `OwedDamage` comes back as `Full` (ADR-0460 §3),
-so the next frame redraws the whole image, and nothing presents a retained image whose `valid` is
-clear. A device loss promises no image, as in ADR-0100.
+The frame clears `valid` immediately before its submission. It sets `valid` again only when its
+verdict (ADR-0460 §1, the frame's error window closed after the submission) holds no fault, where
+`commit` stands today; `queue.submit` returning is not that verdict, since wgpu reports a
+validation or out-of-memory error through the error scope, not the call. A frame that fails
+before the submission wrote nothing and leaves the image valid. A frame whose verdict holds a
+fault, a panic between the submission and the verdict, and a fault answered after the frame (on
+wasm32, where the scopes answer on a later turn) leave or make `valid` clear, and the frame's
+`OwedDamage` comes back as `Full` (ADR-0460 §3), so the next frame redraws the whole image and
+nothing presents a retained image whose `valid` is clear. A fault answered after the frame was
+presented has shown that frame, as it does today with a candidate; the full frame after it
+replaces it. A device loss promises no image, as in ADR-0100.
 
 ### §3. Writers of the retained image
 
-Only the frame writes the retained image. A test hook that writes it (`HeadlessRenderer::
+Only the frame writes the retained image. A test hook that writes it (`RetainedCapture::
 paint_retained`, `headless.rs:727`) keeps `valid` as it is, so a test can still stand for a stale
 image.
 
 ### §4. What it removes from the content pass
 
-With the rect-sized pass, a partial frame no longer seeds the whole 4× attachment: the whole-image
-copy into the pool texture and the whole-surface seed draw of `painter.rs:684-726` go with the
-candidate. A full frame clears and needs no seed.
+The whole-surface seed a partial frame's root pass takes today (the copy of the whole candidate
+into a pool texture and the seed draw of the whole 4× attachment, `painter.rs:684-726`) goes: a
+partial frame's rects seed their rect-sized attachments from the retained image, as ADR-0454 says
+of the candidate. The seed of a loaded root that is not a partial frame (`FramePainter::render`
+and `render_to_texture` with `LoadOp::Load`) and of a later `Four` pass on a target stays, as
+ADR-0454 §3 decides. A full frame clears and needs no seed.
 
 ### Consequences
 
 - Good, because a caret frame on a 4K window writes the caret's rect, rounded up to 64 px, and
   blits the image: the candidate seed, the pool seed and the whole resolve go.
-- Good, because a window holds one 33 MB image at 4K instead of two, and ADR-0461's `Spare` class
-  goes.
+- Good, because a window holds one 33 MB image at 4K instead of two.
 - Bad, because a frame that fails after its submission costs a full frame, where the candidate
   kept the last committed image: failures after a submission are GPU faults and device losses,
   which ADR-0460 already answers with a full frame.
@@ -106,17 +112,19 @@ candidate. A full frame clears and needs no seed.
 
 ### Confirmation
 
-- `GpuWork` gains `copied_bytes` and `resolved_bytes`, counted from the extents the frame encodes.
-  A test through `HeadlessRenderer` draws a 3840 × 2160 scene, then 10 frames whose damage is one
-  8 × 16 rect: each frame's `copied_bytes` and `resolved_bytes` are those of the rect rounded up
-  to 64 px, and its image equals a full frame of the same scene (`region_frames_match_a_full_frame`
-  keeps passing).
-- A test that a frame faulted after its submission (`FrameErrors::inject`, ADR-0460) leaves
-  `valid` clear, that the slot does not present the retained image, and that the next frame is
-  full and its image equals a full frame.
-- `retained_frame_submits_once_and_recovers_without_changing_committed_pixels` is rewritten to
-  the rule of §2: a frame refused before its submission leaves the image as it was; the change
-  says why the old expectation no longer holds.
+- `GpuWork` gains `copied_bytes` and `resolved_bytes`, counted from the extents the frame encodes,
+  the presentation blit apart. A test through `RetainedCapture` draws a 3840 × 2160 scene, then 10
+  frames whose damage is one 8 × 16 rect holding a path edge: each frame's `copied_bytes` are the
+  rect's 512 bytes, its `resolved_bytes` those of the rect's attachment rounded up to 64 px, and
+  its image equals a full frame of the same scene (`region_frames_match_a_full_frame` keeps
+  passing).
+- A test through `RetainedCapture` that a frame whose verdict holds a fault (`FrameErrors::inject`,
+  ADR-0460) leaves `valid` clear, presents nothing, and that the next frame is full and reads back
+  as a full frame; and that a fault answered after the frame clears `valid` and owes a full frame.
+- `bounded_reused_targets_preserve_pixels` and `missing_partial_source_preserves_both_targets`
+  (`tests/damage_readback.rs`) test the candidate and go with it; the change says so.
+  `retained_frame_submits_once_and_recovers_without_changing_committed_pixels` keeps passing: its
+  failure comes before the submission.
 - `rg "CandidateTarget|begin_encoded|spare"` over `crates/flui-engine/src/frame/` finds nothing.
 
 ## Pros and cons of the options
