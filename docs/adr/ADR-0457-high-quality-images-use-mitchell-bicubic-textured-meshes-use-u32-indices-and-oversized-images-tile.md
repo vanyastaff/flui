@@ -20,9 +20,9 @@ Four image-sampling and mesh limits remain in `flui-painting` and `flui-engine`:
 | Fact | Evidence |
 |---|---|
 | `FilterQuality::Medium` doc claims bicubic interpolation while the engine draws trilinear mipmaps for both `Medium` and `High` | `crates/flui-painting/src/paint/canvas.rs:52-63` |
-| No sampler sets `anisotropy_clamp > 1`, so oblique or non-uniformly scaled images blur along the shorter axis | `crates/flui-engine/src/resources/samplers.rs` |
+| The shared default sampler, which image draws use, sets `anisotropy_clamp: 1`, so oblique or non-uniformly scaled images blur along the shorter axis | `crates/flui-engine/src/replay.rs:216-229` |
 | `VertexMesh::indices` is `Vec<u16>` (capped at 65 535 vertices) and `FramePainter::draw_vertices` copies `tex_coords` into the vertex buffer without binding any texture | `crates/flui-painting/src/display_list/payload.rs:175`, `crates/flui-engine/src/painter/draw.rs:639-656` |
-| Any decoded image wider or taller than `device.limits().max_texture_dimension_2d` is refused at upload | `crates/flui-engine/src/resources/image_cache.rs` |
+| Any decoded image wider or taller than `device.limits().max_texture_dimension_2d` is refused at upload, and the draw is dropped | `crates/flui-engine/src/resources/texture_cache.rs:298-303`, `crates/flui-engine/src/record/batches/images.rs:391-393` |
 
 How should `flui-engine` implement `FilterQuality::High` bicubic resampling and anisotropy, wire
 textured `VertexMesh` draws with `u32` indices, and display images larger than the GPU texture
@@ -69,7 +69,7 @@ Targets, each held by a test in Confirmation:
    is core in WebGL2 / GLES 3.0). Switching `VertexMesh::indices` to `Vec<u32>` avoids complex
    vertex-reindexing splits and matches `Mesh3d`.
 4. **Refuse oversized images vs tile with apron:**
-   Tiling inside `ImageCache` with a 2-texel apron per interior edge (covering both bilinear and
+   Tiling inside the engine's `TextureCache` with a 2-texel apron per interior edge (covering both bilinear and
    4x4 bicubic support) and splitting the draw quad into per-tile sub-quads lets any panoramas,
    maps, or long screenshots render without changing `Canvas::draw_image`.
 5. **Strips and fans as a GPU topology vs expanded at recording:** a strip drawn with
@@ -122,12 +122,12 @@ Targets, each held by a test in Confirmation:
 ### §3. Apron-padded tiling for oversized images
 
 - When a decoded `Image`'s width or height exceeds `max_texture_dimension_2d` (or a test-injected
-  tile limit), `ImageCache` uploads it as a grid of `tile_size = max_dim - 4` logical tiles,
+  tile limit), the engine's `TextureCache` uploads it as a grid of `tile_size = max_dim - 4` logical tiles,
   each padded with a 2-texel apron copied from adjacent source pixels (clamped at image borders).
 - `FramePainter` emits one textured quad per visible tile whose UV rect maps strictly to the
   inner logical region of that tile, so bilinear and 4x4 bicubic taps near tile edges read real
   neighbor texels from the apron with zero visible seams.
-- Total tile memory is charged against `ImageCache`'s existing byte budget.
+- Total tile memory is charged to the texture cache's entry in ADR-0461's ledger.
 
 ## Consequences
 
