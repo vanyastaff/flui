@@ -240,12 +240,11 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
 /// on its own.
 ///
 /// The assertion is that the two devices agree pixel-for-pixel, rather than a
-/// predicted value, because `DstOut` is tile-safe and therefore renders through
-/// the SSAA tile path (`pipelines::variants::is_ssaa_eligible`), whose 2× supersampled
-/// edge reports a different coverage for the same column than the tessellated
-/// path does. Predicting that number would pin this test to the SSAA sample
-/// grid; agreeing across devices pins what actually matters — that nothing in
-/// this change reached a mode it was not meant to.
+/// predicted value, because the edge's coverage is the resolve of the content
+/// target's four samples (ADR-0454), whose positions are the adapter's.
+/// Predicting that number would pin this test to one sample pattern; agreeing
+/// across devices pins what actually matters: that nothing reached a mode it
+/// was not meant to.
 fn dst_out_renders_the_same_with_and_without_a_second_blend_source(
     feathering: &HeadlessRenderer,
     folded: &HeadlessRenderer,

@@ -127,10 +127,6 @@ pub(super) struct GpuReplay {
     unit_quad_index_buffer: wgpu::Buffer,
 
     /// Default texture sampler (linear filtering, clamp-to-edge).
-    ///
-    /// `pub(super)` so the sibling `ssaa` module's `impl GpuReplay` block can
-    /// reuse this sampler for the box-downsample bind group without adding a
-    /// second sampler field.  The `wgpu` module boundary is `super` here.
     pub(super) default_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
     external_linear_sampler: wgpu::Sampler,
@@ -153,7 +149,7 @@ pub(super) struct GpuReplay {
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
     /// The glyph atlas' bind group for the submit in progress, taken at
     /// the top of [`Self::submit`] so every `flush_segment` — including
-    /// the ones an offscreen or SSAA path reaches — samples the same pages.
+    /// the ones an offscreen reaches — samples the same pages.
     pub(super) glyph_bind_group: Option<wgpu::BindGroup>,
 }
 

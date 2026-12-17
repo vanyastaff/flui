@@ -189,9 +189,8 @@ impl GradientMesh {
 //
 // A recorded scissor stays signed, in root device pixels (`RootRect`). Only
 // `scissor_texels` turns one into texels of the attachment a pass draws into,
-// and a pass takes a scissor as a `TexelRect` alone. SSAA remaps its geometry
-// and scissors into its local supersample attachment and replays with origin
-// zero. A scissor with no texel in the attachment skips its draw.
+// and a pass takes a scissor as a `TexelRect` alone. A scissor with no texel
+// in the attachment skips its draw.
 
 /// The texels of `scissor` in an attachment of `size` at `origin`: the whole
 /// attachment when no clip is active, `None` when the draw has no texel to
@@ -469,9 +468,9 @@ impl GpuReplay {
         // exactly the requested viewport extent, regardless of the wgpu attachment
         // size.  Without this explicit set, wgpu's default viewport equals the
         // attachment dimensions — which diverges from full_w/full_h when rendering
-        // into an oversized pool-bucket texture (e.g. SSAA bucket-aligned tiles).
+        // into a pooled texture whose bucket is larger than the viewport.
         // Setting it explicitly is a no-op for the normal case where attachment ==
-        // viewport, but is load-bearing for SSAA bucket rendering.
+        // viewport, but is load-bearing for an oversized bucket.
         render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
 
         let mut active_key: Option<PipelineKey> = None;
@@ -1239,7 +1238,7 @@ impl GpuReplay {
         };
         // Both of these are now `&pipelines` (shared) borrows — no conflict.
         let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SSAA Tile Composite Bind Group"),
+            label: Some("Premultiplied Composite Bind Group"),
             layout: &pipelines.texture_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -1258,7 +1257,7 @@ impl GpuReplay {
             .acquire_vertex_buffer_with_belt(
                 device,
                 encoder.untallied(),
-                "SSAA Tile Composite Instance Buffer",
+                "Premultiplied Composite Instance Buffer",
                 self.texture_batch.as_bytes(),
             )
             .clone();

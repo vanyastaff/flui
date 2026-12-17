@@ -240,7 +240,10 @@ worker records 3D scenes (ADR-0432).
 - **GPU work is counted at one seam.** Every render pass, bind, draw, copy and clip mask is
   tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
   `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timer's passes go
-  through `FrameEncoder::untallied`.
+  through `FrameEncoder::untallied`. A pass that resolves a four-sample attachment ends with
+  its scissor over the whole attachment (`CountedPass`'s `Drop`): wgpu's GLES backend resolves
+  with a blit under the pass's last scissor, so a pass whose last draw was clipped would
+  resolve only the clip (`a_resolving_pass_ends_with_its_scissor_over_the_attachment`).
 - **Debug groups.** A capture in RenderDoc, PIX or Xcode shows a frame as a tree: `FLUI Frame`,
   inside it a group per replayed item named for its pass kind (`FLUI Segment`, `FLUI Layer
   <blend>`, `FLUI Filter`, `FLUI Backdrop`, `FLUI Advanced Blend <blend>`, `FLUI Path Shadow`,
@@ -347,8 +350,7 @@ Two IRs sit in a producer/consumer chain
   `SegmentPool::successor`, and an isolated segment hands its charges and first failure back to
   the parent on every exit (`DrawSegment::record_sibling`, `try_record_sibling`). Admission
   precedes growth, and the first failure stays latched until the next frame. It excludes
-  allocator slack, `DrawItem` metadata, Lyon output and caches
-  path (`RecordingBudget::replaying`, which charges nothing). `DeviceDomain` separately admits
+  allocator slack, `DrawItem` metadata, Lyon output and caches. `DeviceDomain` separately admits
   prepared GPU payloads and keeps submission charges until completion; neither is a process or
   VRAM limit.
 - **A frame owns one ordered submission.** `FrameProtocol` records seed copies, clears, content

@@ -27,7 +27,7 @@ pub(crate) struct ItemRun<'t, 'p> {
     /// run's first segment, or by a pass of its own when an item that is not
     /// a segment draws first; every later pass loads.
     pub(crate) first_load: wgpu::LoadOp<wgpu::Color>,
-    /// Where replayed segments and SSAA buffers go back for the next frame's
+    /// Where replayed segments and path shadow buffers go back for the next frame's
     /// recording; `None` drops them.
     pub(crate) pool: Option<&'p mut SegmentPool>,
     /// The frame's 3D scenes recorded on the encode worker, keyed by item
