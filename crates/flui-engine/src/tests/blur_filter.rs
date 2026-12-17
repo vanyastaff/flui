@@ -901,7 +901,7 @@ mod gpu_tests {
             };
             assert!(
                 written(past_a_full_pass.0, past_a_full_pass.1),
-                "precondition: ({sigma_x}, {sigma_y}) writes 40 px past its content"
+                "({sigma_x}, {sigma_y}): the halo stops short of 40 px past its content, where a full-resolution pass no longer reads"
             );
             let outside: Vec<(u32, u32)> = (0..size)
                 .flat_map(|y| (0..size).map(move |x| (x, y)))
