@@ -48,6 +48,16 @@ fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::
 /// resource-pool and render-graph invariants without touching hardware GPUs.
 #[cfg(feature = "testing")]
 pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_with(wgpu::Features::empty())
+}
+
+/// A `Backends::NOOP` device and queue with `features`, which the noop adapter
+/// offers all of: a device with or without a texture compression family, for
+/// a test of what an upload does on each.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_with(
+    features: wgpu::Features,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
@@ -59,9 +69,11 @@ pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("noop adapter");
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("noop device");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    }))
+    .expect("noop device");
     (Arc::new(device), Arc::new(queue))
 }
 

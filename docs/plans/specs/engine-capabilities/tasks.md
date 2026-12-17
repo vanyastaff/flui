@@ -59,7 +59,7 @@
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
 | T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
-| T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), предложен | не начата | T10 |
+| T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), принят | сделана до T10: `ImageContent::Pixels { bytes }` с `#[non_exhaustive]`, поле `ImagePixels` добавит T10; проверка в разделе задачи | нет |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
@@ -1250,6 +1250,20 @@
   - ключ текстуры `with_options` не строит цепочку для KTX2, и запись это не меняет → комментарий
     у ветки KTX2 в `TextureKey::with_options`.
 - **Проверка:** тесты раздела подтверждения ADR-0474; `ktx2_readback.rs`.
+- **Сделано:** все ловушки держатся названными тестами и комментарием у ветки KTX2 в
+  `TextureKey::with_options`. `texture2ddecoder` 0.1.2 не отказывает испорченным блокам, поэтому
+  `a_broken_ktx2_image_is_refused_once` берёт отказ `NoDecoder` (`ASTC` на устройстве без него, сборка
+  без `ktx2-software-decode`); добавлены `Ktx2DecodeError::NoLevel`,
+  `ExternalTextureError::Ktx2Frame`, `EnvironmentMapError::Undecodable`, счётчики
+  `RasterCounters::ktx2_levels_decoded` и `ktx2_images_refused` в телеметрии кадра и devtools.
+  Тесты: `a_ktx2_image_holds_no_pixels`, `a_ktx2_fingerprint_follows_its_blocks`,
+  `a_ktx2_image_round_trips_through_serde`, `block_formats_decode_on_the_cpu_as_the_feature_says`
+  (`flui-painting`); `a_ktx2_image_on_a_device_with_its_format_is_never_decoded`,
+  `a_fallback_upload_decodes_each_level_once`, `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`,
+  `a_broken_ktx2_image_is_refused_once`, `a_ktx2_frame_is_refused_as_an_external_texture`,
+  `a_frame_reports_the_ktx2_levels_it_decoded_and_the_images_it_refused` (`flui-engine`);
+  `the_image_cache_charges_a_ktx2_entry_its_blocks` (`flui-assets`);
+  `a_ktx2_equirect_projects_its_decoded_first_level` (`flui-painting`, `scene3d`).
 
 ### T31. Границы модулей движка
 

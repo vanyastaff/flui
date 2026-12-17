@@ -12,10 +12,56 @@ use crate::{
 };
 use flui_foundation::geometry::Size;
 
-#[derive(Clone, Debug)]
-struct ImageInner {
-    data: Vec<u8>,
-    ktx2: Option<Arc<Ktx2Image>>,
+/// What an [`Image`]'s allocation holds: one form or the other, never both
+/// (ADR-0474).
+#[derive(Debug)]
+enum ImageInner {
+    /// RGBA8 pixels, `width * height * 4` bytes.
+    Pixels(Vec<u8>),
+    /// A `KTX 2.0` container's blocks and levels, decoded only for an upload
+    /// to a device without their format.
+    Ktx2(Ktx2Image),
+}
+
+/// What an [`Image`] holds, as [`Image::content`] answers it: decoded pixels,
+/// or the blocks of a `KTX 2.0` container that no one has decoded (ADR-0474).
+///
+/// # Examples
+///
+/// ```
+/// use flui_painting::{paint::{Image, ImageContent}, styling::Color};
+///
+/// let image = Image::solid_color(2, 1, Color::RED);
+/// let ImageContent::Pixels { bytes, .. } = image.content() else {
+///     unreachable!("a solid colour is pixels");
+/// };
+/// assert_eq!(bytes, [255, 0, 0, 255, 255, 0, 0, 255]);
+/// ```
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum ImageContent<'a> {
+    /// RGBA8 pixels, row-major, four bytes a pixel.
+    #[non_exhaustive]
+    Pixels {
+        /// `width * height * 4` bytes.
+        bytes: &'a [u8],
+    },
+    /// The blocks and levels of a `KTX 2.0` container. A reader that needs
+    /// pixels decodes the levels it reads with
+    /// [`Ktx2Image::decode_level_rgba8`] and keeps them no longer than it reads them.
+    Ktx2(&'a Ktx2Image),
+}
+
+impl<'a> ImageContent<'a> {
+    /// The pixel bytes, or `None` for `KTX 2.0` blocks.
+    #[inline]
+    #[must_use]
+    pub const fn pixel_bytes(self) -> Option<&'a [u8]> {
+        match self {
+            Self::Pixels { bytes } => Some(bytes),
+            Self::Ktx2(_) => None,
+        }
+    }
 }
 
 /// A handle to an image resource.
@@ -40,10 +86,12 @@ pub struct Image {
     /// The height of the image in pixels.
     height: u32,
 
-    /// Shared pixel buffer and optional `KTX2` payload (`16` bytes total for `Image`).
+    /// Shared pixels or `KTX2` blocks (`16` bytes total for `Image`).
     inner: Arc<ImageInner>,
 }
 
+/// An image serializes as its size and either its RGBA8 pixels (`data`) or
+/// its `KTX 2.0` container (`ktx2`), written without supercompression.
 #[cfg(feature = "serde")]
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -51,7 +99,20 @@ impl serde::Serialize for Image {
         let mut s = serializer.serialize_struct("Image", 3)?;
         s.serialize_field("width", &self.width)?;
         s.serialize_field("height", &self.height)?;
-        s.serialize_field("data", &self.inner.data)?;
+        match &*self.inner {
+            ImageInner::Pixels(bytes) => s.serialize_field("data", bytes)?,
+            ImageInner::Ktx2(ktx2) => {
+                let levels: Vec<&[u8]> = ktx2
+                    .levels()
+                    .iter()
+                    .map(crate::paint::Ktx2MipLevel::bytes)
+                    .collect();
+                let container =
+                    Ktx2Image::encode(ktx2.format(), ktx2.width(), ktx2.height(), &levels)
+                        .map_err(serde::ser::Error::custom)?;
+                s.serialize_field("ktx2", &container)?;
+            }
+        }
         s.end()
     }
 }
@@ -63,11 +124,30 @@ impl<'de> serde::Deserialize<'de> for Image {
         struct ImageRepr {
             width: u32,
             height: u32,
-            data: Vec<u8>,
+            #[serde(default)]
+            data: Option<Vec<u8>>,
+            #[serde(default)]
+            ktx2: Option<Vec<u8>>,
         }
 
         let repr = <ImageRepr as serde::Deserialize>::deserialize(deserializer)?;
-        Self::try_from_rgba8(repr.width, repr.height, repr.data).map_err(serde::de::Error::custom)
+        match (repr.data, repr.ktx2) {
+            (Some(data), None) => Self::try_from_rgba8(repr.width, repr.height, data)
+                .map_err(serde::de::Error::custom),
+            (None, Some(container)) => {
+                let image = Self::from_ktx2_bytes(&container).map_err(serde::de::Error::custom)?;
+                if (image.width, image.height) != (repr.width, repr.height) {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "a {}x{} image holds a {}x{} KTX2 container",
+                        repr.width, repr.height, image.width, image.height
+                    )));
+                }
+                Ok(image)
+            }
+            _ => Err(serde::de::Error::custom(
+                "an image holds exactly one of `data` and `ktx2`",
+            )),
+        }
     }
 }
 
@@ -115,10 +195,7 @@ impl Default for Image {
         Self {
             width: 0,
             height: 0,
-            inner: Arc::new(ImageInner {
-                data: Vec::new(),
-                ktx2: None,
-            }),
+            inner: Arc::new(ImageInner::Pixels(Vec::new())),
         }
     }
 }
@@ -177,33 +254,25 @@ impl Image {
         Ok(Self {
             width,
             height,
-            inner: Arc::new(ImageInner { data, ktx2: None }),
+            inner: Arc::new(ImageInner::Pixels(data)),
         })
     }
 
-    /// Creates an [`Image`] backed by a parsed [`Ktx2Image`] (`BCn`, `ETC2`,
-    /// `ASTC 4x4`, or uncompressed `RGBA8` with optional mipmap pyramid).
+    /// Creates an [`Image`] that holds a parsed [`Ktx2Image`] (`BCn`, `ETC2`,
+    /// `ASTC 4x4`, or uncompressed `RGBA8`, with the levels it carries).
     ///
-    /// Decodes mip 0 on the CPU once so `Image::data()` remains populated for
-    /// software fallbacks, while retaining the `KTX2` blocks and mip pyramid for
-    /// zero-copy GPU upload on adapters with matching compression support. A
-    /// decoded image has no levels of its own: the engine builds its chain when
-    /// a paint asks for [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium)
-    /// or higher.
+    /// Nothing is decoded here: the image holds the blocks alone
+    /// ([`ImageContent::Ktx2`]). The engine uploads them as they are where the
+    /// device has their format, and decodes each level for the upload where
+    /// it has not (ADR-0474). The image draws the levels it carries and no
+    /// others: unlike a decoded image, it gets no chain at
+    /// [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium).
     #[must_use]
     pub fn from_ktx2(ktx2: Ktx2Image) -> Self {
-        let width = ktx2.width();
-        let height = ktx2.height();
-        let rgba0 = ktx2
-            .decode_level_rgba8(0)
-            .unwrap_or_else(|| vec![0u8; (width as usize) * (height as usize) * 4]);
         Self {
-            width,
-            height,
-            inner: Arc::new(ImageInner {
-                data: rgba0,
-                ktx2: Some(Arc::new(ktx2)),
-            }),
+            width: ktx2.width(),
+            height: ktx2.height(),
+            inner: Arc::new(ImageInner::Ktx2(ktx2)),
         }
     }
 
@@ -215,11 +284,15 @@ impl Image {
         Ok(Self::from_ktx2(Ktx2Image::parse(bytes)?))
     }
 
-    /// The `KTX 2.0` compressed / pre-mipmapped payload, when constructed from one.
-    #[must_use]
+    /// What the image holds: RGBA8 pixels, or the blocks of a `KTX 2.0`
+    /// container that decode only where a reader asks for them.
     #[inline]
-    pub fn ktx2(&self) -> Option<&Ktx2Image> {
-        self.inner.ktx2.as_deref()
+    #[must_use]
+    pub fn content(&self) -> ImageContent<'_> {
+        match &*self.inner {
+            ImageInner::Pixels(bytes) => ImageContent::Pixels { bytes },
+            ImageInner::Ktx2(ktx2) => ImageContent::Ktx2(ktx2),
+        }
     }
 
     /// Returns the width of the image in pixels.
@@ -241,15 +314,6 @@ impl Image {
     #[must_use]
     pub fn size(&self) -> Size<f64> {
         Size::new(f64::from(self.width), f64::from(self.height))
-    }
-
-    /// Returns a reference to the pixel data.
-    ///
-    /// The data is in RGBA8 format (4 bytes per pixel, row-major order).
-    #[inline]
-    #[must_use]
-    pub fn data(&self) -> &[u8] {
-        &self.inner.data[..]
     }
 
     /// Returns a stable pointer-based identity for this image.

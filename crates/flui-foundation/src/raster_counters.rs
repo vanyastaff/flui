@@ -134,6 +134,15 @@ pub struct RasterCounters {
     /// scene drawn outside a frame, add to the next report; a settlement its
     /// window never reads (the window closed first) loses the work it carried.
     pub pipeline_builds: u32,
+    /// `KTX 2.0` levels decoded to RGBA8 on the CPU for an upload to a device
+    /// without their format (ADR-0474): context-wide work since the previous
+    /// report, counted as [`Self::pipeline_builds`] is. `0` while every
+    /// `KTX 2.0` image drawn uploads its blocks as they are.
+    pub ktx2_levels_decoded: u64,
+    /// `KTX 2.0` images refused at their upload because a level did not
+    /// decode, each once while frames keep drawing it: context-wide work since
+    /// the previous report, counted as [`Self::pipeline_builds`] is.
+    pub ktx2_images_refused: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
     pub glyph_atlas_occupancy_permille: u16,
@@ -164,6 +173,12 @@ impl core::ops::AddAssign for RasterCounters {
             .saturating_add(rhs.recording_cache_evictions);
         self.recording_cache_bytes = self.recording_cache_bytes.max(rhs.recording_cache_bytes);
         self.pipeline_builds = self.pipeline_builds.saturating_add(rhs.pipeline_builds);
+        self.ktx2_levels_decoded = self
+            .ktx2_levels_decoded
+            .saturating_add(rhs.ktx2_levels_decoded);
+        self.ktx2_images_refused = self
+            .ktx2_images_refused
+            .saturating_add(rhs.ktx2_images_refused);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
             .max(rhs.glyph_atlas_occupancy_permille);

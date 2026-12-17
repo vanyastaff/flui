@@ -680,6 +680,11 @@ fn value_contract() {
             ),
             #[cfg(feature = "serde")]
             (
+                "a_ktx2_image_round_trips_through_serde",
+                values::a_ktx2_image_round_trips_through_serde,
+            ),
+            #[cfg(feature = "serde")]
+            (
                 "a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend",
                 values::a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend,
             ),

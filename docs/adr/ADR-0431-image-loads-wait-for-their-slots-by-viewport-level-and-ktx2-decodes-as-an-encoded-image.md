@@ -6,6 +6,8 @@
   "Load slots are granted in admission order", the decode slot's "earliest-admitted" and "Priority
   among live loads is admission order". The slot counts, the reservation at admission and the
   work-conserving decoder stand.
+- **Superseded in part by:** [ADR-0474](ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md)
+  (§3: what an image built from a container holds, and where its levels decode).
 - **Related:** [ADR-0279](ADR-0279-image-loads-run-on-the-lanes-their-caller-holds.md) (the lanes a
   load runs on), [ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md) (one cache per UI
   runtime), [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (the size a
@@ -113,7 +115,8 @@ load slot, so the order the slots are granted is the order the lanes see.
 
 `Image::decode` and `Image::decode_at` recognise the `KTX 2.0` magic, check the header's
 `width * height * 4` against `MAX_DECODED_IMAGE_BYTES` before reading a level, and return
-`Image::from_ktx2`, which keeps the blocks and mip levels for the upload. A container keeps its
+`Image::from_ktx2`, which keeps the blocks and mip levels for the upload and no pixels; the texture
+cache decodes them only for a device without the format (ADR-0474). A container keeps its
 source size whatever the request asks: blocks do not reduce without being encoded again, and the
 source covers every request (ADR-0422 §4).
 
@@ -133,7 +136,7 @@ facade, makes `Ktx2Image::decode_level_rgba8` decode `BC7`, `ETC2` RGBA8 and `AS
 |---|---|---|
 | Rows shown when a fling over 10 000 rows stops | decode before every prefetched row, which follow by admission | `visible_rows_decode_first_after_a_fling_over_ten_thousand_rows` |
 | A shared load demoted by one subscriber | stays visible | `a_load_waits_at_the_highest_level_its_subscribers_ask_for` |
-| `KTX2` BC7, ETC2, ASTC through the cache | decoded at source size, blocks kept | `ktx2_assets_decode_on_the_lanes_at_their_own_size` |
+| `KTX2` BC7, ETC2, ASTC through the cache | parsed at source size, blocks kept | `ktx2_assets_decode_on_the_lanes_at_their_own_size` |
 | `Ktx2Format`s shown with the feature on lavapipe, CPU path forced | 3 of 3 within one level | `ktx2_block_formats_show_where_the_adapter_or_the_cpu_decodes_them` |
 | Default graph and sizes | `crates_linux` 270, `crates_wasm32` 170, no new crate in the default build | `perf/size.toml`, the `deps` and `size` jobs |
 
@@ -144,8 +147,6 @@ facade, makes `Ktx2Image::decode_level_rgba8` decode `BC7`, `ETC2` RGBA8 and `AS
   where the adapter has the format, and `BC1` RGB uploads natively when it decodes alike.
 - Bad, because up to `LOADS_PER_DECODE_THREAD` prefetch loads already holding load slots finish
   before a visible load admitted after them: nothing is preempted, as in Chrome.
-- Bad, because a container keeps its first level as RGBA8 beside its blocks, and the cache's budget
-  counts the RGBA8 bytes alone ([gaps](../gaps.md)).
 - Neutral, because the software decoder brings `paste`, a build-time proc-macro marked
   unmaintained (`deny.toml`, RUSTSEC-2024-0436), into feature builds only.
 

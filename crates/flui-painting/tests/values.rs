@@ -1399,12 +1399,56 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
     let wire = serde_json::to_value(&original).expect("an image serializes");
     let restored: Image = serde_json::from_value(wire).expect("a valid image deserializes");
     assert_eq!(restored.size(), original.size());
-    assert_eq!(restored.data(), original.data());
+    assert_eq!(
+        restored.content().pixel_bytes(),
+        original.content().pixel_bytes()
+    );
     let empty: Image = serde_json::from_value(
         serde_json::to_value(Image::default()).expect("an empty image serializes"),
     )
     .expect("a zero-sized image remains valid");
-    assert_eq!(empty.data(), [0_u8; 0]);
+    assert_eq!(empty.content().pixel_bytes(), Some(&[0_u8; 0][..]));
+}
+
+/// A `KTX 2.0` image serializes as its container and comes back as the same
+/// blocks, not as pixels; a payload naming both forms, neither, or a size its
+/// container does not have is refused.
+#[cfg(feature = "serde")]
+pub(crate) fn a_ktx2_image_round_trips_through_serde() {
+    use flui_painting::paint::{Image, ImageContent, Ktx2Format, Ktx2Image};
+
+    let red = [255_u8, 0, 0, 255].repeat(8 * 8);
+    let level_zero = Ktx2Image::compress_rgba8_to_bc1(8, 8, &red);
+    let level_one = Ktx2Image::compress_rgba8_to_bc1(4, 4, &red[..4 * 4 * 4]);
+    let container = Ktx2Image::encode(Ktx2Format::Bc1RgbaSrgb, 8, 8, &[level_zero, level_one])
+        .expect("two BC1 levels encode");
+    let original = Image::from_ktx2_bytes(&container).expect("the container parses");
+
+    let wire = serde_json::to_value(&original).expect("a KTX2 image serializes");
+    assert!(wire.get("data").is_none(), "no pixels are written: {wire}");
+    let restored: Image = serde_json::from_value(wire.clone()).expect("a KTX2 image deserializes");
+    let (ImageContent::Ktx2(restored), ImageContent::Ktx2(original)) =
+        (restored.content(), original.content())
+    else {
+        panic!("a KTX2 image comes back as blocks");
+    };
+    assert_eq!(restored, original);
+
+    let mut both = wire.clone();
+    both["data"] = serde_json::json!([0, 0, 0, 0]);
+    let mut neither = wire.clone();
+    neither
+        .as_object_mut()
+        .expect("an image serializes as a map")
+        .remove("ktx2");
+    let mut resized = wire;
+    resized["width"] = serde_json::json!(16);
+    for (case, rejected) in [("both", both), ("neither", neither), ("resized", resized)] {
+        assert!(
+            serde_json::from_value::<Image>(rejected).is_err(),
+            "{case} is refused"
+        );
+    }
 }
 
 pub(crate) fn cubic_resampler_validates_bounds_and_canonicalizes_negative_zero() {

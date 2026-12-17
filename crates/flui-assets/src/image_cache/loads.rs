@@ -89,7 +89,9 @@ use flui_foundation::IdMint;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::panic::{FirstPanic, drop_contained, payload_text};
 use flui_foundation::sync::CrossThreadMutex;
-use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_BYTES};
+use flui_painting::paint::{
+    DecodedImage, Image, ImageContent, ImageRequest, MAX_ENCODED_IMAGE_BYTES,
+};
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::file::read_bounded;
@@ -1997,9 +1999,10 @@ impl Future for ImageLoad {
     }
 }
 
-/// The bytes a kept entry holds against the budget: its pixels, the encoded
-/// bytes it keeps, and for a source in memory the encoded bytes its key
-/// keeps alive as long as the entry is kept.
+/// The bytes a kept entry holds against the budget: its pixels or, for a
+/// `KTX 2.0` image, the blocks of every level it holds in their place
+/// (ADR-0474), the encoded bytes it keeps, and for a source in memory the
+/// encoded bytes its key keeps alive as long as the entry is kept.
 fn charged(key: &SourceKey, entry: &Entry) -> usize {
     let held = match key {
         SourceKey::Memory(encoded) => encoded.bytes().len(),
@@ -2009,13 +2012,19 @@ fn charged(key: &SourceKey, entry: &Entry) -> usize {
         .encoded
         .as_ref()
         .map_or(0, |encoded| encoded.as_bytes().len());
-    entry
-        .decoded
-        .pixels
-        .data()
-        .len()
-        .saturating_add(kept)
-        .saturating_add(held)
+    let image = match entry.decoded.pixels.content() {
+        ImageContent::Pixels { bytes, .. } => bytes.len(),
+        ImageContent::Ktx2(ktx2) => ktx2
+            .levels()
+            .iter()
+            .map(|level| level.bytes().len())
+            .fold(0, usize::saturating_add),
+        // A form this crate does not name yet is charged its size as RGBA8.
+        _ => (entry.decoded.pixels.width() as usize)
+            .saturating_mul(entry.decoded.pixels.height() as usize)
+            .saturating_mul(4),
+    };
+    image.saturating_add(kept).saturating_add(held)
 }
 
 #[cfg(test)]
@@ -2197,5 +2206,36 @@ mod tests {
         );
         drop(decode_load);
         drop(held_decode);
+    }
+
+    /// A `KTX 2.0` entry is charged the blocks of its levels, which is all it
+    /// holds: 40 bytes for an 8 by 8 `BC1` image with two levels, not the
+    /// 256 its first level takes as RGBA8. A decoded entry is charged its pixels.
+    #[test]
+    fn the_image_cache_charges_a_ktx2_entry_its_blocks() {
+        use flui_painting::paint::{DecodedImage, Image, Ktx2Format, Ktx2Image};
+
+        let red = [255_u8, 0, 0, 255].repeat(8 * 8);
+        let levels = [
+            Ktx2Image::compress_rgba8_to_bc1(8, 8, &red),
+            Ktx2Image::compress_rgba8_to_bc1(4, 4, &red[..4 * 4 * 4]),
+        ];
+        let container =
+            Ktx2Image::encode(Ktx2Format::Bc1RgbaUnorm, 8, 8, &levels).expect("two levels encode");
+        let key = super::SourceKey::File(Arc::from(std::path::Path::new("red.ktx2")));
+        let charge = |pixels: Image| {
+            super::charged(
+                &key,
+                &super::Entry {
+                    decoded: DecodedImage::full(pixels),
+                    encoded: None,
+                },
+            )
+        };
+        assert_eq!(
+            charge(Image::from_ktx2_bytes(&container).expect("the container parses")),
+            32 + 8
+        );
+        assert_eq!(charge(Image::from_rgba8(8, 8, red)), 8 * 8 * 4);
     }
 }

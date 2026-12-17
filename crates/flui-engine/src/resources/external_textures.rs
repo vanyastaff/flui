@@ -288,6 +288,7 @@ impl ExternalTextureRegistry {
         };
         // Refuse before allocating: wgpu rejects these extents itself.
         check_frame_size(self.max_dimension, (frame.width(), frame.height()))?;
+        let pixels = frame_pixels(frame)?;
         let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("external texture frame"),
             size,
@@ -306,7 +307,7 @@ impl ExternalTextureRegistry {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            frame.data(),
+            pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * size.width),
@@ -708,6 +709,14 @@ fn check_frame_size(max_dimension: u32, (width, height): (u32, u32)) -> Result<(
     Ok(())
 }
 
+/// A CPU frame's RGBA8 pixels; a frame of `KTX 2.0` blocks is refused.
+fn frame_pixels(frame: &flui_painting::paint::Image) -> Result<&[u8]> {
+    frame
+        .content()
+        .pixel_bytes()
+        .ok_or_else(|| ExternalTextureError::Ktx2Frame.into())
+}
+
 /// A texture's newest image as a slot keeps it: a CPU frame to upload, or a
 /// producer's surface to import.
 #[derive(Clone, Debug)]
@@ -816,7 +825,9 @@ impl KeptTextures {
         let max_dimension = domain.device().limits().max_texture_dimension_2d;
         let mut first_error = None;
         for (id, frame) in frames {
-            match check_frame_size(max_dimension, (frame.width(), frame.height())) {
+            let checked = check_frame_size(max_dimension, (frame.width(), frame.height()))
+                .and_then(|()| frame_pixels(&frame).map(|_| ()));
+            match checked {
                 Ok(()) => {
                     self.waiting.insert(id, KeptFrame::Image(frame));
                 }
@@ -1062,6 +1073,52 @@ mod tests {
             kept.drawn.get(&id).map(drawn_size),
             Some((2, 2)),
             "the image kept for the next device is the drawn one"
+        );
+    }
+
+    /// A frame of `KTX2` blocks is refused when it is kept, as a frame of the
+    /// wrong size is: an external texture's upload takes RGBA8 pixels only,
+    /// and the texture keeps the frame it had.
+    ///
+    /// Red-check: keep the frame and its upload reads pixels it does not have.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_ktx2_frame_is_refused_as_an_external_texture() {
+        use flui_painting::paint::{Image, Ktx2Format, Ktx2Image};
+
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let domain = DeviceDomain::new(device, queue);
+        let id = TextureId::new(1);
+        let mut kept = KeptTextures::default();
+        let pixels = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+        kept.apply(
+            &domain,
+            flui_layer::TextureUpdates::from_frames(vec![(id, pixels)]),
+        )
+        .expect("a frame of pixels is kept");
+
+        let container = Ktx2Image::encode(Ktx2Format::Rgba8Unorm, 1, 1, &[[0_u8, 0, 255, 255]])
+            .expect("one level encodes");
+        let blocks = Image::from_ktx2_bytes(&container).expect("the container parses");
+        let refused = kept.apply(
+            &domain,
+            flui_layer::TextureUpdates::from_frames(vec![(id, blocks)]),
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(crate::error::Error::ExternalTexture(
+                    ExternalTextureError::Ktx2Frame
+                ))
+            ),
+            "{refused:?}"
+        );
+        let Some(KeptFrame::Image(waiting)) = kept.waiting.get(&id) else {
+            panic!("the frame of pixels still waits");
+        };
+        assert_eq!(
+            waiting.content().pixel_bytes(),
+            Some(&[255_u8, 0, 0, 255][..])
         );
     }
 

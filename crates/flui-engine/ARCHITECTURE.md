@@ -701,8 +701,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   the recording budget bounds tile work.
 - **KTX2 uploads** pick their format through `ktx2_native_format`
   ([ADR-0431](../../docs/adr/ADR-0431-image-loads-wait-for-their-slots-by-viewport-level-and-ktx2-decodes-as-an-encoded-image.md)).
-  A newly uploaded texture is marked used for its upload frame, and `TextureKey` separates
-  mipmapped standalone entries from atlas entries.
+  On a device without it the texture cache decodes each level for the upload and drops it once
+  written, and a level that does not decode stores a refusal under the image's key, which answers
+  every draw until a frame end finds it undrawn
+  ([ADR-0474](../../docs/adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md));
+  `RasterCounters::ktx2_levels_decoded` and `ktx2_images_refused` count both. A newly uploaded
+  texture is marked used for its upload frame, and `TextureKey` separates mipmapped standalone
+  entries from atlas entries.
 
 Readback families: `painter_images_and_offscreen_results_read_back_as_specified`,
 `gradients_read_back_as_specified`, `layer_effects_capture_as_specified`.

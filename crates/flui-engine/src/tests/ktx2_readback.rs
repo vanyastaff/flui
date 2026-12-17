@@ -1,13 +1,17 @@
 //! GPU readback and container validation tests for `KTX2` block-compressed textures,
-//! BC1 RGB vs RGBA 1-bit punchthrough alpha semantics, and ZLIB supercompression (`3`).
+//! BC1 RGB vs RGBA 1-bit punchthrough alpha semantics, and ZLIB supercompression (`3`); and
+//! what the texture cache decodes and refuses of a `KTX2` image on a device with and without
+//! its format (ADR-0474).
 
 use flui_foundation::geometry::Rect;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{Image, Ktx2Error, Ktx2Format, Ktx2Image, Paint},
+    paint::{Image, Ktx2DecodeError, Ktx2Error, Ktx2Format, Ktx2Image, Paint},
     styling::Color,
 };
+
+use crate::resources::texture_cache::{Ktx2Work, TextureCache, TextureLoadError};
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
@@ -362,4 +366,155 @@ fn ktx2_block_formats_show_where_the_adapter_or_the_cpu_decodes_them() {
             .all(|(shown, expected)| shown.abs_diff(expected) <= 1);
         assert!(close, "{case} (native: {native}): {shown:?} for {texel:?}");
     }
+}
+
+/// A texture cache on a noop device with `features`: what an upload decodes and refuses
+/// shows in its counts, with no GPU.
+fn cache_with(features: wgpu::Features) -> TextureCache {
+    let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
+    let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
+        crate::pipelines::PipelineDevice::uncached(&device),
+        crate::resources::texture_cache::IMAGE_TEXTURE_FORMAT,
+    );
+    TextureCache::new(device, queue, mipmaps)
+}
+
+/// An 8 by 8 image of `format` with two levels, every block of each `block`.
+fn two_level(format: Ktx2Format, block: &[u8]) -> Image {
+    let (block_width, block_height) = format.block_dimensions();
+    let level = |side: u32| block.repeat((side / block_width * (side / block_height)) as usize);
+    let encoded = Ktx2Image::encode(format, 8, 8, &[level(8), level(4)]).expect("encodes");
+    Image::from_ktx2_bytes(&encoded).expect("parses")
+}
+
+/// A `BC1` block in 3-colour mode whose texels all select index 3: a `BC1` RGB image of it
+/// decodes on the CPU on every device ([`ktx2_native_format`](crate::resources::texture_cache::ktx2_native_format)).
+const BC1_BLACK: [u8; 8] = [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+
+/// On a device with their format, `BC7` and `RGBA8` images upload their blocks over several
+/// frames at every quality and no level is decoded.
+#[test]
+fn a_ktx2_image_on_a_device_with_its_format_is_never_decoded() {
+    let mut cache = cache_with(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let images = [
+        two_level(Ktx2Format::Bc7RgbaUnorm, &bc7_red_block()),
+        two_level(Ktx2Format::Rgba8Unorm, &[255, 0, 0, 255]),
+    ];
+    for _frame in 0..3 {
+        for image in &images {
+            for mip_chain in [false, true] {
+                let cached = cache
+                    .load_image_with_options(image, mip_chain)
+                    .expect("the blocks upload");
+                assert_eq!(cached.mip_count, 2, "the image's own levels");
+            }
+        }
+        cache.end_frame_maintenance();
+    }
+    assert_eq!(cache.take_ktx2_work(), Ktx2Work::default());
+}
+
+/// On a device without their format, an upload decodes each level once, at any quality, and a
+/// later frame draws the texture it made.
+#[test]
+fn a_fallback_upload_decodes_each_level_once() {
+    let mut cache = cache_with(wgpu::Features::empty());
+    let images = [
+        two_level(Ktx2Format::Bc1RgbUnorm, &BC1_BLACK),
+        two_level(Ktx2Format::Bc1RgbaSrgb, &BC1_BLACK),
+    ];
+    for frame in 0..4 {
+        for image in &images {
+            for mip_chain in [false, true] {
+                let cached = cache
+                    .load_image_with_options(image, mip_chain)
+                    .expect("the decoded levels upload");
+                assert_eq!(cached.mip_count, 2, "frame {frame}: the image's own levels");
+            }
+        }
+        cache.end_frame_maintenance();
+        let decoded = if frame == 0 { 2 * 2 } else { 0 };
+        assert_eq!(
+            cache.take_ktx2_work(),
+            Ktx2Work {
+                levels_decoded: decoded,
+                images_refused: 0
+            },
+            "frame {frame}"
+        );
+    }
+}
+
+/// A `BC7` image on a device without `BC` decodes on the CPU only with
+/// `ktx2-software-decode`; without it the cache answers why, as `Ktx2DecodeError`, the load
+/// error of an encoded image being `ImageDecodeError`, and makes no texture.
+#[test]
+fn a_ktx2_without_a_cpu_decoder_is_refused_no_decoder() {
+    use crate::resources::texture_cache::TextureKey;
+
+    let mut cache = cache_with(wgpu::Features::empty());
+    let image = two_level(Ktx2Format::Bc7RgbaUnorm, &bc7_red_block());
+    let loaded = cache.load_image(&image).map(|cached| cached.mip_count);
+    if cfg!(feature = "ktx2-software-decode") {
+        assert_eq!(loaded, Ok(2));
+        assert_eq!(cache.take_ktx2_work().levels_decoded, 2);
+    } else {
+        assert_eq!(
+            loaded,
+            Err(TextureLoadError::Refused(Ktx2DecodeError::NoDecoder {
+                format: Ktx2Format::Bc7RgbaUnorm
+            }))
+        );
+        assert!(!cache.textures_contains_test(&TextureKey::from_image(&image)));
+        assert_eq!(
+            cache.take_ktx2_work(),
+            Ktx2Work {
+                levels_decoded: 0,
+                images_refused: 1
+            }
+        );
+    }
+}
+
+/// An image whose levels do not decode is refused once while frames keep drawing it, at any
+/// quality: one refusal counted and warned over 100 frames. A frame that does not draw it
+/// lets the refusal go, and the next draw tries once more.
+#[cfg(not(feature = "ktx2-software-decode"))]
+#[test]
+fn a_broken_ktx2_image_is_refused_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        crate::tests::support::EventCounter::new("ktx2_image_refused", Arc::clone(&warnings));
+    tracing::subscriber::with_default(subscriber, || {
+        let mut cache = cache_with(wgpu::Features::empty());
+        let image = two_level(Ktx2Format::Astc4x4RgbaUnorm, &[0_u8; 16]);
+        let refused = Err(TextureLoadError::Refused(Ktx2DecodeError::NoDecoder {
+            format: Ktx2Format::Astc4x4RgbaUnorm,
+        }));
+        for frame in 0..100 {
+            for mip_chain in [false, true] {
+                assert_eq!(
+                    cache
+                        .load_image_with_options(&image, mip_chain)
+                        .map(|cached| cached.mip_count),
+                    refused,
+                    "frame {frame}"
+                );
+            }
+            cache.end_frame_maintenance();
+        }
+        assert_eq!(cache.take_ktx2_work().images_refused, 1);
+        assert_eq!(warnings.load(Ordering::Relaxed), 1);
+
+        cache.end_frame_maintenance();
+        assert_eq!(
+            cache.load_image(&image).map(|cached| cached.mip_count),
+            refused
+        );
+        assert_eq!(cache.take_ktx2_work().images_refused, 1, "tried once more");
+        assert_eq!(warnings.load(Ordering::Relaxed), 2);
+    });
 }

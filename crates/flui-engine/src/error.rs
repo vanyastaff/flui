@@ -121,6 +121,10 @@ pub enum ExternalTextureError {
         /// The size of the chroma plane given, `None` for none.
         actual: Option<(u32, u32)>,
     },
+    /// A CPU frame is RGBA8 pixels: a frame that holds `KTX 2.0` blocks is
+    /// refused, as one of the wrong size is.
+    #[error("external texture frame holds KTX2 blocks, not RGBA8 pixels")]
+    Ktx2Frame,
     /// Dimensions exceed the receiving device's supported extent.
     #[error("external texture size {width}x{height} is invalid")]
     InvalidSize {

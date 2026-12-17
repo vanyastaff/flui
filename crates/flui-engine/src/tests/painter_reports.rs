@@ -327,3 +327,67 @@ fn a_skipped_frame_leaves_the_painters_work_to_the_next_report() {
         "the next frame that draws reports the reclaim's eviction"
     );
 }
+
+/// An 8 by 8 `KTX2` image of `format` with two levels, every block of each `block`.
+fn ktx2_image(
+    format: flui_painting::paint::Ktx2Format,
+    block: &[u8],
+) -> flui_painting::paint::Image {
+    use flui_painting::paint::{Image, Ktx2Image};
+
+    let (block_width, block_height) = format.block_dimensions();
+    let level = |side: u32| block.repeat((side / block_width * (side / block_height)) as usize);
+    let encoded = Ktx2Image::encode(format, 8, 8, &[level(8), level(4)]).expect("encodes");
+    Image::from_ktx2_bytes(&encoded).expect("parses")
+}
+
+/// A frame reports the `KTX2` levels its uploads decoded and the images they
+/// refused, and the frame after it neither. A `BC1` RGB image with a
+/// 3-colour block decodes on the CPU on every device; an `ASTC` image is
+/// refused on a device without `ASTC` in a build without
+/// `ktx2-software-decode`.
+///
+/// Red-check: leave `ktx2_levels_decoded` or `ktx2_images_refused` out of
+/// `PainterReports::report` and the frame reports none.
+#[test]
+fn a_frame_reports_the_ktx2_levels_it_decoded_and_the_images_it_refused() {
+    use flui_painting::paint::Ktx2Format;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let refuses_astc = cfg!(not(feature = "ktx2-software-decode"))
+        && !renderer
+            .context()
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC);
+    let mut capture = renderer
+        .retained_capture((SIDE, SIDE))
+        .expect("a capture of a positive size");
+    let decoded = ktx2_image(
+        Ktx2Format::Bc1RgbUnorm,
+        &[0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+    );
+    let refused = ktx2_image(Ktx2Format::Astc4x4RgbaUnorm, &[0_u8; 16]);
+    let mut canvas = Canvas::new();
+    canvas.draw_image(decoded, Rect::from_xywh(0.0, 0.0, 8.0, 8.0), None);
+    canvas.draw_image(refused, Rect::from_xywh(8.0, 0.0, 8.0, 8.0), None);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    draw(&mut capture, &scene);
+    let counters = capture.counters();
+    assert_eq!(
+        (counters.ktx2_levels_decoded, counters.ktx2_images_refused),
+        (2, u64::from(refuses_astc)),
+        "{counters:?}"
+    );
+    draw(&mut capture, &scene);
+    let counters = capture.counters();
+    assert_eq!(
+        (counters.ktx2_levels_decoded, counters.ktx2_images_refused),
+        (0, 0),
+        "the texture is kept and the refusal stands: {counters:?}"
+    );
+}

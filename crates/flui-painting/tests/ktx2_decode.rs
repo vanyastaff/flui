@@ -1,10 +1,12 @@
 //! A `KTX 2.0` container decodes through `Image::decode` and `Image::decode_at` like any
-//! encoded image, at its own size, with its blocks kept for the GPU; with the
-//! `ktx2-software-decode` feature its `BC7`, `ETC2` and `ASTC 4x4` levels decode to RGBA8 on the
-//! CPU too (ADR-0431).
+//! encoded image, at its own size, holding its blocks for the GPU and no pixels (ADR-0474);
+//! with the `ktx2-software-decode` feature its `BC7`, `ETC2` and `ASTC 4x4` levels decode to
+//! RGBA8 on the CPU when a reader asks (ADR-0431).
 
+use flui_foundation::testing::heap::HeapCounts;
 use flui_painting::paint::{
-    Image, ImageDecodeError, Ktx2Format, Ktx2Image, MAX_DECODED_IMAGE_BYTES,
+    Image, ImageContent, ImageDecodeError, Ktx2DecodeError, Ktx2Format, Ktx2Image,
+    MAX_DECODED_IMAGE_BYTES,
 };
 
 /// One `BC7` block in mode 6: both endpoints `(127, 0, 0, 127)` with p-bits set, so every
@@ -50,7 +52,10 @@ fn a_ktx2_container_decodes_at_its_own_size_with_its_blocks_kept() {
     for (case, format, block) in cases {
         let bytes = container(format, block);
         let image = Image::decode(&bytes).expect("a KTX2 container decodes");
-        assert_eq!(image.ktx2().map(Ktx2Image::format), Some(format), "{case}");
+        let ImageContent::Ktx2(ktx2) = image.content() else {
+            panic!("{case}: the image holds its blocks, not pixels");
+        };
+        assert_eq!(ktx2.format(), format, "{case}");
         assert_eq!((image.width(), image.height()), (4, 4), "{case}");
 
         let mut asked = Vec::new();
@@ -71,6 +76,89 @@ fn a_ktx2_container_decodes_at_its_own_size_with_its_blocks_kept() {
             "{case}: blocks keep the source size whatever is asked"
         );
     }
+}
+
+/// A `KTX 2.0` image holds its blocks and nothing decoded from them: what a load keeps of a
+/// 64 by 64 `BC1` container is its 2048 bytes of blocks and their bookkeeping, not the
+/// 16 KiB its first level takes as RGBA8, and building the image from parsed blocks allocates
+/// only the shared handle.
+#[test]
+fn a_ktx2_image_holds_no_pixels() {
+    const SIDE: u32 = 64;
+    let red = [255_u8, 0, 0, 255].repeat((SIDE * SIDE) as usize);
+    let blocks = Ktx2Image::compress_rgba8_to_bc1(SIDE, SIDE, &red);
+    let block_bytes = blocks.len() as u64;
+    assert_eq!(block_bytes, 2048);
+    let container =
+        Ktx2Image::encode(Ktx2Format::Bc1RgbaUnorm, SIDE, SIDE, &[blocks]).expect("encodes");
+
+    let (loaded, image) = HeapCounts::during(|| Image::decode(&container));
+    let image = image.expect("the container decodes");
+    assert!(
+        matches!(image.content(), ImageContent::Ktx2(_)),
+        "the image holds blocks"
+    );
+    let pixel_bytes = u64::from(SIDE * SIDE * 4);
+    assert!(
+        loaded.live_bytes < block_bytes + 512,
+        "a load keeps {} bytes for {block_bytes} bytes of blocks ({pixel_bytes} as RGBA8)",
+        loaded.live_bytes
+    );
+
+    let parsed = Ktx2Image::parse(&container).expect("parses");
+    let (built, image) = HeapCounts::during(|| Image::from_ktx2(parsed));
+    assert_eq!(
+        built.allocations, 1,
+        "the shared handle alone: {} bytes",
+        built.allocated_bytes
+    );
+    assert!(built.allocated_bytes < 512, "{built:?}");
+    drop(image);
+}
+
+/// A display list's fingerprint reads a `KTX 2.0` image's blocks: two images parsed from
+/// equal containers fingerprint alike, one changed block or another format changes it, and a
+/// level's blocks equal to an RGBA8 image's pixels do not make the two images alike.
+#[test]
+fn a_ktx2_fingerprint_follows_its_blocks() {
+    use flui_foundation::geometry::Rect;
+    use flui_painting::Canvas;
+
+    let fingerprint = |image: Image| {
+        let mut canvas = Canvas::new();
+        canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 8.0, 8.0), None);
+        canvas.finish().fingerprint()
+    };
+    let image = |format: Ktx2Format, blocks: &[u8]| {
+        Image::from_ktx2_bytes(&Ktx2Image::encode(format, 4, 4, &[blocks]).expect("encodes"))
+            .expect("parses")
+    };
+    let block = bc7_red_block();
+    let mut changed = block.clone();
+    changed[15] ^= 1;
+
+    let base = fingerprint(image(Ktx2Format::Bc7RgbaUnorm, &block));
+    assert_eq!(
+        base,
+        fingerprint(image(Ktx2Format::Bc7RgbaUnorm, &block)),
+        "equal blocks in two allocations"
+    );
+    assert_ne!(
+        base,
+        fingerprint(image(Ktx2Format::Bc7RgbaUnorm, &changed)),
+        "one changed block"
+    );
+    assert_ne!(
+        base,
+        fingerprint(image(Ktx2Format::Bc7RgbaSrgb, &block)),
+        "the same blocks in another format"
+    );
+    let texels = [7_u8; 64];
+    assert_ne!(
+        fingerprint(image(Ktx2Format::Rgba8Unorm, &texels)),
+        fingerprint(Image::from_rgba8(4, 4, texels.to_vec())),
+        "RGBA8 blocks and equal pixels are two images"
+    );
 }
 
 #[test]
@@ -156,9 +244,21 @@ fn block_formats_decode_on_the_cpu_as_the_feature_says() {
             "{case}"
         );
         if cfg!(feature = "ktx2-software-decode") {
-            assert_eq!(decoded, Some(texel.repeat(16)), "{case}");
+            assert_eq!(decoded, Ok(texel.repeat(16)), "{case}");
         } else {
-            assert_eq!(decoded, None, "{case}");
+            assert_eq!(
+                decoded,
+                Err(Ktx2DecodeError::NoDecoder { format }),
+                "{case}"
+            );
         }
+        assert_eq!(
+            ktx2.decode_level_rgba8(1),
+            Err(Ktx2DecodeError::NoLevel {
+                level: 1,
+                levels: 1
+            }),
+            "{case}: a level the image does not carry"
+        );
     }
 }
