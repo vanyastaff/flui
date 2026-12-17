@@ -108,11 +108,6 @@ impl PreparedClears {
         draws: Vec::new(),
     };
 
-    /// Whether there is no clear to draw.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.draws.is_empty()
-    }
-
     /// Draws every clear into `pass`, each a triangle over the attachment
     /// under its own scissor, after whatever the pass drew before.
     pub(crate) fn draw(&self, pass: &mut CountedPass<'_>) {

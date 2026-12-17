@@ -167,7 +167,8 @@ pub struct SlotConfig {
     /// (ADR-0347).
     pub frame_latency: FrameLatency,
     /// Whether the window can draw a material behind its content: its
-    /// capabilities report one on this platform. A window slot then asks its
+    /// capabilities report the material available, on this platform, device
+    /// and host. A window slot then asks its
     /// surface for premultiplied alpha, chosen once when the surface is
     /// attached, so a transparent background shows the material (ADR-0469
     /// §3). An offscreen slot ignores it.

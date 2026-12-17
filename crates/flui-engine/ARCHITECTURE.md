@@ -876,20 +876,29 @@ and a glyph run is a primitive family of the segment.
   §2): `frame::clear::ClearColor` is the version's `SceneBackground` as the target shows it,
   `(0, 0, 0, 0)` for a transparent background on a premultiplied surface or an offscreen texture
   and the fallback colour on any other surface. The full clear, the offscreen and headless
-  clears and the present blits read it. A pass of a partial frame clears its rect with a draw of
-  blending off, so a transparent background needs no dual-source blending, and every such clear
-  is drawn in the pass that seeds the 4x target from the retained image, so a partial frame
-  opens no pass for it: the region's rects are disjoint, so clearing them all before any content
-  equals clearing each as its pass opens (`damage::begin_partial`, `replay::background_clear`,
-  `GpuReplay::seed_msaa`; `a_frame_counts_the_gpu_work_it_encodes`,
+  clears and a window's present blit read it; a render or a test or bench blit with no scene's
+  version clears to `ClearColor::default`, white. A partial frame clears each damage rect with
+  one triangle over the attachment under the rect's scissor, blending off, so a transparent
+  background needs no dual-source blending, and every such clear is drawn in the pass that
+  seeds the 4x target from the retained image, so a partial frame opens no pass for it: the
+  region's rects are disjoint, so clearing them all before any content equals clearing each as
+  its pass opens. The seed pass resolves into the destination when no item follows, or when the
+  first item does not open a pass that resolves before it reads the destination
+  (`replay::first_pass_resolves_before_a_read`), so a backdrop or a destination-reading blend
+  inside a cleared rect reads the background (`damage::begin_partial`,
+  `replay::background_clear`, `GpuReplay::seed_msaa`; `a_frame_counts_the_gpu_work_it_encodes`,
   `transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
-  `opaque_background_and_headless_default`). A version that names no background clears white.
+  `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`,
+  `a_destination_reading_first_draw_sees_the_damage_cleared`,
+  `opaque_background_and_headless_default`).
 - **A window slot chooses its surface's alpha mode at attach** (ADR-0469 §3): `PreMultiplied`
-  for a window that can draw a material (`SlotConfig::may_show_material`) on a surface offering
-  it, else `Opaque` when offered, else `Auto`, never `Inherit` or `PostMultiplied`
+  for a window whose material is available now (`SlotConfig::may_show_material`, which the app
+  runner sets from `capabilities.material().is_available()`) on a surface offering it, else
+  `Opaque` when offered, else `Auto`, never `Inherit` or `PostMultiplied`
   (`alpha_mode_is_chosen_at_attach`). A transparent background on any other mode clears to its
-  fallback and logs `background_downgraded` once per attached surface
-  (`downgraded_transparent_clears_to_fallback_once`).
+  fallback and logs `background_downgraded` once per attached surface, reset when the surface is
+  released (`downgraded_transparent_clears_to_fallback_once`,
+  `a_window_clears_its_frames_to_the_background_its_surface_can_show`).
 - **Damage rounds outward** by a pixel for anti-aliasing (`DamageRect::try_covering`).
 - **A lent scene repaints in full.** `RasterExecutor::render_immediate` renders a scene no
   producer accounted for, invalidates the target and makes the next frame full, since the owner

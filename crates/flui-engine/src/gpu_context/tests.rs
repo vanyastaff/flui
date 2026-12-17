@@ -4631,8 +4631,20 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
     };
 
     for (material, alpha_modes, chosen, cleared, warnings) in [
-        (true, vec![Opaque, PreMultiplied], PreMultiplied, [0.0; 4], 0),
-        (false, vec![Opaque, PreMultiplied], Opaque, [0.0, 0.0, 0.0, 1.0], 2),
+        (
+            true,
+            vec![Opaque, PreMultiplied],
+            PreMultiplied,
+            [0.0; 4],
+            0,
+        ),
+        (
+            false,
+            vec![Opaque, PreMultiplied],
+            Opaque,
+            [0.0, 0.0, 0.0, 1.0],
+            2,
+        ),
     ] {
         let (mut context, factory) = noop_context();
         let shown = Arc::new(FakeWindow::new(7));
@@ -4648,7 +4660,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
         } else {
             window
         };
-        window.offered = offer(alpha_modes.clone());
+        window.offered = offer(alpha_modes);
         let slot = crate::executor::SlotMint::default()
             .mint()
             .expect("a slot id");
@@ -4657,10 +4669,8 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
             .expect("the slot's index is free");
 
         let count = Arc::new(AtomicUsize::new(0));
-        let subscriber = crate::tests::support::EventCounter::new(
-            "background_downgraded",
-            Arc::clone(&count),
-        );
+        let subscriber =
+            crate::tests::support::EventCounter::new("background_downgraded", Arc::clone(&count));
         let mut frame = drawn_frame();
         let clears = tracing::subscriber::with_default(subscriber, || {
             let mut clears = Vec::new();

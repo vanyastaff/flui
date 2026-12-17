@@ -18,12 +18,14 @@ use flui_widgets::{AnimatedBuilder, SizedBox};
 const FRAME: Duration = Duration::from_millis(16);
 
 fn background(host: &HeadlessHost) -> Option<SceneBackground> {
-    host.sink().version().map(|version| version.background())
+    host.sink()
+        .version()
+        .map(flui_layer::SceneVersion::background)
 }
 
 /// The colour a view was first given is the window's from the first frame;
-/// a new colour is the next frame's, an equal one changes nothing, and none
-/// leaves the window's colour as it is.
+/// a new colour is the next frame's, and none leaves the window's colour as
+/// it is.
 ///
 /// Red-check: drop `init_state`'s apply and the first frame clears to white;
 /// drop the apply in `did_update_view` and the second colour never reaches

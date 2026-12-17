@@ -1045,6 +1045,10 @@ fn theme_and_app_contracts() {
             material_app::a_material_app_holds_its_themes_by_reference,
         ),
         (
+            "material_app::the window clears to the theme surface",
+            material_app::the_window_clears_to_the_theme_surface,
+        ),
+        (
             "material_app::two presentations resolve different themes simultaneously",
             material_app::two_presentations_resolve_different_themes_simultaneously,
         ),

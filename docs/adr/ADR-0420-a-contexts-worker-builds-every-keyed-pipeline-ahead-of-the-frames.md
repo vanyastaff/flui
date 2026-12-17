@@ -302,7 +302,8 @@ Failure paths:
   nothing lets a keyed pipeline go: a critical memory trim lets go the presentation pipelines
   and an application's program pipelines only (option 8; `docs/gaps.md`).
 - Bad, because a frame that draws a deferred pipeline before the worker reaches it still builds
-  it. The list's order (clip masks, isolation, `Plus`) puts the likeliest first by judgement,
+  it. The list's order (the background clear a window's first partial frame draws, clip masks,
+  isolation, `Plus`) puts the likeliest first by judgement,
   and a draw through the isolated path could stand in for a blend mode not yet built (option 5).
 - Bad, because the first frame of a format waits for all 37 pipelines of its first set, where
   Impeller's waits for the ones it draws with (option 3), and that wait is in no counter.

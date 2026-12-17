@@ -3514,6 +3514,8 @@ fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
         WindowOptions,
     };
 
+    use crate::app::runner::window_routes::OpenRouted as _;
+
     let material = WindowCommand::SetMaterial(WindowMaterial::System);
     for (absence, shows) in [
         (None, true),
@@ -3525,10 +3527,12 @@ fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
             Some(absence) => WindowCapabilities::ALL.unavailable(&material, absence),
             None => WindowCapabilities::ALL,
         };
-        let window: std::rc::Rc<dyn PlatformWindow> = flui_native::testing::HeadlessPlatform::new()
-            .with_window_capabilities(parts.publish().expect("a publication is left"))
-            .open_routed(WindowOptions::default())
-            .expect("a headless window opens");
+        let window: std::rc::Rc<dyn flui_native::HostWindow> =
+            flui_native::testing::HeadlessPlatform::new()
+                .with_window_capabilities(parts.publish().expect("a publication is left"))
+                .open_routed(WindowOptions::default())
+                .expect("a headless window opens");
+        let window: std::rc::Rc<dyn PlatformWindow> = window;
         let config = super::slot_lifecycle::slot_config(
             window.as_ref(),
             (

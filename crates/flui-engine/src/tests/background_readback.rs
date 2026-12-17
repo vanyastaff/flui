@@ -132,8 +132,16 @@ fn transparent_background_clears_alpha_zero_on_full_and_partial_frames() {
         ],
         &[],
     );
-    assert_eq!(px(&frames.full, 2, 2), [0; 4], "the full clear writes alpha 0");
-    assert_eq!(px(&frames.full, 12, 12), [255, 0, 0, 255], "the square is drawn");
+    assert_eq!(
+        px(&frames.full, 2, 2),
+        [0; 4],
+        "the full clear writes alpha 0"
+    );
+    assert_eq!(
+        px(&frames.full, 12, 12),
+        [255, 0, 0, 255],
+        "the square is drawn"
+    );
     for (x, y) in [(8, 8), (12, 12), (19, 19)] {
         assert_eq!(
             px(&frames.partial, x, y),

@@ -215,6 +215,18 @@ pub(crate) fn presentation_window(
         .with_gesture_profiles(flui_interaction::gesture::GestureProfiles::preset(platform))
 }
 
+/// [`presentation_window`] with what the application's configuration asks of
+/// every window it opens: its pointer resampling and the colour its frames
+/// clear to (ADR-0469 §1). Each runner builds its window through it.
+pub(crate) fn configured_presentation_window(
+    host: Rc<dyn flui_native::HostWindow>,
+    config: &crate::app::AppConfig,
+) -> crate::app::presentation::PresentationWindow {
+    presentation_window(host)
+        .with_pointer_resampling(config.pointer_resampling)
+        .with_background(config.background)
+}
+
 /// The window a deferred open built, taken on the owner thread, which is the
 /// only one that reaches it (ADR-0254 §4): one that closed before it could be
 /// installed is a failure of its open.
@@ -952,6 +964,72 @@ mod tests {
         );
     }
 
+    /// Keeps the background of each scene a frame published.
+    struct Backgrounds(std::rc::Rc<std::cell::RefCell<Vec<flui_layer::SceneBackground>>>);
+
+    impl flui_runtime::sink::FrameSink for Backgrounds {
+        fn surface_size(&mut self) -> (u32, u32) {
+            (40, 40)
+        }
+
+        fn submit(
+            &mut self,
+            _epoch: flui_foundation::FrameEpoch,
+            publication: flui_layer::ScenePublication,
+        ) -> flui_runtime::sink::SubmitVerdict {
+            self.0.borrow_mut().push(publication.scene.background());
+            flui_runtime::sink::SubmitVerdict::Presented
+        }
+    }
+
+    /// The colour an application configures is the one its window's first
+    /// frame clears to, through the window every runner builds.
+    ///
+    /// Red-check: drop `with_background` from
+    /// `configured_presentation_window` and the frame clears to white.
+    fn a_configured_background_is_the_first_frame_s() {
+        let platform = flui_native::testing::HeadlessPlatform::new();
+        let published = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&published);
+        let _clear_guard = OwnerHostClearGuard::arm();
+        Box::new(platform)
+            .run_raising(crate::app::runner::app_handler(move |owner| {
+                install_owner_platform(owner);
+                let window = with_owner_platform(|owner| {
+                    owner.open_routed(flui_platform::WindowOptions::default())
+                })
+                .expect("BUG: install_owner_platform just ran above")
+                .and_then(flui_native::WindowOpen::try_ready)
+                .expect("headless open_window is always Ready");
+                let config = crate::app::AppConfig::default()
+                    .background(flui_painting::styling::OpaqueColor::BLACK);
+                let mut ui_runtime = host::build_ui_runtime(
+                    configured_presentation_window(Rc::clone(&window), &config),
+                    1.0,
+                )
+                .expect("ui_runtime");
+                host::attach_window_control(
+                    &ui_runtime,
+                    &(window as Rc<dyn flui_platform::PlatformWindow>),
+                );
+                ui_runtime
+                    .attach_root_widget(&flui_widgets::SizedBox::shrink())
+                    .expect("mount");
+                let _ = ui_runtime.pump(
+                    &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
+                    &mut Backgrounds(std::rc::Rc::clone(&seen)),
+                );
+                Ok(())
+            }))
+            .expect("headless run");
+        assert_eq!(
+            published.borrow().first(),
+            Some(&flui_layer::SceneBackground::Opaque(
+                flui_painting::styling::OpaqueColor::BLACK
+            )),
+        );
+    }
+
     #[test]
     fn runner_bootstrap_matrix() {
         crate::table_test::run_table(
@@ -960,6 +1038,7 @@ mod tests {
                 ("desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it", desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it as fn()),
                 ("owner_platform_host_panic_in_on_ready_still_clears", owner_platform_host_panic_in_on_ready_still_clears as fn()),
                 ("presentation_window_hands_a_pull_window_s_host_to_its_presentation", presentation_window_hands_a_pull_window_s_host_to_its_presentation as fn()),
+                ("a_configured_background_is_the_first_frame_s", a_configured_background_is_the_first_frame_s as fn()),
             ],
         );
     }

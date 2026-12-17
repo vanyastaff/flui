@@ -97,9 +97,7 @@ where
             }
         };
         routes.adopt(&host);
-        let presentation_window = super::presentation_window(host)
-            .with_pointer_resampling(config.pointer_resampling)
-            .with_background(config.background);
+        let presentation_window = super::configured_presentation_window(host, &config);
         let window = std::rc::Rc::clone(presentation_window.window());
 
         // 3. Mount root widget at the LOGICAL size; the paint root's DPR

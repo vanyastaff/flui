@@ -150,9 +150,8 @@ where
             }
         };
         routes.adopt(&host);
-        let presentation_window = super::presentation_window(std::rc::Rc::clone(&host))
-            .with_pointer_resampling(config.pointer_resampling)
-            .with_background(config.background);
+        let presentation_window =
+            super::configured_presentation_window(std::rc::Rc::clone(&host), &config);
         let window = std::rc::Rc::clone(presentation_window.window());
 
         // 2. The window's measured geometry; its GPU slot is attached once

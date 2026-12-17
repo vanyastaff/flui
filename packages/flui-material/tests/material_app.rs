@@ -323,3 +323,38 @@ pub fn a_material_app_holds_its_themes_by_reference() {
         "MaterialApp is {size} bytes; a theme slot held by value makes it ~53 KB"
     );
 }
+
+/// The window a `MaterialApp` is presented in clears to its theme's surface,
+/// the colour a `Scaffold` paints by default, so a dark theme shows no white
+/// frame; a translucent surface leaves the window's own colour (ADR-0469 §1).
+///
+/// Red-check: hand `WindowBackground` no colour in `MaterialApp::build` and
+/// the dark row's frame clears to white.
+pub fn the_window_clears_to_the_theme_surface() {
+    use flui_layer::SceneBackground;
+    use flui_sdk::painting::styling::OpaqueColor;
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+
+    let cleared_to = |theme: ThemeData| {
+        let app = MaterialApp::new(SizedBox::shrink()).theme(theme);
+        let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
+        host.attach(&app).expect("a fresh window");
+        let _ = host.pump(Duration::from_millis(16));
+        host.sink()
+            .version()
+            .expect("the first frame published a version")
+            .background()
+    };
+
+    let dark = ThemeData::dark();
+    let surface = OpaqueColor::try_new(dark.color_scheme.surface).expect("an opaque surface");
+    assert_eq!(cleared_to(dark), SceneBackground::Opaque(surface));
+
+    let mut translucent = ThemeData::dark();
+    translucent.color_scheme.surface = Color::from_argb(0x8010_2030);
+    assert_eq!(
+        cleared_to(translucent),
+        SceneBackground::default(),
+        "a translucent surface leaves the window's colour"
+    );
+}

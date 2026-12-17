@@ -487,7 +487,10 @@ fn the_background_hook_may_reach_its_source() {
         source.on_background_change(move || {
             let source = again.upgrade().expect("the source is open");
             reader.set(Some(source.scene_background()));
-            source.handle().set_background(OpaqueColor::BLACK).expect("open");
+            source
+                .handle()
+                .set_background(OpaqueColor::BLACK)
+                .expect("open");
             source.on_background_change(|| {});
         });
     })));
