@@ -113,7 +113,8 @@ clipped to the image) into a staging buffer created for that request. It does th
 submission of its own, then calls `map_async`. No frame is drawn. A hidden, minimised or occluded
 slot answers the same way, since its image stays valid.
 - **No valid retained image:** the slot answers `NoImage`. The owner may then ask for one frame
-  with `keep_image`, a field of the frame request that makes that frame's plan retained, and send
+  with `keep_image`, a field of the frame request that makes that frame a full draw into the
+  retained image, marked valid as any retained frame is, and send
   the request again, once.
 - **Too large:** a copy whose bytes pass `MAX_SNAPSHOT_BYTES` (64 MiB) answers `TooLarge`.
 - **The pixels:** the working image, RGBA8 sRGB or, under a wide grant, `Rgba16Float` extended
@@ -134,7 +135,8 @@ device without waiting.
 ### §4. The protocol
 
 `window.screenshot` sends a request with its region converted from logical to device pixels at
-the window's scale, rounded out. The runtime encodes the pixels as 8-bit sRGB, clipping each
+the window's scale, rounded out; a region of zero area after that answers `invalid_argument`
+before anything is sent. The runtime encodes the pixels as 8-bit sRGB, clipping each
 extended channel as ADR-0470 does for a narrow target, and answers with
 `CaptureSource::Presented`, whose doc becomes "the working image of the last presented frame".
 - `NoImage` after the one retry, and `DeviceLost`, answer the protocol's `gone` error with the
@@ -142,6 +144,15 @@ extended channel as ADR-0470 does for a narrow target, and answers with
 - The headless host draws no pixels and keeps answering `NotSupported`.
 - A later record decides `window.rendered_screenshot`, layer snapshots and drag images, and the
   gaps entry "No engine snapshot for drag images" stays until then.
+
+### Targets
+
+| Target | Bar | Held by |
+|---|---|---|
+| Frames drawn to answer a window with a valid retained image | 0 | `a_window_snapshot_copies_the_last_presented_frame` |
+| Waits on the owner and raster threads | none: the request and the drain return at once | `an_idle_executor_completes_a_pending_map` |
+| Answer of a 1920 by 1080 RGBA8 copy on an idle executor | within 50 ms on the Linux CI host | `an_idle_executor_completes_a_pending_map` |
+| Staging memory per window | at most four buffers of `MAX_SNAPSHOT_BYTES` | `a_fifth_pending_snapshot_is_refused_busy` |
 
 ### Consequences
 
