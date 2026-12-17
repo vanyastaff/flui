@@ -647,9 +647,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   of `SampleAttachments` (`resources/sample_attachments.rs`: shared by size and format, dropped
   after `IDLE_EVICTION_FRAMES` idle frames, at most `MULTISAMPLE_ATTACHMENT_BYTES`) that clears,
   resolves into the target's image and is discarded; a pass that loads is seeded from a copy of
-  the image. A format without four samples and resolve, a view-only target asked to load, a seed
-  scratch or an attachment the caches refuse draw the pass at `One` and count
-  `GpuWork::sample_downgrades`. Every other pass draws at `One`, and a pipeline is found by its
+  the image. A format without four samples and resolve, a view-only target asked to load or an
+  attachment the cache refuses draws the pass at `One` and counts `GpuWork::sample_downgrades`;
+  the prepared budget's refusal of a seed scratch the pool creates refuses the frame, as for
+  every prepared resource. Every other pass draws at `One`, and a pipeline is found by its
   `PipelineKey` and the pass's `Samples` (ADR-0454; `every_run_kind_draws_in_a_four_sample_pass`,
   `path_coverage_readback.rs`).
 - **Reflected and scaled bounds stay local.** The baked rectangle route needs a positive

@@ -101,8 +101,20 @@ impl RenderTarget<'_> {
     /// # Errors
     ///
     /// The prepared budget's refusal of a seed scratch the texture pool has
-    /// to create (`Budget`, `Backpressure`, `Unavailable`): the frame is
-    /// refused and retried, as for every other prepared resource.
+    /// to create: every error of `GpuResources::reserve_prepared`, as for
+    /// every other prepared resource. Over the budget is
+    /// [`Error::PreparedResourceLimit`] and an overflow
+    /// [`Error::PreparedResourceOverflow`], which drop the frame; submitted
+    /// work still holding the budget is [`Error::GpuBackpressure`], which the
+    /// next frame retries; a closing or lost device is
+    /// [`Error::GpuUnavailable`]. A refusal is not a downgrade: a one-sample
+    /// draw into a retained target would keep its aliased edges once the
+    /// budget frees.
+    ///
+    /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
+    /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
+    /// [`Error::GpuBackpressure`]: crate::error::Error::GpuBackpressure
+    /// [`Error::GpuUnavailable`]: crate::error::Error::GpuUnavailable
     pub(crate) fn begin_pass<'e>(
         &self,
         encoder: &'e mut FrameEncoder,
@@ -163,9 +175,10 @@ impl RenderTarget<'_> {
     /// The four-sample attachment of a pass on this target and the seed it
     /// draws first when the pass loads, or the reason four samples cannot be
     /// served. The seed scratch is reserved against the prepared budget only
-    /// once the attachment is granted, and only when the pool creates it: a
-    /// scratch taken back from the pool was reserved by the pass that
-    /// created it.
+    /// once the attachment is granted, and only when the pool creates it:
+    /// the budget charges a creation, and a texture already in the pool,
+    /// whichever user created it, is outside the budget, as the pool is
+    /// (`device/domain.rs`).
     fn four_sample_attachment(
         &self,
         encoder: &mut FrameEncoder,

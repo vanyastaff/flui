@@ -117,6 +117,19 @@ pub(crate) fn try_test_device_and_queue(
 pub(crate) fn try_timestamp_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_device_with_features(label, wgpu::Features::TIMESTAMP_QUERY)
+}
+
+/// A device with `features`; `None` without an adapter (as
+/// [`try_test_device_and_queue`]). An adapter that offers not all of them is
+/// skipped with the reason printed, `FLUI_REQUIRE_GPU` or not: a feature is
+/// optional on every backend, so its absence is a capability the host lacks,
+/// not an unavailable GPU.
+#[cfg(feature = "testing")]
+pub(crate) fn try_device_with_features(
+    label: &str,
+    features: wgpu::Features,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let adapter = match request_test_adapter() {
         Ok(adapter) => adapter,
         Err(error) => {
@@ -124,26 +137,23 @@ pub(crate) fn try_timestamp_device_and_queue(
             return None;
         }
     };
-    if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+    if !adapter.features().contains(features) {
         let info = adapter.get_info();
-        let reason = format!(
-            "{label}: the adapter {:?} offers no TIMESTAMP_QUERY",
+        // `TIMESTAMP_QUERY` is never listed by an OpenGL ES context or a
+        // virtual adapter such as the macOS runner's "Apple Paravirtual
+        // device".
+        eprintln!(
+            "skipping {label}: the adapter {:?} offers not all of {features:?}",
             info.name
         );
-        // `TIMESTAMP_QUERY` is optional on every backend: an OpenGL ES
-        // context never lists it, and neither does a virtual adapter such
-        // as the macOS runner's "Apple Paravirtual device". A GPU that works
-        // but lacks it is a capability the host lacks, not an unavailable
-        // GPU, so `FLUI_REQUIRE_GPU` does not turn it into a failure.
-        eprintln!("skipping {reason}");
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
-        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        required_features: features,
         ..Default::default()
     }))
-    .expect("an adapter that offers TIMESTAMP_QUERY gives a device with it");
+    .expect("an adapter that offers the features gives a device with them");
     Some((Arc::new(device), Arc::new(queue)))
 }
 

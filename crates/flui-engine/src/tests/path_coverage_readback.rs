@@ -1,11 +1,11 @@
 //! GPU readback and frame-work confirmation tests for 4x MSAA on 2D content
 //! targets (ADR-0454, T1).
 
-use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{BlendMode, DashPattern, Paint, Path, PathFillType},
+    paint::{BlendMode, DashPattern, Paint, Path, PathFillType, Shader, TileMode},
     styling::Color,
 };
 
@@ -310,7 +310,16 @@ fn thin_strokes_follow_the_stroke_rule() {
     let bounds = Rect::from_xywh(32.0 - radius, 10.0, 2.0 * radius, 2.0 * radius);
     let mut dashed = paint.clone();
     dashed.dash_pattern = Some(DashPattern::new(vec![1000.0, 1.0], 0.0));
-    let shapes: [(&str, ShapeDraw<'_>); 5] = [
+    // A shader over the stroke takes the gradient branch of an oval and an
+    // arc; black at both stops keeps its change that of the solid stroke.
+    let shaded = paint.clone().with_shader(Shader::linear_gradient(
+        Offset::new(0.0, 0.0),
+        Offset::new(64.0, 0.0),
+        vec![Color::BLACK, Color::BLACK],
+        None,
+        TileMode::Clamp,
+    ));
+    let shapes: [(&str, ShapeDraw<'_>); 8] = [
         (
             "line",
             Box::new(|canvas| {
@@ -338,6 +347,33 @@ fn thin_strokes_follow_the_stroke_rule() {
                     0.4,
                     false,
                     &paint,
+                );
+            }),
+        ),
+        (
+            "rounded rect",
+            Box::new(|canvas| {
+                canvas.draw_rrect(
+                    RRect::from_rect_xy(Rect::from_ltrb(8.0, 10.0, 56.0, 20.0), 4.0, 2.0),
+                    &paint,
+                );
+            }),
+        ),
+        (
+            "shaded oval",
+            Box::new(|canvas| {
+                canvas.draw_oval(bounds, &shaded);
+            }),
+        ),
+        (
+            "shaded arc",
+            Box::new(|canvas| {
+                canvas.draw_arc(
+                    bounds,
+                    -std::f64::consts::FRAC_PI_2 - 0.2,
+                    0.4,
+                    false,
+                    &shaded,
                 );
             }),
         ),

@@ -297,9 +297,13 @@ and caches (`device/domain.rs:1-2`); task T13 of
 one ceiling. The seeding and resolve scratches are single-sample pool textures. A pass reserves
 its scratch through `reserve_prepared` after the cache grants its attachment, and only when the
 pool holds no idle texture of its size and so creates one: the passes of a frame that seed from
-one target share one scratch and one reservation. A refusal of that reservation (`Budget`,
-`Backpressure`, `Unavailable`) refuses the frame and is retried, as for every prepared resource;
-it is not a downgrade.
+one target share one scratch and one reservation. A refusal of that reservation refuses the frame
+as for every prepared resource (`From<DomainError> for Error`): over the budget is
+`Error::PreparedResourceLimit` and an overflow `PreparedResourceOverflow`, which drop the frame
+(`Recoverability::Unrecoverable`); submitted work still holding the budget is
+`Error::GpuBackpressure`, which the next frame retries; a closing device is `GpuUnavailable`. It is
+not a downgrade: a one-sample draw into a retained target keeps its aliased edges after the
+budget frees.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
@@ -434,6 +438,8 @@ it stays as it is.
 - Bad, because a four-sample pass after a break pays a copy of its target and a seeding draw, and
   an edge drawn before the break loses its samples, so a path that meets it blends against the
   average there.
+- Bad, because a loading pass whose seed scratch the prepared budget cannot hold drops its
+  frame (§3), where option 1 copied nothing and drew it.
 - Bad, because a path in a mode other than `SrcOver` ends its segment (§4), so a path drawn after
   it opens a seeded pass and pays that copy and draw.
 - Bad, because a path the portable isolation draws (`Plus`, and the `Replacing` and `Masking`

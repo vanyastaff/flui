@@ -26,7 +26,7 @@
 
 | Задача | Требование | ADR | Состояние | Зависит от |
 |---|---|---|---|---|
-| T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) | в работе: проход с тесселированной геометрией рисуется при четырёх сэмплах через `RenderTarget::begin_pass` на вложении `SampleAttachments`, с засевом при загрузке и понижением до одного сэмпла (`every_run_kind_draws_in_a_four_sample_pass`, `a_cached_chunk_draws_its_paths_at_four_samples`, `sample_attachments_are_shared_aged_and_bounded`, `tests/perf.rs`); не построены вложение по прямоугольнику частичного кадра (§3) и снятие закрытия сегмента (§4), которые требуют пересмотра записи, и часть тестов Confirmation, запись «ADR-0454, four samples per pass» в `docs/gaps.md` | нет |
+| T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) | в работе: проход с тесселированной геометрией рисуется при четырёх сэмплах через `RenderTarget::begin_pass` на вложении `SampleAttachments`, с засевом при загрузке и понижением до одного сэмпла (`every_run_kind_draws_in_a_four_sample_pass`, `a_cached_chunk_draws_its_paths_at_four_samples`, `sample_attachments_are_shared_aged_and_bounded`, `tests/perf.rs`); не построены вложение по прямоугольнику частичного кадра (§3) и часть тестов Confirmation, запись «ADR-0454, four samples per pass» в `docs/gaps.md` | нет |
 | T2. Сборка конвейеров вне кадра | EC2 | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md), частично заменяет ADR-0420 | запись предложена, код не начат | T1 |
 | T3. Эллиптические углы | EC3 | ADR-0427 | сделана: сплошная заливка (`EllipticalRectInstance`), градиенты, `ImageShader`, `FragmentProgram`, SDF-слот отсечения `clip_rrect` (`RRECT_ELLIPTICAL`, `clip_masks == 0`), обводка и `draw_drrect` проверены в `elliptical_corners.rs`; строка приближения удалена из `docs/gaps.md` | нет |
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
@@ -213,8 +213,9 @@
   переживают проход (`Clear`, `Discard`, разрешение в конце прохода, засев следующего прохода из
   изображения); вложения в кэше `SampleAttachments` с `TRANSIENT_ATTACHMENT` и пределом 192 MiB;
   `PipelineKey` без числа сэмплов и пары `One`/`Four` в списках воркера; понижение прохода до
-  одного сэмпла; глубина early-Z снова одного сэмпла; тонкие штрихи по §5; снятие закрытия
-  сегмента после не-`SrcOver` контура; закрывает запись «ADR-0454, four samples per pass» в
+  одного сэмпла; глубина early-Z снова одного сэмпла; тонкие штрихи по §5; закрытие сегмента
+  после не-`SrcOver` контура остаётся, а переносимая изоляция рисуется при одном сэмпле (§4);
+  закрывает запись «ADR-0454, four samples per pass» в
   `docs/gaps.md`.
 - **Проверка:** Confirmation записи: perf-цель `crates/flui-engine/tests/perf.rs` с кадром без
   контуров на счётах `3fbc92e64b`; замер `path_scene` на `3fbc92e64b`, `045982d477` и голове PR;

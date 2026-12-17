@@ -313,7 +313,6 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         let with_path = draw_frame(&mut painter, |painter| draw_kind(painter, kind), true);
         let alone = draw_frame(&mut painter, |painter| draw_kind(painter, kind), false);
         let (name, compare) = alone.kind;
-        let alone = draw_frame(&mut painter, |painter| draw_kind(painter, kind), false);
         assert!(
             with_path.work.multisample_passes > 0,
             "{name}: the pass of a path draws at four samples"
@@ -367,17 +366,18 @@ fn a_colour_glyph_keeps_its_edge_in_a_four_sample_pass() {
     };
     let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
     let fonts = flui_painting::FontCollection::new();
-    fonts
-        .register_font(flui_painting::testing::colrv1_gradient_font())
-        .expect("the generated COLRv1 font registers");
-    // 66 px is past the grid route's 64 device px, so the glyph is a quad
-    // scaled from the slot's canonical 48 px bitmap.
-    let style = flui_painting::typography::TextStyle::new()
-        .with_font_size(66.0)
-        .with_font_family("ColrTest");
-    let text = paragraph(&fonts, "A", style);
+    let text = colour_glyph_text(&fonts);
+    let at = Point::new(3.0, 2.3);
+    let [glyph] = recorded_glyphs(&mut painter, &text, at, None)[..] else {
+        panic!("precondition: the text records one glyph");
+    };
+    assert_ne!(
+        glyph.transform,
+        [1.0, 0.0, 0.0, 1.0],
+        "precondition: the glyph takes the field route"
+    );
     let draw = |painter: &mut FramePainter| {
-        painter.draw_paragraph(&text, Point::new(3.0, 2.3), Color::BLACK);
+        painter.draw_paragraph(&text, at, Color::BLACK);
         ("colour glyph", Compare::Whole)
     };
     let with_path = draw_frame(&mut painter, draw, true);
@@ -402,6 +402,79 @@ fn a_colour_glyph_keeps_its_edge_in_a_four_sample_pass() {
     assert!(inked > 1000, "precondition: the glyph inks, {inked} pixels");
 }
 
+/// The 66 px COLRv1 "A" of the colour glyph tests: past the grid route's
+/// 64 device px, so the glyph is a quad scaled from the slot's canonical
+/// 48 px bitmap.
+fn colour_glyph_text(fonts: &flui_painting::FontCollection) -> Arc<flui_painting::ShapedParagraph> {
+    fonts
+        .register_font(flui_painting::testing::colrv1_gradient_font())
+        .expect("the generated COLRv1 font registers");
+    let style = flui_painting::typography::TextStyle::new()
+        .with_font_size(66.0)
+        .with_font_family("ColrTest");
+    paragraph(fonts, "A", style)
+}
+
+/// The glyph instances `text` records at `at` in a frame of their own, under
+/// `clip` when there is one.
+fn recorded_glyphs(
+    painter: &mut FramePainter,
+    text: &flui_painting::ShapedParagraph,
+    at: Point<f64>,
+    clip: Option<Rect<f64>>,
+) -> Vec<crate::record::instancing::GlyphInstance> {
+    painter.begin_frame().expect("the frame begins");
+    if let Some(clip) = clip {
+        painter.clip_rect(clip, flui_painting::paint::Clip::HardEdge);
+    }
+    painter.draw_paragraph(text, at, Color::BLACK);
+    let glyphs = painter.current_glyph_instances().to_vec();
+    painter.finish_frame();
+    glyphs
+}
+
+/// A scaled bitmap glyph whose bitmap lies outside the scissor while the
+/// gutter it fades into meets it is recorded: the cull reads the quad the
+/// instance draws, gutter included.
+#[test]
+fn a_scaled_glyph_whose_gutter_meets_the_scissor_is_kept() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("a scaled glyph's cull")
+    else {
+        return;
+    };
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
+    let fonts = flui_painting::FontCollection::new();
+    let text = colour_glyph_text(&fonts);
+    let at = Point::new(3.0, 2.3);
+    let [glyph] = recorded_glyphs(&mut painter, &text, at, None)[..] else {
+        panic!("precondition: the text records one glyph");
+    };
+    assert_ne!(
+        glyph.transform,
+        [1.0, 0.0, 0.0, 1.0],
+        "precondition: the glyph takes the field route"
+    );
+    // The slot's gutter is one texel on each side (`GUTTER_TEXELS`).
+    let origin = [glyph.origin[0], glyph.origin[1]];
+    let [x, y, width, height] = glyph.dst_rect;
+    let bitmap = [x + 1.0, y + 1.0, width - 2.0, height - 2.0];
+    let (bitmap_x, _, bitmap_width, _) =
+        crate::record::batches::field_quad_bounds(glyph.transform, origin, bitmap)
+            .expect("a finite bitmap box");
+    let (quad_x, _, quad_width, _) =
+        crate::record::batches::field_quad_bounds(glyph.transform, origin, glyph.dst_rect)
+            .expect("a finite quad box");
+    let (bitmap_right, quad_right) = (bitmap_x + bitmap_width, quad_x + quad_width);
+    assert!(
+        quad_right > bitmap_right,
+        "precondition: the gutter reaches past the bitmap's box ({quad_right} > {bitmap_right})"
+    );
+    let scissor = Rect::from_ltrb(bitmap_right as f64, 0.0, quad_right as f64, f64::from(SIZE));
+    let kept = recorded_glyphs(&mut painter, &text, at, Some(scissor)).len();
+    assert_eq!(kept, 1, "the glyph whose gutter meets the scissor is kept");
+}
+
 /// The pipelines and resources a pass opener reads, on the test device.
 struct Opener {
     device: Arc<wgpu::Device>,
@@ -412,23 +485,27 @@ struct Opener {
 
 fn opener(label: &str) -> Option<Opener> {
     let (device, queue) = crate::tests::support::try_test_device_and_queue(label)?;
-    let pipelines = crate::pipelines::set::PipelineSet::new(
-        crate::pipelines::PipelineDevice::uncached(&device),
-        FORMAT,
-    );
-    let resources = crate::resources::GpuResources::new(crate::device::domain::DeviceDomain::new(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-    ));
-    Some(Opener {
-        device,
-        queue,
-        pipelines,
-        resources,
-    })
+    Some(Opener::on(device, queue, FORMAT))
 }
 
 impl Opener {
+    /// The pipelines of `format` and fresh resources on `device`.
+    fn on(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, format: wgpu::TextureFormat) -> Self {
+        let pipelines = crate::pipelines::set::PipelineSet::new(
+            crate::pipelines::PipelineDevice::uncached(&device),
+            format,
+        );
+        let resources = crate::resources::GpuResources::new(
+            crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue)),
+        );
+        Self {
+            device,
+            queue,
+            pipelines,
+            resources,
+        }
+    }
+
     /// Opens a pass with tessellated geometry on `target`, draws nothing in
     /// it, and answers the count it opened at and the work encoded.
     fn open_empty(
@@ -555,12 +632,95 @@ fn a_refused_attachment_draws_at_one_sample() {
     }
 }
 
-/// The formats a frame renders to draw at four samples; a format whose
-/// guaranteed features lack `MULTISAMPLE_X4` or `MULTISAMPLE_RESOLVE` does
-/// not, and its passes draw at one sample.
+/// A loading pass whose attachment the cache refuses draws at one sample
+/// before its seed scratch is reserved, so a budget that cannot hold the
+/// scratch does not refuse the frame: the scratch is reserved only once the
+/// attachment is granted.
+#[test]
+fn a_refused_attachment_reserves_no_seed_scratch() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("a refused attachment that loads")
+    else {
+        return;
+    };
+    // 4096 x 4096 x 4 B x 4 samples is past the cache's 201,326,592 B, and
+    // the 67,108,864 B seed scratch is past the budget.
+    let side = 4096;
+    if device.limits().max_texture_dimension_2d < side {
+        return;
+    }
+    let domain = crate::device::domain::DeviceDomain::with_limits(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        crate::device::domain::PreparedIrLimits {
+            cost: crate::device::domain::PreparedCost {
+                gpu_bytes: 1024 * 1024,
+                cpu_bytes: 64 * 1024 * 1024,
+                objects: 65_536,
+            },
+            ..Default::default()
+        },
+    );
+    let mut opener = Opener {
+        pipelines: crate::pipelines::set::PipelineSet::new(
+            crate::pipelines::PipelineDevice::uncached(&device),
+            FORMAT,
+        ),
+        resources: crate::resources::GpuResources::new(domain),
+        device,
+        queue,
+    };
+    let (texture, view) = crate::tests::support::create_sampleable_target(
+        &opener.device,
+        "large loading target",
+        side,
+        side,
+        FORMAT,
+    );
+    let (samples, work) = opener.open_empty(
+        crate::frame::RenderTarget::sampleable(&view, &texture),
+        wgpu::LoadOp::Load,
+    );
+    assert_eq!(samples, crate::pipelines::variants::Samples::One);
+    assert_eq!(work.sample_downgrades, 1);
+}
+
+/// A pass on a format whose guaranteed features lack `MULTISAMPLE_X4` or
+/// `MULTISAMPLE_RESOLVE` opens at one sample and counts a downgrade:
+/// `Rgba32Float`, which a device with `FLOAT32_BLENDABLE` renders and blends
+/// at one sample only.
 #[test]
 fn a_format_without_four_samples_draws_at_one_sample() {
     use wgpu::{Features, TextureFormat};
+    let Some((device, queue)) = crate::tests::support::try_device_with_features(
+        "a format without four samples",
+        Features::FLOAT32_BLENDABLE,
+    ) else {
+        return;
+    };
+    let format = TextureFormat::Rgba32Float;
+    assert!(
+        !crate::frame::serves_four_samples(format, device.features()),
+        "precondition: {format:?} is not served four samples"
+    );
+    let mut opener = Opener::on(device, queue, format);
+    let (texture, view) = crate::tests::support::create_sampleable_target(
+        &opener.device,
+        "a float target",
+        16,
+        16,
+        format,
+    );
+    let (samples, work) = opener.open_empty(
+        crate::frame::RenderTarget::sampleable(&view, &texture),
+        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+    );
+    assert_eq!(samples, crate::pipelines::variants::Samples::One);
+    assert_eq!(work.sample_downgrades, 1);
+    assert_eq!(work.multisample_passes, 0);
+
+    // The formats a frame renders to are served; `Rg11b10Ufloat` only with
+    // the feature that makes it renderable.
     for format in [
         TextureFormat::Rgba8Unorm,
         TextureFormat::Bgra8Unorm,
@@ -572,10 +732,6 @@ fn a_format_without_four_samples_draws_at_one_sample() {
             "{format:?} resolves four samples"
         );
     }
-    assert!(!crate::frame::serves_four_samples(
-        TextureFormat::Rgba32Float,
-        Features::empty()
-    ));
     assert!(!crate::frame::serves_four_samples(
         TextureFormat::Rg11b10Ufloat,
         Features::empty()
@@ -858,10 +1014,10 @@ fn a_refused_seed_scratch_refuses_the_frame() {
     assert_eq!(work.sample_downgrades, 0, "the refusal is no downgrade");
 }
 
-/// A frame that unwinds after the pool created a texture keeps that creation:
-/// the next frame, which creates nothing, reports none.
+/// The texture a frame creates before it unwinds is not reported by a later
+/// frame: the next frame, which creates nothing, reports no creation.
 #[test]
-fn a_frame_that_unwinds_keeps_its_texture_creations() {
+fn an_unwound_frames_texture_creations_reach_no_later_frame() {
     let Some((device, queue)) =
         crate::tests::support::try_test_device_and_queue("an unwound frame's creations")
     else {

@@ -190,19 +190,6 @@ impl DrawBatcher {
                         let local_x = glyph.x.mul_add(inv_ratio, slot.left as f32);
                         let local_y = (baseline + glyph.dy).mul_add(inv_ratio, -(slot.top as f32));
                         let dst_rect = [local_x, local_y, slot.size[0] as f32, slot.size[1] as f32];
-                        // The device box of the mapped quad: a glyph a
-                        // rotation or zoom carries out of the scissor costs
-                        // no instance, as a grid glyph outside it does not.
-                        // The box takes the gutter a bitmap quad fades into.
-                        match field_quad_bounds(
-                            affine_linear,
-                            origin,
-                            gutter_quad(dst_rect, slot.pad),
-                        ) {
-                            Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => continue,
-                            None => continue,
-                            Some(_) => {}
-                        }
                         let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
                         let mut instance = match slot.kind {
                             GlyphSlotKind::Msdf => {
@@ -221,6 +208,15 @@ impl DrawBatcher {
                                 fill_rgba,
                             ),
                         };
+                        // The device box of the instance's mapped quad: a
+                        // glyph a rotation or zoom carries out of the scissor
+                        // costs no instance, as a grid glyph outside it does
+                        // not. A cached splice culls by the same quad.
+                        match field_quad_bounds(affine_linear, origin, instance.dst_rect) {
+                            Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => continue,
+                            None => continue,
+                            Some(_) => {}
+                        }
                         if ink == GlyphInk::Silhouette {
                             instance = instance.silhouette(slot.kind == GlyphSlotKind::Color);
                         }

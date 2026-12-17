@@ -1451,7 +1451,31 @@ pub(super) fn effective_stroke_paint<'a>(
     adjusted.color = paint
         .color
         .with_opacity((f64::from(paint.color.opacity()) * coverage).clamp(0.0, 1.0));
+    // A gradient's stops are its colour: the gradient pipeline reads no
+    // paint opacity, so the coverage scales each stop's alpha.
+    if let Some(shader) = &mut adjusted.shader {
+        scale_gradient_opacity(shader, coverage);
+    }
     std::borrow::Cow::Owned(adjusted)
+}
+
+/// Scales the alpha of each stop of a linear, radial or sweep `shader`, one
+/// in a colour space included, by `coverage`; any other shader is left as it
+/// is.
+fn scale_gradient_opacity(shader: &mut flui_painting::paint::Shader, coverage: f64) {
+    use flui_painting::paint::Shader;
+    match shader {
+        Shader::LinearGradient { colors, .. }
+        | Shader::RadialGradient { colors, .. }
+        | Shader::SweepGradient { colors, .. } => {
+            for color in colors {
+                *color =
+                    color.with_opacity((f64::from(color.opacity()) * coverage).clamp(0.0, 1.0));
+            }
+        }
+        Shader::InColorSpace { shader, .. } => scale_gradient_opacity(shader, coverage),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
