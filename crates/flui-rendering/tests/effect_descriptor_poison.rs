@@ -4,10 +4,8 @@
 //! subtree left out, the owner reports it once, and a node the paint walk gates out before
 //! painting never builds a descriptor it will not use.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::cell::Cell;
+use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
@@ -26,8 +24,8 @@ use flui_rendering::{
 /// `skip_paint` gates the walk out before `paint_effects` runs at all.
 #[derive(Debug)]
 struct PoisonedDescriptor {
-    armed: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
+    armed: Rc<Cell<bool>>,
+    calls: Rc<Cell<usize>>,
     alpha: u8,
     skip_paint: bool,
 }
@@ -80,9 +78,9 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
     }
 
     fn paint_effects(&self, _size: Size) -> flui_rendering::traits::PaintEffects {
-        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.calls.set(self.calls.get() + 1);
         assert!(
-            !self.armed.load(Ordering::Relaxed),
+            !self.armed.get(),
             "PoisonedDescriptor: armed, poisoning descriptor build on purpose",
         );
         flui_rendering::traits::PaintEffects::NONE.with_opacity(
@@ -96,8 +94,8 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
 /// tight at 200x200, and returns the owner (still at frame 0, `run_frame`
 /// not yet called) plus `fx`'s id.
 fn mount(
-    armed: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
+    armed: Rc<Cell<bool>>,
+    calls: Rc<Cell<usize>>,
     alpha: u8,
     skip_paint: bool,
 ) -> (PipelineOwner, RenderId) {
@@ -128,17 +126,17 @@ fn mount(
 /// one report names the node at the paint site, and the paint mark that follows the fix paints
 /// it again.
 pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
-    let armed = Arc::new(AtomicBool::new(false));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (mut owner, fx) = mount(Arc::clone(&armed), Arc::clone(&calls), 128, false);
+    let armed = Rc::new(Cell::new(false));
+    let calls = Rc::new(Cell::new(0));
+    let (mut owner, fx) = mount(Rc::clone(&armed), Rc::clone(&calls), 128, false);
 
     let mut scene = SceneHost::new();
     let result = scene.run_frame(&mut owner);
     result.expect("first frame paints cleanly");
-    let calls_before_arm = calls.load(Ordering::Relaxed);
+    let calls_before_arm = calls.get();
 
     edit_render_object::<PoisonedDescriptor, _>(&mut owner, fx, |object| {
-        object.armed.store(true, Ordering::Relaxed);
+        object.armed.set(true);
     });
     owner.mark_needs_paint(fx);
 
@@ -162,13 +160,13 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
          not a layer update's",
     );
     assert_eq!(
-        calls.load(Ordering::Relaxed) - calls_before_arm,
+        calls.get() - calls_before_arm,
         1,
         "the panicking descriptor runs exactly once in the pass",
     );
 
     edit_render_object::<PoisonedDescriptor, _>(&mut owner, fx, |object| {
-        object.armed.store(false, Ordering::Relaxed);
+        object.armed.set(false);
     });
     owner.mark_needs_paint(fx);
     let result = scene.run_frame(&mut owner);
@@ -195,8 +193,8 @@ pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
         box_node(RenderFlex::row()).child(
             box_node(RenderRepaintBoundary::new()).child(
                 box_node(PoisonedDescriptor {
-                    armed: Arc::new(AtomicBool::new(false)),
-                    calls: Arc::new(AtomicUsize::new(0)),
+                    armed: Rc::new(Cell::new(false)),
+                    calls: Rc::new(Cell::new(0)),
                     alpha: 128,
                     skip_paint: false,
                 })

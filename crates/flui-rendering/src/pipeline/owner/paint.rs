@@ -25,6 +25,7 @@ mod records;
 mod scratch;
 mod settled_tracks;
 
+use caught::PassPaint;
 pub(super) use child_order::ChildPaintOrder;
 use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
@@ -135,9 +136,11 @@ impl PipelineOwner {
         // A render object's paint that panics is caught at its node and fills
         // its box (ADR-0478), so nothing in the walk fails. A panic outside
         // every node's catch (a `tracing` subscriber, a visual-update callback)
-        // unwinds out of the pass: it commits nothing and leaves the paint
-        // queue for the retry to run on (ADR-0304 §10), and the phase is left
-        // before it resumes, so the next frame does not route its marks as
+        // unwinds out of the pass. One out of the walk, or out of the report
+        // of the staged patch, commits nothing and leaves the paint queue for
+        // the retry to run on (ADR-0304 §10); one after the commit leaves
+        // what committed in step. Either way the phase is left before the
+        // panic resumes, so the next frame does not route its marks as
         // mid-paint ones.
         #[expect(
             clippy::disallowed_methods,
@@ -216,9 +219,9 @@ impl PipelineOwner {
         // The contents to paint again next frame, which placed a boundary by a
         // reach it no longer has (ADR-0442 §3).
         let mut repaint_next: SmallVec<[RenderId; 2]> = SmallVec::new();
-        // The nodes that entered or left the paint-poison table: empty, and
-        // unallocated, on a pass that caught no panic.
-        let mut poison_changed: Vec<RenderId> = Vec::new();
+        // Whether the commit of the paint-poison table marked a node for
+        // semantics, which wakes the host once the pass ran its own code.
+        let mut semantics_wake = false;
         if let Some(root_id) = self.root_id
             && let Some(root) = self.render_tree.get(root_id)
         {
@@ -304,10 +307,15 @@ impl PipelineOwner {
                 }
             }
             // The paints the pass caught enter the poison table and their
-            // reports the queue; the poisoned nodes that painted leave it
-            // (ADR-0478 §3).
+            // reports the queue, the poisoned nodes that painted leave it, and
+            // each node that entered or left is marked for semantics, since it
+            // shows or hides its subtree (ADR-0478 §3, §4). One step, which
+            // runs no code the owner does not own, and the walk's own state
+            // commits beside it: a later panic in the code below (a `tracing`
+            // subscriber, a visual-update callback) leaves the table, the
+            // queue and the semantics marks in step.
             if !work.caught.is_empty() {
-                work.caught.commit(self, &mut poison_changed);
+                semantics_wake = self.commit_paint_poison(&mut work.caught);
             }
             // The orders the hit-test walk skips unpainted children by, and whatever
             // a render object's paint left for its hit test, changed.
@@ -375,11 +383,31 @@ impl PipelineOwner {
         for id in repaint_next {
             self.mark_needs_paint(id);
         }
-        // A node that entered or left the poison table shows or hides its
-        // subtree: the semantics pass of this frame follows (ADR-0478 §4).
-        for id in poison_changed {
-            self.mark_needs_semantics(id);
+        if semantics_wake {
+            self.scheduler.notify_visual_update();
         }
+    }
+
+    /// Commits what the pass's paints of panicking and poisoned nodes came to
+    /// into the poison table and the report queue, and marks each node that
+    /// entered or left the table for semantics without waking the host.
+    /// Returns whether a mark was new, so that the host is woken once the pass
+    /// has run the rest of its code.
+    fn commit_paint_poison(&mut self, caught: &mut caught::CaughtPaints) -> bool {
+        let mut changed: SmallVec<[RenderId; 4]> = SmallVec::new();
+        caught.commit(self, &mut changed);
+        if !self.semantics_enabled() {
+            return false;
+        }
+        let mut wake = false;
+        for id in changed {
+            if let Some(node) = self.render_tree.get(id) {
+                wake |= self
+                    .scheduler
+                    .commit_node_needing_semantics(id, usize::from(node.depth()));
+            }
+        }
+        wake
     }
 
     /// Whether `id` or one of its ancestors is in the paint-poison table, so
@@ -769,7 +797,7 @@ impl PipelineOwner {
             }
             // A node the pass caught already is not asked again: the repaint
             // fills it.
-            if caught.contains(render_id) {
+            if caught.caught(render_id) {
                 return None;
             }
             let mut fresh = SmallVec::<[Effect; 3]>::new();
@@ -777,7 +805,7 @@ impl PipelineOwner {
                 own_effect_layers(node.paint_effects(), slots.origin, &mut fresh);
             });
             if let Err(panic) = built {
-                drop(fresh);
+                // Recorded first: what the build left drops contained after.
                 caught.catch(
                     self,
                     render_id,
@@ -785,6 +813,7 @@ impl PipelineOwner {
                     PaintPanicSite::LayerUpdate,
                     panic,
                 );
+                flui_foundation::panic::drop_contained(fresh);
                 return None;
             }
             if fresh.len() != slots.indices.len() {
@@ -967,11 +996,21 @@ impl PipelineOwner {
         // and cleared and a pending layer update was recorded as consumed above:
         // a node skipped with `NEEDS_PAINT` still set would refuse its own next
         // mark by the scheduler's idempotence rule, and never be painted again.
-        // A node the pass caught already is filled however often the pass
-        // reaches it, and its paint is not called again.
-        if composer.work.caught.contains(node_id)
-            || (self.paint_poison.contains(node_id) && !own_invalidation)
-        {
+        // A later reach of the same pass follows what the first came to, since
+        // the first spent the node's flags: a node the pass caught is filled
+        // and its paint is not called again, and a poisoned node that painted
+        // is painted again, though the table still holds it until the commit.
+        // After a pass that unwound, which spent the flags of the nodes it
+        // reached and committed nothing, a poisoned node is painted again: its
+        // own invalidation may have been spent there.
+        let hole = match composer.work.caught.status(node_id) {
+            Some(PassPaint::Caught) => true,
+            Some(PassPaint::Recovered) => false,
+            None => {
+                self.paint_poison.contains(node_id) && !own_invalidation && composer.after_commit()
+            }
+        };
+        if hole {
             return self.paint_hole(composer, node_id, render_node, origin, child_ids.len());
         }
 
@@ -1049,14 +1088,16 @@ impl PipelineOwner {
         let own_transform = match painted {
             Ok(transforms) => transforms,
             Err(panic) => {
-                // The recorder returns to where the node began before the
-                // node's operations drop: dropping one can run user code.
-                composer.work.own_effects.clear();
-                composer.work.recorder.0.abandon();
+                // The panic is recorded before what the node left drops: a
+                // destructor is user code, and one that panics is discarded
+                // under containment rather than replacing the paint's panic.
+                let effects = std::mem::take(&mut composer.work.own_effects);
+                let recording = composer.work.recorder.0.abandon();
                 composer
                     .work
                     .caught
                     .catch(self, node_id, kind, PaintPanicSite::Paint, panic);
+                flui_foundation::panic::drop_contained((effects, recording));
                 return self.paint_hole(composer, node_id, render_node, origin, child_ids.len());
             }
         };
@@ -1320,7 +1361,7 @@ impl PipelineOwner {
             }
         }
         // Every child returned to `end`; what is left is this node's
-        // replayed operations. A pass that fails above leaves the rest for
+        // replayed operations. A pass that unwinds above leaves the rest for
         // the next pass's `clear`.
         let work = &mut *composer.work;
         painted_slots.release(&mut work.painted_slots);

@@ -38,6 +38,12 @@ pub use flui_rendering::parent_data::{
 pub use flui_rendering::pipeline::{
     DirtySendError, RenderInvalidationHandle, TextContextMut, TextSource,
 };
+/// What [`PipelineOwner::take_paint_panics`] hands a host that drives an owner by hand: the
+/// render objects whose paint panicked, each left out of its frame with its box filled in
+/// [`error_fill`] (ADR-0478).
+pub use flui_rendering::pipeline::{
+    PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics,
+};
 /// The render pipeline's owner and the owner-local handle to it that
 /// [`crate::view::LifecycleContext::pipeline_owner`] hands a lifecycle hook.
 pub use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
@@ -51,7 +57,9 @@ pub use flui_rendering::traits::{
     RenderObject, RenderSliver, SemanticsClip, TextBaseline,
 };
 pub use flui_rendering::view::ScrollPosition;
-pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact, SemanticsError};
+pub use flui_rendering::{
+    RenderError, RenderResult, RenderUpdateImpact, SemanticsError, error_fill,
+};
 pub use flui_rendering::{
     forward_single_child_box_hit_test, forward_single_child_box_layout,
     forward_single_child_box_queries, forward_single_child_intrinsics,

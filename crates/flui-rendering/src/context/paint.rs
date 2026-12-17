@@ -290,6 +290,15 @@ pub struct PaintAnchor {
 // FragmentRecorder
 // ============================================================================
 
+/// What a node recorded before its paint panicked, given up by
+/// [`FragmentRecorder::abandon`]: its operations and its open canvas, whose
+/// destructors the caller runs contained.
+#[derive(Debug)]
+pub(crate) struct AbandonedRecording {
+    _ops: Vec<FragmentOp>,
+    _canvas: Option<Canvas>,
+}
+
 /// Accumulates fragment ops for one render object's `paint` call.
 ///
 /// Constructed by the pipeline per node (origin = the node's position
@@ -388,14 +397,18 @@ impl FragmentRecorder {
 
     /// Gives up the recording [`Self::begin`] started, after the node's
     /// paint panicked: the buffer without anything the node recorded, and a
-    /// fresh canvas for the next node. The recorder's state is reset before
-    /// the node's operations drop, since dropping one can run user code.
-    pub(crate) fn abandon(&mut self) {
+    /// fresh canvas for the next node. What the node recorded is handed
+    /// back, not dropped here: dropping an operation can run user code, which
+    /// the caller runs contained once it recorded the panic (ADR-0478 §1).
+    #[must_use = "the node's operations drop under the caller's containment"]
+    pub(crate) fn abandon(&mut self) -> AbandonedRecording {
         self.open_scopes = 0;
         let canvas = std::mem::take(&mut self.open).then(|| std::mem::take(&mut self.canvas));
-        let start = self.start;
-        self.ops.truncate(start);
-        drop(canvas);
+        let ops = self.ops.split_off(self.start.min(self.ops.len()));
+        AbandonedRecording {
+            _ops: ops,
+            _canvas: canvas,
+        }
     }
 
     /// Records `rect`, in the node's own space, filled with `color`: what the
@@ -410,7 +423,7 @@ impl FragmentRecorder {
     /// in it.
     pub(crate) fn reset(&mut self) {
         self.start = 0;
-        self.abandon();
+        drop(self.abandon());
     }
 
     /// The pass's buffer: every node's operations, each after its parent's.

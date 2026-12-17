@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
+use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
 use flui_runtime::frame_failure::{FrameFailureKind, FrameFailureReport, PaintPanicSite};
 
 /// A render object's paint that panicked in a frame of the host, as a test takes it.
@@ -35,41 +36,68 @@ impl std::fmt::Display for PaintPanicSeen {
 
 /// The reports not yet taken, shared with the host's frame-failure handler.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct KeptPaintPanics(Rc<RefCell<Vec<PaintPanicSeen>>>);
+pub(crate) struct KeptPaintPanics(Rc<RefCell<Kept>>);
+
+/// At most [`PAINT_PANIC_REPORT_BOUND`] reports, and a count of those past it.
+#[derive(Debug, Default)]
+struct Kept {
+    reports: Vec<PaintPanicSeen>,
+    /// The reports past the bound, those the pipeline counted past its own bound included.
+    unreported: u64,
+}
 
 impl KeptPaintPanics {
-    /// Keeps `report` when it is a paint panic.
+    /// Keeps `report` when it is a paint panic, or counts it past the bound: the frames of one
+    /// verb keep sixteen texts however many render objects fail in them.
     pub(crate) fn keep(&self, report: &FrameFailureReport) {
         if let FrameFailureKind::PaintPanic {
             render_object,
             render_id,
             site,
             message,
+            unreported,
             ..
         } = &report.kind
         {
-            self.0.borrow_mut().push(PaintPanicSeen {
-                render_object,
-                render_id: *render_id,
-                site: *site,
-                message: message.to_string(),
-            });
+            let mut kept = self.0.borrow_mut();
+            kept.unreported = kept.unreported.saturating_add(u64::from(*unreported));
+            if kept.reports.len() < PAINT_PANIC_REPORT_BOUND {
+                kept.reports.push(PaintPanicSeen {
+                    render_object,
+                    render_id: *render_id,
+                    site: *site,
+                    message: message.to_string(),
+                });
+            } else {
+                kept.unreported = kept.unreported.saturating_add(1);
+            }
         }
     }
 
-    /// Every report kept, oldest first; none is kept after.
+    /// Every report kept, oldest first; none is kept after, and the count past the bound
+    /// starts again.
     pub(crate) fn take(&self) -> Vec<PaintPanicSeen> {
-        std::mem::take(&mut *self.0.borrow_mut())
+        let mut kept = self.0.borrow_mut();
+        kept.unreported = 0;
+        std::mem::take(&mut kept.reports)
     }
 
-    /// Panics with the first report kept, forgetting every one, when any is kept.
+    /// Panics with the first report kept, and the count of the others, forgetting every one,
+    /// when any is kept.
     #[track_caller]
     pub(crate) fn raise_first(&self) {
-        let first = self.0.borrow_mut().drain(..).next();
+        let (first, others) = {
+            let mut kept = self.0.borrow_mut();
+            let mut reports = std::mem::take(&mut kept.reports).into_iter();
+            let first = reports.next();
+            let others =
+                (reports.len() as u64).saturating_add(std::mem::take(&mut kept.unreported));
+            (first, others)
+        };
         if let Some(first) = first {
             panic!(
-                "{first}; a test that expects it takes it with `take_paint_panics` before the \
-                 next pump"
+                "{first} (and {others} more render objects whose paint panicked); a test that \
+                 expects it takes it with `take_paint_panics` before the next pump"
             );
         }
     }

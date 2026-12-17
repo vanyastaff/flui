@@ -3,12 +3,10 @@
 //! and goes on; the node is poisoned until its own invalidation, and the owner reports it once
 //! per streak, bounded per take.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::cell::Cell;
+use std::rc::Rc;
 
-use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_foundation::{RenderId, Variable};
 use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary, RenderViewport};
 use flui_painting::paint::Paint;
@@ -28,15 +26,23 @@ use flui_rendering::{
 #[derive(Clone, Default)]
 struct Switches {
     /// While set, `paint` panics.
-    armed: Arc<AtomicBool>,
+    armed: Rc<Cell<bool>>,
     /// While set, `paint_effects` panics.
-    effects_armed: Arc<AtomicBool>,
+    effects_armed: Rc<Cell<bool>>,
     /// The paints asked of the node, the panicking ones included.
-    paints: Arc<AtomicUsize>,
+    paints: Rc<Cell<usize>>,
     /// The effect descriptors asked of the node, the panicking ones included.
-    effects: Arc<AtomicUsize>,
+    effects: Rc<Cell<usize>>,
+    /// While `Some(n)`, `paint` panics once the node has been asked to paint more than `n`
+    /// times.
+    fails_after: Rc<Cell<Option<usize>>>,
     /// The layouts the node ran.
-    layouts: Arc<AtomicUsize>,
+    layouts: Rc<Cell<usize>>,
+}
+
+/// Counts one more call on `count`.
+fn bump(count: &Cell<usize>) {
+    count.set(count.get() + 1);
 }
 
 impl Switches {
@@ -47,15 +53,15 @@ impl Switches {
     }
 
     fn arm(&self, armed: bool) {
-        self.armed.store(armed, Ordering::SeqCst);
+        self.armed.set(armed);
     }
 
     fn paints(&self) -> usize {
-        self.paints.load(Ordering::SeqCst)
+        self.paints.get()
     }
 
     fn layouts(&self) -> usize {
-        self.layouts.load(Ordering::SeqCst)
+        self.layouts.get()
     }
 
     fn trip(&self) -> Trip {
@@ -103,7 +109,7 @@ impl RenderBox for Trip {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
-        self.switches.layouts.fetch_add(1, Ordering::SeqCst);
+        bump(&self.switches.layouts);
         let constraints = *ctx.constraints();
         for index in 0..ctx.child_count() {
             ctx.layout_child(index, constraints.loosen())?;
@@ -125,25 +131,28 @@ impl RenderBox for Trip {
     }
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        self.switches.effects.fetch_add(1, Ordering::SeqCst);
-        assert!(
-            !self.switches.effects_armed.load(Ordering::SeqCst),
-            "Trip: effects armed"
-        );
+        bump(&self.switches.effects);
+        assert!(!self.switches.effects_armed.get(), "Trip: effects armed");
         self.opacity.map_or(PaintEffects::NONE, |opacity| {
             PaintEffects::NONE.with_opacity(PaintOpacity::new(opacity))
         })
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        self.switches.paints.fetch_add(1, Ordering::SeqCst);
+        bump(&self.switches.paints);
         let size = ctx.size();
         ctx.canvas().draw_rect(
             Rect::from_origin_size(flui_foundation::geometry::Point::ZERO, size),
             &Paint::fill(Color::GREEN),
         );
         // Drawn before the panic, so a fill that keeps what the paint recorded shows green.
-        assert!(!self.switches.armed.load(Ordering::SeqCst), "Trip: armed");
+        let failing = self.switches.armed.get()
+            || self
+                .switches
+                .fails_after
+                .get()
+                .is_some_and(|after| self.switches.paints.get() > after);
+        assert!(!failing, "Trip: armed");
         ctx.paint_children();
     }
 }
@@ -199,11 +208,13 @@ impl RenderBox for Labelled {
     }
 }
 
-/// A sliver 30 deep along its axis, across the whole cross extent, whose paint panics while its
+/// A sliver 30 deep along its axis, across its own cross extent when it reports one and the whole
+/// cross extent otherwise, whose paint panics while its
 /// switches are armed.
 #[derive(Debug)]
 struct TripSliver {
     switches: Switches,
+    cross: Option<f64>,
 }
 
 impl flui_foundation::inspect::Inspect for TripSliver {
@@ -223,15 +234,16 @@ impl RenderSliver for TripSliver {
         ctx: &mut SliverLayoutContext<'_, Self::Arity, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let paint = 30.0_f64.min(ctx.constraints().remaining_paint_extent);
-        Ok(SliverGeometry::new(30.0, paint, 0.0))
+        let geometry = SliverGeometry::new(30.0, paint, 0.0);
+        Ok(match self.cross {
+            Some(cross) => geometry.with_cross_axis_extent(cross),
+            None => geometry,
+        })
     }
 
     fn paint(&self, _ctx: &mut PaintContext<'_, Self::Arity>) {
-        self.switches.paints.fetch_add(1, Ordering::SeqCst);
-        assert!(
-            !self.switches.armed.load(Ordering::SeqCst),
-            "TripSliver: armed"
-        );
+        bump(&self.switches.paints);
+        assert!(!self.switches.armed.get(), "TripSliver: armed");
     }
 }
 
@@ -284,11 +296,11 @@ fn frame(run: &mut FrameRun) {
 /// The box of a render object whose paint panics is filled with `error_fill`, its own drawing
 /// and its subtree's are left out, the frame is presented and the report names the object; a
 /// sliver's fill covers its paint extent along its axis from the side its axis direction starts,
-/// one row per direction.
+/// one row per direction, and across its own cross extent when it reports one.
 ///
 /// Fails against a walk that fails the frame on a paint panic, keeps what the paint recorded
 /// before it panicked (green), paints the subtree, or places a sliver's fill at its scroll-start
-/// side under a reversed axis.
+/// side under a reversed axis or across the viewport's cross extent where it reports its own.
 #[test]
 fn a_paint_panic_fills_its_box_and_presents_the_frame() {
     assert_eq!(
@@ -338,22 +350,31 @@ fn a_paint_panic_fills_its_box_and_presents_the_frame() {
     let cases = [
         (
             AxisDirection::TopToBottom,
+            None,
             Rect::from_ltwh(0.0, 0.0, 100.0, 30.0),
         ),
         (
             AxisDirection::BottomToTop,
+            None,
             Rect::from_ltwh(0.0, 70.0, 100.0, 30.0),
         ),
         (
             AxisDirection::LeftToRight,
+            None,
             Rect::from_ltwh(0.0, 0.0, 30.0, 100.0),
         ),
         (
             AxisDirection::RightToLeft,
+            None,
             Rect::from_ltwh(70.0, 0.0, 30.0, 100.0),
         ),
+        (
+            AxisDirection::TopToBottom,
+            Some(50.0),
+            Rect::from_ltwh(0.0, 0.0, 50.0, 30.0),
+        ),
     ];
-    for (axis, filled) in cases {
+    for (axis, own_cross, filled) in cases {
         let cross = match axis {
             AxisDirection::TopToBottom | AxisDirection::BottomToTop => AxisDirection::LeftToRight,
             AxisDirection::LeftToRight | AxisDirection::RightToLeft => AxisDirection::TopToBottom,
@@ -365,7 +386,13 @@ fn a_paint_panic_fills_its_box_and_presents_the_frame() {
                 cross,
                 ScrollPosition::fixed(0.0),
             ))
-            .child(sliver_node(TripSliver { switches }).label("sliver")),
+            .child(
+                sliver_node(TripSliver {
+                    switches,
+                    cross: own_cross,
+                })
+                .label("sliver"),
+            ),
         )
         .with_size(Size::new(100.0, 100.0))
         .try_run_frame()
@@ -373,7 +400,8 @@ fn a_paint_panic_fills_its_box_and_presents_the_frame() {
         assert_eq!(
             run.draw_list().rects_of(error_fill()),
             [filled],
-            "{axis:?}: the sliver's fill covers its paint extent from its leading edge"
+            "{axis:?} {own_cross:?}: the sliver's fill covers its paint extent from its leading edge, \
+             across its own cross extent when it has one"
         );
         assert_eq!(run.paint_panics().len(), 1, "{axis:?}");
     }
@@ -661,8 +689,8 @@ fn a_layer_update_panic_repaints_the_boundary_without_the_node() {
     scene.run_frame(&mut owner).expect("the first frame paints");
     assert_eq!((switches.paints(), other.paints()), (1, 1));
 
-    switches.effects_armed.store(true, Ordering::SeqCst);
-    let effects = switches.effects.load(Ordering::SeqCst);
+    switches.effects_armed.set(true);
+    let effects = switches.effects.get();
     flui_rendering::testing::edit_render_object::<Trip, _>(&mut owner, other_id, |object| {
         object.opacity = Some(0.25);
     });
@@ -686,7 +714,7 @@ fn a_layer_update_panic_repaints_the_boundary_without_the_node() {
         "the caught node's paint is not asked again"
     );
     assert_eq!(
-        switches.effects.load(Ordering::SeqCst) - effects,
+        switches.effects.get() - effects,
         1,
         "its effects are asked once in the pass"
     );
@@ -889,4 +917,643 @@ fn paint_panic_reports_are_bounded_per_take() {
         (0, 0),
         "a take empties the queue"
     );
+}
+
+/// An 80 by 40 box that paints its one child twice, at its origin and 40 to the right.
+#[derive(Debug)]
+struct Twice;
+
+impl flui_foundation::inspect::Inspect for Twice {
+    fn kind(&self) -> &'static str {
+        "Twice"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for Twice {
+    type Arity = Variable;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        for index in 0..ctx.child_count() {
+            ctx.layout_child(index, constraints.loosen())?;
+        }
+        Ok(constraints.constrain(Size::new(80.0, 40.0)))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
+        ctx.paint_child_at(0, Offset::ZERO);
+        ctx.paint_child_at(0, Offset::new(40.0, 0.0));
+    }
+}
+
+/// `Twice -> Trip("trip") -> Labelled("inside")` at 80 by 40, the trip armed: its first pass
+/// catches it at the first reach and fills both.
+fn trip_painted_twice(switches: &Switches) -> FrameRun {
+    let run = RenderTester::mount(
+        box_node(Twice).child(
+            box_node(switches.trip())
+                .label("trip")
+                .child(box_node(Labelled("inside"))),
+        ),
+    )
+    .with_size(Size::new(80.0, 40.0))
+    .try_run_frame()
+    .expect("a paint panic is contained in its node");
+    assert_eq!(
+        run.draw_list().rects_of(error_fill()),
+        [
+            Rect::from_ltwh(0.0, 0.0, 40.0, 40.0),
+            Rect::from_ltwh(40.0, 0.0, 40.0, 40.0)
+        ],
+        "premise: a caught node is filled at every reach of its pass"
+    );
+    assert_eq!(switches.paints(), 1, "premise: and its paint is asked once");
+    run
+}
+
+/// A poisoned node that paints at the first reach of a pass, its own flags spent there, is
+/// painted at the second reach too, and leaves the table: the frame and the table agree.
+///
+/// Fails against a second reach that reads the table the pass has not committed yet: the
+/// second copy is filled while the commit lifts the poison.
+#[test]
+fn a_poisoned_node_that_paints_is_painted_at_each_reach_of_its_pass() {
+    let switches = Switches::armed();
+    let mut run = trip_painted_twice(&switches);
+    let trip = run.id("trip");
+
+    switches.arm(false);
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    assert_eq!(switches.paints(), 3, "painted at both reaches");
+    let drawn = run.draw_list();
+    assert_eq!(drawn.rects_of(error_fill()), [], "neither copy is filled");
+    assert_eq!(drawn.rects_of(Color::GREEN).len(), 2, "both copies drawn");
+    assert_eq!(drawn.rects_of(Color::BLUE).len(), 2, "with their subtrees");
+    assert!(!run.owner().is_paint_poisoned(trip));
+}
+
+/// A poisoned node that paints at the first reach of a pass and panics at the second stays
+/// poisoned, reports nothing new, and is filled where it panicked.
+///
+/// Fails against a commit that lifts the poison of every node that painted once in the pass.
+#[test]
+fn a_poisoned_node_that_paints_then_panics_in_one_pass_stays_poisoned() {
+    let switches = Switches::armed();
+    let mut run = trip_painted_twice(&switches);
+    let trip = run.id("trip");
+
+    switches.arm(false);
+    switches.fails_after.set(Some(switches.paints() + 1));
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    assert_eq!(switches.paints(), 3, "painted at both reaches");
+    let drawn = run.draw_list();
+    assert_eq!(
+        drawn.rects_of(error_fill()),
+        [Rect::from_ltwh(40.0, 0.0, 40.0, 40.0)],
+        "the reach that panicked is filled"
+    );
+    assert_eq!(
+        drawn.rects_of(Color::GREEN),
+        [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)],
+        "the one that painted is drawn"
+    );
+    assert!(run.owner().is_paint_poisoned(trip), "it stays poisoned");
+    assert_eq!(run.paint_panics().len(), 1, "within the streak reported");
+}
+
+/// The order a pass that unwinds leaves to its retry: rows for a node caught before the unwind,
+/// still failing or painting at the retry, and for a poisoned node that painted before the
+/// unwind, whose own mark the unwound pass spent.
+///
+/// Fails against a pass that commits before it unwinds (a report, or a poison, from the pass
+/// that unwound) and against a retry that reads the spent flags of a poisoned node: it is filled
+/// at the retry and stays poisoned.
+#[test]
+fn a_pass_that_unwinds_after_its_walk_leaves_the_retry_whole() {
+    // Each row: its name, whether the trip is poisoned before, armed in the unwound pass, armed
+    // at the retry, and the reports the retry takes.
+    let rows = [
+        ("caught, then caught again", false, true, true, 1),
+        ("caught, then painted", false, true, false, 0),
+        ("painted out of the poison", true, false, false, 0),
+    ];
+    for (row, poisoned, armed, armed_at_retry, reports) in rows {
+        let switches = Switches::default();
+        let mut run = trip_beside_a_sibling(&switches);
+        let trip = run.id("trip");
+        if poisoned {
+            switches.arm(true);
+            run.owner_mut().mark_needs_paint(trip);
+            frame(&mut run);
+            let _ = run.owner_mut().take_paint_panics();
+        }
+        let before = run.paint_panics().len();
+
+        switches.arm(armed);
+        run.owner_mut().mark_needs_paint(trip);
+        let paints = switches.paints();
+        flui_rendering::testing::unwind::unwinds_under(
+            flui_rendering::testing::unwind::PATCH_STAGED,
+            || run.try_pump(),
+        );
+        assert_eq!(switches.paints(), paints + 1, "{row}: the walk reached it");
+        assert_eq!(
+            run.owner_mut().take_paint_panics().panics.len(),
+            0,
+            "{row}: a pass that unwound reports nothing"
+        );
+        assert_eq!(
+            run.owner().is_paint_poisoned(trip),
+            poisoned,
+            "{row}: nor changes the table"
+        );
+
+        switches.arm(armed_at_retry);
+        frame(&mut run);
+        assert_eq!(switches.paints(), paints + 2, "{row}: the retry paints it");
+        assert_eq!(
+            run.paint_panics().len() - before,
+            reports,
+            "{row}: the retry reports"
+        );
+        assert_eq!(
+            run.owner().is_paint_poisoned(trip),
+            armed_at_retry,
+            "{row}: the table follows the retry"
+        );
+        assert_eq!(
+            run.draw_list().rects_of(error_fill()).len(),
+            usize::from(armed_at_retry),
+            "{row}: the frame follows it too"
+        );
+    }
+}
+
+/// A pass that unwinds after its commit, in a `tracing` event the residue scan sends for a
+/// queued boundary inside the hole, leaves the table and the semantics marks of the nodes that
+/// entered it in step: the retry's semantics drop the hole's subtree.
+///
+/// Fails against marks queued after the code that unwound: the node is poisoned, and its
+/// subtree stays in the semantics.
+#[test]
+fn a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks() {
+    let switches = Switches::default();
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(
+                box_node(switches.trip()).label("trip").child(
+                    box_node(RenderRepaintBoundary::new())
+                        .label("nested")
+                        .child(box_node(Labelled("inside")).label("inside")),
+                ),
+            )
+            .child(box_node(RenderColoredBox::red(20.0, 40.0))),
+    )
+    .with_size(Size::new(100.0, 40.0))
+    .with_semantics_enabled()
+    .try_run_frame()
+    .expect("the first frame paints");
+    let trip = run.id("trip");
+    let inside = run.id("inside");
+    assert!(has_semantics_label(&run, "inside"), "premise: published");
+
+    switches.arm(true);
+    run.owner_mut().mark_needs_paint(trip);
+    run.owner_mut().mark_needs_paint(inside);
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::Trigger::Message(
+            "run_paint: a dirty node under a render object",
+        ),
+        || run.try_pump(),
+    );
+    assert!(
+        run.owner().is_paint_poisoned(trip),
+        "premise: the pass committed before it unwound"
+    );
+
+    frame(&mut run);
+    assert!(
+        !has_semantics_label(&run, "inside"),
+        "the retry's semantics leave the hole's subtree out"
+    );
+    assert_eq!(run.paint_panics().len(), 1, "the commit's report is kept");
+}
+
+/// A repaint boundary inside a hole is left out of the frame while its node is poisoned, its
+/// own mark included, and comes back when the node paints; the residue scan clears its entry
+/// as left out on purpose, never as an unreached node.
+///
+/// Fails against a boundary served alone inside a hole (blue in the frame), and against the
+/// residue scan's warning for an entry inside the hole: the subscriber here panics on it.
+#[test]
+fn a_boundary_inside_a_hole_stays_out_until_its_node_paints() {
+    let switches = Switches::default();
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(
+                box_node(switches.trip()).label("trip").child(
+                    box_node(RenderRepaintBoundary::new())
+                        .child(box_node(Labelled("inside")).label("inside")),
+                ),
+            )
+            .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("sibling")),
+    )
+    .with_size(Size::new(100.0, 40.0))
+    .try_run_frame()
+    .expect("the first frame paints");
+    let trip = run.id("trip");
+    let inside = run.id("inside");
+    let sibling = run.id("sibling");
+    assert_eq!(run.draw_list().rects_of(Color::BLUE).len(), 1, "premise");
+
+    switches.arm(true);
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    assert_eq!(run.draw_list().rects_of(Color::BLUE), [], "left out");
+
+    // The boundary's own mark queues it; the sibling's makes the frame paint.
+    run.owner_mut().mark_needs_paint(inside);
+    run.owner_mut().mark_needs_paint(sibling);
+    flui_rendering::testing::unwind::panics_once_under(
+        flui_rendering::testing::unwind::Trigger::Event {
+            target: "flui_rendering::pipeline::owner::paint",
+            level: tracing::Level::WARN,
+        },
+        || frame(&mut run),
+    );
+    assert!(
+        run.painted(),
+        "premise: the sibling's repaint presents a frame"
+    );
+    let drawn = run.draw_list();
+    assert_eq!(
+        drawn.rects_of(Color::BLUE),
+        [],
+        "its own mark leaves it out"
+    );
+    assert_eq!(
+        drawn.rects_of(error_fill()),
+        [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)],
+        "the hole stays filled"
+    );
+
+    switches.arm(false);
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    assert_eq!(
+        run.draw_list().rects_of(Color::BLUE),
+        [Rect::from_ltwh(0.0, 0.0, 20.0, 20.0)],
+        "the boundary comes back with its node"
+    );
+}
+
+/// A sliver whose paint panicked hits as a box does: a point over its child hits none of its
+/// children, and the child is hit again once the sliver paints.
+///
+/// Fails against a sliver hit walk that ignores the poison: the invisible child is hit.
+#[test]
+fn a_sliver_hole_hits_none_of_its_children() {
+    let switches = Switches::default();
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::with_offset(
+            AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            ScrollPosition::fixed(0.0),
+        ))
+        .child(
+            sliver_node(TripAdapter {
+                switches: switches.clone(),
+            })
+            .label("sliver")
+            .child(box_node(Labelled("inside")).label("inside")),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .try_run_frame()
+    .expect("the first frame paints");
+    let sliver = run.id("sliver");
+    let inside = run.id("inside");
+    assert!(
+        run.hit(5.0, 5.0).contains(&inside),
+        "premise: the child is hit"
+    );
+
+    switches.arm(true);
+    run.owner_mut().mark_needs_paint(sliver);
+    frame(&mut run);
+    assert!(run.owner().is_paint_poisoned(sliver), "premise: poisoned");
+    let hit = run.hit(5.0, 5.0);
+    assert!(!hit.contains(&inside), "its child is not hit: {hit:?}");
+
+    switches.arm(false);
+    run.owner_mut().mark_needs_paint(sliver);
+    frame(&mut run);
+    assert!(
+        run.hit(5.0, 5.0).contains(&inside),
+        "the child is hit after recovery"
+    );
+}
+
+/// A box whose paint panics at no area draws no fill, and its frame is presented with the
+/// report.
+///
+/// Fails against a fill recorded for an empty box.
+#[test]
+fn a_paint_panic_at_no_area_draws_no_fill() {
+    let switches = Switches::armed();
+    let run = RenderTester::mount(box_node(switches.trip()))
+        .with_size(Size::ZERO)
+        .try_run_frame()
+        .expect("a paint panic is contained in its node");
+    assert_eq!(run.draw_list().rects(), [], "nothing is drawn");
+    assert_eq!(run.paint_panics().len(), 1, "the panic is reported");
+}
+
+/// Reports committed by passes between two takes keep the first sixteen and count the rest,
+/// whichever pass made them.
+///
+/// Fails against a queue bounded only within a pass.
+#[test]
+fn paint_panic_reports_are_bounded_across_passes() {
+    let first = Switches::armed();
+    let second = Switches::default();
+    let mut column = box_node(RenderFlex::column());
+    for index in 0..20 {
+        let switches = if index < 10 { &first } else { &second };
+        column = column.child(box_node(switches.trip()));
+    }
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (root, _) = tree::mount(&mut owner, column);
+    owner.set_root_id(Some(root));
+    owner.set_root_constraints(Some(BoxConstraints::loose(Size::new(40.0, 10_000.0))));
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("contained");
+
+    // The column's repaint reaches every trip: the ten poisoned ones are filled without a
+    // report, and the ten that paint now panic for the first time.
+    second.arm(true);
+    owner.mark_needs_paint(root);
+    scene.run_frame(&mut owner).expect("contained");
+    let taken = owner.take_paint_panics();
+    assert_eq!(
+        (taken.panics.len(), taken.unreported),
+        (PAINT_PANIC_REPORT_BOUND, 4)
+    );
+}
+
+/// A box that paints its one child under a sliver's paint, panicking while its switches are
+/// armed, and hits its child where it stands.
+#[derive(Debug)]
+struct TripAdapter {
+    switches: Switches,
+}
+
+impl flui_foundation::inspect::Inspect for TripAdapter {
+    fn kind(&self) -> &'static str {
+        "TripAdapter"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderSliver for TripAdapter {
+    type Arity = flui_foundation::Single;
+    type ParentData = SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        let constraints = *ctx.constraints();
+        let child = ctx.layout_box_child(0, constraints.unbounded_main_axis_box_constraints())?;
+        let paint = child.height.min(constraints.remaining_paint_extent);
+        ctx.position_child(0, Offset::ZERO);
+        Ok(SliverGeometry::new(child.height, paint, 0.0))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Self::Arity>) {
+        bump(&self.switches.paints);
+        assert!(!self.switches.armed.get(), "TripAdapter: armed");
+        ctx.paint_child();
+    }
+
+    fn hit_test(
+        &self,
+        ctx: &mut flui_rendering::context::SliverHitTestContext<'_, Self::Arity, Self::ParentData>,
+    ) -> bool {
+        ctx.hit_test_child_at_layout_offset(0)
+    }
+}
+
+/// An annotation whose destructor panics.
+#[derive(Debug)]
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("PanicsOnDrop: dropped");
+    }
+}
+
+/// A 40 by 40 leaf that annotates its box with a [`PanicsOnDrop`], then panics inside the
+/// annotation: what it recorded holds the annotation when the walk catches the panic.
+#[derive(Debug)]
+struct DropsBadly;
+
+impl flui_foundation::inspect::Inspect for DropsBadly {
+    fn kind(&self) -> &'static str {
+        "DropsBadly"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for DropsBadly {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, flui_foundation::Leaf, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(40.0, 40.0)))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, flui_foundation::Leaf>) {
+        ctx.with_annotated_region(
+            flui_layer::AnnotationValue::new(std::sync::Arc::new(PanicsOnDrop)),
+            |_| panic!("DropsBadly: paint"),
+        );
+    }
+}
+
+/// What a node recorded before its paint panicked drops after the panic is recorded and under
+/// containment: a destructor that panics there is discarded, and the node is filled, poisoned
+/// and reported with its paint's panic.
+///
+/// Fails against a walk that drops the node's recording before it records the panic, or outside
+/// containment: the destructor's panic unwinds out of the pass and the node is never poisoned.
+#[test]
+fn a_recording_whose_destructor_panics_keeps_the_paints_panic() {
+    let run = RenderTester::mount(box_node(DropsBadly).label("drops"))
+        .with_size(Size::new(40.0, 40.0))
+        .try_run_frame()
+        .expect("both panics are contained in the node");
+    let drops = run.id("drops");
+    assert_eq!(
+        run.draw_list().rects_of(error_fill()),
+        [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)]
+    );
+    assert!(run.owner().is_paint_poisoned(drops));
+    let [panic] = run.paint_panics() else {
+        panic!("one report, got {:?}", run.paint_panics());
+    };
+    assert_eq!(panic.payload_text.as_deref(), Some("DropsBadly: paint"));
+}
+
+/// Every runner that paints without a `try_` form panics on a frame in which a render object's
+/// paint panicked, naming it: one row per runner. The `try_` forms keep the report in the run.
+///
+/// Fails against a runner that paints and leaves the report in the owner: the test passes over
+/// a node that drew nothing but its fill.
+#[test]
+fn every_runner_without_a_try_form_refuses_a_paint_panic() {
+    type Runner = fn(Switches);
+    let rows: [(&str, Runner); 6] = [
+        ("run_frame", |switches| {
+            let _ = RenderTester::mount(box_node(switches.trip())).run_frame();
+        }),
+        ("run_to_paint", |switches| {
+            let _ = RenderTester::mount(box_node(switches.trip())).run_to_paint();
+        }),
+        ("run_to_semantics", |switches| {
+            let _ = RenderTester::mount(box_node(switches.trip())).run_to_semantics();
+        }),
+        ("pump", |switches| {
+            switches.arm(false);
+            let mut run = RenderTester::mount(box_node(switches.trip())).run_frame();
+            switches.arm(true);
+            let root = run.root();
+            run.owner_mut().mark_needs_paint(root);
+            let _ = run.pump();
+        }),
+        ("run_frame_again", |switches| {
+            switches.arm(false);
+            let mut run = RenderTester::mount(box_node(switches.trip())).run_frame();
+            switches.arm(true);
+            let root = run.root();
+            run.owner_mut().mark_needs_paint(root);
+            let _ = run.run_frame_again();
+        }),
+        ("edit_and_run_again", |switches| {
+            switches.arm(false);
+            let run = RenderTester::mount(box_node(switches.trip())).run_to_semantics();
+            switches.arm(true);
+            let root = run.root();
+            let _ = run.edit_and_run_again::<Trip>(root, |_| {});
+        }),
+    ];
+    for (row, runner) in rows {
+        let refused = flui_foundation::panic::catch(|| runner(Switches::armed()));
+        let Err(refused) = refused else {
+            panic!("{row}: a paint panic passes");
+        };
+        let text = refused.text().unwrap_or_default();
+        assert!(
+            text.contains("a render object's paint panicked") && text.contains("Trip: armed"),
+            "{row}: {text}"
+        );
+    }
+}
+
+/// A frame that fails after its paint committed keeps the paint's reports in the run that
+/// failed: a later frame of the run is not charged with them.
+///
+/// Fails against a run that takes the reports only from a frame that succeeds.
+#[test]
+fn a_failed_frame_keeps_its_paint_panics_in_its_run() {
+    let switches = Switches::default();
+    let order = Rc::new(Cell::new(0.0_f64));
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(box_node(switches.trip()).label("trip"))
+            .child(
+                box_node(Ordered {
+                    order: Rc::clone(&order),
+                })
+                .label("ordered"),
+            ),
+    )
+    .with_size(Size::new(100.0, 40.0))
+    .with_semantics_enabled()
+    .try_run_frame()
+    .expect("the first frame succeeds");
+    let trip = run.id("trip");
+    let ordered = run.id("ordered");
+
+    switches.arm(true);
+    order.set(f64::NAN);
+    run.owner_mut().mark_needs_paint(trip);
+    run.owner_mut().mark_needs_semantics(ordered);
+    let failed = run.try_pump();
+    assert!(
+        failed.is_err(),
+        "premise: the semantics pass fails the frame"
+    );
+    assert_eq!(
+        run.paint_panics().len(),
+        1,
+        "the failed frame's paint panic is in its run"
+    );
+
+    order.set(0.0);
+    run.owner_mut().mark_needs_semantics(ordered);
+    let before = run.paint_panics().len();
+    let _ = run.pump();
+    assert_eq!(run.paint_panics().len(), before, "the next frame adds none");
+}
+
+/// A 20 by 20 leaf whose semantics node sorts by the order its test sets.
+#[derive(Debug)]
+struct Ordered {
+    order: Rc<Cell<f64>>,
+}
+
+impl flui_foundation::inspect::Inspect for Ordered {
+    fn kind(&self) -> &'static str {
+        "Ordered"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for Ordered {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, flui_foundation::Leaf, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(20.0, 20.0)))
+    }
+
+    fn paint(&self, _ctx: &mut PaintContext<'_, flui_foundation::Leaf>) {}
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        config.set_semantics_boundary(true);
+        config.set_label("ordered");
+        config.set_sort_key(flui_semantics::SemanticsSortKey::new(self.order.get()));
+    }
 }

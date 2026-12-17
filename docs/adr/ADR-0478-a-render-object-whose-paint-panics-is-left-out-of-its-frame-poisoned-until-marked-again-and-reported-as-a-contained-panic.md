@@ -112,15 +112,18 @@ and costs nothing on a frame without a panic.
 - **Form.** One `flui_foundation::panic::catch` per node wraps `paint_raw`, `paint_effects` and
   `own_effect_layers`; its `CaughtPanic` keeps the text, and the
   `#[expect(clippy::disallowed_methods)]` at the two catch sites goes.
-- **Recorder.** On a panic the walk clears the node's effects and calls
-  `FragmentRecorder::abandon`, as today.
+- **Recorder.** On a panic the walk takes the node's effects and calls
+  `FragmentRecorder::abandon`, which hands back what the node recorded; the walk records the
+  panic first and then drops both under containment
+  (`flui_foundation::panic::drop_contained`), so a destructor that panics is discarded and the
+  paint's panic stays the one reported.
 - **The fill.** The walk records one run for the node: its box filled with
   `flui_rendering::error::error_fill()`, at the node's origin and without its effects. The box is
   a box node's committed size, or a sliver's paint extent across its cross-axis extent on the
-  side its axis direction paints. `error_fill` returns the debug or release colour, the two
-  constants `RenderErrorBox` holds today (`DEBUG_BACKGROUND`, `RELEASE_BACKGROUND`), which move
-  to `flui-rendering` and which `RenderErrorBox` then reads. No text is drawn; the text is in
-  the report (§5).
+  side its axis direction paints. `error_fill` returns the debug or the release colour
+  (`DEBUG_ERROR_FILL`, `RELEASE_ERROR_FILL` in `flui-rendering`'s `error` module), which
+  `RenderErrorBox` reads as its background too. No text is drawn; the text is in the report
+  (§5).
 - **Children.** None is painted. The walk ends as for a node that painted no child: the node's
   entry in `last_child_paint_orders` becomes the empty order, and the pass commits it with the
   bump of `hit_records_revision` every commit makes.
@@ -155,15 +158,21 @@ and costs nothing on a frame without a panic.
   one writer. `LayoutPoison` and its readers are unchanged and never read it, and
   `is_layout_poisoned` keeps its meaning; a node poisoned in both phases has an entry in each,
   and each phase lifts only its own.
-- **Inside a pass.** The walk holds `&self`, so a catch writes the pass's record: the node's id
-  goes into the caught set of the composer's work, with its report. Every serve of the pass reads
-  that set before it calls a paint, so a node is caught once per pass however often the pass
-  reaches it (the layer-update repaint, a boundary a take-back unserved, a boundary served after
-  the frame's repaint).
-- **Commit.** Where the pass commits its child orders and consumed updates, the caught nodes
-  enter `PaintPoison`, their reports enter the owner's queue (§5), and the poisoned nodes that
-  painted without a panic leave the table. A pass that unwinds commits nothing, and its retry
-  catches the node again.
+- **Inside a pass.** The walk holds `&self`, so the pass keeps its own record of what each
+  node's paint came to, in the composer's work: caught, with its report, or, for a node
+  poisoned when the pass began, painted without a panic. That record owns the node's status
+  for the rest of the pass, since the first reach spent the node's flags: a later reach (the
+  layer-update repaint, a boundary a take-back unserved and a later placement served again,
+  a child its parent paints twice) fills a caught node without calling its paint, and paints a
+  node that recovered, though the table holds it until the commit.
+- **Commit.** Where the pass commits its child orders and consumed updates, in one step that
+  runs no code the owner does not own, the caught nodes enter `PaintPoison`, their reports
+  enter the owner's queue (§5), the poisoned nodes that painted without a panic leave the
+  table, and each node that entered or left is queued for semantics (§4). The wake those marks
+  owe goes out after the pass has run the rest of its code. A pass that unwinds before the
+  commit commits nothing: its retry catches a node it caught again, and paints every poisoned
+  node it reaches, whose own invalidation the unwound pass may have spent; one that unwinds
+  after it leaves the table, the queue and the semantics marks in step.
 - **Skip and retry.** The walk takes and clears the node's flags first, as for every node, and
   records a pending composited-layer update as consumed. Then a node in `PaintPoison` is painted
   again only when it carries an invalidation of its own: `laid_out`, `paint_changed` or

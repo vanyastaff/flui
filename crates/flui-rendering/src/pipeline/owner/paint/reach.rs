@@ -301,7 +301,8 @@ impl ReachCache {
         self.kept.clear();
     }
 
-    /// Forgets `child`'s reach: it is about to be painted, and a paint that fails leaves none.
+    /// Forgets `child`'s reach: it is about to be painted, and a paint that panics or unwinds
+    /// leaves none.
     pub(super) fn forget(&mut self, child: RenderId) {
         if let Some(slot) = self.kept.get_mut(child.index() as usize) {
             *slot = None;

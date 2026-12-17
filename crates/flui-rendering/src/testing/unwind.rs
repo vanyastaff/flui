@@ -17,6 +17,9 @@ pub enum Trigger {
         /// The event's level.
         level: tracing::Level,
     },
+    /// An event whose message begins with this text: one event of a module that reports
+    /// several at one level.
+    Message(&'static str),
 }
 
 /// The paint pass's report of the patch it staged: it comes after the walk and before the pass
@@ -58,12 +61,22 @@ impl tracing::Subscriber for PanicsOnce {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        if let Trigger::Event { target, level } = self.trigger
-            && event.metadata().target() == target
-            && *event.metadata().level() == level
-            && self.fires()
-        {
-            panic!("a subscriber that cannot report from {target}");
+        let fires = match self.trigger {
+            Trigger::Event { target, level } => {
+                event.metadata().target() == target && *event.metadata().level() == level
+            }
+            Trigger::Message(text) => {
+                let mut message = MessageStart { text, found: false };
+                event.record(&mut message);
+                message.found
+            }
+            Trigger::SpanOpens(_) => false,
+        };
+        if fires && self.fires() {
+            panic!(
+                "a subscriber that cannot report {:?}",
+                event.metadata().name()
+            );
         }
     }
     fn enter(&self, _: &tracing::span::Id) {}
@@ -96,5 +109,25 @@ pub fn unwinds_under<R>(trigger: Trigger, frame: impl FnOnce() -> R) {
     match unwound {
         Ok(_) => panic!("the subscriber's panic goes on to the caller"),
         Err(caught) => drop(caught),
+    }
+}
+
+/// Whether an event's message begins with `text`.
+struct MessageStart {
+    text: &'static str,
+    found: bool,
+}
+
+impl tracing::field::Visit for MessageStart {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.found = value.starts_with(self.text);
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.found = format!("{value:?}").starts_with(self.text);
+        }
     }
 }

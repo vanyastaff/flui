@@ -316,7 +316,7 @@ fn pipeline_frames_diff_to_the_changed_boundary_rect() {
 
 /// A paint pass that unwinds applies nothing: the scene keeps the version it held, every boundary
 /// keeps its content, the queue keeps what the pass owed, and the next frame paints it into that
-/// version (ADR-0304 §10). A paint panic no longer fails a pass (ADR-0478); a `tracing`
+/// version (ADR-0304 §10). A render object's paint panic fails no pass (ADR-0478); a `tracing`
 /// subscriber that panics after the walk still does.
 #[test]
 fn a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version() {

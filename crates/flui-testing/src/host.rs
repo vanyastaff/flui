@@ -631,7 +631,9 @@ impl HeadlessHost {
     }
 
     /// The render objects whose paint panicked in the host's frames since the
-    /// last take, oldest first, each reported once per streak (ADR-0478 §5).
+    /// last take, oldest first, each reported once per streak (ADR-0478 §5):
+    /// at most `PAINT_PANIC_REPORT_BOUND`, and those past it are counted only
+    /// in the message a raise panics with.
     /// Taken, they are forgotten, and the next [`pump`](Self::pump) does not
     /// raise them: a test that expects a paint panic takes it.
     pub fn take_paint_panics(&mut self) -> Vec<PaintPanicSeen> {

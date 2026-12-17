@@ -62,6 +62,13 @@ fn lay_out_and_composite(owner: &mut PipelineOwner) {
 }
 
 /// Paints `owner`, already laid out and composited, into `writer`.
+///
+/// # Panics
+///
+/// On a render error, and on a paint panic of a render object, as
+/// [`RenderTester::run_frame`] does: a runner that paints without a `try_`
+/// form refuses the frame rather than leaving the report in the owner.
+#[track_caller]
 fn paint(owner: &mut PipelineOwner, writer: &mut flui_layer::SceneWriter<'_>) {
     owner
         .layout_pass()
@@ -69,6 +76,7 @@ fn paint(owner: &mut PipelineOwner, writer: &mut flui_layer::SceneWriter<'_>) {
         .into_paint()
         .run_paint(writer)
         .expect("run_paint must succeed for a well-formed test tree");
+    refuse_paint_panics(&owner.take_paint_panics().panics);
 }
 
 /// Assembles the semantics of `owner`, already painted.
@@ -468,7 +476,7 @@ impl FrameRun {
 
     /// [`pump`](FrameRun::pump) that returns the frame's [`RenderError`]
     /// instead of panicking, and keeps a paint panic of the frame in
-    /// [`paint_panics`](FrameRun::paint_panics). The owner stays in this run
+    /// [`paint_panics`](FrameRun::paint_panics), a failed frame's included. The owner stays in this run
     /// either way, so the next frame starts from the failed one. A failed
     /// frame painted nothing: afterwards every reader of this run
     /// ([`paint`](FrameRun::paint), [`painted`](FrameRun::painted),
@@ -476,12 +484,12 @@ impl FrameRun {
     /// reads an empty frame, never the one before it.
     pub fn try_pump(&mut self) -> Result<FrameReport, RenderError> {
         self.layer_tree = None;
-        self.layer_tree = self
-            .scene
-            .run_frame(&mut self.owner)
-            .map_err(flui_foundation::TreeError::into_error)?;
+        let frame = self.scene.run_frame(&mut self.owner);
+        // Taken before the frame's error returns: a pass after paint that
+        // fails leaves the paint's reports committed, and they are this run's.
         self.paint_panics
             .extend(self.owner.take_paint_panics().panics);
+        self.layer_tree = frame.map_err(flui_foundation::TreeError::into_error)?;
         Ok(self.report())
     }
 

@@ -1,35 +1,57 @@
-//! The paints a pass caught panicking, kept by the pass until it commits (ADR-0478 §3).
+//! What one pass's paints of panicking and poisoned nodes came to, kept by the pass until it
+//! commits (ADR-0478 §3).
 //!
-//! The walk holds the owner by `&self`, so a catch writes here, and every serve of the pass
-//! reads this set before it calls a paint: a node is caught once per pass however often the
-//! pass reaches it (the repaint after a layer update, a boundary a take-back unserved, a
-//! boundary served after the frame's repaint). The commit moves the caught nodes into the
-//! owner's poison table and their reports into its queue; a pass that unwinds commits nothing.
+//! The walk holds the owner by `&self`, so the pass writes here, and every serve of the pass
+//! reads a node's status here before the owner's table: a pass can reach a node more than once
+//! (the repaint after a layer update, a boundary a take-back unserved, a boundary served after
+//! the frame's repaint), and each reach after the first follows what the first came to. A node
+//! caught is filled on every later reach and asked to paint no more; a poisoned node that
+//! painted is painted again, though its own flags were spent on the first reach. The commit
+//! moves the caught nodes into the owner's poison table and their reports into its queue, and
+//! lifts the poison of the nodes that painted; a pass that unwinds commits nothing.
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::{CaughtPanic, is_internal_invariant};
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use super::super::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, PipelineOwner};
+
+/// What a pass's paint of one node came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::pipeline::owner) enum PassPaint {
+    /// Its paint panicked: every later reach of the pass fills its box.
+    Caught,
+    /// It was poisoned when the pass began and painted without a panic: every later reach of
+    /// the pass paints it, and the commit lifts its poison.
+    Recovered,
+}
 
 /// The paints one pass caught, and the poisoned nodes it painted without a panic.
 #[derive(Debug, Default)]
 pub(in crate::pipeline::owner) struct CaughtPaints {
-    /// Every node whose paint the pass caught.
-    ids: FxHashSet<RenderId>,
+    /// The status of each node the pass caught or found poisoned and painted.
+    status: FxHashMap<RenderId, PassPaint>,
     /// The reports of the caught nodes that were not poisoned when the pass began, oldest
     /// first: at most [`PAINT_PANIC_REPORT_BOUND`].
     reports: Vec<PaintPanic>,
     /// The caught nodes past the bound that a report would have named.
     unreported: u32,
-    /// The poisoned nodes the pass painted without a panic.
-    recovered: Vec<RenderId>,
 }
 
 impl CaughtPaints {
+    /// What the pass's paint of `id` came to so far, if the pass caught it or painted it out of
+    /// the poison table.
+    pub(super) fn status(&self, id: RenderId) -> Option<PassPaint> {
+        if self.status.is_empty() {
+            return None;
+        }
+        self.status.get(&id).copied()
+    }
+
     /// Whether the pass caught `id`'s paint.
-    pub(super) fn contains(&self, id: RenderId) -> bool {
-        !self.ids.is_empty() && self.ids.contains(&id)
+    pub(super) fn caught(&self, id: RenderId) -> bool {
+        self.status(id) == Some(PassPaint::Caught)
     }
 
     /// Records the panic `caught` out of `id`'s paint at `site`, and destroys its payload
@@ -46,7 +68,7 @@ impl CaughtPaints {
         let payload_text = caught.text().map(Box::<str>::from);
         // The payload's destructor is user code; it runs contained as the panic drops.
         drop(caught);
-        if !self.ids.insert(id) {
+        if self.status.insert(id, PassPaint::Caught) == Some(PassPaint::Caught) {
             debug_assert!(false, "BUG: a pass paints a caught node at most once");
             return;
         }
@@ -74,45 +96,51 @@ impl CaughtPaints {
         }
     }
 
-    /// Records that the poisoned node `id` painted without a panic.
+    /// Records that the poisoned node `id` painted without a panic. A node the pass caught
+    /// already stays caught.
     pub(super) fn recover(&mut self, id: RenderId) {
-        self.recovered.push(id);
+        self.status.entry(id).or_insert(PassPaint::Recovered);
     }
 
     /// Whether the pass caught nothing and painted no poisoned node: its commit leaves the
     /// table and the queue as they are.
     pub(super) fn is_empty(&self) -> bool {
-        self.ids.is_empty() && self.recovered.is_empty()
+        self.status.is_empty()
     }
 
     /// Commits the pass into `owner`'s poison table and report queue, and lists in `changed`
     /// each node that entered or left the table. A node the pass painted and then caught stays
     /// poisoned.
-    pub(super) fn commit(&mut self, owner: &mut PipelineOwner, changed: &mut Vec<RenderId>) {
-        let ids = &self.ids;
-        owner.paint_poison.commit(
-            ids.iter().copied(),
-            self.recovered
+    pub(super) fn commit(
+        &mut self,
+        owner: &mut PipelineOwner,
+        changed: &mut SmallVec<[RenderId; 4]>,
+    ) {
+        let status = &self.status;
+        let with = |wanted: PassPaint| {
+            status
                 .iter()
-                .copied()
-                .filter(|id| !ids.contains(id)),
-            |id| changed.push(id),
-        );
+                .filter(move |&(_, &paint)| paint == wanted)
+                .map(|(&id, _)| id)
+        };
+        owner
+            .paint_poison
+            .commit(with(PassPaint::Caught), with(PassPaint::Recovered), |id| {
+                changed.push(id)
+            });
         for report in self.reports.drain(..) {
             owner.paint_panics.push(report);
         }
         owner
             .paint_panics
             .count_unreported(std::mem::take(&mut self.unreported));
-        self.ids.clear();
-        self.recovered.clear();
+        self.status.clear();
     }
 
     /// Empties every list for the next pass, whatever a pass that unwound left in it.
     pub(super) fn clear(&mut self) {
-        self.ids.clear();
+        self.status.clear();
         self.reports.clear();
         self.unreported = 0;
-        self.recovered.clear();
     }
 }

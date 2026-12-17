@@ -1033,7 +1033,7 @@ costs one pass over it.
 `a_chunk_that_read_its_paint_anchor_is_a_new_recording`,
 `a_render_object_above_a_change_keeps_the_chunk_it_records_again`,
 `a_render_object_no_mark_walked_through_keeps_its_chunk_unread`,
-`the_pass_after_a_failed_one_keeps_no_chunk`,
+`the_pass_after_one_that_unwound_keeps_no_chunk`,
 `a_chunk_holds_one_paint_of_its_render_object` and
 `a_render_object_painted_twice_owes_paint_on_both_paints`
 (`tests/boundary_contents.rs`) pin the rule; flui-engine's
@@ -1464,7 +1464,7 @@ changes.
 
 - layout leaves the phase and puts the unfinished entries of its batch back in the queue; the entry it interrupted gets the paint its new geometry owes; a walk that unwinds past the arena commits what it laid out (paint marks, poison records, child requests, retain bands) before the panic goes on. A panic below the dirty root is caught by its parent's wrapper, so one that leaves the arena came from the root's own frame, which may not have placed its children: the root keeps `NEEDS_LAYOUT` even when a child's first poison would clear it;
 - compositing writes a node's `NEEDS_COMPOSITING` only after its children and its hook answered, applies the paint marks the visited nodes staged, and keeps its queue;
-- paint leaves the phase and the local paint window and keeps its queue, as its error arm does;
+- paint leaves the phase and the local paint window. A panic out of the walk, or out of the report of its staged patch, commits nothing and keeps its queue; one after the pass committed (a `tracing` event of the residue scan, a repaint mark's wake) leaves the paint-poison table, its reports and their semantics marks committed together (ADR-0478 §3). A render object's own paint panic does not unwind: the walk catches it at the node and fills the node's box;
 - semantics leaves the phase, as each of its returns does;
 - the frame is not counted (`frames_produced` grows only after semantics returns), and nothing marks the owner as inside a frame, so the next `run_frame` redoes what the failed one owed.
 
