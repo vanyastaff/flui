@@ -8,8 +8,8 @@
 //! that server. The child opens its main window, quits once the window paints
 //! its first frame (or, told so, after a span or once its input closes, with a
 //! still or an animating window), and reports the host `current_platform`
-//! started, which it reads from that function's own diagnostic. The case checks the child exited
-//! cleanly on the expected host.
+//! started, which it reads from that function's own diagnostic. The case
+//! checks the child exited cleanly on the expected host.
 //!
 //! A missing Weston or Xvfb skips the case, and fails it where
 //! `FLUI_REQUIRE_WAYLAND` is set, as for the native Wayland suites.
@@ -137,7 +137,7 @@ const WARMUP_THREAD: &str = "flui-pipeline-w";
 const WARMUP_STILL: Duration = Duration::from_secs(1);
 
 /// The longest the case waits for the warm-up thread to go still. Past it the
-/// quiet span is measured anyway, and a warm-up that never ends fails it.
+/// quiet span is measured anyway, and counts the warm-up's own wakes.
 const WARMUP_BUDGET: Duration = Duration::from_secs(60);
 
 /// Set in the child's environment: the application quits once its standard
@@ -214,7 +214,7 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     assert!(
         wakeups <= IDLE_WAKEUPS_PER_SECOND * quiet.as_secs(),
         "the idle application woke {wakeups} times in {quiet:?}, by thread: {by_thread:?} \
-         (the warm-up went still {warmed_in:?} after the steps, of {WARMUP_BUDGET:?})\n{}",
+         (waited {warmed_in:?} of {WARMUP_BUDGET:?} for the warm-up to go still)\n{}",
         describe(&output)
     );
 }
@@ -372,9 +372,8 @@ pub(crate) fn child() {
                 if quits_at_eof {
                     let handle = handle.clone();
                     std::thread::spawn(move || {
-                        // One read that returns at the end of the input, or
-                        // fails once the parent has gone: the quit is due
-                        // either way.
+                        // Blocked in a read until the parent closes the
+                        // input, or exits; an error is a quit as well.
                         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
                         handle
                             .request_quit()
