@@ -224,7 +224,8 @@ impl SurfaceBlitter {
     /// 1:1 onto `surface_view` of `surface_format` with no blend equation:
     /// the blit a window's retained frame presents through
     /// (`encode_presentation`), run alone for a bench. It has no scene, so
-    /// it clears the surface to [`ClearColor::default`], white, where a
+    /// it clears the surface to white, the colour a scene with no window
+    /// clears to, where a
     /// window's blit clears to its frame's background.
     // `pub` under `testing`: the `render_throughput` bench measures the
     // retained-target blit. Private otherwise.
