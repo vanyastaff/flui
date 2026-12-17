@@ -415,6 +415,25 @@ impl Tessellator {
         (DEVICE_DASH_TOLERANCE / self.max_scale).max(MIN_FLATTEN_TOLERANCE)
     }
 
+    /// The mesh lyon just built, or none when a vertex is not finite.
+    ///
+    /// Lyon works in `f32`: a coordinate or a stroke width that is finite in `f64` but past
+    /// `f32::MAX`, or a miter or cap that overflows past it, comes back as an infinite or `NaN`
+    /// vertex, which the GPU would rasterize as garbage. Such geometry draws nothing, as a
+    /// non-finite stroke width does.
+    fn finite_geometry(&mut self) -> (&[Vertex], &[u32]) {
+        if !self
+            .geometry
+            .vertices
+            .iter()
+            .all(Vertex::has_finite_position)
+        {
+            self.geometry.vertices.clear();
+            self.geometry.indices.clear();
+        }
+        (&self.geometry.vertices, &self.geometry.indices)
+    }
+
     /// Tessellate a filled path with the given fill rule.
     ///
     /// # Arguments
@@ -465,7 +484,7 @@ impl Tessellator {
             )
             .map_err(|e| TessellationError::FillFailed(e.to_string()))?;
 
-        Ok((&self.geometry.vertices, &self.geometry.indices))
+        Ok(self.finite_geometry())
     }
 
     /// Tessellate a stroked path
@@ -554,7 +573,7 @@ impl Tessellator {
             )
             .map_err(|e| TessellationError::StrokeFailed(e.to_string()))?;
 
-        Ok((&self.geometry.vertices, &self.geometry.indices))
+        Ok(self.finite_geometry())
     }
 
     // `tessellate_rect` and `tessellate_rounded_rect` were removed. Both
@@ -1186,7 +1205,7 @@ impl Tessellator {
                 .map_err(|e| TessellationError::StrokeFailed(e.to_string()))?;
         }
 
-        Ok((&self.geometry.vertices, &self.geometry.indices))
+        Ok(self.finite_geometry())
     }
 }
 
@@ -1746,6 +1765,120 @@ mod tests {
                 .tessellate_arc(rect, start, sweep, false, paint)
                 .expect("invalid arc returns empty geometry");
             assert!(v.is_empty() && i.is_empty());
+        }
+    }
+
+    /// Lyon works in `f32`: a stroke width or a coordinate finite in `f64` but past `f32::MAX`
+    /// comes back as infinite vertices, which draw nothing rather than reach the GPU. A path
+    /// just inside the `f32` range keeps its mesh.
+    #[test]
+    fn geometry_past_the_f32_range_draws_nothing() {
+        let mut tessellator = Tessellator::new();
+        let corner = |far: f64| {
+            let mut path = flui_painting::paint::Path::new();
+            path.move_to(Point::new(0.0, 0.0));
+            path.line_to(Point::new(far, 0.0));
+            path.line_to(Point::new(20.0, 20.0));
+            path.close();
+            path
+        };
+        let empty =
+            |(vertices, indices): (&[Vertex], &[u32])| vertices.is_empty() && indices.is_empty();
+
+        for join in [StrokeJoin::Miter, StrokeJoin::Round, StrokeJoin::Bevel] {
+            let paint = Paint::stroke(Color::WHITE, 1e39).with_stroke_join(join);
+            let mesh = tessellator
+                .tessellate_flui_path_stroke(&corner(20.0), &paint)
+                .expect("a width past f32 strokes to nothing");
+            assert!(empty(mesh), "{join:?}: a width of 1e39 draws nothing");
+        }
+        let wide = Paint::stroke(Color::WHITE, 1e39);
+        let dashed = wide.clone().with_dash(vec![4.0, 2.0], 0.0);
+        let dash = dashed.dash_pattern.as_ref().expect("a valid dash pattern");
+        let (from, to) = (Point::new(0.0, 0.0), Point::new(20.0, 0.0));
+        let line = tessellator
+            .tessellate_line(from, to, &wide)
+            .expect("a width past f32 strokes a line to nothing");
+        assert!(empty(line), "a line 1e39 wide draws nothing");
+        let dashed_line = tessellator
+            .tessellate_line(from, to, &dashed)
+            .expect("a width past f32 dashes a line to nothing");
+        assert!(empty(dashed_line), "a dashed line 1e39 wide draws nothing");
+        let dashed_path = tessellator
+            .tessellate_flui_path_dashed_stroke(&corner(20.0), &dashed, dash)
+            .expect("a width past f32 dashes a path to nothing");
+        assert!(empty(dashed_path), "a dashed path 1e39 wide draws nothing");
+        for far in [1e39, -1e39] {
+            let fill = tessellator
+                .tessellate_flui_path_fill(&corner(far), &Paint::fill(Color::WHITE))
+                .expect("a coordinate past f32 fills to nothing");
+            assert!(empty(fill), "a fill reaching {far} draws nothing");
+            let stroke = tessellator
+                .tessellate_flui_path_stroke(&corner(far), &Paint::stroke(Color::WHITE, 2.0))
+                .expect("a coordinate past f32 strokes to nothing");
+            assert!(empty(stroke), "a stroke reaching {far} draws nothing");
+        }
+
+        let (vertices, indices) = tessellator
+            .tessellate_flui_path_fill(&corner(3.0e38), &Paint::fill(Color::WHITE))
+            .expect("a coordinate inside f32 fills");
+        assert!(!indices.is_empty(), "a fill reaching 3e38 keeps its mesh");
+        assert!(
+            vertices
+                .iter()
+                .all(|vertex| vertex.position.iter().all(|c| c.is_finite()))
+        );
+    }
+
+    /// A stroke far wider than its segments keeps the inner side of a join within half its
+    /// width of the path: lyon 1.0.23 joins that side like the outer one when both edges are
+    /// shorter than the width, where 1.0.22 put a vertex where the offset edges cross, outside
+    /// the stroke (lyon#891, lyon#974).
+    #[test]
+    fn a_join_between_edges_shorter_than_the_width_stays_inside_the_stroke() {
+        let mut tessellator = Tessellator::new();
+        let corner = [(5.0_f32, 0.0_f32), (0.0, 0.0), (0.0, 5.0)];
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(5.0, 0.0));
+        path.line_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(0.0, 5.0));
+        let distance_to_path = |[x, y]: [f32; 2]| {
+            corner
+                .windows(2)
+                .map(|edge| {
+                    let ((ax, ay), (bx, by)) = (edge[0], edge[1]);
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                    (x - ax - t * dx).hypot(y - ay - t * dy)
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        for cap in [StrokeCap::Butt, StrokeCap::Round] {
+            for join in [StrokeJoin::Miter, StrokeJoin::Round, StrokeJoin::Bevel] {
+                let paint = Paint::stroke(Color::WHITE, 100.0)
+                    .with_stroke_cap(cap)
+                    .with_stroke_join(join);
+                let (vertices, _) = tessellator
+                    .tessellate_flui_path_stroke(&path, &paint)
+                    .expect("a wide stroke tessellates");
+                for vertex in vertices {
+                    let [x, y] = vertex.position;
+                    // The corner turns a right angle at the origin, its inner side towards
+                    // (+x, +y): only the outer miter, √2 half widths out at (-50, -50), may
+                    // reach past half the width.
+                    let limit = if x > 0.0 && y > 0.0 {
+                        50.5
+                    } else {
+                        50.0 * std::f32::consts::SQRT_2 + 0.5
+                    };
+                    let reach = distance_to_path(vertex.position);
+                    assert!(
+                        reach <= limit,
+                        "{cap:?} {join:?}: vertex {:?} lies {reach} from the path, past {limit}",
+                        vertex.position
+                    );
+                }
+            }
         }
     }
 }

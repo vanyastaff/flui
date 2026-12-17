@@ -213,6 +213,36 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+
+#[test]
+fn scene3d_contract() {
+    use scene3d_contract as s3d;
+    run_cases(
+        "scene3d",
+        &[
+            (
+                "glb_roundtrip_and_malformed_chunk_rejection",
+                s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "bvh_sah_split_and_watertight_raycast",
+                s3d::bvh_sah_split_and_watertight_raycast,
+            ),
+            (
+                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
+            ),
+            (
+                "security_and_validator_hardening",
+                s3d::security_and_validator_hardening,
+            ),
+        ],
+    );
+}
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -770,6 +800,14 @@ fn damage_extent_contract() {
             (
                 "fill_style_lines_and_points_reach_their_stroke_width",
                 damage_extent::fill_style_lines_and_points_reach_their_stroke_width,
+            ),
+            (
+                "a_mitred_join_extent_reaches_its_miter_limit",
+                damage_extent::a_mitred_join_extent_reaches_its_miter_limit,
+            ),
+            (
+                "an_extent_past_the_f64_range_is_unbounded",
+                damage_extent::an_extent_past_the_f64_range_is_unbounded,
             ),
             (
                 "atlas_extent_covers_the_sprite_destination",
@@ -1350,36 +1388,6 @@ fn shape_cache_contract() {
             (
                 "oversized_offer_does_not_evict_live_entries",
                 sc::oversized_offer_does_not_evict_live_entries,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn scene3d_contract() {
-    use scene3d_contract as s3d;
-    run_cases(
-        "scene3d",
-        &[
-            (
-                "glb_roundtrip_and_malformed_chunk_rejection",
-                s3d::glb_roundtrip_and_malformed_chunk_rejection,
-            ),
-            (
-                "bvh_sah_split_and_watertight_raycast",
-                s3d::bvh_sah_split_and_watertight_raycast,
-            ),
-            (
-                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
-                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
-            ),
-            (
-                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
-                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
-            ),
-            (
-                "security_and_validator_hardening",
-                s3d::security_and_validator_hardening,
             ),
         ],
     );

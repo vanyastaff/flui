@@ -285,7 +285,8 @@ impl DrawBatcher {
         );
         shadow_indices.extend_from_slice(&mut target.segment.budget, indices);
         let device_bounds = super::vertices_aabb(&shadow_vertices);
-        if !(device_bounds.is_finite()
+        if !(shadow_vertices.iter().all(Vertex::has_finite_position)
+            && device_bounds.is_finite()
             && device_bounds.width() > 0.0
             && device_bounds.height() > 0.0)
         {
@@ -1580,5 +1581,51 @@ mod tests {
                 && target.order.is_empty(),
             "non-finite line endpoints or stroke_width must emit no geometry"
         );
+    }
+
+    /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment
+    /// or an advanced-blend shape.
+    fn records_a_mesh(path: &Path, paint: &Paint, scale: f32) -> bool {
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        let mut state = GpuStateStack::new();
+        state.scale(scale, scale);
+        batcher.draw_path(&mut target, &state, path, paint);
+        !target.segment.vertices.is_empty()
+            || target
+                .order
+                .iter()
+                .any(|item| matches!(item, crate::record::command_ir::DrawItem::AdvancedShape(_)))
+    }
+
+    /// The tessellator keeps a mesh finite in local space, and a transform can still carry a
+    /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU, on the
+    /// Porter-Duff route and on the advanced-blend one.
+    #[test]
+    fn a_mesh_the_transform_carries_past_f32_draws_nothing() {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(3.0e38, 0.0));
+        path.line_to(Point::new(20.0, 20.0));
+        path.close();
+        for blend_mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+            let mut paint = Paint::fill(Color::RED);
+            paint.blend_mode = blend_mode;
+            assert!(
+                records_a_mesh(&path, &paint, 1.0),
+                "{blend_mode:?}: a path reaching 3e38 draws at scale 1"
+            );
+            assert!(
+                !records_a_mesh(&path, &paint, 2.0),
+                "{blend_mode:?}: a scale of 2 carries 3e38 past f32, and the mesh draws nothing"
+            );
+        }
     }
 }
