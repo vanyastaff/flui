@@ -256,11 +256,10 @@ impl DrawBatcher {
                     state.current_scissor(),
                 );
             } else {
-                // Slow path: any non-SrcOver blend mode.
-                //
-                // Routing: tile-safe and advanced modes → SSAA tile (AA'd);
-                // coverage-destructive modes → tessellated (aliased, correct).
-                // See `variants::is_tile_safe_for_ssaa` for the mode table.
+                // Slow path: any non-SrcOver blend mode, tessellated. The
+                // content target's four samples antialias its edges in every
+                // mode (ADR-0454); an advanced mode is isolated for its
+                // dst-read (`DrawItem::AdvancedShape`).
                 let [tl, tr, br, bl] = match state.fit_edges(rect) {
                     Ok(fitted) => fitted_corners(&fitted),
                     Err(route) => affine_corners(state, rect, route),
@@ -396,9 +395,8 @@ impl DrawBatcher {
             // The instanced fast path renders with a hardcoded SrcOver pipeline.
             // A non-SrcOver blend mode must route through the tessellated path.
             if paint.blend_mode != BlendMode::SrcOver {
-                // Non-SrcOver rrect routing:
-                // - tile-safe or advanced + above area threshold → SSAA tile (AA'd)
-                // - coverage-destructive or sub-threshold → tessellated (aliased, correct)
+                // A non-SrcOver rrect is tessellated; the content target's
+                // four samples antialias its edges (ADR-0454).
                 let mode = paint.blend_mode;
                 let fill_paint = Paint::fill(color).with_blend_mode(mode);
                 self.prime_tessellator_scale(state);
@@ -718,8 +716,8 @@ impl DrawBatcher {
             let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline;
-            // non-SrcOver blend modes route through tessellation (aliased unless the
-            // shape is large and tile-safe enough for the SSAA tile).
+            // non-SrcOver blend modes route through tessellation, antialiased by
+            // the content target's four samples (ADR-0454).
             if paint.blend_mode == BlendMode::SrcOver {
                 if let Some(mask_filter) = paint.mask_filter {
                     let r = f64::from(radius);
@@ -849,7 +847,7 @@ impl DrawBatcher {
                     state.current_scissor(),
                 );
             } else {
-                // Slow path: non-SrcOver — tessellate and maybe divert to SSAA.
+                // Slow path: non-SrcOver, tessellated.
                 let mode = paint.blend_mode;
                 let fill_paint = Paint {
                     color,
@@ -917,8 +915,8 @@ impl DrawBatcher {
     /// so the AA band at the thin tips is slightly wider than 1px — same limitation
     /// as `rect_instanced`; acceptable for UI shapes.)
     ///
-    /// Stroked ovals stay tessellated (aliased), as do non-SrcOver fills that are
-    /// coverage-destructive or too small for the SSAA tile.
+    /// Stroked ovals and non-SrcOver fills stay tessellated, antialiased by the
+    /// content target's four samples (ADR-0454).
     /// A gradient paints the tessellated fill or stroke.
     ///
     /// Instanced ovals keep their recorded position in the ordered run stream.
@@ -1046,8 +1044,8 @@ impl DrawBatcher {
                 state.current_scissor(),
             );
         } else if paint.style == PaintStyle::Fill {
-            // Non-SrcOver fill: tile-safe and advanced modes → SSAA (AA'd);
-            // coverage-destructive modes → tessellated (aliased, correct).
+            // Non-SrcOver fill: tessellated, antialiased by the content
+            // target's four samples (ADR-0454).
             let mode = paint.blend_mode;
             let fill_paint = Paint::fill(color).with_blend_mode(mode);
             let radii = Point::new(rx, ry);
@@ -1165,11 +1163,10 @@ impl DrawBatcher {
     ///
     /// Reflection guard: `det < 0` means the transform contains a reflection,
     /// which negates the sector direction in the shader (the angular half-planes
-    /// flip). Reflected arcs fall back to tessellation, or to the SSAA tile for a
-    /// non-SrcOver fill.
+    /// flip). Reflected arcs fall back to tessellation.
     ///
-    /// Stroked arcs stay tessellated (aliased), as do non-SrcOver fills that are
-    /// coverage-destructive or too small for the SSAA tile. A gradient paints the
+    /// Stroked arcs and non-SrcOver fills stay tessellated, antialiased by the
+    /// content target's four samples (ADR-0454). A gradient paints the
     /// tessellated fill or stroke.
     #[expect(
         clippy::too_many_arguments,
@@ -1241,7 +1238,7 @@ impl DrawBatcher {
             let color = paint.color;
 
             // Instanced affine SDF path conditions (else → tessellate, correct
-            // shape, aliased unless the SSAA tile takes it):
+            // shape, antialiased by the content target's four samples):
             // - SrcOver only — the instanced pipeline is hardcoded SrcOver; other
             //   blend modes route through the tessellated Porter-Duff path.
             // - `use_center` only — the SDF shader carves a PIE SECTOR through the
@@ -1317,10 +1314,8 @@ impl DrawBatcher {
                 // Slow path: non-pie (use_center=false segment), reflection, or
                 // non-SrcOver blend — tessellate in local space and bake the full
                 // transform into vertex positions.
-                //
-                // Tile-safe and advanced modes → SSAA (AA'd edges).
-                // Coverage-destructive modes + use_center=false + reflections remain
-                // tessellated (aliased).
+                // The content target's four samples antialias its edges
+                // (ADR-0454).
                 if !rect.width().is_finite() || !rect.height().is_finite() {
                     target.segment.budget.record_error(
                         crate::record::command_ir::RecordError::Geometry(

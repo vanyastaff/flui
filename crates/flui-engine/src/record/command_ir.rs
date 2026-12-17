@@ -985,10 +985,8 @@ impl Default for DrawSegment {
 ///
 /// ## AA note
 ///
-/// The tessellated geometry is rendered at `sample_count=1` with no SDF
-/// anti-aliasing, so its edges are aliased. A shape large enough for the SSAA
-/// tile (`is_ssaa_eligible`) is routed there first, so only the shapes that
-/// stay tessellated reach this op.
+/// The tessellated geometry has no SDF anti-aliasing: it draws into a
+/// four-sample foreground, whose resolve antialiases its edges (ADR-0454).
 #[derive(Clone)]
 pub(crate) struct AdvancedShapeOp {
     /// Tessellated geometry for this shape (vertices already baked to device
@@ -1053,9 +1051,9 @@ pub(crate) struct PathShadowOp {
 
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
-/// An item in the draw order list: either a segment of batched commands,
-/// an offscreen texture to composite, an opacity layer, or an advanced shape,
-/// or an SSAA-supersampled path tile.
+/// An item in the draw order list: a segment of batched commands, or an item
+/// a pass of its own draws (a backdrop, a layer, an advanced shape, a shadow,
+/// a filter, a shader fill, a 3D scene).
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),

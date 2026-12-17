@@ -52,9 +52,9 @@ struct VertexOutput {
 // `map_value_to_literal`).
 //
 // A pipeline-overridable constant rather than an instance lane because it is a
-// property of the PIPELINE (`instanced_texture` vs `instanced_texture_premul`),
-// not of any one quad. `TextureSourceAlpha` in `pipelines/textures.rs` chooses
-// it and the blend state together; the default here is
+// property of the PIPELINE (`instanced_texture` vs `instanced_texture_premul`
+// and the premultiplied composites), not of any one quad. `TextureSourceAlpha` in
+// `pipelines/textures.rs` chooses it and the blend state together; the default here is
 // the straight-alpha pipeline, which passes no constants.
 override premultiplied_source: bool = false;
 

@@ -415,7 +415,7 @@ impl GpuStateStack {
     ///
     /// **Do not use this for device-area thresholds.** Under anisotropic scale
     /// (e.g. `scale(0.5, 10)`) `max_scale()` returns 10, squaring to 100,
-    /// while the true area scale is 5. Use [`Self::area_scale`] for area thresholds.
+    /// while the true area scale, the absolute determinant of that 2×2, is 5.
     pub(crate) fn max_scale(&self) -> f32 {
         let m = self.current_transform();
         // Preserve NaN propagation: hypot(infinity, NaN) alone is infinity.
@@ -729,7 +729,7 @@ mod tests {
     }
 
     // =========================================================================
-    // area_scale() and scissor snapping correctness
+    // Scissor snapping correctness
     // =========================================================================
 
     /// A hard rect clip keeps a pixel exactly when its centre is inside, under
