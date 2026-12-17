@@ -1118,7 +1118,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
     let costly = Case {
         name: "cumulative sampling work",
         rect: Rect::from_xywh(-1000.0, -1000.0, 2032.0, 2032.0),
-        filter: Filter::Blur(1000.0, 1000.0),
+        filter: Filter::MorphRadius(512.0),
         scale: (1.0, 1.0),
         scope: Scope::Plain,
         primitive: Primitive::Rect,

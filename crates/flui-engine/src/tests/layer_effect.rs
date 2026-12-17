@@ -316,11 +316,14 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
         )),
     );
     let bytes = capture(renderer, &tree);
-    // The shipped Gaussian is normalized over ceil(sqrt(3)*sigma) integer
-    // taps. At the first texel only offsets 0..3 read white; negative offsets
-    // read transparent decal. Clamping would also count every negative tap.
-    let weight = |i: i32| (-0.5 * f64::from(i * i) / 16.0).exp();
-    let total: f64 = (-7..=7).map(weight).sum();
+    // The shipped Gaussian weighs its taps by the kernel sigma and is
+    // normalized over `kernel_radius` integer taps. At the first texel only
+    // offsets 0..3 read white; negative offsets read transparent decal.
+    // Clamping would also count every negative tap.
+    let kernel_sigma = ImageFilter::blur_kernel_sigma(4.0);
+    let weight = |i: i32| (-0.5 * f64::from(i * i) / (kernel_sigma * kernel_sigma)).exp();
+    let radius = i32::try_from(crate::record::effects::kernel_radius(4.0)).expect("a small radius");
+    let total: f64 = (-radius..=radius).map(weight).sum();
     let included: f64 = (0..=3).map(weight).sum();
     let expected = (255.0 * included / total).round() as u8;
     expect_pixel(&bytes, (0, 32), [expected, expected, expected, 255]);
@@ -827,17 +830,60 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         )),
     );
-    assert!(
-        matches!(
-            renderer.render_layer_tree(&huge, (SIDE, SIDE)),
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "cumulative effect sampling work",
-                ..
-            })
-        ),
-        "huge sigma is rejected before filter encoding"
-    );
+    // A huge sigma halves its input until its pass reads a bounded kernel,
+    // so it draws inside the frame's sampling budget.
+    let drawn = renderer
+        .render_layer_tree(&huge, (SIDE, SIDE))
+        .expect("a huge sigma draws through its halvings");
+    expect_pixel(&drawn, (32, 32), [0, 0, 0, 255]);
     expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
+    // A Clamp sigma of 80 is past what the pyramid draws, so it blurs over a
+    // halved input and ends reduced, and the composite reads that smaller
+    // output at its scale: over a black half and a white half it draws
+    // the clamped Gaussian the CPU sums, within two levels but for four
+    // pixels at each edge, where a bilinear read of the halved output holds
+    // its edge texel. A read of its nearest texel would step by eight pixels.
+    assert_eq!(
+        ImageFilter::desired_kawase_levels(80.0, 80.0, TileMode::Clamp),
+        None,
+        "precondition: sigma 80 takes the halved Gaussian"
+    );
+    let shade = |column: i32| if column >= 32 { 255.0 } else { 0.0 };
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::BLACK).with_anti_alias(false),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(32.0, 0.0, 32.0, 64.0),
+        &Paint::fill(Color::WHITE).with_anti_alias(false),
+    );
+    let mut halves = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
+    halves.push_child(
+        halves.root(),
+        Layer::from(BackdropFilterLayer::new(
+            ImageFilter::blur_with_tile_mode(80.0, 80.0, TileMode::Clamp),
+            BlendMode::SrcOver,
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        )),
+    );
+    let drawn = capture(renderer, &halves);
+    let kernel_sigma = ImageFilter::blur_kernel_sigma(80.0);
+    let reach = 3 * 82;
+    for x in 0..64 {
+        let (mut sum, mut weights) = (0.0, 0.0);
+        for k in -reach..=reach {
+            let weight = (-0.5 * f64::from(k * k) / (kernel_sigma * kernel_sigma)).exp();
+            sum += weight * shade((x + k).clamp(0, 63));
+            weights += weight;
+        }
+        let expected = sum / weights;
+        let actual = pixel(&drawn, x.unsigned_abs(), 32);
+        assert!(
+            (f64::from(actual[0]) - expected).abs() <= if (4..60).contains(&x) { 2.0 } else { 6.0 },
+            "column {x}: the halved backdrop blur draws {actual:?} where the clamped Gaussian is {expected:.1}"
+        );
+    }
 }
 fn arbitrary_affine_terminal_shader_matches_direct_paint(renderer: &HeadlessRenderer) {
     let colors = vec![Color::RED, Color::BLUE];
