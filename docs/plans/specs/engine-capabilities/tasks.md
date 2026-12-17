@@ -51,7 +51,7 @@
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
-| T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-parsed-by-usvg-into-the-colour-glyph-canvas-that-draws-colr-and-draws-its-fallback-where-it-uses-more.md), предложен | не начата | T20 |
+| T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
@@ -860,11 +860,23 @@
 
 ### T22. SVG-глифы
 
-- **Что:** код ADR-0476: `usvg` без функций по умолчанию, с `svgz`; таблица `SVG ` читается для
-  глифа без записи COLR; пределы документа до распаковки, при распаковке и по числу узлов; кэш
-  на 64 разобранных документа; перевод дерева в операции `ColrCanvas` и клип по контуру;
-  запасной контур со счётчиком `svg_glyphs_drawn_as_fallback`; тестовый шрифт с глифом в обеих
-  таблицах; запись в `deny.toml`, если `cargo deny` её попросит.
+- **Что:** код ADR-0476: порядок COLR, SVG, растровый шрифт, контур; `has_svg` у грани и правила
+  «цветная грань» по трём флагам; документ ищется по записи, ограничен до и во время распаковки
+  через `yazi` в ограниченный писатель `decompress_zlib_exact`, разбирается `roxmltree` с
+  `nodes_limit`; поддерево `id="glyphN"` с
+  `use` глубиной до 8; подмножество элементов и атрибутов §2; `SvgPaint` с `CurrentColor` и
+  `Palette`; клип по контуру, группа с прозрачностью и градиент без предумножения в
+  `ColrCanvas`; кэши глифов (512) и документов (8 МиБ); отказ под `panic::catch`; счётчик
+  `svg_glyphs_drawn_as_fallback` в отчёте кадра; шрифт-образец с эталонами; `svgtypes` в
+  `deny.toml`, если `cargo deny` попросит.
+- **До кода:** ловушки чтения ADR-0476; каждая держится названным тестом или комментарием:
+  - шрифт с глифом в обеих таблицах уходит в COLR и не доходит до SVG, поэтому образец держит
+    глифы только в `SVG ` → `an_svg_glyph_matches_its_reference`;
+  - холст молча отбрасывает слой и клип сверх пределов; для SVG это отказ `TooComplex` →
+    `svg_bounds_refuse_before_their_work`;
+  - ключ цветного глифа несёт передний план, а кэш операций нет: краска разрешается при растре →
+    `current_color_follows_the_run`;
+  - отказ одного глифа документа не трогает соседей → `one_glyphs_refusal_leaves_its_neighbours`.
 - **Проверка:** тесты раздела подтверждения ADR-0476.
 
 ### T23. Записи против кода
