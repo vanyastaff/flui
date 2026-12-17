@@ -39,7 +39,7 @@
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`) | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
-| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-draws-display-referred-to-its-windows-headroom-through-the-inverse-of-the-presentation-curve.md), предложен | не начата | нет |
+| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | не начата | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
@@ -454,14 +454,16 @@
     1 МиБ или отказанный декодируется как sRGB;
   - градиенты дизерингуются упорядоченным 8x8 амплитудой `±0.5/255` без отсечения;
   - `WideGamut` предпочитает 10-битную или FP16 пару `DisplayP3`; белый PQ из отчёта дисплея.
-  Затем код ADR-0477: PQ, HLG и карты усиления рисуются под запас окна. Отвергнуто:
-  переключение цели окна по содержимому (ADR-0470, вариант 5); цена широкого окна остаётся ценой запроса.
-- **До кода:** ловушки чтения ADR-0470; каждая держится названным тестом или комментарием:
+  Затем код ADR-0477: PQ и HLG в рабочей цели относительно белого 203 нит, карта усиления с
+  весом по запасу окна там, где изображение читается. Отвергнуто: переключение цели окна по
+  содержимому (ADR-0470, вариант 5); цена широкого окна остаётся ценой запроса.
+- **До кода:** ловушки чтения ADR-0470 и ADR-0477; каждая держится названным тестом или
+  комментарием:
   - каждый читатель каналов `Color`, ждущий `0..1` (`to_rgba8`, HSL, HSV, сравнения с `1.0`),
     отсекает, а `Eq` и `Hash` законны на расширенных значениях →
     `color_extended_range_is_finite_and_hashable`;
-  - `image` 0.25.10 не отдаёт CICP, AVIF в сборке нет: читается только ICC → комментарий у
-    `paint/image_decode.rs:decode_at` и запись `cICP` в `docs/gaps.md`;
+  - PNG декодируется `png` напрямую и читает `cICP`; AVIF, HEIF и JPEG XL в сборке нет →
+    комментарий у `paint/image_decode.rs:decode_at` и их запись в `docs/gaps.md`;
   - профиль ограничен 1 МиБ до разбора, а `png` 0.18.1 уже раздувает `iCCP` сверх предела →
     `a_refused_profile_decodes_as_srgb`;
   - `MAX_DECODED_IMAGE_BYTES` считается на хранимой глубине, `Rgba16Float` вдвое меньше пикселей →
@@ -471,9 +473,16 @@
   - дизеринг не отсекает и сохраняет знак (flutter#157731), не зависит от формата цели, блит не
     дизерингуется → `a_dithered_ramp_tracks_the_exact_ramp`;
   - отпечаток `Paint` (`display_list/fingerprint.rs`) берёт расширенный цвет как есть →
-    `paint_fingerprint_distinguishes_extended_colours`.
-- **Проверка:** тесты, названные в разделе подтверждения ADR-0470; строки паритета для HDR- и
-  P3-дисплеев.
+    `paint_fingerprint_distinguishes_extended_colours`;
+  - обратная кривая до смешения ломает каждую операцию после рисования, поэтому рабочая цель
+    хранит значения относительно белого → `a_translucent_gain_mapped_image_blends_scene_referred`;
+  - каждый читатель `Image` (текстуры, фильтры, шейдер изображения, материалы 3D) читает через
+    `image_sample` → комментарий в `shaders/include/image_sample.wgsl`;
+  - `h` кадра и `h` блита одно значение слота → `a_change_of_headroom_drops_the_slots_copies`;
+  - паника декодирования карты оставляет основу →
+    `a_refused_gain_map_keeps_its_base`.
+- **Проверка:** тесты, названные в разделах подтверждения ADR-0470 и ADR-0477; строки паритета
+  для HDR- и P3-дисплеев и устройства Android с Ultra HDR.
 
 ### T11. Нативные поверхности на каждой платформе
 
