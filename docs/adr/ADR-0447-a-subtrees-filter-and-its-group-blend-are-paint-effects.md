@@ -604,11 +604,13 @@ impl ImageFilter {
 | `Compose` | the sum of its stages' | the sum |
 | `Transform`, and `Blur` with `Clamp`, `Repeat` or `Mirror` | none | |
 
-The renderer's reach is not linear in the sigma: it is `ceil(sqrt(3)·σ)` for the separable
-blur and steps up where the Dual Kawase pyramid takes over. For a `Decal` blur it is at most
+The renderer's reach is not linear in the sigma: it is `ceil(3·ImageFilter::blur_kernel_sigma(σ))` for
+the separable blur, grows by the halvings past `MAX_BLUR_RADIUS` and steps up where the Dual
+Kawase pyramid takes over. For a `Decal` blur it is at most
 `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis: the largest ratio over the sigmas
 the renderer takes is 9.8, for the smaller sigma of a pair whose larger one has just entered
-the deepest pyramid. A morphology reaches its radius, rounded up.
+the deepest pyramid. A morphology reaches its radius, rounded up, at most
+`MAX_MORPHOLOGY_RADIUS`.
 
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
 the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
@@ -1205,7 +1207,7 @@ The changes that build each section rewrite these, by path:
 - `crates/flui-engine/src/tests/damage_readback.rs`:
   `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`. Its comment says the renderer blurs
   "with the filter's sigma in physical pixels whatever the transform", and it expects a halo of
-  `ceil(sqrt(3) × sigma)` pixels under a transform that shrinks to a quarter. The expectation
+  the renderer's kernel of that sigma under a transform that shrinks to a quarter. The expectation
   changes because the rule does: the halo shrinks with the content.
 - `crates/flui-engine/ARCHITECTURE.md`: "A backdrop blur takes axis-preserving transforms",
   which becomes §5's rule for both filters: every affine transform, with the kernel that

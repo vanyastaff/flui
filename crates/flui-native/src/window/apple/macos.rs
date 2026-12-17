@@ -1727,7 +1727,8 @@ impl PlatformWindow for MacOSWindow {
                 self.close_window();
                 return Ok(());
             }
-            // The material is no fact of the snapshot: nothing to publish.
+            // The backdrop's own writes publish the snapshot, which reads
+            // the content view they left (`backdrop::draws_backdrop`).
             WindowCommand::SetMaterial(material) => return self.apply_material(material),
             // The snapshot says what is held whatever the answer: a refused
             // lock commits nothing and is published as no grab.
@@ -2355,6 +2356,7 @@ impl MacOSWindow {
                     },
                     cursor_grab: grab,
                     level: level_of(level),
+                    backdrop: backdrop::draws_backdrop(self),
                 }
                 .onto(state)
             })

@@ -215,6 +215,23 @@ fn set_system_backdrop(
     set(hwnd, SYSTEM_BACKDROP, value)
 }
 
+/// Whether the desktop window manager draws a backdrop behind `hwnd` now,
+/// whatever wrote it: the Mica a window opens with, an applied
+/// `SetMaterial`, the extension's [`Win32Window::set_backdrop`]. A window's
+/// snapshot reads it here rather than remembering what it wrote, so no path
+/// that writes the attribute can leave the fact behind; each path publishes
+/// the snapshot after its write (ADR-0469 §1). A build below the gate, a
+/// failed read, `None` and `Auto` draw none.
+pub(super) fn draws_backdrop(hwnd: HWND, material: flui_platform::WindowCapability) -> bool {
+    material.is_available()
+        && get(hwnd, SYSTEM_BACKDROP).is_ok_and(|value| {
+            matches!(
+                from_system(&BACKDROPS, value),
+                Some(WindowsBackdrop::Mica | WindowsBackdrop::MicaAlt | WindowsBackdrop::Acrylic)
+            )
+        })
+}
+
 /// Draw `material` behind `hwnd`, on a build the gate let through; the
 /// window keeps the backdrop it had when the desktop window manager refuses.
 pub(super) fn apply_material(
@@ -439,7 +456,13 @@ impl Win32Window<'_> {
         let gate = self.0.backdrop_gate()?;
         let value =
             to_system(&BACKDROPS, backdrop).ok_or(Win32WindowError::NOT_YET_ON_THIS_HOST)?;
-        set_system_backdrop(hwnd, gate, value)
+        let set = set_system_backdrop(hwnd, gate, value);
+        // The extension bypasses `SetMaterial`: the snapshot it publishes
+        // reads the backdrop it left, so the frames clear to match.
+        let _ = super::proc::with_window_context(hwnd, "set_backdrop", |ctx| {
+            ctx.publish_window_state(hwnd);
+        });
+        set
     }
 
     /// The material behind the window.
@@ -614,6 +637,7 @@ mod material_tests {
         UnsupportedReason, WindowCommand, WindowMaterial, WindowOptions,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
+    use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE};
 
@@ -629,18 +653,29 @@ mod material_tests {
 
     const NOT_ON_THIS_DEVICE: Unsupported = Unsupported::new(UnsupportedReason::NotOnThisDevice);
 
-    fn open(platform: &crate::WindowsPlatform) -> (Rc<dyn HostWindow>, HWND) {
+    fn open(
+        platform: &crate::WindowsPlatform,
+    ) -> (Rc<dyn HostWindow>, HWND, Rc<RecordingWindowHandler>) {
+        let handler = RecordingWindowHandler::new();
         let window = platform
             .open_window(
                 WindowOptions::default().title("flui material"),
-                flui_testing::window_handler::RecordingWindowHandler::new(),
+                handler.clone(),
             )
             .expect("a Win32 window opens");
         let hwnd = (&*window as &dyn std::any::Any)
             .downcast_ref::<WindowsWindow>()
             .expect("a Win32 platform opens Win32 windows")
             .hwnd();
-        (window, hwnd)
+        (window, hwnd, handler)
+    }
+
+    /// Whether the window raised a state change since the last look.
+    fn published(handler: &RecordingWindowHandler) -> bool {
+        handler
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, HandlerCall::StateChanged))
     }
 
     /// The material the desktop window manager holds for `hwnd`.
@@ -657,7 +692,7 @@ mod material_tests {
     fn below_the_gate_a_material_is_not_on_this_device() {
         let platform = crate::WindowsPlatform::at_build(WindowsBuild::from_number(22000), None)
             .expect("platform");
-        let (window, hwnd) = open(&platform);
+        let (window, hwnd, _handler) = open(&platform);
         assert_eq!(
             platform.window_capabilities().material().availability(),
             Availability::Unavailable
@@ -666,6 +701,7 @@ mod material_tests {
             window.state().capabilities.material().availability(),
             Availability::Unavailable
         );
+        assert!(!window.state().backdrop, "it draws no backdrop");
         let before = held(hwnd);
         assert_ne!(before, DWMSBT_MAINWINDOW.0, "it opens without a material");
         assert_eq!(
@@ -684,15 +720,18 @@ mod material_tests {
     }
 
     /// On this machine's build, each material is the backdrop the desktop
-    /// window manager holds for the window once the command applied; a
-    /// command admitted before the window closed answers `Closed`.
+    /// window manager holds for the window once the command applied, and the
+    /// window publishes the backdrop it left, the Mica it opens on and the
+    /// extension's included; a command admitted before the window closed
+    /// answers `Closed`.
     fn from_the_gate_on_each_material_reaches_the_desktop_window_manager() {
         let platform = crate::WindowsPlatform::try_new().expect("platform");
         if super::super::material::gate(WindowsBuild::read()).is_err() {
             eprintln!("skipped: this machine's build is below the system backdrop's");
             return;
         }
-        let (window, hwnd) = open(&platform);
+        let (window, hwnd, handler) = open(&platform);
+        let _opened = handler.take_calls();
         assert_eq!(
             window.state().capabilities.material(),
             flui_platform::WindowCapability::Native
@@ -701,6 +740,10 @@ mod material_tests {
             held(hwnd),
             DWMSBT_MAINWINDOW.0,
             "it opens with the system's"
+        );
+        assert!(
+            window.state().backdrop,
+            "the Mica it opens on is a backdrop"
         );
         for (material, backdrop) in [
             (WindowMaterial::Opaque, DWMSBT_NONE),
@@ -713,6 +756,21 @@ mod material_tests {
                 "{material:?}"
             );
             assert_eq!(held(hwnd), backdrop.0, "{material:?}");
+            assert!(published(&handler), "{material:?} is published");
+            assert_eq!(
+                window.state().backdrop,
+                material == WindowMaterial::System,
+                "{material:?}"
+            );
+        }
+        let view = window.win32().expect("a Win32 window");
+        for (backdrop, drawn) in [
+            (WindowsBackdrop::Acrylic, true),
+            (WindowsBackdrop::None, false),
+        ] {
+            view.set_backdrop(backdrop).expect("the build draws it");
+            assert!(published(&handler), "{backdrop:?} is published");
+            assert_eq!(window.state().backdrop, drawn, "{backdrop:?}");
         }
         let late = WindowCommand::SetMaterial(WindowMaterial::System)
             .admit(&window.state().capabilities)

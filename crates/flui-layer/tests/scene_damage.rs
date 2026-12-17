@@ -988,7 +988,7 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
         ImageFilter::try_magnify(Point::new(10_050.0, 10_050.0), 2.0).expect("a finite magnifier")
     };
     // Outermost first; the renderer's span: a dilate grows 20 px, a blur of
-    // sigma 10 grows ceil(sqrt(3) * 10) = 18 px, a 2x magnifier about the
+    // sigma 10 grows ceil(3 * blur_kernel_sigma(10)) = 31 px, a 2x magnifier about the
     // centre doubles what it takes, half a source pixel of read and one of
     // rounding included. Three deep, so that the outermost filter's own
     // closure, which sees its input's kernel, does not stand in for the sum.
@@ -1001,9 +1001,9 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
         (
             "dilate over two blurs",
             vec![dilate(), blur(), blur()],
-            (44.0, 157.0),
+            (18.0, 183.0),
         ),
-        ("three blurs", vec![blur(), blur(), blur()], (46.0, 155.0)),
+        ("three blurs", vec![blur(), blur(), blur()], (7.0, 194.0)),
         (
             "two dilates over a magnifier over a dilate",
             vec![dilate(), dilate(), magnify(), dilate()],

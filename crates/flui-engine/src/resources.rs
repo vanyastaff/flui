@@ -83,7 +83,8 @@ pub(crate) struct GpuResources {
     /// the painter's lifetime.
     buffer_pool: BufferPool,
 
-    /// LRU texture cache with atlas packing for small images.
+    /// Image texture cache with atlas packing for small images; over its byte
+    /// budget it evicts the largest textures a frame did not draw first.
     ///
     /// `end_frame_maintenance` must be called **exactly once per frame** after
     /// the final `FramePainter::render` invocation. The painter forwards this
@@ -495,12 +496,12 @@ impl GpuResources {
     // TextureCache accessors
     // -------------------------------------------------------------------------
 
-    /// Shared reference to the LRU texture cache.
+    /// Shared reference to the image texture cache.
     pub(crate) fn texture_cache(&self) -> &TextureCache {
         &self.texture_cache
     }
 
-    /// Exclusive reference to the LRU texture cache.
+    /// Exclusive reference to the image texture cache.
     pub(crate) fn texture_cache_mut(&mut self) -> &mut TextureCache {
         &mut self.texture_cache
     }

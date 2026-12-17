@@ -74,7 +74,8 @@
 struct MorphUniforms {
     /// Source texture size in pixels — used to convert kernel offsets to UV.
     texture_size: vec2<f32>,
-    /// Kernel half-radius in pixels: sample `[-ceil(radius) .. ceil(radius)]`.
+    /// Kernel half-radius in pixels, at most `MAX_MORPHOLOGY_RADIUS`: sample
+    /// `[-ceil(radius) .. ceil(radius)]`.
     radius: f32,
     /// Pass direction: 0.0 = horizontal (U axis), 1.0 = vertical (V axis).
     direction: f32,
@@ -128,9 +129,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Direction vector: (1, 0) for horizontal (U), (0, 1) for vertical (V).
     let dir: vec2<f32> = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5);
 
-    // Integer kernel half-radius (rounded up so fractional radii include the
-    // partial-coverage texel, clamped to [0, 512]).
-    let r: i32 = clamp(i32(ceil(u.radius)), 0, 512);
+    // Integer kernel half-radius, rounded up so a fractional radius includes
+    // the partial-coverage texel. `apply_morphology` already cut the radius at
+    // `flui_painting::paint::MAX_MORPHOLOGY_RADIUS`, the limit the filter's
+    // plan and damage read too.
+    let r: i32 = max(i32(ceil(u.radius)), 0);
 
     // Initialise the accumulator to the neutral element for the operation:
     //   dilate (op = 0): neutral = vec4(0) for max.

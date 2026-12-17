@@ -1993,6 +1993,7 @@ dependencies = [
 name = "flui-cupertino"
 version = "0.1.0-dev"
 dependencies = [
+ "flui-layer",
  "flui-objects",
  "flui-painting",
  "flui-protocol",

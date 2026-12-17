@@ -194,12 +194,15 @@ fn a_mesh_shows_its_layer_surface_and_follows_a_repaint_of_the_child() {
         shows(right, 1),
         "the child's green half on the quad's right: {right:?}"
     );
-    // A one-pixel damage moves the capture onto its retained target.
+    // A one-pixel damage moves the capture onto its retained target, and a
+    // second draws the first partial frame, which builds the pipeline a
+    // partial frame clears its damage with.
     let warm = DamageRegion::Region(flui_layer::Region::new(
         flui_layer::DamageRect::try_covering(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), SURFACE.size)
             .expect("a finite rect")
             .expect("a rect on the surface"),
     ));
+    retained.render(&mut capture, warm);
     retained.render(&mut capture, warm);
     let sentinel = (112, 112, 8, 8);
     capture.paint_retained(sentinel, GREEN);

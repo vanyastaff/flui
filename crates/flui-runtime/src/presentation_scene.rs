@@ -239,8 +239,13 @@ impl PresentationScene {
     /// `banner` is given the bounds of the readout this frame shows, so the
     /// banner keeps clear of the readout on screen, not of the overlay's
     /// switch, which a frame that does not paint has not drawn yet.
+    ///
+    /// The patch gives the version `background` (ADR-0469 §1): a background
+    /// the version does not have yet is a patch of its own, published with
+    /// full damage on a frame the pipeline paints nothing in.
     pub(crate) fn produce<'t, E>(
         &mut self,
+        background: flui_layer::SceneBackground,
         paint: impl FnOnce(&mut SceneWriter<'_>) -> Result<bool, E>,
         banner: impl FnOnce(Option<Rect<f64>>) -> Option<OverlayFrame<'t, Banner>>,
         frame: impl FnOnce() -> Option<SceneNodeId>,
@@ -248,6 +253,8 @@ impl PresentationScene {
     ) -> Result<bool, E> {
         let mut writer = self.owner.writer();
         let painted = paint(&mut writer)?;
+        writer.set_background(background);
+        let background_changed = writer.current().background() != background;
         let lineage = writer.current().id().lineage();
         // On a frame that did not paint this pushes nothing: the version's
         // readout stays.
@@ -266,7 +273,7 @@ impl PresentationScene {
             (Some(shown), Some(wanted)) => shown.shows(wanted),
             _ => false,
         };
-        if !painted && banner_shown {
+        if !painted && banner_shown && !background_changed {
             return Ok(false);
         }
         let banner = Self::compose_node(&mut self.banner, &mut writer, banner);
@@ -709,6 +716,15 @@ impl SceneSlot {
             .is_some_and(|scene| scene.owes_texture_frame(textures, target))
     }
 
+    /// Whether the version the scene holds clears to another background than
+    /// `wanted`. `false` while a frame holds the scene: that frame sets it.
+    pub(crate) fn owes_background(&self, wanted: flui_layer::SceneBackground) -> bool {
+        self.scene
+            .borrow()
+            .as_ref()
+            .is_some_and(|scene| scene.owner.current().background() != wanted)
+    }
+
     /// The window refused `version`; see [`PresentationScene::refuse`].
     /// While a frame holds the scene the refusal waits for its return, where
     /// a version that frame applied overrides it.
@@ -809,6 +825,7 @@ mod tests {
     /// another owner minted.
     fn frame(scene: &mut PresentationScene, foreign: Option<SceneNodeId>) -> Produced {
         let painted = scene.produce(
+            flui_layer::SceneBackground::default(),
             |writer| {
                 let node = foreign.unwrap_or_else(|| writer.current().root());
                 writer.push(SceneOp::Publish {
@@ -860,6 +877,7 @@ mod tests {
             }
         }
         let patched = scene.produce(
+            flui_layer::SceneBackground::default(),
             |_| Ok::<_, ()>(painted),
             |_| banner.map(overlay(text)),
             || None,

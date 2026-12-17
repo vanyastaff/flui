@@ -1610,11 +1610,12 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         capture.counters().gpu,
         GpuWork::default()
             .render_passes(2)
-            .pipeline_binds(2)
-            .bind_group_binds(4)
-            .draws(2)
+            .pipeline_binds(3)
+            .bind_group_binds(5)
+            .draws(3)
             .texture_copies(3),
-        "a partial frame seeds the 4x MSAA attachment, draws one pass, and blits its target"
+        "a partial frame seeds the 4x MSAA attachment and clears its damage to the background in \
+         one pass, draws one pass, and blits its target"
     );
 
     capture
@@ -2202,7 +2203,7 @@ fn paint_gradient(canvas: &mut Canvas, rect: Rect<f64>, [from, to]: [Color; 2]) 
     );
 }
 
-/// A small triangle, tessellated rather than drawn supersampled.
+/// A small triangle, tessellated and drawn at the content target's four samples.
 fn paint_triangle(canvas: &mut Canvas, at: Offset<f64>) {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::Path;

@@ -18,6 +18,7 @@ mod decoration;
 mod gradient;
 mod hsl_hsv;
 mod lerp_retained;
+mod opaque_color;
 mod physical_model;
 mod resolved_border;
 mod shadow;
@@ -37,6 +38,7 @@ pub use gradient::{
     Gradient, GradientRotation, GradientTransform, LinearGradient, RadialGradient, SweepGradient,
 };
 pub use hsl_hsv::{HslColor, HsvColor};
+pub use opaque_color::{OpaqueColor, TranslucentColor};
 pub use physical_model::{Elevation, MaterialType, PhysicalShape};
 pub use resolved_border::ResolvedBorder;
 pub use shadow::{BoxShadow, Shadow, ShadowQuality};

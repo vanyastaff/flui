@@ -176,10 +176,12 @@ are damaged every frame; a shader mask or backdrop filter's bounds are not clipp
 above it (the engine composites the offscreen unscissored), and an opacity layer whose blend
 changes pixels under a transparent source damages the whole surface. The damage then closes
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
-backdrop filter reads its bounds grown by the kernel's reach (the larger of its local reach scaled
-by the transform and the renderer's physical-pixel growth, `ceil(sqrt(3) x sigma)` for a blur) and
+backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
+tile mode at the edge of that read (the larger of its local reach scaled by the transform and the
+renderer's physical-pixel growth, `ImageFilter::blur_renderer_reach` for a blur) and
 writes its bounds; a foreground image filter reads and writes its children's extents moved or
-grown the same way, since the engine composites its whole output; a colour or image filter that
+grown the same way, since the engine composites its whole output; a layer's blur whose tile mode
+is not `Decal`, which fills its whole demand, and a colour or image filter that
 paints transparent black has no bound and makes the frame `Full(Unbounded)`. Damage that meets a
 closure takes all of it, and damage that meets one member of a backdrop group takes the rect over every
 member's (a `Closures` set keys them by `BackdropGroupKey`), to a fixed point of at most 64 rounds. The engine's backdrop planning
@@ -276,7 +278,11 @@ content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-i
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
 change between applies is
-`Full(SurfaceChanged)`, and `renew` makes the next one `Full(Resync(_))`.
+`Full(SurfaceChanged)`, and `renew` makes the next one `Full(Resync(_))`. A version carries the
+`SceneBackground` every clear of its frame writes ([ADR-0469](../../docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)
+§1), `Opaque(WHITE)` until a writer sets another (`SceneWriter::set_background`); a patch that
+changes it is `Full(BackgroundChanged)`, since the retained image holds the old one, and a
+`renew` keeps it (`a_background_change_is_a_patch_and_damages_the_whole_frame`).
 
 Each applied version enters a pending log (`src/scene/pending.rs`) until the raster side reports
 holding it or a later one through `completed`. `publication` hands over the current version with

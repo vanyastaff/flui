@@ -38,6 +38,9 @@ flui-testing = { workspace = true }
 # `flui_testing::scenario` takes without re-exporting.
 flui-objects = { workspace = true }
 flui-protocol = { workspace = true }
+# The background a published scene version clears to (`SceneBackground`), which
+# the SDK does not re-export.
+flui-layer = { workspace = true }
 
 [lints]
 workspace = true

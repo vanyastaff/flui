@@ -159,6 +159,8 @@ fn caret_contract() {
 }
 #[path = "bitmap_strike.rs"]
 mod bitmap_strike;
+#[path = "blur_kernel.rs"]
+mod blur_kernel;
 #[path = "glyph_key.rs"]
 mod glyph_key;
 
@@ -804,6 +806,40 @@ fn recording_contract() {
             (
                 "a_balanced_recording_is_silent_at_the_default_filter",
                 recording::a_balanced_recording_is_silent_at_the_default_filter,
+            ),
+        ],
+    );
+}
+
+/// A blur draws the sigma it is given on each route the renderer takes.
+#[test]
+fn blur_kernel_contract() {
+    run_cases(
+        "blur_kernel",
+        &[
+            (
+                "a_gaussian_pass_draws_the_sigma_it_is_given",
+                blur_kernel::a_gaussian_pass_draws_the_sigma_it_is_given,
+            ),
+            (
+                "a_sigma_that_is_not_positive_has_no_kernel",
+                blur_kernel::a_sigma_that_is_not_positive_has_no_kernel,
+            ),
+            (
+                "a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it",
+                blur_kernel::a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it,
+            ),
+            (
+                "a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds",
+                blur_kernel::a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds,
+            ),
+            (
+                "a_halved_input_takes_the_variance_its_resampling_adds",
+                blur_kernel::a_halved_input_takes_the_variance_its_resampling_adds,
+            ),
+            (
+                "a_blur_halves_its_input_the_fewest_times_its_kernel_needs",
+                blur_kernel::a_blur_halves_its_input_the_fewest_times_its_kernel_needs,
             ),
         ],
     );

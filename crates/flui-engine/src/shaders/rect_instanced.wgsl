@@ -25,10 +25,10 @@
 //   transform_translate = [0, 0, 0, 0]
 //   device = identity * local + 0 = local  → byte-identical output.
 //
-// Performance:
-// - 30-40% faster fragment shader (branchless SDF)
-// - Adaptive antialiasing via L2 screen-space gradient — correct at any zoom AND under rotation
-// - SDF-based rounded rect clipping (no stencil buffer needed)
+// Antialiasing and clipping:
+// - The edge is about one device pixel wide at any zoom and under rotation: coverage
+//   comes from the L2 screen-space gradient of the local distance.
+// - A rounded-rect clip is evaluated here from the clip table, with no stencil buffer.
 
 // Vertex input (shared unit quad: [0,0] to [1,1])
 struct VertexInput {
@@ -189,25 +189,3 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Return color with antialiased alpha, modulated by clip alpha
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }
-
-// =============================================================================
-// Performance Notes
-// =============================================================================
-//
-// Previous implementation (pixel-space + branching):
-// - 4 if/else branches per fragment
-// - Fixed-width antialiasing (1 pixel)
-// - GPU divergence (different threads take different paths)
-//
-// Current implementation (SDF-based):
-// - 0 branches (fully branchless for non-clipped, 1 branch for clip test)
-// - Adaptive antialiasing (perfect at any zoom)
-// - Optimal GPU parallelism (all threads execute same code)
-//
-// SDF clipping:
-// - Eliminates stencil buffer requirement for rounded rect clips
-// - No tessellation needed (pure math in fragment shader)
-// - ~10x faster than tessellation + path clip approach
-// - Smooth antialiased clip edges at any resolution
-//
-// Measured improvement: 30-40% faster on average GPUs

@@ -1,6 +1,6 @@
 # ADR-0469: A window's frame clears to the window's background, and a material window clears to transparent
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)
   (the surface's configuration per window),
@@ -91,40 +91,59 @@ The UI runtime derives the value for each window from two facts:
 - **The window's colour,** an `OpaqueColor` the application sets with
   `WindowHandle::set_background` (`flui-view`). It is held in the handle's shared record beside
   its `WindowControl`, not submitted as a `WindowCommand`, so the colour never crosses into
-  `flui-platform`, whose `WindowControl` (`crates/flui-platform/src/window/state.rs:1116`) names
-  no painting type. The record's owner, `WindowSource`, answers it to the UI runtime and tells the
-  runtime when it changes, so every runner that builds a `WindowSource`, the headless one
-  included, carries it with no code of its own. `AppConfig::background` sets it at open, white by
-  default. A theme sets it the same way: `MaterialApp` and `CupertinoApp` call it with their
-  scaffold background.
-- **Whether the window has a backdrop,** a new `WindowState::backdrop: bool` the host publishes.
-  Each host sets it whenever a backdrop is in place, by any path: at open (Win32 on Mica), on an
-  applied `SetMaterial`, on a platform extension, and clears it when the backdrop goes. A refused
-  `SetMaterial` leaves it unchanged.
+  `flui-platform`, whose `WindowControl` names no painting type. The record's owner,
+  `WindowSource`, answers it to the UI runtime (`WindowSource::scene_background`) and runs the
+  runtime's hook (`WindowSource::on_background_change`) when it changes, so every runner that
+  builds a `WindowSource`, the headless one included, carries it with no code of its own.
+  `AppConfig::background` sets it at open through `PresentationWindow::with_background`, white by
+  default; every runner builds its window through one function that applies it. A theme sets it
+  the same way: `MaterialApp` with its colour scheme's surface and `CupertinoApp` with its resolved
+  scaffold background hand it to `WindowBackground`, which sets it when it mounts and whenever the
+  colour changes, and leaves the window's colour as it is when the theme's colour is translucent.
+- **Whether the window has a backdrop,** `WindowState::backdrop: bool`, a fact of the snapshot the
+  host publishes. Each host sets it whenever a backdrop is in place, by any path: at open (Win32 on
+  Mica), on an applied `SetMaterial`, on a platform extension, and clears it when the backdrop
+  goes. A refused `SetMaterial` leaves it unchanged. A recording writes it and a replay publishes
+  it.
 
 The value is `Transparent { fallback: colour }` while `backdrop` is true, else `Opaque(colour)`.
-A change of either fact publishes a new scene, which requests a frame, and the scene differ
-damages the whole frame when the background changes, since the retained image holds the old one.
+The hook runs after the record is committed: `set_background` replaces the colour before it
+runs the hook, and `WindowSource::publish` only notes a changed backdrop, whose hook
+`WindowSource::drain` runs, contained, before it delivers the snapshot to its subscribers. A hook
+that panics leaves the colour, the snapshot and the next publication standing. The hook asks for
+a frame; until a frame publishes the value, the presentation owes it
+(`PresentationState::owes_background`), which every frame gate reads with the other versions a
+frame that paints nothing still publishes (`owes_publication`). The scene differ damages the whole
+frame when the background changes, since the retained image holds the old one.
 
 ### §2. Every clear reads the frame's value
 
 `frame::protocol::BACKGROUND` and `background_clear_value` go. The full clear, the offscreen and
-headless clears and the present blits' clear use the frame's clear colour: the background's
-colour, or `(0, 0, 0, 0)` when it is `Transparent` and the slot shows it (§3). A headless or
-offscreen render with no scene background keeps white, so existing oracles keep their pixels.
+headless clears and a window's present blit use the frame's clear colour
+(`frame::clear::ClearColor`): the background's colour, or `(0, 0, 0, 0)` when it is `Transparent`
+and the slot shows it (§3). A headless or offscreen render, and the test and bench blits, with no
+scene's version keep `ClearColor::default`, white, so existing oracles keep their pixels.
 
-A partial frame's damage clear is a draw in a pipeline of its own: blending off, one quad that
-reaches a pixel past the scissor on every side, so every scissored pixel is written with full
-coverage. It needs no coverage blend and no dual-source blending, and writes the retained image in
-place as ADR-0464 has it. It replaces the opaque `SrcOver` fill of `damage::begin_partial`, which
-is ADR-0454 §3's "opaque background".
+A partial frame's damage clear is a draw in a pipeline of its own (`replay::background_clear`):
+blending off, one triangle over the whole attachment under the damage rect's scissor, so every
+scissored texel takes the clear colour, alpha included, with full coverage. It needs no coverage
+blend and no dual-source blending, and writes the retained image in place as ADR-0464 has it. It
+replaces the opaque `SrcOver` fill of `damage::begin_partial`, which was ADR-0454 §3's "opaque
+background". The clears are drawn in the pass that seeds the four-sample target from a copy of the
+destination (`GpuReplay::seed_msaa`), after the seed and before any item: the rects of a damage
+region are disjoint, so their order does not matter. That pass resolves into the destination when
+no item follows it, or when the first item does not open a pass that resolves before it reads the
+destination (a backdrop, a blend that reads the destination, portable coverage,
+`replay::first_pass_resolves_before_a_read`), so a destination read inside a cleared rect reads
+the background and not the retained pixels.
 
 ### §3. The alpha mode is chosen once, at attach
 
 The slot chooses the surface's alpha mode when it attaches the surface, and keeps it until the
 surface is released:
-- `PreMultiplied` when the window's capabilities report a material (`capabilities.material()`
-  other than `NOT_ON_THIS_PLATFORM`) and the surface lists `PreMultiplied`;
+- `PreMultiplied` when the window can draw a material now (`capabilities.material()` is
+  available: a material absent on this platform, this device or this host shows none) and the
+  surface lists `PreMultiplied`;
 - else `Opaque` when the surface lists it;
 - else `Auto`, as today.
 
@@ -133,7 +152,7 @@ surface is released:
 
 A `Transparent` background on a slot whose mode is not `PreMultiplied` clears to its `fallback`,
 so the window shows its colour and not black. The slot logs `background_downgraded` at `warn` on
-`flui.gpu` once per attached surface, keyed by its `SurfaceGeneration`.
+`flui.gpu` once per attached surface: releasing the surface resets it.
 
 ### Consequences
 
@@ -147,25 +166,35 @@ so the window shows its colour and not black. The slot logs `background_downgrad
 - Bad, because every host gains a `backdrop` fact to keep true.
 - Bad, because a destination-reading draw (a backdrop filter, a blend mode) over a transparent
   background reads alpha 0, which is what lies behind it.
-- The code change rewrites `crates/flui-engine/ARCHITECTURE.md`'s "Clears paint one constant" and
-  `damage::begin_partial`'s note.
-
 ### Confirmation
 
 - `transparent_background_clears_alpha_zero_on_full_and_partial_frames`: a readback reads alpha 0
   where nothing is drawn, on a full frame and on a partial frame whose damage held opaque content
-  the frame before, with dual-source blending disabled on the device.
+  the frame before, with dual-source blending disabled on the device, and a pixel outside the
+  damage keeps what the full frame drew.
+- `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`: the partial clear writes
+  the colour exactly, under its scissor.
+- `a_destination_reading_first_draw_sees_the_damage_cleared`: a `Difference` draw over a cleared
+  rect reads the background, not the retained pixels.
 - `opaque_background_and_headless_default`: `Opaque(black)` reads black where nothing is drawn,
   and a headless render with no background still reads white.
-- `alpha_mode_is_chosen_at_attach`: a surface listing `PreMultiplied` under a material capability
-  configures it, one listing only `Opaque` configures `Opaque`, and one listing only `Inherit`
-  configures `Auto`; a background change configures nothing.
-- `downgraded_transparent_clears_to_fallback_once`: on an `Opaque` slot, `Transparent { fallback:
-  black }` reads black, and the warning fires once per surface generation.
+- `alpha_mode_is_chosen_at_attach`: the alpha mode for each offer, with and without a material.
+- `a_window_clears_its_frames_to_the_background_its_surface_can_show`: a window that can show a
+  material configures `PreMultiplied` and presents transparent clears; one that cannot configures
+  `Opaque`, presents the fallback colour, and warns once per attached surface, again after the
+  surface is released and attached again.
+- `a_window_slot_shows_a_material_only_where_the_window_can_draw_one`: the slot of a window whose
+  material is absent on its device, host or platform shows none.
 - `background_change_publishes_and_damages_whole_frame`: an idle window whose `backdrop` turns true
-  presents a new full frame with no other input.
-- A test of the headless host: `backdrop` turns true at an applied `SetMaterial(System)`, stays
-  false after a refused one, and a headless window opened with a material reports it.
+  is owed a frame and presents a new full frame with no other input.
+- `a_panicking_background_hook_loses_no_state`: a hook that panics leaves the colour, the snapshot
+  and the next publication standing.
+- `the_backdrop_follows_every_material_the_host_draws` and
+  `backdrop_snapshots_keep_their_wire_values_and_replay`: the headless host's backdrop, and a
+  recording's.
+- `a_configured_background_is_the_first_frame_s`, `a_window_clears_to_the_colour_its_view_hands_it`,
+  `the_window_clears_to_the_theme_surface` and `the_window_clears_to_the_scaffold_background`: the
+  colour an application, a view or a theme sets is what the window's frames clear to.
 - `rg "frame::protocol::BACKGROUND|background_clear_value" crates` finds nothing.
 - Parity rows for a material window on Windows 11 (the default Mica window included) and macOS.
 

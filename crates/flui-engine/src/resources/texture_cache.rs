@@ -13,6 +13,10 @@
 //! `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4` blocks directly to VRAM when the
 //! device advertises the corresponding compression feature, falling back to
 //! decoded `RGBA8` mips otherwise.
+//!
+//! Over its byte budget the cache evicts by size, not by age: at a frame's end it
+//! drops the textures that frame did not draw, the largest first, until the
+//! overshoot is freed (`TextureCache::evict_over_budget`).
 
 use std::sync::Arc;
 

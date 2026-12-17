@@ -115,8 +115,10 @@ this one path (ADR-0151 §9).
   snapshot. The one query beside it, `gesture_geometry`, answers no fact of
   the window: it is the system's gesture distances read at the window's
   scale, which can fail and is retried, so it stays a query. Each fact is
-  stated once in one shape: the theme is a `Brightness` (what the window
-  system draws behind the content is its `WindowMaterial`, a command), and
+  stated once in one shape: the theme is a `Brightness` (the material the
+  window system draws behind the content is asked for by a command,
+  `WindowMaterial`, and whether a backdrop is in place, by any path, is the
+  snapshot's `backdrop` fact, ADR-0469 §1), and
   focus and activation are one `WindowFocus` (`Inactive`, `Active`,
   `Focused`), so a window that holds the keyboard and is not active cannot
   be published; a host whose window system reports the two apart reads them
@@ -255,7 +257,8 @@ this one path (ADR-0151 §9).
   (the conformance check `a_grab_ends_with_the_focus`). A locked pointer's motion is
   `PointerEvent::RawMotion` instead of moves. The level is a snapshot fact (`WindowLevel`); the
   resize steps and the proportion (`AspectRatio`, lowest terms) are requests the window system
-  holds during the user's resize, not facts, as the material. A live resize is
+  holds during the user's resize, not facts, as the material asked for is (the backdrop in place
+  is a fact, `WindowState::backdrop`). A live resize is
   `WindowInteraction::UserResizing`, and `WindowInteraction::is_user` is the one reading of "the
   user changed it".
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has

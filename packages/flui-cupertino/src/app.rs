@@ -15,11 +15,12 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_sdk::animation::{Curve, Interval, curves};
-use flui_sdk::painting::styling::{Color, HslColor};
+use flui_sdk::painting::styling::{Color, HslColor, OpaqueColor};
 use flui_sdk::platform::Locale;
 use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::WindowBackground;
 use flui_sdk::widgets::{
     AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionControls,
     DefaultSelectionStyle, Opacity, PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase,
@@ -318,7 +319,11 @@ impl StatelessView for CupertinoApp {
         // A selection below takes the stem-and-knob handles; WidgetsApp's own
         // scope beneath sets only the menu, so these reach every page.
         let app = DefaultSelectionControls::new(app).handles(CupertinoHandles);
-        CupertinoTheme::new(theme, app)
+        // The window clears to the colour a page scaffold paints by default,
+        // so no frame shows white under a dark theme (ADR-0469 §1); a
+        // translucent background leaves the window's colour as it is.
+        let background = OpaqueColor::try_new(resolved.scaffold_background_color).ok();
+        CupertinoTheme::new(theme, WindowBackground::new(background, app))
     }
 }
 
