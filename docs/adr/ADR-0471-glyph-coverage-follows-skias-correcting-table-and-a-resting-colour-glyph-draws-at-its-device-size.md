@@ -104,8 +104,9 @@ run's route:
   under `colour_glyphs_unplaced`.
 
 In motion, and under rotation, skew or non-uniform scale, a colour glyph keeps ADR-0430's field
-image, so a zoom changes no key. Both routes build a colour glyph's key through one constructor,
-which carries the run's resolved colour as the COLR foreground.
+image, so a zoom changes no key. Both routes key a colour glyph's foreground as ADR-0413 §2 states:
+the text's colour made opaque, only for a glyph whose `COLR` paint reads it, and none for a
+shadow.
 
 ### Consequences
 
@@ -113,8 +114,9 @@ which carries the run's resolved colour as the COLR foreground.
 - Good, because a resting emoji up to 256 px is sharp.
 - Bad, because every text oracle changes once, in the change that builds §1.
 - Bad, because a glyph fragment samples one more texture.
-- Bad, because a colour glyph's key changes with its foreground colour, so a colour animation of
-  COLR text rasterises each colour.
+- Bad, because the key of a `COLR` glyph whose paint reads the foreground changes with the
+  text's colour, so a colour animation of that glyph rasterises each colour; a fade, which
+  changes only alpha, rasterises nothing again.
 - Neutral: LCD masks are decided by ADR-0475 (text stays grayscale) and SVG glyphs by ADR-0476.
 
 ### Confirmation

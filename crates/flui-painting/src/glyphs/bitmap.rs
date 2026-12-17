@@ -109,7 +109,7 @@ pub(super) fn rasterize_color_bitmap(
     let final_rgba = if dst_w == src_w && dst_h == src_h {
         src_rgba
     } else {
-        resample_bilinear(&src_rgba, src_w, src_h, dst_w, dst_h)
+        resample(&src_rgba, src_w, src_h, dst_w, dst_h)
     };
 
     GlyphImage::try_new(left, top, dst_w, dst_h, GlyphContent::Color, final_rgba).ok()
@@ -131,75 +131,137 @@ fn unpremultiply_u8(red: u8, green: u8, blue: u8, alpha: u8) -> (u8, u8, u8) {
     }
 }
 
-fn resample_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
-    let sx = (src_w as f32) / (dst_w as f32);
-    let sy = (src_h as f32) / (dst_h as f32);
-    let sample_premul = |x: u32, y: u32| -> [f32; 4] {
-        let idx = ((y * src_w + x) * 4) as usize;
-        let a = f32::from(src[idx + 3]) / 255.0;
-        [
-            (f32::from(src[idx]) / 255.0) * a,
-            (f32::from(src[idx + 1]) / 255.0) * a,
-            (f32::from(src[idx + 2]) / 255.0) * a,
-            a,
-        ]
-    };
+/// The source texels each destination texel reads along one axis, and their
+/// weights.
+struct AxisTaps {
+    /// Per destination texel, in order.
+    spans: Vec<TapSpan>,
+    /// Every span's weights, each span's summing to 1.
+    weights: Vec<f32>,
+}
 
-    for dy in 0..dst_h {
-        let fy = ((dy as f32 + 0.5) * sy - 0.5).clamp(0.0, (src_h - 1) as f32);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped >= 0"
-        )]
-        let y0 = fy.floor() as u32;
-        let y1 = (y0 + 1).min(src_h - 1);
-        let wy = fy - y0 as f32;
-        for dx in 0..dst_w {
-            let fx = ((dx as f32 + 0.5) * sx - 0.5).clamp(0.0, (src_w - 1) as f32);
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped >= 0"
-            )]
-            let x0 = fx.floor() as u32;
-            let x1 = (x0 + 1).min(src_w - 1);
-            let wx = fx - x0 as f32;
+/// The source texels one destination texel reads along an axis: `first` and
+/// the texels after it, one per weight in `AxisTaps::weights[weights]`.
+struct TapSpan {
+    first: usize,
+    weights: std::ops::Range<usize>,
+}
 
-            let c00 = sample_premul(x0, y0);
-            let c10 = sample_premul(x1, y0);
-            let c01 = sample_premul(x0, y1);
-            let c11 = sample_premul(x1, y1);
-
-            let mut pm = [0.0_f32; 4];
-            for k in 0..4 {
-                let top = c00[k] + (c10[k] - c00[k]) * wx;
-                let bot = c01[k] + (c11[k] - c01[k]) * wx;
-                pm[k] = top + (bot - top) * wy;
-            }
-            let a = pm[3].clamp(0.0, 1.0);
-            let (r, g, b) = if a > 1e-5 {
-                (
-                    (pm[0] / a).clamp(0.0, 1.0),
-                    (pm[1] / a).clamp(0.0, 1.0),
-                    (pm[2] / a).clamp(0.0, 1.0),
-                )
+impl AxisTaps {
+    /// Taps resampling `src` texels to `dst` texels, both non-zero.
+    ///
+    /// Shrinking, a destination texel's footprint covers `src / dst` source
+    /// texels and it averages them by how much of each the footprint covers
+    /// (an area, or box, filter, fractional edges weighted): a 136 ppem strike
+    /// drawn at 16 px reads every texel under each pixel, where two
+    /// interpolation taps 8.5 texels apart skip most of them and alias.
+    /// Growing, or at the same size, it interpolates the two texels around
+    /// its centre (a tent, bilinear across both axes); a box narrower than a
+    /// texel would read one texel, nearest-neighbour.
+    fn new(src: u32, dst: u32) -> Self {
+        let (src_len, dst_len) = (f64::from(src), f64::from(dst));
+        let scale = src_len / dst_len;
+        let mut spans = Vec::with_capacity(dst as usize);
+        let mut weights = Vec::new();
+        for index in 0..dst {
+            let start = weights.len();
+            let first = if scale > 1.0 {
+                let low = f64::from(index) * scale;
+                let high = ((f64::from(index) + 1.0) * scale).min(src_len);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the footprint lies in 0..=src, which usize holds"
+                )]
+                let (first, end) = (
+                    low.floor() as usize,
+                    (high.ceil() as usize).min(src as usize),
+                );
+                for texel in first..end {
+                    let left = (texel as f64).max(low);
+                    let right = (texel as f64 + 1.0).min(high);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "a share of one texel, in 0..=1"
+                    )]
+                    weights.push(((right - left).max(0.0) / scale) as f32);
+                }
+                first
             } else {
-                (0.0, 0.0, 0.0)
+                let centre = ((f64::from(index) + 0.5) * scale - 0.5).clamp(0.0, src_len - 1.0);
+                let floor = centre.floor();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped to 0..src"
+                )]
+                let first = floor as usize;
+                #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..1")]
+                let fraction = (centre - floor) as f32;
+                if fraction > 0.0 && first + 1 < src as usize {
+                    weights.extend_from_slice(&[1.0 - fraction, fraction]);
+                } else {
+                    weights.push(1.0);
+                }
+                first
             };
-            let dst_idx = ((dy * dst_w + dx) * 4) as usize;
+            spans.push(TapSpan {
+                first,
+                weights: start..weights.len(),
+            });
+        }
+        Self { spans, weights }
+    }
+
+    fn weights(&self, span: &TapSpan) -> &[f32] {
+        &self.weights[span.weights.clone()]
+    }
+}
+
+/// `src`, straight-alpha RGBA of `src_w × src_h`, resampled to `dst_w ×
+/// dst_h` through [`AxisTaps`] on each axis. Texels are weighted in
+/// premultiplied space, so a transparent texel's colour does not bleed into
+/// its neighbours, and the result is unpremultiplied.
+fn resample(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let columns = AxisTaps::new(src_w, dst_w);
+    let rows = AxisTaps::new(src_h, dst_h);
+    let stride = src_w as usize * 4;
+    let mut out = Vec::with_capacity(dst_w as usize * dst_h as usize * 4);
+    for row in &rows.spans {
+        let row_weights = rows.weights(row);
+        for column in &columns.spans {
+            let column_weights = columns.weights(column);
+            let mut premultiplied = [0.0_f32; 4];
+            for (dy, row_weight) in row_weights.iter().enumerate() {
+                let line = (row.first + dy) * stride;
+                for (dx, column_weight) in column_weights.iter().enumerate() {
+                    let at = line + (column.first + dx) * 4;
+                    let texel = &src[at..at + 4];
+                    let alpha = f32::from(texel[3]) / 255.0;
+                    let weight = row_weight * column_weight;
+                    let covered = alpha * weight;
+                    for (sum, channel) in premultiplied[..3].iter_mut().zip(&texel[..3]) {
+                        *sum += f32::from(*channel) / 255.0 * covered;
+                    }
+                    premultiplied[3] += covered;
+                }
+            }
+            let alpha = premultiplied[3].clamp(0.0, 1.0);
+            let [red, green, blue] = if alpha > 1e-5 {
+                [
+                    (premultiplied[0] / alpha).clamp(0.0, 1.0),
+                    (premultiplied[1] / alpha).clamp(0.0, 1.0),
+                    (premultiplied[2] / alpha).clamp(0.0, 1.0),
+                ]
+            } else {
+                [0.0; 3]
+            };
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "clamped [0, 255]"
+                reason = "clamped to 0..=255"
             )]
-            {
-                out[dst_idx] = (r * 255.0).round() as u8;
-                out[dst_idx + 1] = (g * 255.0).round() as u8;
-                out[dst_idx + 2] = (b * 255.0).round() as u8;
-                out[dst_idx + 3] = (a * 255.0).round() as u8;
-            }
+            out.extend([red, green, blue, alpha].map(|channel| (channel * 255.0).round() as u8));
         }
     }
     out

@@ -15,7 +15,7 @@ At `origin/main`:
 |---|---|
 | `FontRasterizer` draws a colour glyph from COLR, then from a bitmap strike, then as an outline | `crates/flui-painting/src/glyphs/rasterizer.rs:387-410`; ADR-0413 §2 |
 | `ColrCanvas` draws COLR with transforms, clips by a glyph outline or a box, solid and gradient fills and composited layers, bounded by `MAX_COLR_AXIS` 512, 8 layers and 16 clips; past the last two it drops the push silently | `crates/flui-painting/src/glyphs/colr.rs:29-32,489-682` |
-| A face records `has_colr` and `has_bitmaps` at registration, and runs and keys read them | `crates/flui-painting/src/glyphs/registry.rs:21-22,84-103`; `display_list/paragraph.rs` |
+| A face records `has_colr` and `has_bitmaps` at registration, and runs and keys read them | `crates/flui-painting/src/glyphs/registry.rs:22-23,85-114`; `display_list/paragraph.rs` |
 | A colour glyph's key carries the run's foreground | `glyphs/key.rs:222`; ADR-0471 §2 |
 | The `SVG ` table is not read | `rasterizer.rs` |
 | `roxmltree` 0.21 (with `ParsingOptions::nodes_limit`) is already in `Cargo.lock`, and the crate inflates zlib through `yazi` into a bounded writer (`decompress_zlib_exact`) | `Cargo.lock`; `crates/flui-painting/src/paint/ktx2.rs:840-860` |

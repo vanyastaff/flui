@@ -1,12 +1,15 @@
 //! ADR-0430: a paragraph under a moving zoom or spin asks the glyph atlas for
 //! the same canonical distance fields on every frame, and lands where the
-//! settled frame draws it when the motion comes to rest.
+//! settled frame draws it when the motion comes to rest. A paragraph whose
+//! font size animates through layout asks for one grid bitmap per
+//! [`GlyphKey::SIZE_STEP`] it passes, not one per frame.
 
 use std::sync::Arc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{SceneBuilder, TransformLayer};
+use flui_painting::glyphs::GlyphKey;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
@@ -20,15 +23,19 @@ const SIZE: (u32, u32) = (360, 120);
 const FRAMES: u32 = 60;
 
 fn paragraph() -> Arc<ShapedParagraph> {
-    let fonts = FontCollection::new();
+    paragraph_of(&FontCollection::new(), "Zoom", 16.0)
+}
+
+/// `text` shaped over `fonts` at `size` logical pixels.
+fn paragraph_of(fonts: &FontCollection, text: &str, size: f64) -> Arc<ShapedParagraph> {
     let mut text = TextPainter::new()
         .with_text(TextSpan::styled(
-            "Zoom",
-            TextStyle::new().with_font_size(16.0),
+            text,
+            TextStyle::new().with_font_size(size),
         ))
         .with_text_direction(TextDirection::Ltr);
-    text.layout(&mut TextContext::new(&fonts), 0.0, f64::INFINITY)
-        .expect("zoom fixture has valid text geometry");
+    text.layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
+        .expect("the fixture has valid text geometry");
     let mut canvas = Canvas::new();
     text.paint(&mut canvas, Offset::ZERO);
     canvas
@@ -140,4 +147,52 @@ fn an_affine_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place(
         matrix.m[4] = 0.25 * scale;
         matrix
     });
+}
+
+/// A label whose font size grows from 16 to 24 px over [`FRAMES`] frames,
+/// laid out again each frame and drawn at rest on the device grid, rasterizes
+/// at most one bitmap per [`GlyphKey::SIZE_STEP`] the size passes: a key of
+/// the exact size would rasterize one per frame.
+#[test]
+fn a_font_size_animation_rasterizes_one_glyph_per_size_step() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut capture = renderer.retained_capture(SIZE).expect("capture target");
+    // One collection for every frame, as an application keeps: a new one
+    // registers its faces again, under new blob ids.
+    let fonts = FontCollection::new();
+    let mut steps = std::collections::BTreeSet::new();
+    for frame in 0..FRAMES {
+        let size = 16.0 + 8.0 * f64::from(frame) / f64::from(FRAMES - 1);
+        // The device size the grid route keys, at a device scale of 1.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a font size between 16 and 24 px narrows to f32 as the run does"
+        )]
+        let device = size as f32;
+        #[expect(clippy::cast_possible_truncation, reason = "at most 96 steps")]
+        let step = (device / GlyphKey::SIZE_STEP).round() as i32;
+        steps.insert(step);
+        // "I" starts at the pen's origin, a whole pixel: one subpixel bin.
+        capture
+            .render_unmanaged(&scene(
+                &paragraph_of(&fonts, "I", size),
+                TransformLayer::at_rest(Matrix4::identity()),
+            ))
+            .expect("a frame of the animation renders");
+    }
+    let churn = capture.glyph_churn();
+    assert!(
+        steps.len() < FRAMES as usize,
+        "precondition: the animation passes fewer steps ({}) than it has frames",
+        steps.len()
+    );
+    assert!(churn.misses > 0, "the animation rasterizes its glyph");
+    assert!(
+        churn.misses <= steps.len() as u64,
+        "{} glyphs rasterized over {} size steps",
+        churn.misses,
+        steps.len()
+    );
 }
