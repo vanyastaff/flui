@@ -804,17 +804,41 @@ and a glyph run is a primitive family of the segment.
   cumulative effect sampling per frame against 10⁹ taps (`GpuResources::admit_effect_work`).
 - **Clip offscreens and nested filters keep order.** `Clip::AntiAliasWithSaveLayer` opens an
   offscreen bounded by its own scissor, and coverage applies once to the finished group. A filter
-  keeps every ordered item; each blur axis reads `ceil(sigma * √3)` of support and morphology
-  `ceil(radius)`, and the input domain is the desired output plus the accumulated support of
-  enclosing filters, so distant geometry cannot enlarge it. Flat and nested inputs share one
-  signed root-to-attachment mapping; the pixel spaces are types (`pixel_space.rs`: `RootRect`,
-  `AttachmentOrigin`, `TexelRect`, which only `RootRect::in_attachment` derives, taken by
-  `CountedPass::set_scissor`). Tests: `foreground_filter_viewport_crop_contract`,
+  keeps every ordered item; each blur axis reads `ImageFilter::blur_renderer_reach` of support
+  and morphology `ceil(radius)` up to `MAX_MORPHOLOGY_RADIUS` (512), the one limit
+  `apply_morphology`, `support_radius` and the damage closure read, and the input domain is the
+  desired output plus the accumulated support of enclosing filters, so distant geometry cannot
+  enlarge it. A `Repeat` or `Mirror` blur tiles its whole input, whichever pass of a chain it
+  is: where its demand leaves that input along an axis, the frame holds the part a wrapped
+  (`Repeat`) or reflected (`Mirror`) tap reads, while the frame stays within twice the demand
+  along that axis. Past that a period is cut at the frame's edge and tiles what the frame holds,
+  so a strip of any length still draws
+  (`a_periodic_blur_tiles_the_whole_period_of_its_input`,
+  `a_repeat_blur_over_a_long_strip_still_draws`). Flat and nested inputs
+  share one signed root-to-attachment mapping; the pixel spaces are types (`pixel_space.rs`:
+  `RootRect`, `AttachmentOrigin`, `TexelRect`, which only `RootRect::in_attachment` derives,
+  taken by `CountedPass::set_scissor`). Tests: `foreground_filter_viewport_crop_contract`,
   `foreground_filter_chains_match_independent_nested_layers`,
   `image_filters_keep_nested_opacity_and_both_siblings`,
   `a_clip_inside_an_image_filter_layer_keeps_its_content_and_its_siblings`,
   `foreground_filter_invalid_parameters_refuse_and_recover`,
-  `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`.
+  `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`,
+  `a_morphology_of_radius_600_draws_what_the_plan_says`.
+- **A blur pass has a bounded kernel.** A Gaussian pass weights its taps by
+  `ImageFilter::blur_kernel_sigma`, truncates at three of that sigma and reads at most
+  `MAX_BLUR_RADIUS` (36) texels each side of a pixel (`record::effects::kernel_radius`). A sigma
+  past 12 on both axes with Decal or Clamp and a ratio of at most 1.5 takes the Dual Kawase
+  pyramid of the shallowest depth from 3 to 5 whose tap offset draws it
+  (`ImageFilter::desired_kawase_levels`), up to about 66.4, which depth 5 draws at its largest
+  offset. Any other sigma whose kernel passes the bound halves its input per axis
+  (`ImageFilter::blur_downsample_levels`, at most 7 halvings), blurs the reduced texels by the
+  sigma left after the halvings' own variance (`ImageFilter::blur_reduced_sigma`) and samples
+  back up (`filters/blur.rs`), so every tile mode and anisotropy costs at most
+  `4 * MAX_BLUR_RADIUS + 5` taps a pixel (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`,
+  `a_blur_of_sigma_100_on_10_draws_both_sigmas`, `a_halved_blur_tiles_at_its_content`). Every
+  route draws the sigma it is given, so an animated sigma crosses each change of route without a
+  jump (`an_animated_sigma_draws_one_width_across_each_route_change`,
+  `a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it`).
 - **A backdrop filter reads before its children.** Desired output, required input and write clip
   are distinct: a blur reads its kernel halo from the containing target, outside the attachment
   the source is transparent, and the output is written under the inherited clip. Inside a layer

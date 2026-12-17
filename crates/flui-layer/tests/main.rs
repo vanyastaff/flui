@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "external_surface.rs"]
 mod external_surface;
+#[path = "filter_closure.rs"]
+mod filter_closure;
 #[path = "follower.rs"]
 mod follower;
 #[path = "inspect.rs"]

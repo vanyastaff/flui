@@ -25,6 +25,7 @@ pub use clipping::{Clip, ClipOp};
 pub use effects::{
     ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
     ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
+    MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS,
 };
 pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
 #[cfg(feature = "decode")]
