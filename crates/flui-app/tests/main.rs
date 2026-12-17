@@ -173,6 +173,10 @@ fn native_linux() {
                 "native_linux::an_idle_window_draws_no_frame_and_sleeps",
                 native_linux::an_idle_window_draws_no_frame_and_sleeps as fn(),
             ),
+            (
+                "native_linux::a_threads_sleeps_are_read_from_its_status",
+                native_linux::a_threads_sleeps_are_read_from_its_status as fn(),
+            ),
         ],
     );
 }
