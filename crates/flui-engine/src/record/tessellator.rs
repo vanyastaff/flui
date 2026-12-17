@@ -426,7 +426,7 @@ impl Tessellator {
             .geometry
             .vertices
             .iter()
-            .all(|vertex| vertex.position.iter().all(|c| c.is_finite()))
+            .all(Vertex::has_finite_position)
         {
             self.geometry.vertices.clear();
             self.geometry.indices.clear();
@@ -1792,6 +1792,22 @@ mod tests {
                 .expect("a width past f32 strokes to nothing");
             assert!(empty(mesh), "{join:?}: a width of 1e39 draws nothing");
         }
+        let wide = Paint::stroke(Color::WHITE, 1e39);
+        let dashed = wide.clone().with_dash(vec![4.0, 2.0], 0.0);
+        let dash = dashed.dash_pattern.as_ref().expect("a valid dash pattern");
+        let (from, to) = (Point::new(0.0, 0.0), Point::new(20.0, 0.0));
+        let line = tessellator
+            .tessellate_line(from, to, &wide)
+            .expect("a width past f32 strokes a line to nothing");
+        assert!(empty(line), "a line 1e39 wide draws nothing");
+        let dashed_line = tessellator
+            .tessellate_line(from, to, &dashed)
+            .expect("a width past f32 dashes a line to nothing");
+        assert!(empty(dashed_line), "a dashed line 1e39 wide draws nothing");
+        let dashed_path = tessellator
+            .tessellate_flui_path_dashed_stroke(&corner(20.0), &dashed, dash)
+            .expect("a width past f32 dashes a path to nothing");
+        assert!(empty(dashed_path), "a dashed path 1e39 wide draws nothing");
         for far in [1e39, -1e39] {
             let fill = tessellator
                 .tessellate_flui_path_fill(&corner(far), &Paint::fill(Color::WHITE))

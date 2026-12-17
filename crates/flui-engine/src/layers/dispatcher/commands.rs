@@ -133,10 +133,12 @@ impl LayerDispatcher<'_> {
                 }
                 if width <= 0.0 {
                     // A hairline segment of no length draws its caps alone, half a device
-                    // pixel each way; a butt cap would draw nothing, so it is squared.
+                    // pixel each way, and has no length for a dash pattern to cut, so the
+                    // pattern is dropped; a butt cap would draw nothing, so it is squared.
                     let mut hairline = paint.clone();
                     hairline.style = PaintStyle::Stroke;
                     hairline.stroke_width = 0.0;
+                    hairline.dash_pattern = None;
                     if hairline.stroke_cap == StrokeCap::Butt {
                         hairline.stroke_cap = StrokeCap::Square;
                     }

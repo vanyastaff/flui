@@ -1,5 +1,5 @@
 //! GPU readback and route tests for `MaskFilter`, `stroke_miter_limit`, and
-//! `PointMode::Points` (ADR-0455, T7).
+//! `PointMode` (ADR-0455).
 
 use super::*;
 use flui_foundation::geometry::{Offset, Point, RRect};
@@ -400,36 +400,38 @@ fn render_list(list: &flui_painting::DisplayList) -> Vec<u8> {
     })
 }
 
-/// `PointMode::Polygon` is one open polyline stroked by the paint, as `dart:ui` and Skia draw
-/// it: nothing joins the last point back to the first, a corner takes the paint's join, and a
-/// translucent corner is covered once, where two capped segments drawn apart would overlap.
+/// `PointMode::Polygon` is one open polyline, as in `dart:ui`: nothing joins the last point
+/// back to the first. FLUI strokes it as one path whatever the paint's style, so a corner takes
+/// the paint's join and a translucent corner is covered once, where Skia and Impeller stroke
+/// each segment apart with no join (ADR-0455 §4).
 #[test]
 fn a_polygon_is_one_open_polyline_stroked_with_its_join() {
-    // A right angle at (100, 30), stroke 16 wide, butt caps, miter joins, half-opaque red.
-    let points = vec![
-        Point::new(20.0, 30.0),
-        Point::new(100.0, 30.0),
-        Point::new(100.0, 110.0),
-    ];
-    let mut canvas = Canvas::new();
-    canvas.draw_points_with_mode(
-        PointMode::Polygon,
-        points,
-        &Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0),
-    );
-    let rgba = render_list(&canvas.finish());
+    // A right angle at (100, 30), stroke 16 wide, butt caps.
+    let draw = |paint: Paint| {
+        let points = vec![
+            Point::new(20.0, 30.0),
+            Point::new(100.0, 30.0),
+            Point::new(100.0, 110.0),
+        ];
+        let mut canvas = Canvas::new();
+        canvas.draw_points_with_mode(PointMode::Polygon, points, &paint);
+        render_list(&canvas.finish())
+    };
+    let red =
+        |join: StrokeJoin| Paint::stroke(Color::rgba(255, 0, 0, 128), 16.0).with_stroke_join(join);
 
+    let rgba = draw(red(StrokeJoin::Miter));
     let body = pixel_at(&rgba, SIZE, 60, 30)[0];
     assert!(
         body > 100,
         "the first segment is drawn at (60, 30), got {body}"
     );
-    // (105, 25) lies past the first segment's butt end and above the second's: only a
-    // miter join reaches it.
-    let outer_corner = pixel_at(&rgba, SIZE, 105, 25)[0];
+    // (107, 23) lies past the first segment's butt end and above the second's, more than half
+    // a width from the corner: only a miter join reaches it.
+    let miter_tip = pixel_at(&rgba, SIZE, 107, 23)[0];
     assert!(
-        outer_corner.abs_diff(body) <= 8,
-        "the corner is mitred at (105, 25): {outer_corner} against the body's {body}"
+        miter_tip.abs_diff(body) <= 8,
+        "the corner is mitred at (107, 23): {miter_tip} against the body's {body}"
     );
     // (95, 35) lies inside both segments: two strokes drawn apart blend there twice.
     let inner_corner = pixel_at(&rgba, SIZE, 95, 35)[0];
@@ -443,40 +445,88 @@ fn a_polygon_is_one_open_polyline_stroked_with_its_join() {
         [0, 0, 0, 255],
         "the polyline is open: no segment returns to the first point"
     );
+
+    // A round join of radius 8 reaches (105, 25), 7.1 from the corner, and not the miter tip;
+    // a bevel, cut from (100, 22) to (108, 30), reaches neither.
+    let round = draw(red(StrokeJoin::Round));
+    assert!(
+        pixel_at(&round, SIZE, 105, 25)[0].abs_diff(body) <= 8,
+        "a round join covers (105, 25)"
+    );
+    assert_eq!(
+        pixel_at(&round, SIZE, 107, 23)[0],
+        0,
+        "a round join leaves the miter tip (107, 23) empty"
+    );
+    let bevel = draw(red(StrokeJoin::Bevel));
+    for (x, y) in [(105, 25), (107, 23)] {
+        assert_eq!(
+            pixel_at(&bevel, SIZE, x, y)[0],
+            0,
+            "a bevel join leaves ({x}, {y}) empty"
+        );
+    }
+
+    // A fill paint still strokes the polyline: the triangle a fill would close stays empty.
+    let mut fill = Paint::fill(Color::RED);
+    fill.stroke_width = 16.0;
+    let filled = draw(fill);
+    assert!(
+        pixel_at(&filled, SIZE, 60, 30)[0] > 200,
+        "a fill paint strokes the first segment"
+    );
+    assert_eq!(
+        pixel_at(&filled, SIZE, 80, 50),
+        [0, 0, 0, 255],
+        "a fill paint does not fill the triangle the points enclose"
+    );
 }
 
-/// A point of width 0 is a hairline point, one device pixel, as a stroke of width 0 is a
-/// hairline (ADR-0098 §6), whatever its cap; under a 2x transform it stays one device pixel.
+/// A point of width 0 or less is a hairline point, one device pixel, as a stroke of width 0 is
+/// a hairline (ADR-0098 §6), whatever its cap, its style and its dash pattern; under a 2x
+/// transform it stays one device pixel. Each point sits on a pixel centre, so a point two or
+/// three pixels across lights the pixels beside it.
 #[test]
 fn a_hairline_point_draws_one_device_pixel() {
-    for cap in [StrokeCap::Butt, StrokeCap::Square, StrokeCap::Round] {
+    let mut paints: Vec<(String, Paint)> = [StrokeCap::Butt, StrokeCap::Square, StrokeCap::Round]
+        .into_iter()
+        .map(|cap| {
+            (
+                format!("{cap:?} cap"),
+                Paint::stroke(Color::WHITE, 0.0).with_stroke_cap(cap),
+            )
+        })
+        .collect();
+    paints.push((
+        "dashed".to_owned(),
+        Paint::stroke(Color::WHITE, 0.0).with_dash(vec![4.0, 2.0], 0.0),
+    ));
+    paints.push(("fill style".to_owned(), Paint::fill(Color::WHITE)));
+    // `Paint::stroke` refuses a negative width, which a paint can still carry.
+    let mut negative = Paint::stroke(Color::WHITE, 0.0);
+    negative.stroke_width = -1.0;
+    paints.push(("negative width".to_owned(), negative));
+
+    for (label, paint) in paints {
         let mut canvas = Canvas::new();
-        canvas.draw_points_with_mode(
-            PointMode::Points,
-            vec![Point::new(40.5, 40.5)],
-            &Paint::stroke(Color::WHITE, 0.0).with_stroke_cap(cap),
-        );
+        canvas.draw_points_with_mode(PointMode::Points, vec![Point::new(40.5, 40.5)], &paint);
         canvas.save();
         canvas.scale(2.0, 2.0);
-        canvas.draw_points_with_mode(
-            PointMode::Points,
-            vec![Point::new(40.25, 20.25)],
-            &Paint::stroke(Color::WHITE, 0.0).with_stroke_cap(cap),
-        );
+        canvas.draw_points_with_mode(PointMode::Points, vec![Point::new(40.25, 20.25)], &paint);
         canvas.restore();
         let rgba = render_list(&canvas.finish());
         for (x, y) in [(40, 40), (80, 40)] {
             let lit = pixel_at(&rgba, SIZE, x, y)[0];
             assert!(
                 lit > 100,
-                "{cap:?}: the hairline point at ({x}, {y}) is drawn, got {lit}"
+                "{label}: the hairline point at ({x}, {y}) is drawn, got {lit}"
             );
-            for (nx, ny) in [(x + 2, y), (x - 2, y), (x, y + 2), (x, y - 2)] {
-                assert_eq!(
-                    pixel_at(&rgba, SIZE, nx, ny)[0],
-                    0,
-                    "{cap:?}: the hairline point at ({x}, {y}) stays within a device pixel of \
-                     itself, ({nx}, {ny}) is lit"
+            for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                let beside = pixel_at(&rgba, SIZE, nx, ny)[0];
+                assert!(
+                    beside <= 16,
+                    "{label}: the hairline point at ({x}, {y}) is one device pixel, \
+                     ({nx}, {ny}) beside it is lit to {beside}"
                 );
             }
         }

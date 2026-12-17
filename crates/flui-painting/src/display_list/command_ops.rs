@@ -71,25 +71,32 @@ impl DamageExtent {
     /// The extent in the space `matrix` maps into: the rect mapped as a
     /// rect, the spread multiplied by the largest factor `matrix` stretches
     /// a length by. `Unbounded` under a projective `matrix`, whose image of
-    /// a rect this crate does not bound.
+    /// a rect this crate does not bound, and when the mapped rect or spread
+    /// leaves the `f64` range, so no damage is published non-finite.
     #[must_use]
     pub fn transformed(self, matrix: &Matrix4) -> Self {
         match self {
             Self::Bounded { .. } if is_projective(matrix) => Self::Unbounded,
-            Self::Bounded { rect, spread } => Self::Bounded {
-                rect: matrix.transform_rect(&rect),
-                spread: spread * stretch(matrix),
-            },
+            Self::Bounded { rect, spread } => {
+                let rect = matrix.transform_rect(&rect);
+                let spread = spread * stretch(matrix);
+                if rect.is_finite() && spread.is_finite() {
+                    Self::Bounded { rect, spread }
+                } else {
+                    Self::Unbounded
+                }
+            }
             Self::Unbounded => Self::Unbounded,
         }
     }
 
     /// The rect covering every pixel of a bounded extent in its own space:
-    /// the rect grown by the spread. `None` for `Unbounded`.
+    /// the rect grown by the spread. `None` for `Unbounded` and for a rect
+    /// grown past the `f64` range.
     #[must_use]
     pub fn covering_rect(self) -> Option<Rect<f64>> {
         match self {
-            Self::Bounded { rect, spread } => Some(rect.expand(spread)),
+            Self::Bounded { rect, spread } => Some(rect.expand(spread)).filter(Rect::is_finite),
             Self::Unbounded => None,
         }
     }
@@ -179,14 +186,11 @@ fn cornered_stroke_reach(paint: &crate::paint::Paint, width: f64) -> f64 {
     width * miter.max(2.0)
 }
 
-/// `rect` grown by a stroke's `reach`; a reach past the `f64` range is
-/// unbounded.
+/// `rect` grown by a stroke's `reach`. A reach or a grown edge past the `f64`
+/// range leaves an infinite edge, which [`DamageExtent::transformed`] turns
+/// into `Unbounded` before the extent leaves the command.
 fn stroked_extent(rect: Rect<f64>, reach: f64) -> DamageExtent {
-    if reach.is_finite() {
-        DamageExtent::rect(rect.expand(reach))
-    } else {
-        DamageExtent::Unbounded
-    }
+    DamageExtent::rect(rect.expand(reach))
 }
 
 /// How many elevations a shadow's ink reaches past its path. The GPU's

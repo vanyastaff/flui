@@ -1,4 +1,4 @@
-# ADR-0455: Paint carries mask blur, miter limit, and point cap shape
+# ADR-0455: Paint carries mask blur, miter limit, and point cap shape, and a polygon of points is one stroked path
 
 - **Status:** Accepted (2026-12-16)
 - **Date:** 2026-12-15
@@ -37,11 +37,15 @@ that `dart:ui` applications use on ordinary draws:
    as circles regardless of `paint.stroke_cap`, whereas `dart:ui` draws circles for
    `StrokeCap::Round` and squares of side `stroke_width` for `StrokeCap::Butt` and
    `StrokeCap::Square`.
-4. **Polyline**: `PointMode::Polygon` draws each segment apart through `draw_line` and adds one
-   from the last point back to the first, whereas `dart:ui` draws one open polyline.
 
-Which types in `flui-painting` and which execution routes in `flui-engine` give all four
-without adding offscreen passes to SDF shapes or weakening display-list fingerprinting?
+Beside the three fields, `PointMode::Polygon` draws each segment apart through `draw_line` and
+adds one from the last point back to the first, where `dart:ui` draws an open polyline. A
+polyline drawn segment by segment, as here and in Skia and Impeller, has no join at a corner,
+and here and in Skia a translucent corner blends twice.
+
+Which types in `flui-painting` and which execution routes in `flui-engine` give the three fields
+without adding offscreen passes to SDF shapes or weakening display-list fingerprinting, and how
+does `render_points` stroke a polygon of points?
 
 ## Decision drivers
 
@@ -185,8 +189,9 @@ hollow rings for `StrokeCap::Round` before) and dispatches on `paint.stroke_cap`
   affine transform and batch into `RectInstance`.
 - A width of 0 or less is a hairline point one device pixel across, as a stroke of width 0 is a
   hairline (ADR-0098 §6): a hairline line of no length through `painter.draw_line`, whose caps
-  alone draw, with a butt cap squared. Skia (radius 0.5 for width 0) and Impeller (a radius of at
-  least half a device pixel) draw the same pixel.
+  alone draw, with a butt cap squared and no dash pattern, which a segment of no length has
+  nothing to cut. Skia (radius 0.5 for width 0) and Impeller (a radius of at least half a device
+  pixel) draw the same pixel.
 
 `PointMode::Lines` strokes each pair of points as its own segment; an odd last point is left out.
 
@@ -206,7 +211,7 @@ continuous through the corners.
 | Extra render passes for path with `MaskFilter` | at most 2 | `mask_filter_readback_arbitrary_path` (pass counter) |
 | All four `BlurStyle` variants on SDF shape and path | exact coverage inside, outside, and on fringe | `mask_filter_readback_analytic_sdf`, `mask_filter_readback_arbitrary_path` |
 | Miter limit at and past threshold | sharp miter below limit, bevel past limit, a right angle mitred at exactly √2 | `miter_limit_readback`, `a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join` |
-| Damage of a mitred stroke | covers the miter tip at limits 8 and 16 | `a_mitred_join_extent_reaches_its_miter_limit` |
+| Damage of a mitred stroke | covers the miter tip at limits 8 and 16, two widths under a limit of 4; an extent past the `f64` range is unbounded | `a_mitred_join_extent_reaches_its_miter_limit`, `an_extent_past_the_f64_range_is_unbounded` |
 | Square points under rotation | rotated square corners covered and outer corners empty | `square_points_readback` |
-| Hairline points | one device pixel for every cap, at scale 1 and 2 | `a_hairline_point_draws_one_device_pixel` |
-| Polyline | open, mitred corner, a translucent corner within 8 of 255 of the body | `a_polygon_is_one_open_polyline_stroked_with_its_join` |
+| Hairline points | one device pixel for every cap, style and dash pattern, at scale 1 and 2, the pixels beside it at most 16 | `a_hairline_point_draws_one_device_pixel` |
+| Polyline | open, stroked under a fill paint, the paint's join at the corner (miter, round, bevel), a translucent corner within 8 of 255 of the body | `a_polygon_is_one_open_polyline_stroked_with_its_join` |

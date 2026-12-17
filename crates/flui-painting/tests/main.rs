@@ -767,6 +767,10 @@ fn damage_extent_contract() {
                 damage_extent::a_mitred_join_extent_reaches_its_miter_limit,
             ),
             (
+                "an_extent_past_the_f64_range_is_unbounded",
+                damage_extent::an_extent_past_the_f64_range_is_unbounded,
+            ),
+            (
                 "atlas_extent_covers_the_sprite_destination",
                 damage_extent::atlas_extent_covers_the_sprite_destination,
             ),
