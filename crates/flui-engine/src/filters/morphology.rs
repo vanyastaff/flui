@@ -51,7 +51,7 @@ use generated::morphology;
 /// separable sub-passes (H then V) into `targets`; the second holds the
 /// result.
 ///
-/// - `radius` — kernel half-radius in physical pixels, cut at
+/// - `radius`: kernel half-radius in physical pixels, cut at
 ///   [`MAX_MORPHOLOGY_RADIUS`]; the shader samples
 ///   `[-ceil(radius) ..= ceil(radius)]` texels in each direction.
 /// - `content_bounds` — the AABB of the actual content in **full-frame** physical pixels;
