@@ -14,6 +14,7 @@ mod frame_graph;
 mod glyph_route;
 mod image_boundary;
 mod image_mip_chain;
+mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;

@@ -314,6 +314,9 @@ impl DrawBatcher {
     ///
     /// Plus and Modulate are Porter-Duff (`is_advanced()` = false) and take the
     /// existing fixed-function path unchanged.
+    ///
+    /// A mesh with a vertex that is not finite, as a transform past the `f32` range leaves
+    /// it, draws nothing: the check reads the device-space positions the GPU would.
     pub(crate) fn add_tessellated_with_key(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -342,28 +345,39 @@ impl DrawBatcher {
             target.seal();
 
             let clip_for_isolated = state.active_clip();
-            let (shape_segment, device_bounds) = target.segment.record_sibling(|shape_segment| {
-                // Indices reference vertices[0..], so base_index = 0.
-                shape_segment
-                    .vertices
-                    .extend(&mut shape_segment.budget, vertices);
-                let device_bounds = vertices_aabb(&shape_segment.vertices);
-                shape_segment
-                    .indices
-                    .extend_from_slice(&mut shape_segment.budget, indices);
-                shape_segment.tess_batches.push(
-                    &mut shape_segment.budget,
-                    TessellatedBatch {
-                        pipeline_key: PipelineKey::alpha_blend(),
-                        scissor: state.current_scissor(),
-                        index_start: 0,
-                        index_count: indices.len() as u32,
-                        clip: clip_for_isolated,
-                    },
-                );
-                shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
-                device_bounds
-            });
+            let Some((shape_segment, device_bounds)) =
+                target.segment.try_record_sibling(|shape_segment| {
+                    // Indices reference vertices[0..], so base_index = 0.
+                    shape_segment
+                        .vertices
+                        .extend(&mut shape_segment.budget, vertices);
+                    if !shape_segment
+                        .vertices
+                        .iter()
+                        .all(Vertex::has_finite_position)
+                    {
+                        return None;
+                    }
+                    let device_bounds = vertices_aabb(&shape_segment.vertices);
+                    shape_segment
+                        .indices
+                        .extend_from_slice(&mut shape_segment.budget, indices);
+                    shape_segment.tess_batches.push(
+                        &mut shape_segment.budget,
+                        TessellatedBatch {
+                            pipeline_key: PipelineKey::alpha_blend(),
+                            scissor: state.current_scissor(),
+                            index_start: 0,
+                            index_count: indices.len() as u32,
+                            clip: clip_for_isolated,
+                        },
+                    );
+                    shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
+                    Some(device_bounds)
+                })
+            else {
+                return;
+            };
 
             target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),
@@ -375,13 +389,24 @@ impl DrawBatcher {
             return;
         }
 
-        let base_index = target.segment.vertices.len() as u32;
+        let vertex_start = target.segment.vertices.len();
+        let base_index = vertex_start as u32;
         let index_start = target.segment.indices.len() as u32;
 
         target
             .segment
             .vertices
             .extend(&mut target.segment.budget, vertices);
+        if !target.segment.vertices[vertex_start..]
+            .iter()
+            .all(Vertex::has_finite_position)
+        {
+            target
+                .segment
+                .vertices
+                .truncate(&mut target.segment.budget, vertex_start);
+            return;
+        }
         target.segment.indices.extend(
             &mut target.segment.budget,
             indices.iter().map(|&i| i + base_index),

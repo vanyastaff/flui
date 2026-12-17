@@ -169,7 +169,9 @@ impl flui_foundation::inspect::ToValue for TextureId {
     reason = "points draw as points, lines or a polygon"
 )]
 pub enum PointMode {
-    /// Draw each point as a separate dot.
+    /// Draw each point as a separate dot, filled whatever the paint's style:
+    /// a disc `stroke_width` across for `StrokeCap::Round`, else a square
+    /// `stroke_width` on a side; a width of 0 is one device pixel.
     #[default]
     Points,
 
@@ -179,9 +181,9 @@ pub enum PointMode {
     /// If there's an odd number of points, the last point is ignored.
     Lines,
 
-    /// Draw a closed polygon connecting all points
-    ///
-    /// All points are connected sequentially, and the last point is
-    /// connected back to the first point to close the polygon.
+    /// Draw one open polyline through every point in order, stroked as one
+    /// path whatever the paint's style: each corner takes the paint's join,
+    /// and nothing returns from the last point to the first. A closed
+    /// polygon is [`Path::polygon`](crate::paint::Path::polygon), stroked.
     Polygon,
 }

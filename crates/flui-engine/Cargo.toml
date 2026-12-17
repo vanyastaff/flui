@@ -88,6 +88,9 @@ bytemuck = { workspace = true }
 
 # Vector graphics tessellation (`crate::wgpu::tessellator`).
 lyon = { version = "1.0.16" }
+# Named beside `lyon` for its floor: 1.0.23 joins the inner side of a join between edges
+# shorter than the stroke width without a spike past the stroke (lyon#891, lyon#974).
+lyon_tessellation = { version = "1.0.23" }
 
 # Math for GPU rendering — GPU uploads and serialization need the optional integrations here.
 glam = { workspace = true, features = ["bytemuck", "serde"] }
