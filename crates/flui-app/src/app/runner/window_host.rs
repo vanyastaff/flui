@@ -370,7 +370,11 @@ impl FirstMount {
         if self.framed.get() {
             return;
         }
-        let FrameFailureKind::RecoveredPanic { message, .. } = &report.kind else {
+        // A paint panic of the first frame fails the open as a panic while mounting does: the
+        // opener asked for content that did not mount whole (ADR-0478 §5).
+        let (FrameFailureKind::RecoveredPanic { message, .. }
+        | FrameFailureKind::PaintPanic { message, .. }) = &report.kind
+        else {
             return;
         };
         let mut panicked = self.panicked.borrow_mut();

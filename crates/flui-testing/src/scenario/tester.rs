@@ -213,6 +213,16 @@ where
     pub fn ledger(&self) -> &DropLedger {
         self.connection.ledger()
     }
+
+    /// The render objects whose paint panicked in the test's frames since the last take, oldest
+    /// first, each reported once per streak (ADR-0478 §5). A paint panic presents its frame, so
+    /// the next verb, or the end of the test, raises one the test did not take: a test that
+    /// expects it takes it here. Empty once the test has ended.
+    pub fn take_paint_panics(&mut self) -> Vec<crate::host::PaintPanicSeen> {
+        self.connection
+            .host_mut()
+            .map_or_else(|_| Vec::new(), crate::host::HeadlessHost::take_paint_panics)
+    }
 }
 
 impl<C: Target> Tester<C> {

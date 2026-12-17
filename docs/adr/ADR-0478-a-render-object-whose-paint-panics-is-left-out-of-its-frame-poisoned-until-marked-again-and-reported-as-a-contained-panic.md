@@ -1,6 +1,6 @@
 # ADR-0478: A render object whose paint panics is left out of its frame, poisoned until it is marked again, and reported as a contained panic
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-17
 - **Related:**
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (panic containment),
@@ -190,9 +190,10 @@ and costs nothing on a frame without a panic.
 
 ### §4. What is not drawn is not reached
 
-- **Pointer.** The node's descendants leave hit testing, input regions and the presented walk
-  through the node's empty order. The node stays hittable: its slot is in its parent's order, it
-  drew its fill, and its hit test is its own code, which did not fail.
+- **Pointer.** The node's descendants leave input regions and the presented walk through the
+  node's empty order, and hit testing, whose walk reads no paint order, through `PaintPoison`:
+  the walk hands the node's hit test no child. The node stays hittable: its slot is in its
+  parent's order, it drew its fill, and its hit test is its own code, which did not fail.
 - **Semantics.** The semantics walk visits no child of a node in `PaintPoison`, beside its
   placement and `visits_child_for_semantics` skips (`semantics.rs:850-870`,
   `semantics/graft.rs:236-245`); the node keeps its own semantics node. A node that enters or
@@ -304,10 +305,10 @@ PaintPanic {
 
 | Target | Bar | Held by |
 |---|---|---|
-| One node panics in `paint` beside two siblings; rows: a box, a sliver in each axis direction, the debug and release fill, `Verbatim` and `Redacted` detail | the frame presented, the siblings drawn, the node's box filled with `error_fill()`, its subtree absent; one report with its kind and id, and its text under `Verbatim` only | `a_paint_panic_fills_its_box_and_presents_the_frame` |
+| One node panics in `paint` beside two siblings; rows: a box, a sliver in each axis direction, the fill of the build under test, `Verbatim` and `Redacted` detail | the frame presented, the siblings drawn, the node's box filled with `error_fill()`, its subtree absent; one report with its kind and id, and its text under `Verbatim` only | `a_paint_panic_fills_its_box_and_presents_the_frame`; the detail rows in the runtime, which applies the policy: `a_paint_panic_report_keeps_its_text_under_verbatim_only` |
 | A sibling repaints the boundary every frame, 60 frames | the poisoned node's paint runs once; one report | `a_poisoned_node_is_skipped_when_a_sibling_repaints_its_boundary` |
 | A descendant of the poisoned node marks paint every frame, 60 frames | the node's paint runs once; one report; no frame requested by the descendant once it is flagged | `a_descendants_mark_does_not_retry_a_poisoned_node` |
-| An own invalidation; rows: `mark_needs_paint`, a cross-thread mark drained, a relayout under new constraints, a composited-layer update, a relocation, `reassemble` | each row paints the node once more; a second panic queues no report | `a_poisoned_node_retries_on_each_own_invalidation` |
+| An own invalidation; rows: `mark_needs_paint`, a cross-thread mark drained, a relayout under new constraints, a composited-layer update, a relocation, `reassemble` | each row paints the node once more; a second panic queues no report, except after `reassemble`, whose clear of the table starts a new streak | `a_poisoned_node_retries_on_each_own_invalidation` |
 | An animation marks the node every frame and its paint always panics, 60 frames | 60 attempts, one report | `a_node_marked_every_frame_reports_its_panic_once` |
 | A paint that succeeds after a panic, then panics again | the fill gone after the success; two reports | `a_recovered_node_reports_its_next_panic` |
 | A layer update whose first target panics, beside a second target | the boundary repainted once; the first target filled and its subtree out, its `paint_effects` run once; the second target's effects current, its flag clear, its next update applied; one report, site `LayerUpdate` | `a_layer_update_panic_repaints_the_boundary_without_the_node` |
@@ -342,60 +343,46 @@ PaintPanic {
 
 ### Confirmation
 
-The Targets' tests confirm it, with a `flui-testing` scenario that mounts a panicking painter
-beside a counter, keeps the counter animating and takes the one report. Each test below uses a
-paint panic to fail a pass or drop a frame, which no paint panic does after this change, and is
-rewritten in the change that builds it:
+The Targets' tests confirm it (`crates/flui-rendering/tests/paint_panic.rs`, the runtime's
+`ui_runtime/frame_failure_paint_tests.rs`, `crates/flui-testing/tests/paint_panic.rs`,
+`opened_windows.rs` and `crates/flui-app/tests/runner_windows.rs`), with the `flui-testing`
+scenario `a_counter_beside_a_panicking_painter_keeps_updating`, which mounts a panicking painter
+beside a counter, keeps the counter updating and takes the one report. `RenderTester::run_frame`
+and `FrameRun::pump` panic on a paint panic and `try_run_frame` and `try_pump` keep it, so a
+render object's test sees one unless it asks for it.
 
-- **To the contained outcome:** `test_run_frame_catches_paint_panic`
-  (`crates/flui-rendering/src/pipeline/owner.rs:1337`),
-  `a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase`
-  (`crates/flui-rendering/tests/effect_descriptor_poison.rs:133`) and
-  `harness_custom_paint_unbalanced_save_poisons_the_paint_phase`
-  (`crates/flui-objects/tests/render_object_harness.rs:1411`), renamed for what they assert.
-- **A pass that fails:** `a_paint_panic_applies_no_patch_and_keeps_the_presented_version`
-  (`crates/flui-rendering/tests/boundary_contents.rs:366`),
-  `a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update` and
-  `a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded`
-  (`tests/retained_boundary_layers.rs:441,803`), `a_paint_that_fails_forgets_every_reach`
-  (`tests/paint_reach.rs:2030`) and
-  `harness_flow_keeps_hitting_its_last_presentation_after_a_failed_repaint`
-  (`render_object_harness.rs:13084`) fail their pass with a panic that unwinds out of the walk,
-  a `tracing` subscriber that panics on one of the walk's events as `tests/frame_unwind.rs`
-  does, and assert the paint queue kept.
+A paint panic fails no pass and drops no frame, so the tests of what a pass that fails keeps and
+of a dropped frame's retry take other drivers:
+
+- **A pass that unwinds:** `a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version`
+  (`crates/flui-rendering/tests/boundary_contents.rs`),
+  `a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update` and
+  `a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded`
+  (`tests/retained_boundary_layers.rs`), `a_paint_that_unwinds_forgets_every_reach`
+  (`tests/paint_reach.rs`) and `harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound`
+  (`crates/flui-objects/tests/render_object_harness.rs`) unwind out of the walk through
+  `flui_rendering::testing::unwind::unwinds_under`, a `tracing` subscriber that panics on one of
+  the walk's events, as `tests/frame_unwind.rs` does.
 - **A frame that drops:** the headless host's `tripwire_ui_runtime`
-  (`crates/flui-testing/tests/headless_host.rs:87`) behind
+  (`crates/flui-testing/tests/headless_host.rs`) behind
   `a_contained_frame_failure_is_raised_after_the_pump`,
-  `a_repeating_paint_panic_backs_off_but_keeps_retrying`,
-  `a_single_paint_panic_redraws_without_input`, `a_pointer_move_does_not_bypass_the_backoff` and
-  `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`; `TripwireBox` in
-  `crates/flui-testing/tests/runtime_driver.rs:275`; `FailingPaint` and `FailsLater` in
-  `tests/tester_scenario.rs:713-760`; and `the_runner_sleeps_until_the_failure_retry_deadline`
-  (`crates/flui-app/tests/runner_close.rs:530`). Their frames drop through a panic in the Tail
-  or Scene segment, which the runtime marks for a repaint before its retry
-  (`ui_runtime/frame.rs:299`), so each property of ADR-0258 §6 keeps a frame that drops on
-  every attempt without a new mark, and the tests take names for that driver.
-
-A Proposed record supersedes nothing. The change that accepts and builds this one rewrites, in
-the same pull request, each record that states the frame discard at `dee25441e2`, or gives its
-section `Superseded-by:` this record:
-
-- `crates/flui-rendering/ARCHITECTURE.md`: `:1073-1081` (a patch that panics poisons the frame),
-  `:1135-1138` and `:1166-1168` (a paint that panics applies no patch, and its test), `:1392`
-  (the rule), `:1397-1398` (the two catch sites), `:1403` (`PoisonPhase` as a closed set) and
-  `:1405` ("Isolation is deliberately strict");
-- `crates/flui-rendering/docs/TESTING.md:427-440` (`try_run_frame` and the `Poisoned` example);
-- `docs/PANIC-POLICY.md:93` (the "Layout or paint" row);
-- ADR-0048 `:40-44` (the pipeline's `Poisoned` as the paint layer of the failure model) and
-  ADR-0062 `:12-15` (a poisoned `paint_raw` abandons the whole frame);
-- ADR-0304 `:90`, §10's first row (`:709`) and `:775` (its test), and ADR-0258 §6 `:278-281`
-  and `:422-424` (its tests' driver);
-- the Proposed ADR-0423 `:261` and ADR-0447 `:1132`;
-- the doc comments of `PoisonPhase` and `RenderError::Poisoned`
-  (`crates/flui-rendering/src/error.rs`), of the two catches and `layer_patches_for`'s
-  `# Errors` (`paint.rs`), of `SegmentPanic`, which names `Poisoned` a containment layer
-  (`crates/flui-runtime/src/frame_failure.rs`), and the "Failures" section of
-  `crates/flui-testing/src/host.rs`.
+  `a_repeating_frame_failure_backs_off_but_keeps_retrying`,
+  `a_single_frame_failure_redraws_without_input`, `a_pointer_move_does_not_bypass_the_backoff`
+  and `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`, and `armed_tripwire` in
+  `crates/flui-testing/tests/runtime_driver.rs`, panic in the Scene segment through
+  `HeadlessHost::fail_frames_while` and `LaidOut::fail_frames_while`. The runtime marks a
+  repaint before a dropped frame's retry, so each property of ADR-0258 §6 keeps a frame that
+  drops on every attempt without a new mark. `the_runner_sleeps_until_the_failure_retry_deadline`
+  (`crates/flui-app/tests/runner_close.rs`) drops its frame through `panics_once_under`, a
+  subscriber that panics as the paint pass opens, which the runtime contains.
+- **To the contained outcome:** `test_run_frame_contains_a_paint_panic`
+  (`crates/flui-rendering/src/pipeline/owner.rs`),
+  `a_panicking_descriptor_under_a_repaint_fills_its_box_once`
+  (`crates/flui-rendering/tests/effect_descriptor_poison.rs`),
+  `harness_custom_paint_unbalanced_save_reports_a_paint_panic`
+  (`render_object_harness.rs`) and the scenario tester's
+  `a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester`
+  (`crates/flui-testing/tests/tester_scenario.rs`).
 
 The engine's own entry in `docs/gaps.md` ("a panic in one layer's paint fails the whole frame")
 stays: it is the engine side, which ADR-0463 §2 keeps a frame error.

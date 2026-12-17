@@ -6,7 +6,7 @@ use flui_view::__runtime::FramePhaseMarker;
 use web_time::Instant;
 
 use super::PresentationState;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use super::{SegmentProbe, SegmentProbeCallback};
 use crate::epoch::{FrameCommitState, TreeRevision};
 use crate::frame_failure::SegmentPhase;
@@ -151,7 +151,7 @@ impl PresentationState {
 
     /// Install (or clear) the segment fault-injection probe. See
     /// [`Self::segment_probe`]'s field doc.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_segment_probe(
         &self,
         phase: SegmentPhase,
@@ -176,7 +176,7 @@ impl PresentationState {
     /// phase remains available to the presentation-level catch.
     pub(crate) fn enter_segment_phase(&self, phase: SegmentPhase) {
         self.segment_phase.set(phase);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if let Some(probe) = self.segment_probe.borrow().as_ref()
             && probe.phase == phase
         {

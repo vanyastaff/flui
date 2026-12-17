@@ -120,7 +120,11 @@ impl MountWatch {
     /// Keep the text of a panic `report` says a tree recovered from, when
     /// it names a window whose root is mounting: such a root fails its open.
     pub(super) fn witness(&self, report: &FrameFailureReport) {
-        let FrameFailureKind::RecoveredPanic { message, .. } = &report.kind else {
+        // A paint panic of the first frame fails the open as a panic while mounting does: the
+        // opener asked for content that did not mount whole (ADR-0478 §5).
+        let (FrameFailureKind::RecoveredPanic { message, .. }
+        | FrameFailureKind::PaintPanic { message, .. }) = &report.kind
+        else {
             return;
         };
         let presentation = report.address.presentation_id;

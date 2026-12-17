@@ -1392,23 +1392,19 @@ fn harness_custom_paint_orders_background_child_foreground() {
 }
 
 /// A painter that calls `canvas.save()` without a matching `restore()` before
-/// `paint()` returns must poison the paint phase rather than silently
-/// corrupting the canvas save/restore stack.
+/// `paint()` returns is contained in its node rather than silently corrupting
+/// the canvas save/restore stack: the frame commits and reports the node's
+/// paint panic (ADR-0478).
 ///
 /// The check is the `debug_assert_eq!` in `paint_with_painter`
 /// (`crates/flui-objects/src/proxy/custom_paint.rs`), which raises a Rust
-/// panic; the pipeline's `catch_unwind` wrapper
-/// (`crates/flui-rendering/src/pipeline/owner/paint.rs`) converts ANY paint
-/// panic into `RenderError::Poisoned { render_object, phase }` and discards
-/// the panic payload — so the specific "must pair every canvas.save()..."
-/// message has no observable equivalent here. What IS verified: the imbalance
-/// is detected and the paint phase is rejected rather than producing a broken
-/// display.
+/// panic; the paint walk catches it in the node, fills the node's box and
+/// reports the panic with its text.
 // Debug-only: the imbalance is detected by a `debug_assert_eq!`
-// (`flui-rendering/src/context/paint_ctx.rs`), so in release nothing panics,
-// nothing is poisoned, and this test's own `panic!` arm fires instead.
+// (`flui-rendering/src/context/paint_ctx.rs`), so in release nothing panics
+// and no report is made.
 #[cfg(debug_assertions)]
-fn harness_custom_paint_unbalanced_save_poisons_the_paint_phase() {
+fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
     #[derive(Debug)]
     struct UnbalancedSavePainter;
 
@@ -1424,33 +1420,26 @@ fn harness_custom_paint_unbalanced_save_poisons_the_paint_phase() {
         }
     }
 
-    let result = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let run = RenderTester::mount(box_node(RenderCustomPaint::new(
         Some(std::rc::Rc::new(UnbalancedSavePainter)),
         None,
         Size::new(10.0, 10.0),
     )))
     .with_constraints(loose(200.0))
-    .try_run_frame();
+    .try_run_frame()
+    .expect("a paint panic is contained in its node");
 
-    match result {
-        Err(flui_rendering::RenderError::Poisoned {
-            render_object,
-            phase,
-        }) => {
-            assert!(
-                render_object.contains("RenderCustomPaint"),
-                "render_object name must identify the offending node; got {render_object}",
-            );
-            assert_eq!(
-                phase,
-                flui_rendering::PoisonPhase::Paint,
-                "phase tag must identify the paint phase",
-            );
-        }
-        other => {
-            panic!("expected RenderError::Poisoned from the unbalanced save(), got {other:?}")
-        }
-    }
+    let [panic] = run.paint_panics() else {
+        panic!("one paint panic, got {:?}", run.paint_panics());
+    };
+    assert!(
+        panic.render_object.contains("RenderCustomPaint"),
+        "the report names the offending node; got {}",
+        panic.render_object,
+    );
+    assert_eq!(panic.render_id, run.root());
+    assert_eq!(panic.site, flui_rendering::PaintPanicSite::Paint);
+    assert!(run.painted(), "the frame is presented");
 }
 
 fn harness_listener_passes_layout_through_and_attaches_handler() {
@@ -13047,62 +13036,45 @@ fn harness_flow_hits_where_it_painted_until_it_repaints() {
     assert!(run.hit(25.0, 20.0).contains(&first));
 }
 
-/// Paints child `i` at `(20 * i, 0)`, or panics while `fail` is set.
-#[derive(Debug)]
-struct FailingFlowDelegate {
-    fail: Rc<Cell<bool>>,
-}
-
-impl FlowDelegate for FailingFlowDelegate {
-    fn size(&self, constraints: BoxConstraints) -> Size {
-        constraints.biggest()
-    }
-
-    fn constraints_for_child(&self, _index: usize, constraints: BoxConstraints) -> BoxConstraints {
-        BoxConstraints::loose(constraints.biggest())
-    }
-
-    fn paint_children(&self, context: &mut FlowPaintingContext<'_, '_>) {
-        assert!(!self.fail.get(), "flow delegate paint failed");
-        for i in 0..context.child_count() {
-            context.paint_child(i, Matrix4::translation(i as f64 * 20.0, 0.0, 0.0));
-        }
-    }
-
-    fn should_relayout(&self, _old_delegate: &dyn FlowDelegate) -> bool {
-        false
-    }
-
-    fn should_repaint(&self, _old_delegate: &dyn FlowDelegate) -> bool {
-        true
-    }
-}
-
-/// A repaint whose delegate panics keeps the last presentation: the failed
-/// frame is discarded, so its pixels stay on screen, and hits keep reaching
-/// the children they show.
-fn harness_flow_keeps_hitting_its_last_presentation_after_a_failed_repaint() {
-    let fail = Rc::new(Cell::new(false));
+/// A repaint whose pass unwinds as it opens keeps the last presentation: the pass is
+/// discarded, so its pixels stay on screen, hits keep reaching the children
+/// where they show, the queue keeps the repaint, and the retry moves them.
+fn harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound() {
+    let delegate = SemanticFlowDelegate {
+        selected: Rc::new(Cell::new(0)),
+        x: Rc::new(Cell::new(0.0)),
+        notifier: Rc::new(flui_foundation::ChangeNotifier::new()),
+    };
     let mut run = RenderTester::mount(
-        box_node(RenderFlow::new(Rc::new(FailingFlowDelegate {
-            fail: Rc::clone(&fail),
-        })))
-        .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("first"))
-        .child(box_node(RenderColoredBox::blue(20.0, 40.0)).label("second")),
+        box_node(RenderFlow::new(Rc::new(delegate.clone())))
+            .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("first"))
+            .child(box_node(RenderColoredBox::blue(20.0, 40.0)).label("second")),
     )
     .with_size(Size::new(40.0, 40.0))
     .run_frame();
-    let second = run.id("second");
-    assert!(run.hit(25.0, 20.0).contains(&second), "painted at x = 20");
+    let first = run.id("first");
+    assert!(run.hit(5.0, 20.0).contains(&first), "painted at x = 0");
 
-    fail.set(true);
+    delegate.x.set(20.0);
     let root = run.root();
     run.mark_needs_paint(root);
-    let frame = run.try_pump();
-    assert!(frame.is_err(), "the repaint fails");
+    let queued = run.owner().queued_for_paint();
+    assert!(!queued.is_empty(), "precondition: the flow owes a repaint");
+    flui_rendering::testing::unwind::unwinds_under(
+        flui_rendering::testing::unwind::Trigger::SpanOpens("paint"),
+        || run.try_pump(),
+    );
+    assert_eq!(run.owner().queued_for_paint(), queued, "the queue is kept");
     assert!(
-        run.hit(25.0, 20.0).contains(&second),
+        run.hit(5.0, 20.0).contains(&first),
         "the child still on screen is still hit"
+    );
+    assert!(!run.hit(25.0, 20.0).contains(&first));
+
+    run.pump();
+    assert!(
+        run.hit(25.0, 20.0).contains(&first),
+        "the retry repainted it"
     );
 }
 
@@ -18349,8 +18321,8 @@ fn family_wrap_flow_table() {
                 harness_flow_hits_where_it_painted_until_it_repaints,
             ),
             (
-                "flow_keeps_hitting_its_last_presentation_after_a_failed_repaint",
-                harness_flow_keeps_hitting_its_last_presentation_after_a_failed_repaint,
+                "flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound",
+                harness_flow_keeps_hitting_its_last_presentation_after_a_pass_that_unwound,
             ),
             (
                 "table_grid_lays_out_each_cell_at_its_exact_offset_and_size",
@@ -18567,8 +18539,8 @@ fn family_recovery() {
             ),
             #[cfg(debug_assertions)]
             (
-                "custom_paint_unbalanced_save_poisons_the_paint_phase",
-                harness_custom_paint_unbalanced_save_poisons_the_paint_phase,
+                "custom_paint_unbalanced_save_reports_a_paint_panic",
+                harness_custom_paint_unbalanced_save_reports_a_paint_panic,
             ),
             (
                 "viewport_degraded_pass_does_not_move_the_scroll_position",

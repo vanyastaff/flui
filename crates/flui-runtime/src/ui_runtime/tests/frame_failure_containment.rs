@@ -34,6 +34,13 @@ enum SeenKind {
     Pipeline {
         error: String,
     },
+    PaintPanic {
+        render_object: &'static str,
+        render_id: flui_foundation::RenderId,
+        site: crate::frame_failure::PaintPanicSite,
+        message: PanicText,
+        unreported: u32,
+    },
     RecoveredPanic {
         hook: flui_view::__runtime::LifecycleHook,
     },
@@ -75,6 +82,20 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<SeenFail
             },
             FrameFailureKind::Pipeline { error } => SeenKind::Pipeline {
                 error: error.to_string(),
+            },
+            FrameFailureKind::PaintPanic {
+                render_object,
+                render_id,
+                site,
+                message,
+                unreported,
+                ..
+            } => SeenKind::PaintPanic {
+                render_object,
+                render_id: *render_id,
+                site: *site,
+                message: message.clone(),
+                unreported: *unreported,
             },
             FrameFailureKind::RecoveredPanic { hook, .. } => {
                 SeenKind::RecoveredPanic { hook: *hook }
@@ -406,6 +427,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
             FrameFailureKind::SegmentPanic { .. } => "segment_panic",
             FrameFailureKind::Pipeline { .. } => "pipeline",
             FrameFailureKind::RecoveredPanic { .. } => "recovered_panic",
+            FrameFailureKind::PaintPanic { .. } => "paint_panic",
             FrameFailureKind::CallbackPanic { .. } => "callback_panic",
             FrameFailureKind::DeviceLost { .. } => "device_lost",
         });

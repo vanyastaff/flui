@@ -398,6 +398,14 @@ impl FragmentRecorder {
         drop(canvas);
     }
 
+    /// Records `rect`, in the node's own space, filled with `color`: what the
+    /// walk draws for a node whose paint panicked (ADR-0478 §1), between
+    /// [`Self::begin`] and [`Self::end`].
+    pub(crate) fn fill_rect(&mut self, rect: Rect<f64>, color: flui_painting::styling::Color) {
+        self.canvas()
+            .draw_rect(rect, &flui_painting::paint::Paint::fill(color));
+    }
+
     /// Empties the recorder for the next pass, whatever a failed one left
     /// in it.
     pub(crate) fn reset(&mut self) {

@@ -14,6 +14,11 @@ use crate::storage::{RenderNode, RenderTree};
 #[cfg(any(test, feature = "testing"))]
 use flui_foundation::arena::FrameArena;
 
+#[cfg(any(test, feature = "testing"))]
+use super::{
+    super::paint_poison::PaintPoison, SemanticsPlan, assemble_semantics_root,
+    collections::reconcile_collections, rebuild_semantics_owner, regions::AssemblyCallbacks,
+};
 use super::{
     BuiltSemanticsNode, SemanticsAssemblyContext, SemanticsFragment, assembly_decisions,
     build_semantics_fragments, child_transform,
@@ -23,11 +28,6 @@ use super::{
     may_name_its_sole_control,
     regions::{AssemblyRegions, RegionIdentities, RegionSource, SemanticsSource},
     semantics_node_parts,
-};
-#[cfg(any(test, feature = "testing"))]
-use super::{
-    SemanticsPlan, assemble_semantics_root, collections::reconcile_collections,
-    rebuild_semantics_owner, regions::AssemblyCallbacks,
 };
 
 /// Plans all marked subtrees without mutating the persistent arena. If any
@@ -226,7 +226,7 @@ pub(super) fn placement_anchors(
         if !authored.before_children.is_empty() || !authored.after_children.is_empty() {
             return false;
         }
-        if node.excludes_semantics_subtree() {
+        if node.excludes_semantics_subtree() || regions.paint_poison.contains(id) {
             continue;
         }
         let parent_generation = node.layout_generation();
@@ -420,7 +420,7 @@ fn assembly_inputs_into(
         let mut config = describe_semantics_configuration(id, node, regions);
         blocks_user_actions = blocks_user_actions || config.blocks_user_actions();
         config.set_blocks_user_actions(blocks_user_actions);
-        if node.excludes_semantics_subtree() {
+        if node.excludes_semantics_subtree() || regions.paint_poison.contains(id) {
             return None;
         }
         // The clip this node imposes on the chain's next link. The child's
@@ -603,10 +603,11 @@ pub(super) fn check_placement_against_rebuild(
     root: Option<RenderId>,
     owner: &SemanticsOwner,
     identities: &mut RegionIdentities,
+    paint_poison: &PaintPoison,
 ) -> AssemblyCallbacks {
     let arena = FrameArena::new();
     let built_arena = FrameArena::new();
-    let mut regions = AssemblyRegions::reusing(&arena, &built_arena, SlotSet::new());
+    let mut regions = AssemblyRegions::reusing(&arena, &built_arena, SlotSet::new(), paint_poison);
     let announcers: Vec<accesskit::NodeId> =
         identities
             .existing_announcements()

@@ -101,6 +101,19 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
             *internal_invariant,
         ),
+        FrameFailureKind::PaintPanic {
+            site,
+            message,
+            internal_invariant,
+            context,
+            ..
+        } => (
+            LogEntryKind::PaintPanic,
+            kept(message),
+            Some(site.to_string()),
+            kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
+            *internal_invariant,
+        ),
         FrameFailureKind::CallbackPanic {
             message,
             internal_invariant,

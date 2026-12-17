@@ -964,24 +964,27 @@ fn a_scrollbar_over_two_scroll_views_leaves_the_earlier_one_its_behavior_bar() {
 }
 
 /// A bar told to show its thumb with no scroll view under it is a mistake
-/// debug builds report.
+/// debug builds report: its painter panics, and the frame reports that paint
+/// panic (ADR-0478).
 #[cfg(debug_assertions)]
 pub(crate) fn a_shown_thumb_without_a_scroll_view_fails_loudly() {
     // A bar that only shows while scrolling has nothing to report.
     mount(Scrollbar::new(SizedBox::new(SIDE, SIDE))).finish();
-    let failed = std::panic::catch_unwind(|| {
-        mount(shown(SizedBox::new(SIDE, SIDE)));
-    });
-    let payload = failed.expect_err("the bar with nothing to follow panics");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or_default();
-    assert!(
-        message.contains("RenderCustomPaint panicked during paint"),
-        "the bar's painter reports it: {message}"
+    let mut t = mount(shown(SizedBox::new(SIDE, SIDE)));
+    let taken = t.take_paint_panics();
+    let [panic] = taken.as_slice() else {
+        panic!("the bar with nothing to follow panics in paint once, got {taken:?}");
+    };
+    assert_eq!(
+        panic.render_object, "RenderCustomPaint",
+        "the bar's painter reports it"
     );
+    assert!(
+        panic.message.contains("found no scroll view"),
+        "with the mistake: {}",
+        panic.message
+    );
+    t.finish();
 }
 
 /// A line of the wheel over the bar moves the list as far as over its

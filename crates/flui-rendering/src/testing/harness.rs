@@ -225,19 +225,19 @@ impl RenderTester {
     }
 
     /// Drives the tree through a full frame, returning a [`FrameRun`].
+    ///
+    /// # Panics
+    ///
+    /// On a [`RenderError`], and on a frame in which a render object's paint
+    /// panicked (ADR-0478): [`try_run_frame`](Self::try_run_frame) returns
+    /// that run, whose [`FrameRun::paint_panics`] lists them.
     #[must_use]
     pub fn run_frame(self) -> FrameRun {
-        let (mut owner, root_id, registry) = self.build();
-        let mut scene = super::SceneHost::new();
-        let result = scene.run_frame(&mut owner);
-        let layer_tree = result.expect("run_frame must succeed for a well-formed test tree");
-        FrameRun {
-            owner,
-            root_id,
-            registry,
-            layer_tree,
-            scene,
-        }
+        let run = self
+            .try_run_frame()
+            .expect("run_frame must succeed for a well-formed test tree");
+        refuse_paint_panics(&run.paint_panics);
+        run
     }
 
     /// Drives the tree through layout only, returning `Err` on any
@@ -256,22 +256,40 @@ impl RenderTester {
     }
 
     /// Drives the tree through a full frame, returning `Err` on any
-    /// [`RenderError`] (e.g. a panicking [`paint_raw`]) instead of panicking
-    /// the test process.
+    /// [`RenderError`] (e.g. a panicking [`perform_layout_raw`]) instead of
+    /// panicking the test process. A render object whose paint panics fails
+    /// no frame: the run keeps its report in [`FrameRun::paint_panics`].
     ///
-    /// [`paint_raw`]: crate::protocol::RenderObject::paint_raw
+    /// [`perform_layout_raw`]: crate::protocol::RenderObject::perform_layout_raw
     pub fn try_run_frame(self) -> Result<FrameRun, RenderError> {
         let (mut owner, root_id, registry) = self.build();
         let mut scene = super::SceneHost::new();
         let result = scene.run_frame(&mut owner);
         let layer_tree = result.map_err(flui_foundation::TreeError::into_error)?;
+        let paint_panics = owner.take_paint_panics().panics;
         Ok(FrameRun {
             owner,
             root_id,
             registry,
             layer_tree,
             scene,
+            paint_panics,
         })
+    }
+}
+
+/// Panics with the first of `panics`, the reports a frame the test expected
+/// to succeed carried.
+#[track_caller]
+fn refuse_paint_panics(panics: &[crate::pipeline::PaintPanic]) {
+    if let Some(first) = panics.first() {
+        panic!(
+            "a render object's paint panicked in a frame expected to succeed: {} ({:?}) at {}: {}",
+            first.render_object,
+            first.render_id,
+            first.site,
+            first.payload_text.as_deref().unwrap_or("<no text>"),
+        );
     }
 }
 /// The result of a [`RenderTester::run_layout`]: a pipeline parked in the
@@ -362,6 +380,8 @@ pub struct FrameRun {
     layer_tree: Option<LayerTree>,
     /// The scene the frames are applied to.
     scene: super::SceneHost,
+    /// The paint panics of every frame of the run, oldest first (ADR-0478).
+    paint_panics: Vec<crate::pipeline::PaintPanic>,
 }
 
 impl FrameRun {
@@ -375,6 +395,14 @@ impl FrameRun {
     #[must_use]
     pub fn painted(&self) -> bool {
         self.layer_tree.is_some()
+    }
+
+    /// The render objects whose paint panicked in the run's frames, oldest
+    /// first: each frame filled their boxes and left their subtrees out
+    /// (ADR-0478). A frame reports a node once per streak of panics.
+    #[must_use]
+    pub fn paint_panics(&self) -> &[crate::pipeline::PaintPanic] {
+        &self.paint_panics
     }
 
     /// Whether the pipeline has no dirty nodes left after the frame.
@@ -424,24 +452,36 @@ impl FrameRun {
     ///
     /// A frame with no dirty work produces no layer tree, mirroring the
     /// production idle-frame behavior.
+    ///
+    /// # Panics
+    ///
+    /// On a [`RenderError`], and on a frame in which a render object's paint
+    /// panicked; [`try_pump`](FrameRun::try_pump) keeps that report instead.
     pub fn pump(&mut self) -> FrameReport {
-        self.try_pump()
-            .expect("pump frame must succeed for a well-formed test tree")
+        let before = self.paint_panics.len();
+        let report = self
+            .try_pump()
+            .expect("pump frame must succeed for a well-formed test tree");
+        refuse_paint_panics(&self.paint_panics[before..]);
+        report
     }
 
     /// [`pump`](FrameRun::pump) that returns the frame's [`RenderError`]
-    /// instead of panicking. The owner stays in this run either way, so the
-    /// next frame starts from the failed one. A failed frame painted nothing:
-    /// afterwards every reader of this run ([`paint`](FrameRun::paint),
-    /// [`painted`](FrameRun::painted), [`layer_tree`](FrameRun::layer_tree),
-    /// [`report`](FrameRun::report)) reads an empty frame, never the one
-    /// before it.
+    /// instead of panicking, and keeps a paint panic of the frame in
+    /// [`paint_panics`](FrameRun::paint_panics). The owner stays in this run
+    /// either way, so the next frame starts from the failed one. A failed
+    /// frame painted nothing: afterwards every reader of this run
+    /// ([`paint`](FrameRun::paint), [`painted`](FrameRun::painted),
+    /// [`layer_tree`](FrameRun::layer_tree), [`report`](FrameRun::report))
+    /// reads an empty frame, never the one before it.
     pub fn try_pump(&mut self) -> Result<FrameReport, RenderError> {
         self.layer_tree = None;
         self.layer_tree = self
             .scene
             .run_frame(&mut self.owner)
             .map_err(flui_foundation::TreeError::into_error)?;
+        self.paint_panics
+            .extend(self.owner.take_paint_panics().panics);
         Ok(self.report())
     }
 
@@ -648,23 +688,9 @@ impl FrameRun {
     /// of such a property passes whether or not the property holds, because
     /// there is no previous pass for the second to contradict.
     #[must_use]
-    pub fn run_frame_again(self) -> Self {
-        let Self {
-            mut owner,
-            root_id,
-            registry,
-            mut scene,
-            ..
-        } = self;
-        let result = scene.run_frame(&mut owner);
-        let layer_tree = result.expect("run_frame must succeed for a well-formed test tree");
-        Self {
-            owner,
-            root_id,
-            registry,
-            layer_tree,
-            scene,
-        }
+    pub fn run_frame_again(mut self) -> Self {
+        self.pump();
+        self
     }
 
     /// Serializes the most recent frame's layer tree to a stable indented

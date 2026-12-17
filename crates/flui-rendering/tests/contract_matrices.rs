@@ -33,15 +33,15 @@ fn layout_failure_matrix() {
 }
 
 /// Frame failure matrix: paint refuses to start with layout pending, a panicking
-/// effect descriptor poisons the paint phase and the run then reads an empty frame, a failed
-/// pass keeps a real repaint.
+/// effect descriptor fills its node once, a run reads a frame that unwound as empty, a pass that
+/// unwound keeps a real repaint.
 #[test]
 fn frame_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending", crate::paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending),
-        ("effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase", crate::effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase),
-        ("effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing", crate::effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing),
-        ("retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update),
+        ("effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_fills_its_box_once", crate::effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_fills_its_box_once),
+        ("effect_descriptor_poison::a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing", crate::effect_descriptor_poison::a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing),
+        ("retained_boundary_layers::a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {
@@ -151,7 +151,7 @@ fn paint_matrix() {
         ("paint_reach::a_hidden_group_stays_while_a_child_of_it_is_transparent_or_not_laid_out", crate::paint_reach::a_hidden_group_stays_while_a_child_of_it_is_transparent_or_not_laid_out),
         ("paint_reach::a_hidden_child_a_layout_grew_is_painted_again", crate::paint_reach::a_hidden_child_a_layout_grew_is_painted_again),
         ("paint_reach::a_parent_under_no_clip_seals_no_run_for_a_child", crate::paint_reach::a_parent_under_no_clip_seals_no_run_for_a_child),
-        ("paint_reach::a_paint_that_fails_forgets_every_reach", crate::paint_reach::a_paint_that_fails_forgets_every_reach),
+        ("paint_reach::a_paint_that_unwinds_forgets_every_reach", crate::paint_reach::a_paint_that_unwinds_forgets_every_reach),
         ("paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings", crate::paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings),
         ("paint_reach::ink_within_a_device_pixel_of_a_clip_is_not_left_out", crate::paint_reach::ink_within_a_device_pixel_of_a_clip_is_not_left_out),
         ("paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another", crate::paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another),
@@ -170,7 +170,7 @@ fn paint_matrix() {
         ("paint_reach::a_clip_that_is_an_effect_leaves_no_child_out", crate::paint_reach::a_clip_that_is_an_effect_leaves_no_child_out),
         ("paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there", crate::paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there),
         ("retained_boundary_layers::a_removed_root_takes_its_scene_with_it", crate::retained_boundary_layers::a_removed_root_takes_its_scene_with_it),
-        ("retained_boundary_layers::a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded", crate::retained_boundary_layers::a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded),
+        ("retained_boundary_layers::a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded", crate::retained_boundary_layers::a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {

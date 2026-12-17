@@ -85,6 +85,7 @@ pub mod sliver;
 pub mod snapshot;
 pub mod stale;
 pub mod tree;
+pub mod unwind;
 
 pub use assertions::{
     assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,

@@ -556,6 +556,8 @@ fn frame_failure_containment_matrix() {
             ("frame_failure_containment::a_hover_refresh_a_render_object_panicked_in_is_run_again", frame_failure_containment::a_hover_refresh_a_render_object_panicked_in_is_run_again as fn()),
             ("super::frame_failure_phase_tests::every_segment_phase_survives_unwind_and_retries_to_scene", super::frame_failure_phase_tests::every_segment_phase_survives_unwind_and_retries_to_scene as fn()),
             ("super::frame_failure_phase_tests::a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry", super::frame_failure_phase_tests::a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry as fn()),
+            ("super::frame_failure_paint_tests::a_paint_panic_report_keeps_its_text_under_verbatim_only", super::frame_failure_paint_tests::a_paint_panic_report_keeps_its_text_under_verbatim_only as fn()),
+            ("super::frame_failure_paint_tests::a_paint_panic_is_reported_when_the_frame_unwinds_after_paint", super::frame_failure_paint_tests::a_paint_panic_is_reported_when_the_frame_unwinds_after_paint as fn()),
             ("super::frame_failure_recovery_tests::real_build_recovery_is_reported_once_in_the_same_attempt", super::frame_failure_recovery_tests::real_build_recovery_is_reported_once_in_the_same_attempt as fn()),
             ("super::frame_failure_recovery_tests::two_real_recoveries_from_one_attempt_are_delivered_in_production_queue_order", super::frame_failure_recovery_tests::two_real_recoveries_from_one_attempt_are_delivered_in_production_queue_order as fn()),
             ("super::frame_failure_recovery_tests::panicking_handler_does_not_escape_or_duplicate_recovery", super::frame_failure_recovery_tests::panicking_handler_does_not_escape_or_duplicate_recovery as fn()),

@@ -649,7 +649,7 @@ never whether the frame is correct.
    (`tests/nested_boundary_capture.rs`).
 
 **Replacement tests:** `an_alpha_change_updates_the_layer_without_repainting_the_subtree`
-and `a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update`
+and `a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update`
 (`tests/retained_boundary_layers.rs`) and `a_layer_update_republishes`
 (`tests/boundary_contents.rs`), plus pixel equivalence against a forced
 repaint in the facade's `tests/composited_layer_update_readback.rs`. The
@@ -1070,15 +1070,14 @@ wrong point. **Unasserted:** no test pins this; a test for it fails with the lay
 count and discriminant right and the translation column wrong when the loop body
 is replaced with a no-op.
 
-**A patch that panics poisons the frame instead of being refused.**
-Unlike a structural shape mismatch — which `layer_patches_for` refuses by
-returning `Ok(None)`, falling back to a repaint — a panic while rebuilding a
-target's own effect layers (inside `paint_effects`, or the walk's resolution
-of a `PaintClip::PathTarget` it reports) cannot be refused the same way: the
-fallback repaint would call that same panicking `paint_effects` on the same
-node and panic a second time. So it poisons instead
-(`RenderError::Poisoned { phase: PoisonPhase::LayerUpdate, .. }`), the frame
-is discarded whole, and the queued update survives on the node for the retry.
+**A patch that panics sends the boundary to a repaint without its target.**
+A structural shape mismatch is refused by `layer_patches_for` returning `None`, falling back to
+a repaint, and so is a panic while rebuilding a target's own effect layers (inside
+`paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` it reports): the target is
+caught into the pass's caught set and reported at the `LayerUpdate` site, and the repaint finds
+it caught and fills its box without calling its `paint_effects` again, while every other target
+of the update is painted with its current effects and its flag is consumed (ADR-0478 §2,
+`a_layer_update_panic_repaints_the_boundary_without_the_node` in `tests/paint_panic.rs`).
 
 The recorded-origin invariant above holds through a clip patch as well as a
 transform one. **Unasserted:** no test pins this. The two differ in one
@@ -1134,14 +1133,14 @@ this frame (`slotted_by_a_repaint`); otherwise its parent's repaint paints it at
 its slot. A boundary nested in a repainted one that is itself clean keeps its
 content too. A root that is a repaint boundary is published like any other. Paint
 only stages the patch: the caller applies it and reports the applied version with
-`scene_applied`, and a paint that panics applies no patch and leaves the
+`scene_applied`, and a pass that unwinds applies no patch and leaves the
 presented version alone.
 
 A pass with no root to walk (the root removed, or `root_id` naming a node no
 longer in the tree) retires the owner's scene: it forgets every record and
 stages a patch that retires each node of the owner's lineage the scene still
 holds, the nodes of records an earlier pass dropped and never replaced (a new
-pixel ratio or an unapplied patch, then a failed paint) included, and the
+pixel ratio or an unapplied patch, then a pass that unwound) included, and the
 caller composes the scene's root around no frame (`retire_scene_without_root`
 in `src/pipeline/owner/paint/records.rs`). Once that patch is reported applied
 the owner holds nothing of the scene, so a later frame with no root stages
@@ -1165,9 +1164,9 @@ like any other (`a_boundary_holding_a_follower_keeps_its_content`).
 `a_layer_update_republishes`,
 `root_keeps_its_content_when_only_a_nested_boundary_is_dirty`,
 `pipeline_frames_diff_to_the_changed_boundary_rect` and
-`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`;
+`a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version`;
 `tests/retained_boundary_layers.rs` pins `a_removed_root_takes_its_scene_with_it`,
-`a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded` and
+`a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded` and
 `a_frame_without_a_root_forgets_the_scene_it_cannot_paint`.
 
 ### Paint reports the offset to the nearest paint anchor
@@ -1387,32 +1386,35 @@ which every reader of the path would have had to sum and every new kind of hit s
 
 **Accepted trade-off:** a tree cannot be handed to another thread; cross-thread requests go through `RenderInvalidationHandle`.
 
-### Third-party trait calls wrapped in `catch_unwind`; phases return `RenderResult<()>`
+### Third-party trait calls are caught; layout returns `RenderResult<()>`, paint contains
 
-**Rule:** a render object that panics inside `perform_layout` or `paint` poisons that node only. The pipeline catches the panic, reports the node as `RenderError::Poisoned { render_object, phase }`, drops the in-flight frame, and lets the caller decide.
+**Rule:** a render object that panics inside `perform_layout` or `paint` fails that node only.
+A layout panic is reported as `RenderError::Poisoned { render_object }` and the node is served a
+stand-in; a paint panic leaves the node out of its frame, which is still presented, and is
+reported through `PipelineOwner::take_paint_panics` (ADR-0478).
 
-**Choice:** every third-party trait call site has its call wrapped in `std::panic::catch_unwind(AssertUnwindSafe(|| ...))`. A panicking render object surfaces as `RenderError::Poisoned { render_object, phase }` rather than aborting the process. Specifically:
+**Choice:** every third-party trait call site runs its call under a catch, so a panicking render
+object never aborts the process. Specifically:
 
-- `RenderEntry::layout` ([`src/storage/entry.rs`](src/storage/entry.rs)) wraps `render_object.perform_layout_raw(...)` and returns `RenderResult<P::Geometry>`. On the panic path, state is left untouched (`NEEDS_LAYOUT` stays set) so the next frame can retry. The retry is not unbounded: the pipeline counts consecutive layout failures per node and poisons nodes that fail structurally or exhaust the budget ([`src/pipeline/owner/poison.rs`](src/pipeline/owner/poison.rs)); a poisoned node is skipped in later walks until `mark_needs_layout` freshly invalidates it or `PipelineOwner::reassemble`, which lifts every node's poison after a hot reload, runs. A dirty root that fails ends its pass, not its batch: the relayout roots after it go back to the queue, and so does the root itself while it has budget left, so the retry of the failed frame lays them out and attempts the root again (`a_failed_dirty_root_keeps_the_rest_of_its_batch`). What a reader can tell apart afterwards, and where: a poisoned node that once committed keeps that geometry — `RenderNode::geometry_box()` is `Some(last committed)` — while one that never succeeded reads `None` and is served as `Size::ZERO`; the parent that consumed the stand-in carries `RenderNode::geometry_degraded()`; and the node's own layout-call counter shows the poison skipped the re-attempt. Pinned by `a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero` (`tests/layout_poison.rs`), whose doc states the two mutations that turn it red. The never-committed half (`None`, served as `Size::ZERO`): **Unasserted:** no test pins this.
-- `PipelineOwner::<PaintPhase>::paint_subtree_impl` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)) wraps `render_node.paint_raw(&mut recorder, text, ...)` (the fragment recorder and the node's text source) together with the node's own effect-layer build, `own_effect_layers(render_node.paint_effects(), origin)`, in ONE `catch_unwind`. Both run only after the walk's three return gates (`skip_paint`, `needs_layout`, the sliver visibility cull): a gated-out node never builds a `PaintEffects` descriptor it will not use. Building it there matters: reached outside those gates, a node whose `needs_layout` flag is still set carries stale geometry — its last committed size, or `Size::ZERO` if it has never been laid out — so its descriptor would be built against a size this pass never computed. A panic in either half — the node's own `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` inside `own_effect_layers`'s clip arm — surfaces as `Poisoned { phase: PoisonPhase::Paint, .. }`, one poison point per node rather than two.
-- `PipelineOwner::<PaintPhase>::layer_patches_for` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)), the composited-layer-update patch arm, wraps the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild — run once per target being patched into a published boundary's content — in its own `catch_unwind`. A panic surfaces as `Poisoned { phase: PoisonPhase::LayerUpdate, .. }` and the function returns `Err` instead of `Ok(None)`: the whole frame is discarded and the queued composited-layer-update request survives on the node for the retry. Falling back to a repaint instead (the way a structural shape mismatch does, via `Ok(None)`) was rejected — the repaint would call the same panicking `paint_effects` on the same node and panic a second time.
-- `PipelineOwner::reassemble` ([`src/pipeline/owner/reassemble.rs`](src/pipeline/owner/reassemble.rs)) runs what it does not own under one `FirstPanic`: the host's wake each mark delivers, each object's `reassemble` hook, which runs after every node has its marks, its cleared layout cache and its lifted poison, and the subscriber of its event. One that panics keeps no node from its marks and no later hook from running, and the first panic is raised when the last of them has returned: a reload has no frame to discard and no `RenderResult` to return, so the panic is not turned into `Poisoned` (`a_panicking_reassemble_hook_leaves_every_node_reassembled`, `a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics`, `a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics`). That holds for one owner's tree: the runtime's loop over its presentations stops at the first that raises.
+- `RenderEntry::layout` ([`src/storage/entry.rs`](src/storage/entry.rs)) wraps `render_object.perform_layout_raw(...)` and returns `RenderResult<P::Geometry>`. On the panic path, state is left untouched (`NEEDS_LAYOUT` stays set) so the next frame can retry. The retry is not unbounded: the pipeline counts consecutive layout failures per node and poisons nodes that fail structurally or exhaust the budget ([`src/pipeline/owner/poison.rs`](src/pipeline/owner/poison.rs)); a poisoned node is skipped in later walks until `mark_needs_layout` freshly invalidates it or `PipelineOwner::reassemble`, which lifts every node's poison after a hot reload, runs. A dirty root that fails ends its pass, not its batch: the relayout roots after it go back to the queue, and so does the root itself while it has budget left, so the retry of the failed frame lays them out and attempts the root again (`a_failed_dirty_root_keeps_the_rest_of_its_batch`). What a reader can tell apart afterwards, and where: a poisoned node that once committed keeps that geometry, `RenderNode::geometry_box()` is `Some(last committed)`, while one that never succeeded reads `None` and is served as `Size::ZERO`; the parent that consumed the stand-in carries `RenderNode::geometry_degraded()`; and the node's own layout-call counter shows the poison skipped the re-attempt. Pinned by `a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero` (`tests/layout_poison.rs`), whose doc states the two mutations that turn it red. The never-committed half (`None`, served as `Size::ZERO`): **Unasserted:** no test pins this.
+- `PipelineOwner::<PaintPhase>::paint_subtree_impl` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)) runs `render_node.paint_raw(&mut recorder, text, ...)` (the fragment recorder and the node's text source) together with the node's own effect-layer build, `own_effect_layers(render_node.paint_effects(), origin)`, under ONE `flui_foundation::panic::catch`. Both run only after the walk's three return gates (`skip_paint`, `needs_layout`, the sliver visibility cull): a gated-out node never builds a `PaintEffects` descriptor it will not use. Building it there matters: reached outside those gates, a node whose `needs_layout` flag is still set carries stale geometry, its last committed size, or `Size::ZERO` if it has never been laid out, so its descriptor would be built against a size this pass never computed. A panic in either half, the node's own `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` inside `own_effect_layers`'s clip arm, clears the node's effects, abandons what its recorder held, records the node in the pass's caught set and paints its hole: its box filled with `error_fill`, no effects, an empty child order, so its subtree is out of the picture, the input regions and the semantics; the hit walk hands a node in `PaintPoison` no child. The walk returns no error.
+- `PipelineOwner::<PaintPhase>::layer_patches_for` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)), the composited-layer-update patch arm, runs the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild, once per target being patched into a published boundary's content, under its own catch. A panic records the target in the caught set at the `LayerUpdate` site and answers `None`, as a structural shape mismatch does: the boundary repaints, and the repaint finds the target caught and fills its box without asking its paint again.
+- `PipelineOwner::reassemble` ([`src/pipeline/owner/reassemble.rs`](src/pipeline/owner/reassemble.rs)) runs what it does not own under one `FirstPanic`: the host's wake each mark delivers, each object's `reassemble` hook, which runs after every node has its marks, its cleared layout cache and its lifted poisons, and the subscriber of its event. One that panics keeps no node from its marks and no later hook from running, and the first panic is raised when the last of them has returned: a reload has no frame to discard and no `RenderResult` to return, so the panic is not turned into `Poisoned` (`a_panicking_reassemble_hook_leaves_every_node_reassembled`, `a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics`, `a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics`). That holds for one owner's tree: the runtime's loop over its presentations stops at the first that raises.
 
-The phase entry points (`run_layout` / `run_paint` / `run_semantics`) return `RenderResult<()>`; `run_compositing` cannot fail, since a hook that panics unwinds and an answer is all it gives. `PipelineOwner::run_frame(&mut self, writer)` runs every pass on the owner in place and answers whether it painted, or the first phase's error with its path in the tree; `PipelineCell::run_frame` and `PipelineCell::run_layout` do the same for an owner in a cell. The owner never leaves its slot, so it is the same owner on every exit, a panic included; see the next rule.
+The phase entry points (`run_layout` / `run_paint` / `run_semantics`) return `RenderResult<()>`; `run_compositing` cannot fail, since a hook that panics unwinds and an answer is all it gives, and `run_paint`'s error is a pipeline error (paint before layout), never a render object's panic. `PipelineOwner::run_frame(&mut self, writer)` runs every pass on the owner in place and answers whether it painted, or the first phase's error with its path in the tree; `PipelineCell::run_frame` and `PipelineCell::run_layout` do the same for an owner in a cell. The owner never leaves its slot, so it is the same owner on every exit, a panic included; see the next rule.
 
-`Poisoned`'s `phase` is a [`PoisonPhase`](src/error.rs) (`Layout` | `Paint` | `LayerUpdate`, rendered `"layout"` / `"paint"` / `"layer-update"` by its `Display` impl) — the enum itself is the authoritative, closed set; nothing today produces a fourth variant.
+A paint panic poisons the node in the owner's `PaintPoison` table ([`src/pipeline/owner/paint_poison.rs`](src/pipeline/owner/paint_poison.rs)), which only the paint pass writes, when the pass commits its caught set. A poisoned node is painted again only on its own invalidation: its paint mark (`PAINT_CHANGED`), a layout this pass, or a composited-layer update of its own; a descendant's mark, which sets `NEEDS_PAINT` on every node up to the boundary, and a sibling's repaint of the shared boundary replay its hole. A paint that succeeds lifts the poison, and so do eviction and `PipelineOwner::reassemble`. The node's flags are taken before the skip, so its next mark is not refused as already pending. A node is reported once per streak of panics, entering the table, into a queue of at most `PAINT_PANIC_REPORT_BOUND` reports the owner keeps until `take_paint_panics`; the rest are counted as `unreported`. Pinned by `tests/paint_panic.rs` (`a_poisoned_node_retries_on_each_own_invalidation`, `a_descendants_mark_does_not_retry_a_poisoned_node`, `a_node_marked_every_frame_reports_its_panic_once`, `paint_panic_reports_are_bounded_per_take` and their neighbours).
 
-Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Paint`) or in `layer_patches_for`'s rebuild (`PoisonPhase::LayerUpdate`) discards the WHOLE frame as `Poisoned` rather than isolating the one node — the dirty queue survives, so the node is retried next frame, but nothing from the poisoned frame reaches the compositor. The trade-off: no partially painted frame is ever presented, at the cost that a node stuck panicking blocks the whole frame from completing until it is replaced or stops panicking.
-
-`Inspect::kind(&self) -> &'static str`, the supertrait of every render object, is the static identifier embedded in `RenderError::Poisoned`; `RenderNode::kind` forwards it. A type that does not override it gets the last path segment of `core::any::type_name::<Self>()`.
+`Inspect::kind(&self) -> &'static str`, the supertrait of every render object, is the static identifier embedded in `RenderError::Poisoned` and `PaintPanic`; `RenderNode::kind` forwards it. A type that does not override it gets the last path segment of `core::any::type_name::<Self>()`.
 
 **Alternatives:**
 
 - **Process-wide `panic::set_hook`** -- rejected, leaks pipeline concerns into global process state and can't differentiate phase-of-origin.
 - **Cache `kind` on `RenderEntry<P>` at insertion** -- considered. Would avoid one vtable dispatch per error case. Not adopted because the dispatch happens only on the failure path (cold by definition), and the cache adds a `&'static str` field that pollutes every `RenderEntry<P>` in the common case.
 - **Return the owner beside the error** -- rejected, awkward to compose; a frame borrows its owner, so the error alone comes back.
+- **Discard the whole frame on a paint panic** -- the rule before ADR-0478: a node stuck panicking blocked every frame of its window. Rejected there for the hole and the report.
 
-**Accepted trade-off:** `AssertUnwindSafe` is documented inline at each wrapper. The render object's internal state may be torn after a panic; the pipeline treats the node as poisoned and lets the caller drop or replace it. Process-level safety is preserved; the render tree itself is not corrupted.
+**Accepted trade-off:** the render object's internal state may be torn after a panic; the pipeline treats the node as poisoned and lets the caller drop or replace it. Process-level safety is preserved; the render tree itself is not corrupted.
 
 ### A render object describes its configuration and its layout apart
 
