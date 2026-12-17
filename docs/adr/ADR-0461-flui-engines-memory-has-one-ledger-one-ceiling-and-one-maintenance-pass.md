@@ -57,7 +57,7 @@ The question: who owns the engine's memory, what bounds it, and what does pressu
 1. Keep the per-holder constants and add the retained target to `reclaim(Critical)`.
 2. Holders report their bytes when polled, one ceiling over everything, one end-of-frame pass.
 3. Charge at insert: every entry a holder keeps carries a charge into one raster-thread ledger,
-   one budget over what is kept for reuse, eviction asked of holders by one clock, at insert and
+   one budget over what is kept for reuse, eviction asked of holders by one clock, at chunk boundaries and
    at the end of the frame.
 4. Size each cache from the window, as Flutter's Skia path does (`w × h × 12 × 4`,
    `shell/common/shell.cc:1155-1160`), without a shared bound.
@@ -108,19 +108,35 @@ over shown slots, `b` the bytes per pixel of each slot's content format, unless
 value survives a device rebuild. A budget below the pinned bytes keeps nothing beyond the open
 frame.
 
-`MemoryLedger::charge` of a cache or transient charge that would pass the budget first evicts, in
-one order: transient before cache, oldest tick first, never the current tick. If nothing older is
-left the charge is admitted over the budget and the excess reported, since the open frame needs
-it. Eviction asks a holder `evict_oldest(before: DrawTick) -> Evicted`, where
-`Evicted { bytes, invalidates: Invalidation }` names what dependents lose: the image keys and
-glyph slots it took, or a whole atlas when an atlas is reset. The recording cache keeps a reverse
-index from each image key and glyph slot to the recordings that name them, and drops only those;
-only an atlas reset drops every recording that samples that atlas and advances the bind-group
-epochs. The ledger applies the invalidation to its holders in the same call, except while a
-recording is being spliced: the splice borrows it, so an eviction its charges cause is applied
-when the chunk ends. An
-atlas evicts and reports by page, so an eviction that frees no page frees no bytes and ends the
-holder's turn. A loop over holders ends when the budget holds or no holder made progress.
+A charge never evicts: `MemoryLedger::charge` records the bytes and answers whether the budget
+still holds. Eviction is run by the painter, which owns every holder, at the points where no
+holder is mid-change: before each chunk is recorded or spliced, after each offscreen layer, and
+in the frame's pass (§4). So a frame passes the budget by at most what one chunk or one layer
+charges, and the excess is reported. Eviction takes one order: transient before cache, oldest
+tick first, never an entry used at the current tick. It asks each holder
+`evict_oldest(before: DrawTick) -> usize`, the bytes freed; an atlas evicts and reports by page,
+so an eviction that frees no page frees nothing and ends the holder's turn. A loop over holders
+ends when the budget holds or no holder made progress.
+
+Nothing is pushed from one holder to another when an entry goes. Every image entry and glyph slot
+carries a `Generation` that changes whenever its texels can change (eviction, a re-placement by
+the atlas's own LRU or growth, an atlas reset), and a recording stores the generation of each
+image and glyph it names. A splice checks each against its holder: all present at the same
+generation, the recording is spliced and each entry is marked used at the current tick, which
+also keeps it from eviction for the rest of the frame; otherwise the recording is dropped and the
+chunk records again. The replay's image bind groups are keyed by key and generation, so a
+binding to an evicted texture never matches and ages out as a transient entry. The recording
+cache's resource epoch, its whole-cache drop on any eviction or lost glyph slot, and the
+bind-group epochs go; a font-source switch and a reclaim drop the cache as the reset of the
+holders they are.
+
+Two other forms were weighed: a reverse index from each key to the recordings that name it, which
+misses the slots an atlas evicts in its own allocation path and pushes a change into a holder
+that may be mid-change; and a lease a recording holds on its slots, as an external texture's
+draw does (`resources/external_textures.rs:134`), which would keep every kept recording's
+images from eviction. Skia checks an atlas location's plot generation when a cached draw is
+reused (`GrAtlasManager::hasGlyph`, `GrDrawOpAtlas.cpp:137-142`, chrome/m161), the form chosen
+here.
 
 ### §4. One pass, and pressure
 
@@ -165,14 +181,14 @@ any time, after a reclaim included. `RasterCounters::recording_cache_bytes` goes
 ### Confirmation
 
 - A scenario that draws 10 000 clip masks, 2 000 images and a 4K window in `Rgba16Float` holds
-  cache and transient bytes at or under the budget after every charge, pinned reported, and makes
+  cache and transient bytes at or under the budget at every chunk boundary, pinned reported, and makes
   0 texture creations on its warm frames.
 - A test through `HeadlessRenderer` with wgpu's `counters` feature: the ledger's GPU total and
   wgpu's buffer and texture bytes agree within 5 % after a scenario that fills every holder.
-- An evicted image or glyph slot drops the recordings that name it and no other, in the same
-  call, and a kept recording that sampled it is re-recorded; an atlas reset drops every recording
-  that samples the atlas. Under an image budget that evicts every frame, chunks of shapes and text
-  alone keep their recordings.
+- A kept recording whose image or glyph slot was evicted, re-placed by the atlas's own LRU or
+  growth, or reset since it was recorded is dropped at its splice and recorded again; a spliced
+  recording's images and glyphs survive a charge later in the same frame. Under an image budget
+  that evicts every frame, chunks of shapes and text alone keep their recordings.
 - The idle release leaves recordings, glyphs, images and pipelines in place
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays` keeps passing).
 - `Critical` leaves cache and transient at zero, keeps the shown target, drops the hidden one, and
@@ -183,8 +199,10 @@ any time, after a reclaim included. `RasterCounters::recording_cache_bytes` goes
 - An atlas whose evictable entries share pages with live ones frees no bytes, and the pass ends.
 - `warm_frame_allocations` and a counting test through `HeadlessRenderer` hold 0 allocations.
 - `rg` finds none of the byte constants of Context, `MULTISAMPLE_ATTACHMENT_BYTES`,
-  `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode` or
-  `recording_cache_bytes`.
+  `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode`,
+  `recording_cache_bytes`, `advance_epoch`, `take_slots_lost` or a bind-group epoch. The change
+  that builds this rewrites the "Invalidation" paragraph of `crates/flui-engine/ARCHITECTURE.md`
+  ("advances the epoch, which drops every entry").
 
 ## Pros and cons of the options
 
