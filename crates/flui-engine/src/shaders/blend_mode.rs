@@ -17,44 +17,45 @@ pub(crate) const fn blend_mode_number(mode: BlendMode) -> u32 {
     mode as u32
 }
 
+/// Every mode, in declaration order, for the tests that cover each one.
+#[cfg(test)]
+pub(crate) const ALL_BLEND_MODES: [BlendMode; 29] = [
+    BlendMode::Clear,
+    BlendMode::Src,
+    BlendMode::Dst,
+    BlendMode::SrcOver,
+    BlendMode::DstOver,
+    BlendMode::SrcIn,
+    BlendMode::DstIn,
+    BlendMode::SrcOut,
+    BlendMode::DstOut,
+    BlendMode::SrcAtop,
+    BlendMode::DstAtop,
+    BlendMode::Xor,
+    BlendMode::Plus,
+    BlendMode::Modulate,
+    BlendMode::Screen,
+    BlendMode::Overlay,
+    BlendMode::Darken,
+    BlendMode::Lighten,
+    BlendMode::ColorDodge,
+    BlendMode::ColorBurn,
+    BlendMode::HardLight,
+    BlendMode::SoftLight,
+    BlendMode::Difference,
+    BlendMode::Exclusion,
+    BlendMode::Multiply,
+    BlendMode::Hue,
+    BlendMode::Saturation,
+    BlendMode::Color,
+    BlendMode::Luminosity,
+];
+
 #[cfg(test)]
 mod tests {
     use flui_painting::paint::BlendMode;
 
-    use super::blend_mode_number;
-
-    /// Every mode, in declaration order.
-    const MODES: [BlendMode; 29] = [
-        BlendMode::Clear,
-        BlendMode::Src,
-        BlendMode::Dst,
-        BlendMode::SrcOver,
-        BlendMode::DstOver,
-        BlendMode::SrcIn,
-        BlendMode::DstIn,
-        BlendMode::SrcOut,
-        BlendMode::DstOut,
-        BlendMode::SrcAtop,
-        BlendMode::DstAtop,
-        BlendMode::Xor,
-        BlendMode::Plus,
-        BlendMode::Modulate,
-        BlendMode::Screen,
-        BlendMode::Overlay,
-        BlendMode::Darken,
-        BlendMode::Lighten,
-        BlendMode::ColorDodge,
-        BlendMode::ColorBurn,
-        BlendMode::HardLight,
-        BlendMode::SoftLight,
-        BlendMode::Difference,
-        BlendMode::Exclusion,
-        BlendMode::Multiply,
-        BlendMode::Hue,
-        BlendMode::Saturation,
-        BlendMode::Color,
-        BlendMode::Luminosity,
-    ];
+    use super::{ALL_BLEND_MODES, blend_mode_number};
 
     /// The WGSL constant that names `mode`. The match is exhaustive, so a new
     /// variant does not compile until it is named here.
@@ -92,32 +93,44 @@ mod tests {
         }
     }
 
-    /// Every `const BLEND_<NAME>: u32 = <N>u;` line of `text`, as its name and
-    /// value.
-    fn declared_numbers(text: &str) -> Vec<(&str, u32)> {
-        text.lines()
-            .filter_map(|line| {
-                let declaration = line.trim().strip_prefix("const ")?.strip_suffix(';')?;
-                let (name, value) = declaration.split_once('=')?;
-                let name = name.split(':').next()?.trim();
-                if !name.starts_with("BLEND_") {
-                    return None;
-                }
-                let digits = value.trim().trim_end_matches('u');
-                let value = digits
-                    .parse::<u32>()
-                    .unwrap_or_else(|error| panic!("{name} = `{digits}`: {error}"));
-                Some((name, value))
+    /// Every `const BLEND_<NAME>: u32 = <N>u;` declaration of `text`, as its
+    /// name and value, in any spacing. A declaration that does not have that
+    /// shape fails the test rather than going unchecked.
+    fn declared_numbers<'t>(shader: &str, text: &'t str) -> Vec<(&'t str, u32)> {
+        text.match_indices("const BLEND_")
+            .map(|(start, _)| {
+                let declaration = &text[start + "const ".len()..];
+                let declaration = &declaration[..declaration
+                    .find(';')
+                    .unwrap_or_else(|| panic!("{shader}: an unterminated `const BLEND_`"))];
+                let parsed = declaration.split_once(':').and_then(|(name, rest)| {
+                    let (kind, value) = rest.split_once('=')?;
+                    let digits = value.trim().strip_suffix('u')?;
+                    (kind.trim() == "u32")
+                        .then(|| digits.parse::<u32>().ok())
+                        .flatten()
+                        .map(|value| (name.trim(), value))
+                });
+                parsed.unwrap_or_else(|| {
+                    panic!(
+                        "{shader}: `const {declaration}` is not `const BLEND_<NAME>: u32 = <N>u`"
+                    )
+                })
             })
             .collect()
     }
 
-    /// The constants of `text` against the Rust numbers; every constant must
-    /// name a mode, and `complete` asks for every mode to be declared.
+    /// The constants of `text` against the Rust numbers: at least one is
+    /// declared, every one names a mode and has its Rust number, and
+    /// `complete` asks for every mode to be declared exactly once.
     fn assert_numbers_match(shader: &str, text: &str, complete: bool) {
-        let declared = declared_numbers(text);
+        let declared = declared_numbers(shader, text);
+        assert!(
+            !declared.is_empty(),
+            "{shader} declares no blend-mode number"
+        );
         for (name, value) in &declared {
-            let mode = MODES
+            let mode = ALL_BLEND_MODES
                 .into_iter()
                 .find(|mode| constant_name(*mode) == *name)
                 .unwrap_or_else(|| panic!("{shader}: `{name}` names no BlendMode"));
@@ -129,7 +142,7 @@ mod tests {
             );
         }
         if complete {
-            for mode in MODES {
+            for mode in ALL_BLEND_MODES {
                 let name = constant_name(mode);
                 assert!(
                     declared.iter().any(|(declared, _)| *declared == name),
@@ -138,38 +151,47 @@ mod tests {
             }
             assert_eq!(
                 declared.len(),
-                MODES.len(),
+                ALL_BLEND_MODES.len(),
                 "{shader} declares a mode number twice"
             );
         }
     }
 
-    /// The shader side and the Rust side number every mode alike: the shared
-    /// module declares all of them, and each pipeline text that carries one
-    /// (the advanced-blend composite carries all, since it dispatches every
-    /// mode) has the number `blend_mode_number` puts in its uniform.
+    /// The shader side and the Rust side number every mode alike. The shared
+    /// module and the shaders that dispatch every mode (the advanced-blend
+    /// composite, the mode filter and the decoded-image taps that run it)
+    /// declare all of them; the portable coverage composite declares the
+    /// Porter-Duff ones; any other pipeline text that declares one has the
+    /// number `blend_mode_number` puts in its uniform.
     #[test]
     fn every_blend_mode_has_one_number_in_wgsl_and_rust() {
-        assert_numbers_match("blend_math.wgsl", crate::shaders::BLEND_MATH, true);
-        assert_numbers_match("ADVANCED_BLEND", crate::shaders::ADVANCED_BLEND, true);
-        let mut carriers = 0;
-        for (name, text) in crate::shaders::TEXTS {
+        use crate::shaders;
+        for (shader, text, complete) in [
+            ("blend_math.wgsl", shaders::BLEND_MATH, true),
+            ("ADVANCED_BLEND", shaders::ADVANCED_BLEND, true),
+            ("MODE", shaders::MODE, true),
+            ("TEXTURE_FILTERED", shaders::TEXTURE_FILTERED, true),
+            (
+                "TEXTURE_FILTERED_ISOLATION",
+                shaders::TEXTURE_FILTERED_ISOLATION,
+                true,
+            ),
+            ("PORTABLE_COVERAGE", shaders::PORTABLE_COVERAGE, false),
+        ] {
+            assert_numbers_match(shader, text, complete);
+        }
+        for (shader, text) in shaders::TEXTS {
             if text.contains("const BLEND_") {
-                carriers += 1;
-                assert_numbers_match(name, text, false);
+                assert_numbers_match(shader, text, false);
             }
         }
-        assert!(
-            carriers >= 3,
-            "the advanced-blend, mode-filter and portable-coverage shaders carry mode numbers, found {carriers}"
-        );
     }
 
-    /// The declaration order `as u32` reads is the order of [`MODES`], which
-    /// the shader's numbers follow.
+    /// The declaration order `as u32` reads is the order of
+    /// [`ALL_BLEND_MODES`], which the shader's numbers follow.
     #[test]
     fn a_blend_mode_number_is_its_declaration_index() {
-        for (index, mode) in MODES.into_iter().enumerate() {
+        for (index, mode) in ALL_BLEND_MODES.into_iter().enumerate() {
             assert_eq!(
                 blend_mode_number(mode),
                 u32::try_from(index).expect("29 modes fit in u32"),

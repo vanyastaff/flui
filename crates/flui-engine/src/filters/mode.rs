@@ -1,5 +1,5 @@
 //! Per-pixel ColorFilter::Mode blend pass: composites a solid filter color
-//! (SRC) over each layer pixel (DST) using one of the 28 Porter-Duff / W3C
+//! (SRC) over each layer pixel (DST) using one of the 29 Porter-Duff / W3C
 //! blend modes.
 //!
 //! The only entry point is `apply_mode`, called by `fold_layer_filter_chain`

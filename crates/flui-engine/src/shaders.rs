@@ -17,6 +17,8 @@ mod blend_mode;
 #[cfg(test)]
 mod stripped;
 
+#[cfg(test)]
+pub(crate) use blend_mode::ALL_BLEND_MODES;
 pub(crate) use blend_mode::blend_mode_number;
 
 use crate::pipelines::variants::CoverageShaderSources;

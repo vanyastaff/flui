@@ -1008,13 +1008,20 @@
   `blend_non_separable`. `advanced_blend.wgsl`, `color_filter.wgsl` и `portable_coverage.wgsl`
   (теперь модуль WESL) вызывают их; `mode_to_u32`, `blend_mode_to_u32` и `mode_index` удалены.
   Тест `shaders::blend_mode::tests::every_blend_mode_has_one_number_in_wgsl_and_rust` читает
-  константы из встроенного текста `blend_math.wgsl` и каждого конвейера, который их несёт, и
-  падает, если поменять местами два номера; `a_blend_mode_number_is_its_declaration_index`
-  держит порядок. Фильтр `ColorFilter::Mode` зажимает в `[0, 1]` и Modulate, как остальные
-  режимы фильтра; прежде его произведение над назначением выше 1.0 (цель с плавающей точкой)
-  оставалось выше 1.0. Ожидания трёх наборов не правились; `cargo heli nextest run -p flui-engine
-  --features testing`: 657 из 658, упал только `tracks::the_raster_thread_draws_a_spring_while_the_owner_is_blocked`,
-  который на этом Windows-хосте падает и без правки.
+  константы из встроенного текста `blend_math.wgsl` и названных конвейеров (`ADVANCED_BLEND`,
+  `MODE`, `TEXTURE_FILTERED`, `TEXTURE_FILTERED_ISOLATION`, `PORTABLE_COVERAGE`), требует хотя бы
+  одну в каждом, падает на объявлении, которое не разобрал, и падает, если поменять местами два
+  номера; `a_blend_mode_number_is_its_declaration_index` держит порядок.
+  `tests::mode_filter_readback::a_mode_filter_matches_the_cpu_blend_for_every_mode` сверяет слой
+  и изображение с фильтром каждого из 29 режимов с `Color::blend` на полупрозрачных цветах;
+  `a_modulate_filter_clamps_an_extended_range_destination` держит зажим: фильтр `ColorFilter::Mode`
+  зажимает в `[0, 1]` и Modulate, как остальные режимы, а прежде его произведение над
+  назначением выше 1.0 (цель с плавающей точкой) оставалось выше 1.0.
+  `replay::portable_coverage::tests::an_advanced_mode_is_refused_by_the_coverage_composite` держит
+  отказ составления с покрытием для расширенного режима. Ожидания трёх наборов не правились;
+  `cargo heli nextest run -p flui-engine --features testing` проходит, кроме
+  `tracks::the_raster_thread_draws_a_spring_while_the_owner_is_blocked`, который на этом
+  Windows-хосте падает и без правки.
 
 ### T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас
 

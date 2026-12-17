@@ -397,3 +397,67 @@ impl PreparedCoverage {
         result
     }
 }
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_painting::paint::BlendMode;
+
+    use super::{PortableCoveragePipeline, PreparedCoverage};
+    use crate::{
+        device::domain::DeviceDomain, error::Error, frame::RenderTarget, pixel_space::TexelRect,
+        resources::GpuResources,
+    };
+
+    /// The composite numbers only the Porter-Duff modes: an advanced mode is
+    /// refused with its typed error, where the shader would otherwise read a
+    /// number it has no factors for and keep the destination unchanged.
+    #[test]
+    fn an_advanced_mode_is_refused_by_the_coverage_composite() {
+        let (device, queue) =
+            crate::tests::support::test_device_and_queue("Portable Coverage Refusal");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let (texture, view) = crate::tests::support::create_sampleable_target(
+            &device,
+            "Portable Coverage Refusal Target",
+            4,
+            4,
+            format,
+        );
+        let pipeline = PortableCoveragePipeline::new(
+            crate::pipelines::PipelineDevice::uncached(&device),
+            format,
+        );
+        let mut resources =
+            GpuResources::new(DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue)));
+        let region = TexelRect::try_new(0, 0, 4, 4).expect("a 4 by 4 region");
+        let advanced = crate::shaders::ALL_BLEND_MODES
+            .into_iter()
+            .filter(BlendMode::is_advanced);
+        let mut refused = 0;
+        for mode in advanced {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let target = RenderTarget::sampleable(&view, &view, &texture);
+            let prepared =
+                PreparedCoverage::prepare(&device, &mut resources, target, region, &mut encoder)
+                    .expect("a single-sample COPY_SRC target prepares");
+            let outcome = prepared.composite(
+                &pipeline,
+                &device,
+                &mut resources,
+                &mut encoder,
+                target,
+                mode,
+                None,
+            );
+            assert!(
+                matches!(outcome, Err(Error::UnsupportedCoverageBlend { mode: refused_mode }) if refused_mode == mode),
+                "{mode:?}: {outcome:?}"
+            );
+            refused += 1;
+            queue.submit(encoder.finish());
+        }
+        assert_eq!(refused, 15, "every advanced mode is tried");
+    }
+}
