@@ -16,8 +16,8 @@ use crate::error::{Error, Result};
 /// report, as a multiple of SDR white.
 const DEFAULT_HDR_HEADROOM: f32 = 4.0;
 
-/// SDR white in nits when it is mapped to an absolute-luminance signal (PQ),
-/// the reference white of ITU-R BT.2408.
+/// SDR white in nits when it is mapped to an absolute-luminance signal (PQ) on a
+/// display that reports no SDR white: the reference white of ITU-R BT.2408.
 const PQ_REFERENCE_WHITE_NITS: f32 = 203.0;
 
 /// The colour capability an application asks of its window surface.
@@ -68,6 +68,10 @@ pub(crate) struct OutputTransform {
     /// The brightest value the display can show, as a multiple of SDR white;
     /// highlights above it are compressed toward it.
     pub(crate) headroom: f32,
+    /// The nits SDR white maps to in a PQ signal: the display's reported SDR white,
+    /// and [`PQ_REFERENCE_WHITE_NITS`] where it reports none (ADR-0470 §5). Read only
+    /// by [`Transfer::Pq`].
+    pub(crate) white_nits: f32,
 }
 
 /// Primaries of the output colour space.
@@ -206,6 +210,12 @@ impl ResolvedSurfaceColor {
         let sdr = select_sdr(caps)?;
         let request = ColorRequest { requested, display };
         let (display_is_hdr, headroom) = display_range(display, hdr);
+        // A PQ signal places SDR white where the display reports it (ADR-0470 §5).
+        let pq_white_nits = hdr
+            .luminance
+            .and_then(|luminance| luminance.sdr_white_nits)
+            .filter(|nits| nits.is_finite() && *nits > 0.0)
+            .unwrap_or(PQ_REFERENCE_WHITE_NITS);
         let display_is_wide =
             display.is_none_or(|color| color.color_space().gamut != ColorGamut::Srgb);
         let offers =
@@ -221,6 +231,7 @@ impl ResolvedSurfaceColor {
                 gamut,
                 transfer,
                 headroom,
+                white_nits: pq_white_nits,
             }),
         };
 
@@ -272,7 +283,11 @@ impl ResolvedSurfaceColor {
             }
         }
         if requested != SurfaceColor::Srgb8 && working_renderable && display_is_wide {
+            // A deeper pair first, so a wide gradient or photo does not band in the
+            // step it gained (ADR-0470 §5); the 10-bit pair costs what the 8-bit one does.
             for format in [
+                wgpu::TextureFormat::Rgb10a2Unorm,
+                wgpu::TextureFormat::Rgba16Float,
                 wgpu::TextureFormat::Bgra8Unorm,
                 wgpu::TextureFormat::Rgba8Unorm,
             ] {
@@ -413,6 +428,7 @@ pub(crate) fn select_sdr(caps: &wgpu::SurfaceCapabilities) -> Result<SdrChoice> 
                     gamut: Gamut::Srgb,
                     transfer: Transfer::Linear,
                     headroom: 1.0,
+                    white_nits: PQ_REFERENCE_WHITE_NITS,
                 }),
             });
         }
@@ -476,7 +492,7 @@ impl OutputParams {
                 Transfer::Pq => 3,
             },
             headroom: transform.headroom,
-            reference_white_nits: PQ_REFERENCE_WHITE_NITS,
+            reference_white_nits: transform.white_nits,
             _pad: 0.0,
         }
     }
@@ -517,7 +533,7 @@ pub(crate) fn convert_pixel(transform: OutputTransform, pixel: [f32; 4]) -> [f32
         Transfer::Srgb => srgb_encode(v).clamp(0.0, 1.0),
         Transfer::SrgbExtended => srgb_encode(v),
         Transfer::Linear => v,
-        Transfer::Pq => pq_encode(v.max(0.0) * PQ_REFERENCE_WHITE_NITS / 10_000.0),
+        Transfer::Pq => pq_encode(v.max(0.0) * transform.white_nits / 10_000.0),
     });
     [
         encoded[0] * alpha,
@@ -867,6 +883,78 @@ mod tests {
         assert!(resolved.is_downgraded());
     }
 
+    /// ADR-0470 §5: `WideGamut` takes a 10-bit, then an FP16, Display P3 pair
+    /// before the 8-bit one, whatever order the surface lists them in.
+    #[test]
+    fn wide_gamut_prefers_a_deeper_p3_pair() {
+        let p3 = Spaces::SRGB.union(Spaces::DISPLAY_P3);
+        let cases = [
+            (
+                vec![
+                    (Format::Bgra8Unorm, p3),
+                    (Format::Rgba16Float, p3),
+                    (Format::Rgb10a2Unorm, p3),
+                ],
+                Format::Rgb10a2Unorm,
+            ),
+            (
+                vec![(Format::Bgra8Unorm, p3), (Format::Rgba16Float, p3)],
+                Format::Rgba16Float,
+            ),
+            (
+                vec![
+                    (Format::Bgra8Unorm, p3),
+                    (Format::Rgb10a2Unorm, Spaces::SRGB),
+                ],
+                Format::Bgra8Unorm,
+            ),
+        ];
+        for (offered, expected) in cases {
+            let resolved = resolve(
+                SurfaceColor::WideGamut,
+                &offered,
+                &wgpu::DisplayHdrInfo::default(),
+            );
+            assert_eq!(resolved.granted(), SurfaceColor::WideGamut, "{offered:?}");
+            assert_eq!(resolved.format(), expected, "{offered:?}");
+            assert_eq!(
+                resolved.color_space(),
+                wgpu::SurfaceColorSpace::DisplayP3,
+                "{offered:?}"
+            );
+        }
+    }
+
+    /// ADR-0470 §5: a PQ signal places SDR white at the display's reported SDR
+    /// white, and at 203 nits where it reports none or a figure that is no
+    /// luminance.
+    #[test]
+    fn pq_white_follows_the_display() {
+        let offered = [SDR, (Format::Rgb10a2Unorm, Spaces::BT2100_PQ)];
+        let white_of = |sdr_white_nits: Option<f32>| {
+            let hdr = wgpu::DisplayHdrInfo {
+                luminance: Some(wgpu::DisplayLuminance {
+                    max_nits: Some(1000.0),
+                    sdr_white_nits,
+                    ..Default::default()
+                }),
+                headroom: Some(wgpu::DisplayHeadroom {
+                    current: Some(4.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let resolved = resolve(SurfaceColor::Hdr, &offered, &hdr);
+            assert_eq!(resolved.color_space(), wgpu::SurfaceColorSpace::Bt2100Pq);
+            let OutputEncoding::Transform(transform) = resolved.output() else {
+                panic!("a PQ surface converts in the blit");
+            };
+            transform.white_nits
+        };
+        assert_eq!(white_of(Some(240.0)), 240.0);
+        assert_eq!(white_of(None), PQ_REFERENCE_WHITE_NITS);
+    }
+
     #[test]
     fn an_adapter_that_cannot_blend_the_working_format_gets_srgb8() {
         let offered = [
@@ -1027,6 +1115,7 @@ mod tests {
             gamut: Gamut::DisplayP3,
             transfer: Transfer::Srgb,
             headroom: 1.0,
+            white_nits: PQ_REFERENCE_WHITE_NITS,
         };
         // White and black are fixed points of every gamut conversion.
         let white = convert_pixel(p3, [1.0; 4]);
@@ -1042,6 +1131,7 @@ mod tests {
             gamut: Gamut::Srgb,
             transfer: Transfer::Linear,
             headroom: 4.0,
+            white_nits: PQ_REFERENCE_WHITE_NITS,
         };
         // Mid grey 188/255 encodes ~0.5 linear; alpha stays premultiplied.
         let grey = convert_pixel(scrgb, [0.5 * 0.735_4, 0.5 * 0.735_4, 0.5 * 0.735_4, 0.5]);
@@ -1051,6 +1141,7 @@ mod tests {
             gamut: Gamut::Rec2020,
             transfer: Transfer::Pq,
             headroom: 4.0,
+            white_nits: PQ_REFERENCE_WHITE_NITS,
         };
         // SDR white at 203 nits is PQ 0.5807.
         let white = convert_pixel(pq, [1.0; 4]);
@@ -1133,26 +1224,31 @@ mod tests {
                 gamut: Gamut::DisplayP3,
                 transfer: Transfer::Srgb,
                 headroom: 1.0,
+                white_nits: PQ_REFERENCE_WHITE_NITS,
             },
             OutputTransform {
                 gamut: Gamut::Srgb,
                 transfer: Transfer::Linear,
                 headroom: 4.0,
+                white_nits: PQ_REFERENCE_WHITE_NITS,
             },
             OutputTransform {
                 gamut: Gamut::Srgb,
                 transfer: Transfer::SrgbExtended,
                 headroom: 2.0,
+                white_nits: PQ_REFERENCE_WHITE_NITS,
             },
             OutputTransform {
                 gamut: Gamut::DisplayP3,
                 transfer: Transfer::SrgbExtended,
                 headroom: 4.0,
+                white_nits: PQ_REFERENCE_WHITE_NITS,
             },
             OutputTransform {
                 gamut: Gamut::Rec2020,
                 transfer: Transfer::Pq,
                 headroom: 4.0,
+                white_nits: PQ_REFERENCE_WHITE_NITS,
             },
         ];
         for transform in transforms {
@@ -1253,6 +1349,7 @@ mod tests {
             gamut: Gamut::DisplayP3,
             transfer: Transfer::Srgb,
             headroom: 1.0,
+            white_nits: PQ_REFERENCE_WHITE_NITS,
         };
         crate::blit::SurfaceBlitter::new(
             std::sync::Arc::clone(&device),

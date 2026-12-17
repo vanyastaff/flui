@@ -73,7 +73,8 @@ impl From<Color> for HslColor {
         reason = "the sum of two channels is divided by two to mirror the HSL lightness formula"
     )]
     fn from(color: Color) -> Self {
-        let [r, g, b, a] = color.to_rgba_f32_array();
+        // HSL and HSV are defined in sRGB: an extended colour clips first (ADR-0470 §1).
+        let [r, g, b, a] = color.clipped_rgba();
 
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);
@@ -192,7 +193,8 @@ impl HsvColor {
 impl From<Color> for HsvColor {
     #[inline]
     fn from(color: Color) -> Self {
-        let [r, g, b, a] = color.to_rgba_f32_array();
+        // HSL and HSV are defined in sRGB: an extended colour clips first (ADR-0470 §1).
+        let [r, g, b, a] = color.clipped_rgba();
 
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);

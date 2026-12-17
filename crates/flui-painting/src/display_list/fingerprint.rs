@@ -453,6 +453,8 @@ impl<S: Sink> Fingerprint<S> {
             self.0.write_usize(image.data_ptr());
             return;
         }
+        // The same bytes are other pixels at another depth.
+        image.pixels().hash(&mut self.0);
         self.bytes(image.data());
         self.tag(&image.ktx2());
         if let Some(ktx2) = image.ktx2() {

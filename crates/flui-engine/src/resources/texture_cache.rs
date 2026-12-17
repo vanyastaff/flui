@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_painting::paint::{Image, Ktx2Format, Ktx2Image};
+use flui_painting::paint::{Image, ImagePixels, Ktx2Format, Ktx2Image};
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo,
@@ -25,7 +25,11 @@ use wgpu::{
 
 use super::mipmap::GpuMipmapGenerator;
 
+/// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
 pub(crate) const IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+/// The texture format of an image wider than sRGB ([`ImagePixels::Rgba16Float`],
+/// ADR-0470 §3): filterable in core WebGPU, and never packed into the RGBA8 atlas.
+pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// Maximum `2048x2048` dynamic atlas pages kept before falling back to standalone textures.
 const MAX_ATLAS_PAGES: usize = 4;
@@ -270,9 +274,10 @@ impl TextureCache {
             return Ok(self.textures.entry(key).or_insert(cached));
         }
 
-        if wants_mipmaps {
+        // An image wider than sRGB is never packed into the RGBA8 atlas.
+        if wants_mipmaps || image.pixels() != ImagePixels::Rgba8 {
             self.cache_misses += 1;
-            let cached = self.upload_mipmapped_rgba(image.width(), image.height(), image.data())?;
+            let cached = self.upload_standalone(image, wants_mipmaps)?;
             return Ok(self.textures.entry(key).or_insert(cached));
         }
 
@@ -290,6 +295,18 @@ impl TextureCache {
         height: u32,
         data_len: usize,
     ) -> Result<usize, String> {
+        self.validate_extent(width, height, data_len, ImagePixels::Rgba8)
+    }
+
+    /// The byte size of a `width` by `height` texture of `pixels`, once its extent
+    /// fits the device and `data_len` holds exactly its pixels.
+    fn validate_extent(
+        &self,
+        width: u32,
+        height: u32,
+        data_len: usize,
+        pixels: ImagePixels,
+    ) -> Result<usize, String> {
         if width == 0 || height == 0 {
             return Err(format!(
                 "invalid zero RGBA texture dimensions {width}x{height}"
@@ -303,7 +320,7 @@ impl TextureCache {
         }
         let expected_size = (width as usize)
             .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(4))
+            .and_then(|px| px.checked_mul(pixels.bytes_per_pixel()))
             .ok_or_else(|| format!("RGBA byte count overflow for {width}x{height}"))?;
         if data_len != expected_size {
             return Err(format!(
@@ -425,20 +442,32 @@ impl TextureCache {
         }
     }
 
-    fn upload_mipmapped_rgba(
+    /// Uploads `image` as a texture of its own, outside the atlas: in the texture
+    /// format of its pixels, with a generated mip chain when `mip_chain` asks.
+    fn upload_standalone(
         &mut self,
-        width: u32,
-        height: u32,
-        data: &[u8],
+        image: &Image,
+        mip_chain: bool,
     ) -> Result<CachedTexture, String> {
-        let expected_size = self.validate_rgba_extent(width, height, data.len())?;
-        let mip_count = width.max(height).ilog2() + 1;
+        let (width, height, data) = (image.width(), image.height(), image.data());
+        let pixels = image.pixels();
+        let format = match pixels {
+            ImagePixels::Rgba8 => IMAGE_TEXTURE_FORMAT,
+            ImagePixels::Rgba16Float => WIDE_IMAGE_TEXTURE_FORMAT,
+            other => return Err(format!("no texture format uploads {other:?} pixels")),
+        };
+        let expected_size = self.validate_extent(width, height, data.len(), pixels)?;
+        let mip_count = if mip_chain {
+            width.max(height).ilog2() + 1
+        } else {
+            1
+        };
         let mut usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
         if mip_count > 1 {
             usage |= TextureUsages::RENDER_ATTACHMENT;
         }
         let texture = self.device.create_texture(&TextureDescriptor {
-            label: Some("Cached Mipmapped Texture"),
+            label: Some("Cached Standalone Texture"),
             size: Extent3d {
                 width,
                 height,
@@ -447,12 +476,14 @@ impl TextureCache {
             mip_level_count: mip_count,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: IMAGE_TEXTURE_FORMAT,
+            format,
             usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
 
+        let bytes_per_pixel =
+            u32::try_from(pixels.bytes_per_pixel()).expect("BUG: a pixel takes at most 8 bytes");
         self.queue.write_texture(
             TexelCopyTextureInfo {
                 texture: &texture,
@@ -463,7 +494,7 @@ impl TextureCache {
             data,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * width),
+                bytes_per_row: Some(bytes_per_pixel * width),
                 rows_per_image: Some(height),
             },
             Extent3d {

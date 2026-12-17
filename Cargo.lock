@@ -2432,6 +2432,7 @@ dependencies = [
  "kurbo",
  "libfuzzer-sys",
  "lru",
+ "moxcms",
  "naga 31.0.1",
  "parking_lot",
  "parley",

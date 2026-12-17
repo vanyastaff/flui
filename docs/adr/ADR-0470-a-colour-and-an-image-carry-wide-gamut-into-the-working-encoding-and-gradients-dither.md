@@ -1,9 +1,10 @@
 # ADR-0470: A colour and an image carry wide gamut into the working encoding, and gradients dither
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
-- **Supersedes on acceptance:** [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)
-  §2 in the pair `WideGamut` takes. ADR-0256's request, working space, blit and tone mapping stay.
+- **Supersedes:** [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)
+  §2 in the pair `WideGamut` takes, and §4 in the PQ white. ADR-0256's request, working space, blit and
+  tone mapping stay.
 - **Related:** [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   (external surfaces keep their own conversion),
   [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)

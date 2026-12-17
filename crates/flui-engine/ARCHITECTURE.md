@@ -614,6 +614,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
   fragment storage buffers), searched by a bounded binary search (`stops.wgsl`). A draw takes at
   most `MAX_GRADIENT_STOPS`; more is `PreparedResourceLimit`, never truncation.
+- **A gradient dithers** ([ADR-0470](../../docs/adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
+  §4). `ditherGradientColor` (`stops.wgsl`) adds an 8x8 ordered (Bayer) offset of at most
+  `±0.5/255` to the straight encoded colour at the fragment's pixel, whatever the target's
+  format; it keeps each channel's sign and does not clamp, and the stops decode with a mirrored
+  sRGB transfer, so an extended stop keeps its range. Nothing else dithers, the blit included
+  (`a_dithered_ramp_tracks_the_exact_ramp`).
 - **Numeric range.** An instance keeps local extents and an affine matrix, its origin
   transformed in `f64`; a linear gradient carries `t = a*x + b*y + c` computed in `f64`; a sweep
   reduces its phase modulo τ in `f64` and keeps its signed parameter, which the tile mode clamps,
@@ -678,8 +684,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `KTX2` image's own) through the sampler, and bilinearly at level zero otherwise. An image
   shader follows the same rule. Straight-alpha linear sampling premultiplies four texel loads
   before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
-  sources use the hardware sampler. The colour contract is encoded sRGB blended in encoded space;
-  sRGB views, linear-light, wide-gamut and HDR inputs are refused.
+  sources use the hardware sampler. The colour contract is extended-range sRGB encoding blended in
+  encoded space: an image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8
+  atlas, with its own mip pipeline (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`);
+  sRGB views, linear-light and HDR inputs are refused.
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`,
   transform each texel before premultiplication, interpolation and tint, and batch only when
   texture, scissor, blend and filter agree. `color_filter.wgsl` owns the arithmetic layer effects
@@ -936,6 +944,9 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   ([ADR-0256](../../docs/adr/ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)).
   2D shaders blend in extended-range sRGB-encoded space. `SurfaceColor` negotiates `Hdr`, then
   `WideGamut`, then `Srgb8` against the adapter's formats and colour spaces (`surface/color.rs`);
+  `WideGamut` takes a 10-bit, then an FP16, `DisplayP3` pair before an 8-bit one, and a PQ signal
+  places SDR white at the display's reported white, 203 nits without one (ADR-0470 §5,
+  `wide_gamut_prefers_a_deeper_p3_pair`, `pq_white_follows_the_display`);
   an 8-bit sRGB surface renders directly (`OutputEncoding::Identity`), and a wide-gamut or HDR
   one renders into a working target converted in the blit (`present_transform.wgsl`,
   `OutputEncoding::Transform`). The display's range and headroom come from the platform's

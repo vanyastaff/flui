@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-10-26)
 - **Date:** 2026-10-26
+- **Superseded in part by:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
+  §5: `WideGamut` takes a 10-bit or FP16 `DisplayP3` pair before the 8-bit one, and the PQ white is
+  the display's reported SDR white, 203 nits without one.
 - **Related:** [ADR-0254](ADR-0254-window-contract.md) (the per-window configuration the request
   joins), [ADR-0244](ADR-0244-os-version-floors-and-gates.md) (capabilities are asked for, never
   derived from a version)

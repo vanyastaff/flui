@@ -5,11 +5,14 @@ mod blend_mode;
 mod canvas;
 mod clipping;
 mod effects;
+pub(crate) mod half_float;
 mod image;
 #[cfg(feature = "decode")]
 mod image_decode;
 #[cfg(feature = "decode")]
 mod image_downscale;
+#[cfg(feature = "decode")]
+mod image_profile;
 mod image_request;
 pub(crate) mod ktx2;
 mod path;
@@ -26,7 +29,9 @@ pub use effects::{
     ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
     ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
 };
-pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
+pub use image::{
+    ColorFilter, Image, ImageDataError, ImagePixels, ImageRepeat, MAX_ENCODED_IMAGE_BYTES,
+};
 #[cfg(feature = "decode")]
 pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
 pub use image_request::{DecodedImage, ImageRequest, decode_step};
