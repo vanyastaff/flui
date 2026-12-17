@@ -1066,9 +1066,8 @@ fn draw_dense_paths(painter: &mut FramePainter, width: f64) {
 /// `path_scene`: a dense frame (rects, a gradient, text and 450 paths) and a
 /// sparse one (the same rects, gradient and text with one 16x16 path icon),
 /// at 1920x1080 and 3840x2160 in `Rgba8Unorm`, into a texture the frame
-/// loads. The measurement ADR-0454's Confirmation asks for runs this group at
-/// the tile, at every content target drawn at four samples and at four
-/// samples per pass.
+/// loads. Each frame is encoded, submitted and waited on, so a sample is its
+/// CPU encode and its GPU time together.
 fn path_scene(c: &mut Criterion) {
     let Some((device, queue)) = try_create_gpu() else {
         return;

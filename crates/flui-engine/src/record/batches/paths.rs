@@ -1406,7 +1406,6 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
     Rect::from_ltrb(left, top, right, bottom)
 }
 
-/// Compute the device-pixel² area of a path's axis-aligned bounding box,
 /// The paint a tessellated stroke thinner than a pixel draws with
 /// (ADR-0454 §5), after Skia's `DrawTreatAAStrokeAsHairline`.
 ///

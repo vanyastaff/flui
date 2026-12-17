@@ -440,6 +440,48 @@ impl tracing::Subscriber for PanickingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
+/// A `tracing` subscriber that panics on the first event whose message starts
+/// with `prefix`, so a test unwinds a frame at a chosen point of its work.
+pub(crate) struct PanicAtEvent {
+    pub(crate) prefix: &'static str,
+}
+
+impl tracing::Subscriber for PanicAtEvent {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        assert!(
+            !message.0.starts_with(self.prefix),
+            "the subscriber fails at {:?} on purpose",
+            self.prefix
+        );
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;

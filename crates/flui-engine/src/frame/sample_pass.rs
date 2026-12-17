@@ -6,10 +6,12 @@
 //! cache that loads `Clear`, stores `Discard` and resolves into the target's
 //! image at the pass's end. A four-sample pass that loads is seeded first:
 //! the image is copied into a single-sample pool scratch and drawn into the
-//! cleared attachment by a full-attachment triangle. Every other pass draws at
-//! one sample into the image itself. A pass the format, the seed source or
-//! the attachment cache cannot serve at four samples draws at one, and
-//! `GpuWork::sample_downgrades` counts it.
+//! cleared attachment by a full-attachment triangle. A four-sample pass that
+//! clears and draws nothing else ends with a draw that writes no fragment, so
+//! no pass resolves without a draw (gfx-rs/wgpu#11415). Every other pass
+//! draws at one sample into the image itself. A pass the format, the seed
+//! source or the attachment cache cannot serve at four samples draws at one,
+//! and `GpuWork::sample_downgrades` counts it.
 
 use crate::{
     frame::{
@@ -54,10 +56,26 @@ enum Downgrade {
     Format,
     /// The pass loads and the target has no texture it can copy from.
     SeedSource,
-    /// The prepared budget refused the seeding scratch.
-    SeedScratch,
     /// The attachment cache cannot hold the attachment.
     AttachmentCache,
+}
+
+/// What a pass with tessellated geometry opens on.
+enum FourSample {
+    /// Four samples are served.
+    Granted(Granted),
+    /// Four samples cannot be served, for this reason.
+    Downgraded(Downgrade),
+}
+
+/// The attachment of a four-sample pass and the draws it opens or ends with.
+struct Granted {
+    attachment: wgpu::TextureView,
+    /// The seeding draw, when the pass loads.
+    seed: Option<Seed>,
+    /// The draw that writes no fragment, issued at the pass's end when the
+    /// pass drew nothing else.
+    empty_draw: wgpu::RenderPipeline,
 }
 
 /// The attachment flags a format needs for a four-sample pass that resolves.
@@ -65,11 +83,26 @@ const FOUR_SAMPLE_RESOLVE: wgpu::TextureFormatFeatureFlags =
     wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
         .union(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
 
+/// Whether a pass at `format` can draw at four samples and resolve, from the
+/// features wgpu guarantees on a device with `features`.
+pub(crate) fn serves_four_samples(format: wgpu::TextureFormat, features: wgpu::Features) -> bool {
+    format
+        .guaranteed_format_features(features)
+        .flags
+        .contains(FOUR_SAMPLE_RESOLVE)
+}
+
 impl RenderTarget<'_> {
     /// Opens a pass on this target. `edges` says whether the runs it will
     /// draw hold tessellated geometry; the count follows from it, the format,
     /// the seed source and the attachment cache, and `GpuWork` counts it. The
     /// pass's pipelines are looked up with [`CountedPass::samples`].
+    ///
+    /// # Errors
+    ///
+    /// The prepared budget's refusal of a seed scratch the texture pool has
+    /// to create (`Budget`, `Backpressure`, `Unavailable`): the frame is
+    /// refused and retried, as for every other prepared resource.
     pub(crate) fn begin_pass<'e>(
         &self,
         encoder: &'e mut FrameEncoder,
@@ -77,20 +110,15 @@ impl RenderTarget<'_> {
         label: &str,
         edges: TessellatedEdges,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) -> CountedPass<'e> {
+    ) -> crate::error::Result<CountedPass<'e>> {
         if edges == TessellatedEdges::Present {
-            match self.four_sample_attachment(encoder, gpu, load) {
-                Ok((attachment, seed)) => {
-                    return Self::open_four_sample_pass(
-                        encoder,
-                        label,
-                        &attachment,
-                        self.view,
-                        load,
-                        seed,
-                    );
+            match self.four_sample_attachment(encoder, gpu, load)? {
+                FourSample::Granted(granted) => {
+                    return Ok(Self::open_four_sample_pass(
+                        encoder, label, granted, self.view, load,
+                    ));
                 }
-                Err(reason) => {
+                FourSample::Downgraded(reason) => {
                     encoder.count_sample_downgrade();
                     tracing::debug!(
                         ?reason,
@@ -100,7 +128,7 @@ impl RenderTarget<'_> {
                 }
             }
         }
-        self.begin_single_sample_pass(encoder, label, load)
+        Ok(self.begin_single_sample_pass(encoder, label, load))
     }
 
     /// Opens a one-sample pass on this target: the image is its attachment,
@@ -132,64 +160,75 @@ impl RenderTarget<'_> {
         })
     }
 
-    /// The four-sample attachment of a pass on this target, and the seed it
+    /// The four-sample attachment of a pass on this target and the seed it
     /// draws first when the pass loads, or the reason four samples cannot be
-    /// served.
+    /// served. The seed scratch is reserved against the prepared budget only
+    /// once the attachment is granted, and only when the pool creates it: a
+    /// scratch taken back from the pool was reserved by the pass that
+    /// created it.
     fn four_sample_attachment(
         &self,
         encoder: &mut FrameEncoder,
         gpu: PassGpu<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) -> Result<(wgpu::TextureView, Option<Seed>), Downgrade> {
+    ) -> crate::error::Result<FourSample> {
         let PassGpu {
             device,
             pipelines,
             resources,
         } = gpu;
         let format = pipelines.surface_format();
-        if !format
-            .guaranteed_format_features(device.features())
-            .flags
-            .contains(FOUR_SAMPLE_RESOLVE)
-        {
-            return Err(Downgrade::Format);
+        if !serves_four_samples(format, device.features()) {
+            return Ok(FourSample::Downgraded(Downgrade::Format));
         }
         let image = self.view.texture();
         let (width, height) = (image.width(), image.height());
         let seed_source = match load {
-            wgpu::LoadOp::Load => Some(
-                self.texture
+            wgpu::LoadOp::Load => {
+                let Some(source) = self
+                    .texture
                     .filter(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_SRC))
-                    .ok_or(Downgrade::SeedSource)?,
-            ),
+                else {
+                    return Ok(FourSample::Downgraded(Downgrade::SeedSource));
+                };
+                Some(source)
+            }
             wgpu::LoadOp::Clear(_) | wgpu::LoadOp::DontCare(_) => None,
         };
-        if let Some(source) = seed_source {
-            let bytes = u64::from(width)
-                .saturating_mul(u64::from(height))
-                .saturating_mul(u64::from(
-                    source.format().block_copy_size(None).unwrap_or(4),
-                ));
-            resources
-                .reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
-                    cpu_bytes: 0,
-                    objects: 2,
-                })
-                .map_err(|_| Downgrade::SeedScratch)?;
-        }
-        let attachment = resources
+        let attachment = match resources
             .sample_attachments_mut()
             .take(width, height, format)
-            .map_err(|refused| {
+        {
+            Ok(attachment) => attachment,
+            Err(refused) => {
                 tracing::debug!(
                     requested = refused.requested,
                     held = refused.held,
                     "the multisample attachment cache refused an attachment"
                 );
-                Downgrade::AttachmentCache
+                return Ok(FourSample::Downgraded(Downgrade::AttachmentCache));
+            }
+        };
+        if let Some(source) = seed_source
+            && !resources.layer_texture_pool_mut().holds_idle(
+                source.width(),
+                source.height(),
+                source.format(),
+            )
+        {
+            let bytes = u64::from(source.width())
+                .saturating_mul(u64::from(source.height()))
+                .saturating_mul(u64::from(
+                    source.format().block_copy_size(None).unwrap_or(4),
+                ));
+            resources.reserve_prepared(crate::device::domain::PreparedCost {
+                gpu_bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+                cpu_bytes: 0,
+                objects: 2,
             })?;
+        }
         pipelines.ensure_four_sample(device);
+        let four = pipelines.four_sample();
         let seed = seed_source.map(|source| {
             let scratch = resources.layer_texture_pool_mut().acquire(
                 source.width(),
@@ -205,7 +244,6 @@ impl RenderTarget<'_> {
                     depth_or_array_layers: 1,
                 },
             );
-            let four = pipelines.four_sample();
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Sample Seed"),
                 layout: &four.seed.layout,
@@ -223,38 +261,44 @@ impl RenderTarget<'_> {
             resources.layer_texture_pool_mut().release(scratch);
             seed
         });
-        Ok((attachment, seed))
+        Ok(FourSample::Granted(Granted {
+            attachment,
+            seed,
+            empty_draw: four.seed.empty_draw.clone(),
+        }))
     }
 
     fn open_four_sample_pass<'e>(
         encoder: &'e mut FrameEncoder,
         label: &str,
-        attachment: &wgpu::TextureView,
+        granted: Granted,
         image: &wgpu::TextureView,
         load: wgpu::LoadOp<wgpu::Color>,
-        seed: Option<Seed>,
     ) -> CountedPass<'e> {
         let clear = match load {
             wgpu::LoadOp::Clear(color) => color,
             wgpu::LoadOp::Load | wgpu::LoadOp::DontCare(_) => wgpu::Color::TRANSPARENT,
         };
-        let mut pass = encoder.begin_multisample_pass(&wgpu::RenderPassDescriptor {
-            label: Some(label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: attachment,
-                resolve_target: Some(image),
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Discard,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if let Some(seed) = seed {
+        let mut pass = encoder.begin_multisample_pass(
+            &wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &granted.attachment,
+                    resolve_target: Some(image),
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+            granted.empty_draw,
+        );
+        if let Some(seed) = granted.seed {
             pass.set_pipeline(&seed.pipeline);
             pass.set_bind_group(0, &seed.bind_group, &[]);
             pass.draw(0..3, 0..1);

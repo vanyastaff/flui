@@ -10,12 +10,13 @@
 
 ## EC1. Сглаживание контуров
 
-**Сейчас.** `045982d477` удалил плитку SSAA и рисует каждую цель содержимого четырьмя сэмплами,
-в том числе цель без контура: вложение корня берётся из пула на каждом кадре
-(`TexturePool::acquire_msaa`, `resources/texture_pool.rs:257`), без `TRANSIENT_ATTACHMENT`, и
-хранит сэмплы через разрыв (`RenderTarget::intermediate`, `frame.rs:103`); глубина early-Z тоже
-четырёх сэмплов (`replay/flush/early_z.rs:144`). Контур в любом из 29 режимов рисуется в проходе
-цели (`tests/path_coverage_readback.rs`). Это вариант 1 записи, не её решение.
+**Сейчас.** Проход рисует четырьмя сэмплами, когда его прогоны держат тесселированную геометрию
+(`RenderTarget::begin_pass`, `frame/sample_pass.rs`); вложение четырёх сэмплов с
+`TRANSIENT_ATTACHMENT` берётся из кэша `SampleAttachments` (`resources/sample_attachments.rs`,
+192 MiB), не хранит сэмплы через разрыв, а проход после разрыва засевается копией цели. Проход
+без контура рисует одним сэмплом, глубина early-Z одного сэмпла. Контур в любом из 29 режимов
+рисуется в проходе цели (`tests/path_coverage_readback.rs`). Не построено вложение размером с
+прямоугольник частичного кадра (`docs/gaps.md`).
 
 **Решение:** [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md).
 Проход рисуется четырьмя сэмплами, только если его прогоны держат тесселированную геометрию

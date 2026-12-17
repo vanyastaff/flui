@@ -136,7 +136,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
 
 // ===== Color-readback helpers (BUG 1/2/3 regression tests) =====
 
-fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
+fn a_tessellated_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     use flui_foundation::geometry::Point;
     use flui_painting::{
         paint::Paint,
@@ -145,8 +145,8 @@ fn a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     };
     let (device, queue) = test_device_and_queue();
     // The triangle covers the whole clip, which is neither square nor at equal
-    // offsets, so the supersample tile is the clip and each of its corners
-    // tells a scissor measured or scaled wrongly from one that is right.
+    // offsets, so each of its corners tells a scissor measured or scaled
+    // wrongly from one that is right.
     let mut triangle = Path::new();
     triangle.move_to(Point::new(4.0, 4.0));
     triangle.line_to(Point::new(124.0, 4.0));
@@ -688,8 +688,8 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             retained_presentation_preserves_bytes_and_fallbacks,
         ),
         (
-            "supersampled path under a hard clip",
-            a_supersampled_path_under_a_hard_clip_fills_the_clip_and_nothing_else,
+            "tessellated path under a hard clip",
+            a_tessellated_path_under_a_hard_clip_fills_the_clip_and_nothing_else,
         ),
         (
             "rounded rectangle route quality",

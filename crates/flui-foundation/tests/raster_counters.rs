@@ -26,7 +26,10 @@ fn counters(base: u64) -> RasterCounters {
         .bind_group_binds(base + 15)
         .draws(base + 16)
         .texture_copies(base + 17)
-        .clip_masks(base + 18);
+        .clip_masks(base + 18)
+        .multisample_passes(base + 19)
+        .sample_downgrades(base + 20)
+        .texture_creations(base + 21);
     counters
 }
 
@@ -55,7 +58,10 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
         .bind_group_binds(115 + 15)
         .draws(116 + 16)
         .texture_copies(117 + 17)
-        .clip_masks(118 + 18);
+        .clip_masks(118 + 18)
+        .multisample_passes(119 + 19)
+        .sample_downgrades(120 + 20)
+        .texture_creations(121 + 21);
     assert_eq!(sum, expected);
 
     // The level is the higher of the two whichever side holds it.
@@ -84,7 +90,10 @@ fn a_sum_saturates_every_count() {
         .bind_group_binds(u64::MAX)
         .draws(u64::MAX)
         .texture_copies(u64::MAX)
-        .clip_masks(u64::MAX);
+        .clip_masks(u64::MAX)
+        .multisample_passes(u64::MAX)
+        .sample_downgrades(u64::MAX)
+        .texture_creations(u64::MAX);
     let mut sum = full;
     sum += counters(0);
     assert_eq!(sum.nodes_entered, u64::MAX);

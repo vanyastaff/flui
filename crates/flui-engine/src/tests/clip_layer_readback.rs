@@ -1536,7 +1536,7 @@ fn hard_clip_membership_scales_to_a_full_hd_frame() {
     });
     let frame = renderer
         .render_scene(&tree, size)
-        .expect("full-HD hard membership is admitted without supersample work");
+        .expect("full-HD hard membership is admitted");
     for (x, y) in [(0, 0), (960, 540), (1919, 1079)] {
         let offset = ((y * size.0 + x) * 4) as usize;
         assert_eq!(&frame[offset..offset + 4], &[0, 0, 255, 255]);

@@ -904,6 +904,16 @@ changes an inherited value that 10 rows depend on, on 500 and on 5 000 rows
 are equal on both trees), and holds what replacing a leaf with 1 000 rows
 costs.
 
+`crates/flui-engine/tests/perf.rs` holds the GPU work of a warm 2D frame drawn
+by a `FramePainter` on the test device, without the `Tester`:
+`path_free_frame`, a frame of rects, text, an image, layers and a filter, and
+`path_heavy_frame`, the same with 450 paths, strokes and dashes. Each file holds
+the frame's `GpuWork` counts (render passes, draws, texture copies, texture
+creations, the passes drawn at four samples and the passes downgraded to one),
+so a path that opens a pass of its own, or a frame without one that draws at
+four samples, moves a count
+([ADR-0454](adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)).
+
 `tests/perf.rs`, the facade's own target, holds a whole application: the
 acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
 `Tester` with no agent in the window its own rows use, over fresh storage. It
@@ -920,7 +930,7 @@ With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
 one holder every perf target uses, `flui_testing::perf::Baselines`
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §2).
-The `perf` targets of flui-rendering, flui-view, flui-widgets, flui-material, flui-cupertino and the facade hold
+The `perf` targets of flui-engine, flui-rendering, flui-view, flui-widgets, flui-material, flui-cupertino and the facade hold
 their files this way:
 
 ```bash

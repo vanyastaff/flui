@@ -242,9 +242,8 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
 /// The assertion is that the two devices agree pixel-for-pixel, rather than a
 /// predicted value, because the four-sample pass a tessellated `DstOut` edge
 /// draws in gives it a coverage a prediction would pin to the sample pattern;
-/// agreeing across devices pins what matters, that nothing in this change
-/// reached a mode it was not meant to.
-/// this change reached a mode it was not meant to.
+/// agreeing across devices pins what matters, that a mode's coverage does
+/// not depend on dual-source blending.
 fn dst_out_renders_the_same_with_and_without_a_second_blend_source(
     feathering: &HeadlessRenderer,
     folded: &HeadlessRenderer,

@@ -57,7 +57,9 @@ struct Entry {
 pub(crate) struct AttachmentRefused {
     /// The bytes the attachment would hold.
     pub(crate) requested: u64,
-    /// The bytes the entries taken this frame hold, which no drop frees.
+    /// The bytes the cache held when it refused: the entries taken this frame,
+    /// which no drop frees, and for an attachment past the cap on its own the
+    /// idle entries too.
     pub(crate) held: u64,
 }
 

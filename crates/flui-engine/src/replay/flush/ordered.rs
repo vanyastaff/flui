@@ -242,9 +242,6 @@ mod gradient_pool_tests {
     }
 }
 
-/// Whether `run` enforces every captured clip through its scissor regions.
-/// Only these instanced families do; composites and other routes keep their
-/// mask.
 /// The run after the last that the ordered pass opened at `start` draws: the
 /// first run from `start` on that takes the portable isolation, or a cached
 /// image run the pass cannot draw (its images unprepared or filtered).
@@ -332,6 +329,9 @@ fn ensure_four_sample_runs(
     }
 }
 
+/// Whether `run` enforces every captured clip through its scissor regions.
+/// Only these instanced families do; composites and other routes keep their
+/// mask.
 fn scissor_covers_clip(run: &DrawRun) -> bool {
     matches!(
         run,
@@ -730,7 +730,7 @@ impl super::GpuReplay {
                             "Ordered Geometry Runs",
                             edges,
                             pass_load,
-                        );
+                        )?;
                         let samples = pass.samples();
                         if samples == Samples::Four {
                             ensure_four_sample_runs(device, segment, cursor..pass_end, pipelines);

@@ -357,7 +357,7 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
 const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 195;
+const DEFERRED_PIPELINES: u32 = 196;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
 /// source: the 42 gradient pipelines of the seven replacing and masking

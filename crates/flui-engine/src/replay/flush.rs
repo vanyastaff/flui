@@ -425,9 +425,9 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) {
+    ) -> crate::error::Result<()> {
         let Some(prepared) = prepared else {
-            return;
+            return Ok(());
         };
         let edges = crate::frame::TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::Tess(range.clone())),
@@ -442,7 +442,7 @@ impl GpuReplay {
             "Shape Render Pass",
             edges,
             load,
-        );
+        )?;
 
         render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         self.replay_tessellated_geometry(
@@ -454,6 +454,7 @@ impl GpuReplay {
             pipelines,
             &mut render_pass,
         );
+        Ok(())
     }
 
     fn replay_tessellated_geometry(

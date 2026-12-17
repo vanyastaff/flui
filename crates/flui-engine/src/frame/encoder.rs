@@ -208,19 +208,24 @@ impl FrameEncoder {
             pass,
             work: &mut self.work,
             samples: Samples::One,
+            empty_draw: None,
         }
     }
 
     /// Begins a render pass at four samples, which `RenderTarget::begin_pass`
     /// alone opens (ADR-0454 §3): tallied as a render pass and as a
-    /// multisample pass.
+    /// multisample pass. `empty_draw` is the pipeline of a draw that writes
+    /// no fragment, which the pass issues at its end when it drew nothing
+    /// else, so that it never resolves without a draw (gfx-rs/wgpu#11415).
     pub(super) fn begin_multisample_pass<'e>(
         &'e mut self,
         desc: &wgpu::RenderPassDescriptor<'_>,
+        empty_draw: wgpu::RenderPipeline,
     ) -> CountedPass<'e> {
         bump(&mut self.work.multisample_passes);
         let mut pass = self.begin_render_pass(desc);
         pass.samples = Samples::Four;
+        pass.empty_draw = Some(empty_draw);
         pass
     }
 
@@ -291,6 +296,18 @@ pub(crate) struct CountedPass<'e> {
     work: &'e mut GpuWork,
     /// The count the pass draws at; pipelines set on it have this count.
     samples: Samples,
+    /// The draw a four-sample pass issues when it ends without one; taken
+    /// by the pass's first draw.
+    empty_draw: Option<wgpu::RenderPipeline>,
+}
+
+impl Drop for CountedPass<'_> {
+    fn drop(&mut self) {
+        if let Some(pipeline) = self.empty_draw.take() {
+            self.set_pipeline(&pipeline);
+            self.draw(0..3, 0..1);
+        }
+    }
 }
 
 impl CountedPass<'_> {
@@ -348,6 +365,7 @@ impl CountedPass<'_> {
     }
 
     pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.empty_draw = None;
         bump(&mut self.work.draws);
         self.pass.draw(vertices, instances);
     }
@@ -359,6 +377,7 @@ impl CountedPass<'_> {
         instances: Range<u32>,
     ) {
         bump(&mut self.work.draws);
+        self.empty_draw = None;
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 }

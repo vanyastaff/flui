@@ -254,6 +254,10 @@ impl FramePainter {
         self.replay
             .finish_external_frame(self.resources.layer_texture_pool_mut());
         self.end_frame_maintenance();
+        // A frame that unwound or failed before its replay read the texture
+        // creations leaves them here; they are this frame's, so the next
+        // frame must not report them as its own.
+        let _unreported = self.resources.take_texture_creations();
         if !self.current_segment.has_retained_capacity()
             && let Some(recycled) = self.segment_pool.take_warm_segment()
         {

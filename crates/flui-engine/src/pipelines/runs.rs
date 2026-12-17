@@ -148,12 +148,17 @@ impl RunPipelines {
 
 /// The seeding draw of a four-sample pass that loads (ADR-0454 §3): a
 /// full-attachment triangle that copies the target's image into every
-/// sample, built at four samples only.
+/// sample, built at four samples only, and the draw that writes no fragment,
+/// which a four-sample pass that drew nothing else ends with so that it never
+/// resolves without a draw (gfx-rs/wgpu#11415).
 #[derive(Clone)]
 pub(crate) struct SampleSeed {
     /// Group 0: the scratch copy of the image, read with `textureLoad`.
     pub(crate) layout: wgpu::BindGroupLayout,
     pub(crate) pipeline: wgpu::RenderPipeline,
+    /// A degenerate triangle with every colour write masked off: it binds no
+    /// group and rasterizes no fragment.
+    pub(crate) empty_draw: wgpu::RenderPipeline,
 }
 
 impl SampleSeed {
@@ -210,7 +215,45 @@ impl SampleSeed {
             multiview_mask: None,
             cache: None,
         });
-        Self { layout, pipeline }
+        let empty_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Sample Empty Draw Pipeline Layout"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let empty_draw = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Sample Empty Draw Pipeline"),
+            layout: Some(&empty_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_empty"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_empty"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: Samples::Four.count(),
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            layout,
+            pipeline,
+            empty_draw,
+        }
     }
 }
 

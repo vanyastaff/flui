@@ -32,9 +32,9 @@ pub(crate) enum DeferredPipeline {
     /// The image-shader and fragment-program layouts, with the image-shader
     /// pipelines their constructor builds.
     ImageShaders,
-    /// The run pipelines and the seeding draw of a four-sample pass, with
-    /// the four-sample twins of the shape and gradient pipelines the set
-    /// builds at one sample (ADR-0454 §1).
+    /// The run pipelines, the seeding draw and the empty draw of a four-sample
+    /// pass, with the four-sample twins of the shape and gradient pipelines
+    /// the set builds at one sample (ADR-0454 §1).
     FourSample,
     /// The tessellated shape under this blend mode, in a pass at this count.
     Shape(BlendMode, Samples),
@@ -311,7 +311,7 @@ mod tests {
 
     const FIRST_SET_PIPELINES: u32 = 36;
     const DEFERRED_ENTRIES: usize = 163;
-    const DEFERRED_PIPELINES: u32 = 195;
+    const DEFERRED_PIPELINES: u32 = 196;
     const TWO_SOURCE_ENTRIES: usize = 42;
 
     fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {

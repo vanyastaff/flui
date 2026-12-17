@@ -344,3 +344,568 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         assert!(drawn > 0, "{name}: precondition, the kind draws");
     }
 }
+
+/// The pipelines and resources a pass opener reads, on the test device.
+struct Opener {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    pipelines: crate::pipelines::set::PipelineSet,
+    resources: crate::resources::GpuResources,
+}
+
+fn opener(label: &str) -> Option<Opener> {
+    let (device, queue) = crate::tests::support::try_test_device_and_queue(label)?;
+    let pipelines = crate::pipelines::set::PipelineSet::new(
+        crate::pipelines::PipelineDevice::uncached(&device),
+        FORMAT,
+    );
+    let resources = crate::resources::GpuResources::new(crate::device::domain::DeviceDomain::new(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+    ));
+    Some(Opener {
+        device,
+        queue,
+        pipelines,
+        resources,
+    })
+}
+
+impl Opener {
+    /// Opens a pass with tessellated geometry on `target`, draws nothing in
+    /// it, and answers the count it opened at and the work encoded.
+    fn open_empty(
+        &mut self,
+        target: crate::frame::RenderTarget<'_>,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> (
+        crate::pipelines::variants::Samples,
+        flui_foundation::GpuWork,
+    ) {
+        let mut encoder = FrameEncoder::new(&self.device, None);
+        let samples = {
+            let pass = target
+                .begin_pass(
+                    &mut encoder,
+                    crate::frame::PassGpu {
+                        device: &self.device,
+                        pipelines: &mut self.pipelines,
+                        resources: &mut self.resources,
+                    },
+                    "sample pass test",
+                    crate::frame::TessellatedEdges::Present,
+                    load,
+                )
+                .expect("the pass opens");
+            pass.samples()
+        };
+        let work = encoder.work();
+        self.queue.submit(encoder.finish());
+        (samples, work)
+    }
+}
+
+/// A four-sample pass that clears and draws nothing else ends with one draw,
+/// so it never resolves without a draw (gfx-rs/wgpu#11415), and its resolve
+/// writes the clear colour.
+#[test]
+fn a_four_sample_pass_that_draws_nothing_holds_a_draw() {
+    let Some(mut opener) = opener("an empty four-sample pass") else {
+        return;
+    };
+    let (texture, view) = crate::tests::support::create_sampleable_target(
+        &opener.device,
+        "empty pass target",
+        16,
+        16,
+        FORMAT,
+    );
+    let (samples, work) = opener.open_empty(
+        crate::frame::RenderTarget::sampleable(&view, &texture),
+        wgpu::LoadOp::Clear(wgpu::Color::RED),
+    );
+    assert_eq!(samples, crate::pipelines::variants::Samples::Four);
+    assert_eq!(work.multisample_passes, 1);
+    assert_eq!(work.draws, 1, "the pass holds the draw that writes nothing");
+    let pixels =
+        crate::tests::support::readback_pixels(&opener.device, &opener.queue, &texture, 16, 16);
+    assert!(
+        pixels.iter().all(|pixel| *pixel == [255, 0, 0, 255]),
+        "the resolve writes the clear colour"
+    );
+}
+
+/// A pass that loads on a target with no texture to copy from cannot be
+/// seeded, so it draws at one sample and counts a downgrade.
+#[test]
+fn a_view_only_target_asked_to_load_draws_at_one_sample() {
+    let Some(mut opener) = opener("a view-only target that loads") else {
+        return;
+    };
+    let (_texture, view) = crate::tests::support::create_sampleable_target(
+        &opener.device,
+        "view-only target",
+        16,
+        16,
+        FORMAT,
+    );
+    let (samples, work) = opener.open_empty(
+        crate::frame::RenderTarget::view_only(&view),
+        wgpu::LoadOp::Load,
+    );
+    assert_eq!(samples, crate::pipelines::variants::Samples::One);
+    assert_eq!(work.sample_downgrades, 1);
+    assert_eq!(work.multisample_passes, 0);
+}
+
+/// A target whose attachment is past the cache's 192 MiB draws at one sample
+/// and counts a downgrade, and so does its next pass, with no attachment
+/// created for either.
+#[test]
+fn a_refused_attachment_draws_at_one_sample() {
+    let Some(mut opener) = opener("a refused attachment") else {
+        return;
+    };
+    // 4096 x 4096 x 4 B x 4 samples = 268,435,456 B, past 201,326,592 B.
+    let side = 4096;
+    if opener.device.limits().max_texture_dimension_2d < side {
+        return;
+    }
+    let (texture, view) = crate::tests::support::create_sampleable_target(
+        &opener.device,
+        "large target",
+        side,
+        side,
+        FORMAT,
+    );
+    for pass in 0..2 {
+        let (samples, work) = opener.open_empty(
+            crate::frame::RenderTarget::sampleable(&view, &texture),
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        );
+        assert_eq!(
+            samples,
+            crate::pipelines::variants::Samples::One,
+            "pass {pass}"
+        );
+        assert_eq!(work.sample_downgrades, 1, "pass {pass}");
+        assert_eq!(work.multisample_passes, 0, "pass {pass}");
+        assert_eq!(
+            opener.resources.take_texture_creations(),
+            0,
+            "pass {pass}: a refused attachment is not created"
+        );
+    }
+}
+
+/// The formats a frame renders to draw at four samples; a format whose
+/// guaranteed features lack `MULTISAMPLE_X4` or `MULTISAMPLE_RESOLVE` does
+/// not, and its passes draw at one sample.
+#[test]
+fn a_format_without_four_samples_draws_at_one_sample() {
+    use wgpu::{Features, TextureFormat};
+    for format in [
+        TextureFormat::Rgba8Unorm,
+        TextureFormat::Bgra8Unorm,
+        TextureFormat::Rgba16Float,
+        TextureFormat::Rgb10a2Unorm,
+    ] {
+        assert!(
+            crate::frame::serves_four_samples(format, Features::empty()),
+            "{format:?} resolves four samples"
+        );
+    }
+    assert!(!crate::frame::serves_four_samples(
+        TextureFormat::Rgba32Float,
+        Features::empty()
+    ));
+    assert!(!crate::frame::serves_four_samples(
+        TextureFormat::Rg11b10Ufloat,
+        Features::empty()
+    ));
+    assert!(crate::frame::serves_four_samples(
+        TextureFormat::Rg11b10Ufloat,
+        Features::RG11B10UFLOAT_RENDERABLE
+    ));
+}
+
+/// A painter on the test device whose prepared budget holds `gpu_bytes`.
+fn painter_with_budget(
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
+    gpu_bytes: usize,
+    size: u32,
+) -> FramePainter {
+    let domain = crate::device::domain::DeviceDomain::with_limits(
+        Arc::clone(device),
+        Arc::clone(queue),
+        crate::device::domain::PreparedIrLimits {
+            cost: crate::device::domain::PreparedCost {
+                gpu_bytes,
+                cpu_bytes: 64 * 1024 * 1024,
+                objects: 65_536,
+            },
+            ..Default::default()
+        },
+    );
+    FramePainter::with_domain(domain, FORMAT, (size, size))
+}
+
+/// A 16 px wedge at `x`, in `color`.
+fn wedge_at(painter: &mut FramePainter, x: f64, color: Color) {
+    painter.draw_path(
+        &wedge(Rect::from_ltrb(x, 8.0, x + 16.0, 24.0)),
+        &Paint::fill(color),
+    );
+}
+
+/// A `Multiply` rect: an advanced blend, which ends the segment, so the
+/// path after it draws in a later pass that loads.
+fn break_at(painter: &mut FramePainter, x: f64) {
+    painter.draw_rect(
+        Rect::from_ltrb(x, 40.0, x + 8.0, 48.0),
+        &Paint::fill(Color::rgb(200, 120, 40)).with_blend_mode(BlendMode::Multiply),
+    );
+}
+
+/// Renders one frame of `draw` over `texture` with `load`, and answers the
+/// frame's result and work.
+fn render(
+    painter: &mut FramePainter,
+    texture: &wgpu::Texture,
+    load: wgpu::LoadOp<wgpu::Color>,
+    draw: impl FnOnce(&mut FramePainter),
+) -> (crate::error::Result<()>, flui_foundation::GpuWork) {
+    let device = Arc::clone(painter.device());
+    painter.begin_frame().expect("the frame begins");
+    draw(painter);
+    let mut encoder = FrameEncoder::new(&device, None);
+    let result = painter.render_to_texture_with_load(texture, load, &mut encoder);
+    let work = encoder.work();
+    if result.is_ok() {
+        painter.submit_encoder(encoder).expect("the frame submits");
+    }
+    painter.finish_frame();
+    (result, work)
+}
+
+/// A path drawn before a break keeps its pixels through the resolve of a
+/// later four-sample pass, which is seeded from the image.
+#[test]
+fn a_pass_after_a_break_is_seeded_from_its_image() {
+    let Some((device, queue)) = crate::tests::support::try_test_device_and_queue("a seeded pass")
+    else {
+        return;
+    };
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        FORMAT,
+        (SIZE, SIZE),
+    );
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "seeded target",
+        SIZE,
+        SIZE,
+        FORMAT,
+    );
+    let clear = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+    let (result, _) = render(&mut painter, &texture, clear, |painter| {
+        wedge_at(painter, 8.0, Color::BLUE);
+    });
+    result.expect("the reference renders");
+    let reference = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
+    let (result, work) = render(&mut painter, &texture, clear, |painter| {
+        wedge_at(painter, 8.0, Color::BLUE);
+        break_at(painter, 40.0);
+        wedge_at(painter, 64.0, Color::GREEN);
+    });
+    result.expect("the frame renders");
+    let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
+    assert!(
+        work.multisample_passes >= 2,
+        "precondition: both paths draw at four samples"
+    );
+    assert_eq!(work.sample_downgrades, 0);
+    for y in 0..32 {
+        for x in 0..32 {
+            let index = (y * SIZE + x) as usize;
+            assert_eq!(
+                pixels[index], reference[index],
+                "({x}, {y}): the first path survives the later pass's resolve"
+            );
+        }
+    }
+    assert_ne!(
+        pixels[(16 * SIZE + 72) as usize],
+        [255, 255, 255, 255],
+        "the second path draws"
+    );
+}
+
+/// A frame that loads its root keeps the pixels it was given outside what
+/// it draws: at four samples, seeded from the image, and at one sample
+/// through a view-only target, which counts a downgrade.
+#[test]
+fn a_loaded_root_keeps_its_pixels() {
+    let Some((device, queue)) = crate::tests::support::try_test_device_and_queue("a loaded root")
+    else {
+        return;
+    };
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        FORMAT,
+        (SIZE, SIZE),
+    );
+    let (texture, view) =
+        crate::tests::support::create_sampleable_target(&device, "loaded root", SIZE, SIZE, FORMAT);
+    let pattern = (0..SIZE * SIZE)
+        .flat_map(|i| {
+            let (x, y) = (i % SIZE, i / SIZE);
+            [(x * 2) as u8, (y * 2) as u8, ((x ^ y) * 3) as u8, 255]
+        })
+        .collect::<Vec<u8>>();
+    let write_pattern = || {
+        queue.write_texture(
+            texture.as_image_copy(),
+            &pattern,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE * 4),
+                rows_per_image: Some(SIZE),
+            },
+            wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    let outside_kept = |pixels: &[[u8; 4]], route: &str| {
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if (6..26).contains(&x) && (6..26).contains(&y) {
+                    continue;
+                }
+                let index = (y * SIZE + x) as usize;
+                let at = index * 4;
+                assert_eq!(
+                    pixels[index].as_slice(),
+                    &pattern[at..at + 4],
+                    "{route}: ({x}, {y}) keeps the pattern"
+                );
+            }
+        }
+    };
+
+    write_pattern();
+    let (result, work) = render(&mut painter, &texture, wgpu::LoadOp::Load, |painter| {
+        wedge_at(painter, 8.0, Color::BLUE);
+    });
+    result.expect("the frame renders");
+    assert!(
+        work.multisample_passes > 0,
+        "the path draws at four samples"
+    );
+    assert_eq!(work.sample_downgrades, 0);
+    let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
+    outside_kept(&pixels, "four samples");
+
+    write_pattern();
+    painter.begin_frame().expect("the frame begins");
+    wedge_at(&mut painter, 8.0, Color::BLUE);
+    let mut encoder = FrameEncoder::new(&device, None);
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("the frame renders");
+    let work = encoder.work();
+    painter.submit_encoder(encoder).expect("the frame submits");
+    painter.finish_frame();
+    assert_eq!(
+        work.multisample_passes, 0,
+        "a view-only root cannot be seeded"
+    );
+    assert_eq!(work.sample_downgrades, 1);
+    let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
+    outside_kept(&pixels, "one sample");
+}
+
+/// The seed scratch of a frame's loading passes is reserved against the
+/// prepared budget once, for the one scratch the pool creates: three seeded
+/// passes fit a budget that holds one scratch.
+#[test]
+fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("one seed reservation")
+    else {
+        return;
+    };
+    let side = 256;
+    let scratch = 256 * 256 * 4;
+    let mut painter = painter_with_budget(&device, &queue, 2 * scratch - 1, side);
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "seeded passes",
+        side,
+        side,
+        FORMAT,
+    );
+    let (result, work) = render(&mut painter, &texture, wgpu::LoadOp::Load, |painter| {
+        wedge_at(painter, 8.0, Color::BLUE);
+        break_at(painter, 40.0);
+        wedge_at(painter, 64.0, Color::GREEN);
+        break_at(painter, 96.0);
+        wedge_at(painter, 120.0, Color::RED);
+    });
+    result.expect("three seeded passes share one reserved scratch");
+    assert!(
+        work.multisample_passes >= 3,
+        "precondition: each path's pass draws at four samples"
+    );
+    assert_eq!(work.sample_downgrades, 0);
+}
+
+/// A budget that refuses the seed scratch refuses the frame, as every other
+/// prepared resource does, rather than drawing its paths at one sample.
+#[test]
+fn a_refused_seed_scratch_refuses_the_frame() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("a refused seed scratch")
+    else {
+        return;
+    };
+    let side = 256;
+    let mut painter = painter_with_budget(&device, &queue, 128 * 1024, side);
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "refused seed",
+        side,
+        side,
+        FORMAT,
+    );
+    let (result, work) = render(&mut painter, &texture, wgpu::LoadOp::Load, |painter| {
+        wedge_at(painter, 8.0, Color::BLUE);
+    });
+    assert!(
+        matches!(
+            result,
+            Err(crate::error::Error::PreparedResourceLimit {
+                resource: "GPU payload bytes",
+                ..
+            })
+        ),
+        "the frame is refused: {result:?}"
+    );
+    assert_eq!(work.sample_downgrades, 0, "the refusal is no downgrade");
+}
+
+/// A frame that unwinds after the pool created a texture keeps that creation:
+/// the next frame, which creates nothing, reports none.
+#[test]
+fn a_frame_that_unwinds_keeps_its_texture_creations() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("an unwound frame's creations")
+    else {
+        return;
+    };
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        FORMAT,
+        (SIZE, SIZE),
+    );
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "unwound frame",
+        SIZE,
+        SIZE,
+        FORMAT,
+    );
+    // The loading root's seed scratch is the pool's first creation, and the
+    // subscriber unwinds the frame at the pool's event for it.
+    let unwound = tracing::subscriber::with_default(
+        crate::tests::support::PanicAtEvent {
+            prefix: "Created new texture",
+        },
+        || {
+            flui_foundation::panic::catch(|| {
+                painter.begin_frame().expect("the frame begins");
+                wedge_at(&mut painter, 8.0, Color::BLUE);
+                let mut encoder = FrameEncoder::new(&device, None);
+                let _ =
+                    painter.render_to_texture_with_load(&texture, wgpu::LoadOp::Load, &mut encoder);
+            })
+        },
+    );
+    assert!(
+        unwound.is_err(),
+        "precondition: the frame unwinds at the creation"
+    );
+    painter.finish_frame();
+
+    let (result, work) = render(
+        &mut painter,
+        &texture,
+        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        |painter| {
+            painter.draw_rect(
+                Rect::from_ltrb(8.0, 8.0, 24.0, 24.0),
+                &Paint::fill(Color::RED),
+            );
+        },
+    );
+    result.expect("a path-free frame renders");
+    assert_eq!(
+        work.texture_creations, 0,
+        "the unwound frame's creations are not counted by the next frame"
+    );
+}
+
+/// A frame reports the multisample attachment it creates, the next frame of
+/// the same size reuses it, and after `IDLE_EVICTION_FRAMES` frames that take
+/// none it is dropped, so a path frame creates it again.
+#[test]
+fn a_frame_reports_the_attachment_it_creates_and_the_cache_ages_it_out() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("attachment creations")
+    else {
+        return;
+    };
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        FORMAT,
+        (SIZE, SIZE),
+    );
+    let (texture, _view) =
+        crate::tests::support::create_sampleable_target(&device, "aged target", SIZE, SIZE, FORMAT);
+    let clear = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+    let path_frame = |painter: &mut FramePainter| {
+        let (result, work) = render(painter, &texture, clear, |painter| {
+            wedge_at(painter, 8.0, Color::BLUE);
+        });
+        result.expect("the path frame renders");
+        work.texture_creations
+    };
+    assert_eq!(
+        path_frame(&mut painter),
+        1,
+        "the first path frame creates its attachment"
+    );
+    assert_eq!(
+        path_frame(&mut painter),
+        0,
+        "the next one takes it from the cache"
+    );
+    for _ in 0..crate::resources::sample_attachments::IDLE_EVICTION_FRAMES {
+        painter.begin_frame().expect("an idle frame begins");
+        painter.finish_frame();
+    }
+    assert_eq!(
+        path_frame(&mut painter),
+        1,
+        "an attachment no pass took for the idle frames was dropped"
+    );
+}

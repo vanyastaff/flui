@@ -23,7 +23,8 @@ pub struct GpuWork {
     /// `draw` and `draw_indexed` calls.
     pub draws: u64,
     /// Texture-to-texture copies: a retained frame's blit to the surface, a
-    /// backdrop snapshot, or a destination read.
+    /// backdrop snapshot, a destination read, or the copy of a target's image
+    /// that seeds a four-sample pass which loads it.
     pub texture_copies: u64,
     /// Clip coverage masks resolved; each is also counted in
     /// [`Self::render_passes`].

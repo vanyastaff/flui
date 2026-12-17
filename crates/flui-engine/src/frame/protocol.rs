@@ -549,6 +549,9 @@ impl FrameProtocol {
             draws = recorded.gpu.draws,
             texture_copies = recorded.gpu.texture_copies,
             clip_masks = recorded.gpu.clip_masks,
+            multisample_passes = recorded.gpu.multisample_passes,
+            sample_downgrades = recorded.gpu.sample_downgrades,
+            texture_creations = recorded.gpu.texture_creations,
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;

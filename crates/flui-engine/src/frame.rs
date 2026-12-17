@@ -16,6 +16,8 @@ mod region_cost;
 pub(crate) mod retained_target;
 mod sample_pass;
 
+#[cfg(test)]
+pub(crate) use sample_pass::serves_four_samples;
 pub(crate) use sample_pass::{PassGpu, TessellatedEdges};
 
 /// A content target: the single-sample image drawn content lands in, and its

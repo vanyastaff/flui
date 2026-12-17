@@ -310,6 +310,10 @@ impl DrawBatcher {
                 Err(route) => route,
             };
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint, route);
                 Self::draw_shaded_tessellation(
@@ -461,6 +465,10 @@ impl DrawBatcher {
             }
             // Any other stroke of a rounded rect tessellates.
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
                 Self::draw_shaded_tessellation(
@@ -874,6 +882,10 @@ impl DrawBatcher {
             }
         } else {
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_circle(center, radius, paint);
                 Self::draw_shaded_tessellation(
@@ -951,6 +963,10 @@ impl DrawBatcher {
         // tessellated fill or stroke, whatever the blend mode.
         if Self::shades_with_gradient_pipeline(paint) {
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             let tessellated =
                 self.tessellator
                     .tessellate_ellipse(center, Point::new(rx, ry), paint);
@@ -1062,6 +1078,10 @@ impl DrawBatcher {
         } else {
             let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if let Ok((vertices, indices)) =
                 self.tessellator.tessellate_ellipse(center, radii, paint)
             {
@@ -1210,6 +1230,10 @@ impl DrawBatcher {
                 return;
             }
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             let tessellated =
                 self.tessellator
                     .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint);
@@ -1366,6 +1390,10 @@ impl DrawBatcher {
                 return;
             }
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             match self
                 .tessellator
                 .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint)

@@ -2202,7 +2202,7 @@ fn paint_gradient(canvas: &mut Canvas, rect: Rect<f64>, [from, to]: [Color; 2]) 
     );
 }
 
-/// A small triangle, tessellated rather than drawn supersampled.
+/// A small triangle, tessellated.
 fn paint_triangle(canvas: &mut Canvas, at: Offset<f64>) {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::Path;

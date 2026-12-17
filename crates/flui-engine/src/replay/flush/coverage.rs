@@ -380,7 +380,7 @@ impl GpuReplay {
                         encoder,
                         target,
                         wgpu::LoadOp::Load,
-                    );
+                    )?;
                     continue;
                 }
                 let points = segment.indices
@@ -475,7 +475,7 @@ impl GpuReplay {
                     "Native gradient between coverage operations",
                     edges,
                     wgpu::LoadOp::Load,
-                );
+                )?;
                 let samples = pass.samples();
                 pipelines.ensure_gradient(device, kind, run.blend, samples);
                 pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));

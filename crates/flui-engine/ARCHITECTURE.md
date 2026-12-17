@@ -288,8 +288,8 @@ Three triggers release memory between frames, each on the executor's mutator:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, images not drawn in the last frame; the recording epoch advances. `Critical`: every pool and cache, the glyph atlas, the image atlas, fragment programs and the presentation pipelines |
-| No slot is shown | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | The transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and replay's transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and 3D scenes |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: spare vertex, index and uniform buffers, idle layer targets, the multisample attachments, cached paths, images not drawn in the last frame; the recording epoch advances. `Critical`: every pool and cache, the glyph atlas, the image atlas, fragment programs and the presentation pipelines |
+| No slot is shown | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | The transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the multisample attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and 3D scenes |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient pools |
 
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the

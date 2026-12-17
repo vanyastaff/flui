@@ -632,8 +632,7 @@ fn optimized_fxc_tessellated_clip_readback() {
         } else {
             Color::RED
         };
-        // A mesh reaches the failing Specialized Shape Pipeline directly;
-        // a large filled Path instead detours through supersampled replay.
+        // A mesh reaches the Specialized Shape Pipeline directly.
         canvas.draw_vertices(
             vertices.clone(),
             None,

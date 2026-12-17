@@ -80,7 +80,8 @@ impl GpuReplay {
     }
 
     /// Renders an `AdvancedShapeOp` into the foreground transient the frame
-    /// graph bound to its stage, sized to `op.device_bounds ∩ attachment`,
+    /// graph bound to its stage, sized to the whole pixels of
+    /// `op.device_bounds ∩ attachment`,
     /// and composites it via `flush_advanced_layer`.
     pub(crate) fn flush_advanced_shape(
         &mut self,
@@ -121,13 +122,15 @@ impl GpuReplay {
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;
 
-        let att_rect = flui_foundation::geometry::Rect::from_xywh(
-            self.attachment_origin.x as f64,
-            self.attachment_origin.y as f64,
-            f64::from(viewport_size.0),
-            f64::from(viewport_size.1),
+        // The composite covers every pixel of the foreground, whose integer
+        // bounds hold the shape's edge pixels: the shape's own fractional
+        // bounds would leave out an edge pixel whose centre lies outside them.
+        let draw_bounds = flui_foundation::geometry::Rect::from_xywh(
+            tight_origin.x as f64,
+            tight_origin.y as f64,
+            f64::from(tight_dim.0),
+            f64::from(tight_dim.1),
         );
-        let draw_bounds = op.device_bounds.intersect(&att_rect).unwrap_or(att_rect);
         let blend_op = AdvancedBlendOp {
             foreground: &foreground.view,
             foreground_sampling: wgpu::FilterMode::Nearest,
@@ -135,14 +138,8 @@ impl GpuReplay {
             device_bounds: draw_bounds,
             opacity: 1.0,
             tint: [1.0, 1.0, 1.0],
-            src_uv_min: [
-                ((draw_bounds.left() - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32,
-                ((draw_bounds.top() - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32,
-            ],
-            src_uv_max: [
-                ((draw_bounds.right() - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32,
-                ((draw_bounds.bottom() - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32,
-            ],
+            src_uv_min: [0.0, 0.0],
+            src_uv_max: [1.0, 1.0],
             clip: None,
         };
         let prepared = fg_result.and_then(|()| {
