@@ -226,9 +226,8 @@ fn glyph_byte_len(width: u32, height: u32, content: GlyphContent) -> Option<usiz
 /// # Contract
 ///
 /// - **Deterministic:** equal keys rasterize to equal images, however often
-///   and in whatever order. The atlas re-rasterizes live keys when a page
-///   grows and uploads into the slot the first image sized; an image of
-///   another size or content is not uploaded.
+///   and in whatever order. The atlas asks for a key again only after it
+///   evicted it; a page that grows copies the texels it holds.
 /// - Images preserve the validated byte layout enforced by [`GlyphImage::try_new`].
 /// - An empty glyph (a space) is `Some` with zero `width` or `height`.
 /// - `None`: this rasterizer cannot draw the key (an unknown face or

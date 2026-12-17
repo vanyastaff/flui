@@ -43,10 +43,17 @@ impl RunKey {
     /// rasterizes no bitmap per colour (ADR-0471 §2). Every route keys a
     /// glyph through this, so a colour glyph paints the same foreground on
     /// the grid and in a distance field.
+    ///
+    /// The foreground is `color` made opaque. A renderer multiplies a colour
+    /// glyph's image by its fill's alpha, as FLUI's does, so an alpha kept in
+    /// the key would weigh the foreground layers twice, and a text shadow's
+    /// silhouette, which reads the image's alpha alone, would thin where they
+    /// are; a fade would also rasterize a bitmap per step.
     #[must_use]
     pub fn colr_foreground(self, key: GlyphKey, color: Color) -> GlyphKey {
         if self.has_colr {
-            key.with_foreground(color.to_rgba8())
+            let [red, green, blue, _] = color.to_rgba8();
+            key.with_foreground([red, green, blue, u8::MAX])
         } else {
             key
         }

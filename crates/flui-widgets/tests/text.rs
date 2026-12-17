@@ -377,7 +377,7 @@ pub(crate) fn the_system_text_scale_grows_each_span_once() {
                 let key = registry.prepare_run(&run).expect("real text face");
                 sizes.extend(
                     run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
-                        .map(|_| run.font_size()),
+                        .map(|glyph| glyph.key.size()),
                 );
             }
         }

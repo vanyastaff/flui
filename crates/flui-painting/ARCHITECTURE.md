@@ -280,7 +280,7 @@ use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
 glyph id, the size rounded to `GlyphKey::SIZE_STEP` (a quarter pixel, so a font size
 animated through layout rasterizes once per step, not once per frame,
 `a_font_size_animation_rasterizes_one_glyph_per_size_step` in flui-engine), an interned
-variation instance, a `COLR` foreground (the run's resolved colour, set by
+variation instance, a `COLR` foreground (the run's resolved colour made opaque, set by
 `RunKey::colr_foreground` on every route, `a_colr_foreground_glyph_paints_in_its_runs_colour`
 in flui-engine), a horizontal
 quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random

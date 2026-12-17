@@ -124,7 +124,7 @@ fn painted_text_style(painted: &DrawList, text: &str) -> (Color, f32) {
             .placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
             .next()
             .expect("painted glyph");
-        return (glyph.color.unwrap_or(*color), run.font_size());
+        return (glyph.color.unwrap_or(*color), glyph.key.size());
     }
     panic!("`{text}` was never painted");
 }

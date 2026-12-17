@@ -8,7 +8,8 @@
 
 - **`flui-engine`**: a `COLR` glyph whose layers paint the foreground colour draws in its run's
   colour (the span's, or the paragraph's where the span has none) on the device grid and under a
-  rotation or zoom, where it drew grey
+  rotation or zoom, where it drew grey; a translucent colour weighs it once, as it weighs a
+  rectangle
   ([ADR-0471](/docs/adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)).
 - **`flui-painting`**: a colour bitmap strike drawn smaller than its size (a 136 ppem emoji at
   16 px) averages every texel each pixel covers, where four bilinear taps aliased.

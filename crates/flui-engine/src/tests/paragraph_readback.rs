@@ -1404,9 +1404,18 @@ fn colrv1_scaled_color_glyph_filters_premultiplied_without_dark_edge_halo() {
 /// A `COLR` glyph that paints `CPAL` index `0xFFFF` paints in its run's
 /// resolved colour (ADR-0471 §2): the span's colour, or the paragraph's
 /// where the span has none, on the device grid at rest and in a distance
-/// field under a rotation. A key without the foreground draws it grey.
+/// field under a rotation. A key without the foreground draws it grey. A
+/// translucent colour weighs the glyph once, as it weighs a rectangle: a
+/// foreground keyed with its alpha would be weighed again by the draw.
 #[test]
 fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
+    use flui_foundation::geometry::Rect;
+    use flui_painting::paint::Paint;
+
+    // The glyph draws left of this column; a rectangle of the colour it
+    // should paint in, right of it.
+    const REFERENCE_LEFT: f64 = 200.0;
+
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -1414,17 +1423,31 @@ fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
     fonts
         .register_font(flui_painting::testing::colrv1_foreground_font())
         .expect("the generated COLRv1 foreground font registers");
-    let paragraph_colour = Color::rgb(0, 160, 0);
-    let span_colour = Color::rgb(0, 0, 255);
-    // (row, span colour, rotation in radians: 0 rests on the grid)
-    let rows: [(&str, Option<Color>, f64); 4] = [
-        ("grid, the span's colour", Some(span_colour), 0.0),
-        ("grid, the paragraph's colour", None, 0.0),
-        ("field, the span's colour", Some(span_colour), 0.3),
-        ("field, the paragraph's colour", None, 0.3),
+    let green = Color::rgb(0, 160, 0);
+    let blue = Color::rgb(0, 0, 255);
+    let translucent_blue = Color::rgba(0, 0, 255, 128);
+    // (row, span colour, paragraph colour, rotation in radians: 0 rests on
+    // the grid)
+    let rows: [(&str, Option<Color>, Color, f64); 6] = [
+        ("grid, the span's colour", Some(blue), green, 0.0),
+        ("grid, the paragraph's colour", None, green, 0.0),
+        (
+            "grid, a translucent paragraph colour",
+            None,
+            translucent_blue,
+            0.0,
+        ),
+        ("field, the span's colour", Some(blue), green, 0.3),
+        ("field, the paragraph's colour", None, green, 0.3),
+        (
+            "field, a translucent span colour",
+            Some(translucent_blue),
+            green,
+            0.3,
+        ),
     ];
     let mut failed = Vec::new();
-    for (row, span, rotation) in rows {
+    for (row, span, paragraph_colour, rotation) in rows {
         // The root's colour is the paragraph's, which the paint passes
         // beside the runs; a child span's own colour is its run's.
         let root = TextStyle::new()
@@ -1448,7 +1471,12 @@ fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
                 .all(|run| run.color() == span && run.glyphs().iter().all(|glyph| glyph.id == 1)),
             "{row}: precondition: the run is the generated font's 'A' in the span's colour"
         );
+        let resolved = span.unwrap_or(paragraph_colour);
         let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_ltrb(REFERENCE_LEFT, 10.0, REFERENCE_LEFT + 40.0, 50.0),
+            &Paint::fill(resolved),
+        );
         canvas.translate(64.0, 40.0);
         canvas.rotate(rotation);
         canvas.draw_paragraph(&paragraph, Offset::ZERO, paragraph_colour);
@@ -1458,9 +1486,9 @@ fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
             .render_scene(&builder.build(), WIDE)
             .expect("the COLR paragraph renders");
 
-        let want = span.unwrap_or(paragraph_colour).to_rgba8();
+        let want = pixel(&pixels, 220, 30);
         let near = |p: [u8; 4], c: [u8; 4]| (0..3).all(|i| p[i].abs_diff(c[i]) <= 24);
-        let painted = ink_in(&pixels, 0.0..f64::from(WIDE.1), everywhere(), inked)
+        let painted = ink_in(&pixels, 0.0..f64::from(WIDE.1), 0.0..REFERENCE_LEFT, inked)
             .into_iter()
             .map(|(x, y)| pixel(&pixels, x, y))
             .collect::<Vec<[u8; 4]>>();
@@ -1471,7 +1499,8 @@ fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
             .count();
         if in_colour < 400 || in_grey > 0 {
             failed.push(format!(
-                "{row}: {in_colour} pixels in {want:?}, {in_grey} in the grey default"
+                "{row}: {in_colour} of {} inked pixels near the rectangle's {want:?}, {in_grey} in the grey default",
+                painted.len()
             ));
         }
     }
