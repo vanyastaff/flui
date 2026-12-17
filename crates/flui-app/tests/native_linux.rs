@@ -6,9 +6,9 @@
 //! or the scripted Wayland compositor of `flui-native`'s testing kit) and runs
 //! the application in a child process of this binary whose session names only
 //! that server. The child opens its main window, quits once the window paints
-//! its first frame (or, told so, after a span with a still or an animating
-//! window), and reports the host `current_platform` started, which it reads
-//! from that function's own diagnostic. The case checks the child exited
+//! its first frame (or, told so, after a span or once its input closes, with a
+//! still or an animating window), and reports the host `current_platform`
+//! started, which it reads from that function's own diagnostic. The case checks the child exited
 //! cleanly on the expected host.
 //!
 //! A missing Weston or Xvfb skips the case, and fails it where
@@ -127,6 +127,23 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
 /// timeout sleeps a thousand times.
 const IDLE_WAKEUPS_PER_SECOND: u64 = 25;
 
+/// The kernel's name for the engine's pipeline warm-up thread:
+/// `flui-pipeline-warmup` cut to the 15 bytes a thread name keeps.
+const WARMUP_THREAD: &str = "flui-pipeline-w";
+
+/// How long the warm-up thread neither runs nor sleeps before the case counts
+/// its work done: longer than one pipeline, each of which it spends CPU time
+/// compiling.
+const WARMUP_STILL: Duration = Duration::from_secs(1);
+
+/// The longest the case waits for the warm-up thread to go still. Past it the
+/// quiet span is measured anyway, and a warm-up that never ends fails it.
+const WARMUP_BUDGET: Duration = Duration::from_secs(60);
+
+/// Set in the child's environment: the application quits once its standard
+/// input closes, which the child waits for in one blocking read.
+const QUIT_AT_EOF: &str = "FLUI_NATIVE_LINUX_QUIT_AT_EOF";
+
 /// An application whose still window the compositor maps, focuses, hovers,
 /// suspends and shows again draws its first frame and no other, and once
 /// nothing happens its threads sleep. A real compositor tells the surface its
@@ -135,6 +152,11 @@ const IDLE_WAKEUPS_PER_SECOND: u64 = 25;
 /// frame drawn for it would be the same pixels. Fails when a window shown
 /// again repaints its tree (a restored presentation re-dirtying its root), or
 /// when the idle loop wakes on a timer.
+///
+/// The window's first frame starts the engine's warm-up of every pipeline its
+/// format may draw with (ADR-0420 §2), seconds of compiling on lavapipe that
+/// end on their own; the quiet span starts once the warm-up thread has gone
+/// still, so it measures the application with nothing left to do.
 pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     use flui_native::testing::wayland_compositor::{
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
@@ -142,9 +164,9 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
 
     let lavapipe = lavapipe();
     let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
-    let child = spawn_child(&[
+    let mut child = spawn_child(&[
         ("WAYLAND_DISPLAY", path_text(compositor.socket())),
-        (QUIT_AFTER, "15000"),
+        (QUIT_AT_EOF, "1"),
         (STILL, "1"),
         ("WGPU_BACKEND", "vulkan"),
         ("VK_DRIVER_FILES", lavapipe),
@@ -172,6 +194,7 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
         std::thread::sleep(Duration::from_millis(300));
     }
     std::thread::sleep(Duration::from_secs(1));
+    let warmed_in = wait_until_still(child.id(), WARMUP_THREAD);
     let quiet = Duration::from_secs(2);
     let before = ThreadSwitches::of(child.id());
     std::thread::sleep(quiet);
@@ -179,6 +202,8 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     let wakeups: u64 = woke.iter().map(|sleeps| sleeps.count).sum();
     let by_thread: Vec<String> = woke.iter().map(ThreadSleeps::to_string).collect();
     let heard = compositor.heard();
+    // The child quits once its input closes.
+    drop(child.stdin.take());
     let output = finish_child(child, CHILD_BUDGET);
     assert_host(&output, "Wayland");
     assert_eq!(
@@ -188,9 +213,28 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     );
     assert!(
         wakeups <= IDLE_WAKEUPS_PER_SECOND * quiet.as_secs(),
-        "the idle application woke {wakeups} times in {quiet:?}, by thread: {by_thread:?}\n{}",
+        "the idle application woke {wakeups} times in {quiet:?}, by thread: {by_thread:?} \
+         (the warm-up went still {warmed_in:?} after the steps, of {WARMUP_BUDGET:?})\n{}",
         describe(&output)
     );
+}
+
+/// Waits until every thread of process `pid` named `name` has neither run nor
+/// slept for [`WARMUP_STILL`], bounded by [`WARMUP_BUDGET`], and answers how
+/// long that took. A process with no such thread waits the still span alone.
+fn wait_until_still(pid: u32, name: &str) -> Duration {
+    let started = Instant::now();
+    let mut last = ThreadSwitches::of(pid).activity_of(name);
+    let mut since = Instant::now();
+    while since.elapsed() < WARMUP_STILL && started.elapsed() < WARMUP_BUDGET {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = ThreadSwitches::of(pid).activity_of(name);
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+    }
+    started.elapsed()
 }
 
 /// The threads of a process by thread id, each with how many times it gave up
@@ -203,6 +247,8 @@ struct ThreadSleeps {
     name: String,
     count: u64,
     sleeps_in: String,
+    /// The CPU time the thread has used, in clock ticks (`utime` and `stime`).
+    cpu_ticks: u64,
 }
 
 impl std::fmt::Display for ThreadSleeps {
@@ -224,15 +270,33 @@ impl ThreadSwitches {
                         line.strip_prefix("voluntary_ctxt_switches:")
                             .and_then(|count| count.trim().parse::<u64>().ok())
                     })?;
+                    // `stat` names the thread in parentheses, and its fields
+                    // after them start at the third: `utime` is the 14th and
+                    // `stime` the 15th.
+                    let stat = read("stat")?;
+                    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+                    let ticks = |field: usize| fields.get(field - 3)?.parse::<u64>().ok();
                     let sleeps = ThreadSleeps {
                         name: read("comm")?.trim_end().to_owned(),
                         count,
                         sleeps_in: read("wchan").unwrap_or_default(),
+                        cpu_ticks: ticks(14)?.saturating_add(ticks(15)?),
                     };
                     Some((id, sleeps))
                 })
                 .collect(),
         )
+    }
+
+    /// The sleeps and CPU time of each thread named `name`, by thread id:
+    /// equal for two readings when none of those threads ran or slept
+    /// between them.
+    fn activity_of(&self, name: &str) -> Vec<(u32, u64, u64)> {
+        self.0
+            .iter()
+            .filter(|(_, sleeps)| sleeps.name == name)
+            .map(|(id, sleeps)| (*id, sleeps.count, sleeps.cpu_ticks))
+            .collect()
     }
 
     /// The threads that slept since `before`, each with how many times; a
@@ -286,6 +350,7 @@ pub(crate) fn child() {
         .ok()
         .and_then(|millis| millis.parse::<u64>().ok())
         .map(Duration::from_millis);
+    let quits_at_eof = std::env::var_os(QUIT_AT_EOF).is_some();
     let (result, log) = flui_testing::log_capture::capture(|| {
         let application = Application::new()
             .config(AppConfig::new().title("native linux"))
@@ -299,6 +364,18 @@ pub(crate) fn child() {
                     let handle = handle.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(delay);
+                        handle
+                            .request_quit()
+                            .expect("the application accepts the quit while it runs");
+                    });
+                }
+                if quits_at_eof {
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        // One read that returns at the end of the input, or
+                        // fails once the parent has gone: the quit is due
+                        // either way.
+                        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
                         handle
                             .request_quit()
                             .expect("the application accepts the quit while it runs");
@@ -339,6 +416,7 @@ fn spawn_child(session: &[(&str, &str)]) -> Child {
     command
         .args([CHILD_CASE, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for variable in SESSION_VARIABLES {
