@@ -412,13 +412,28 @@ fn a_poisoned_node_is_skipped_when_a_sibling_repaints_its_boundary() {
 /// is not retried for it; the descendant, left out of the frame, keeps its flag, so its later
 /// marks ask for no frame.
 ///
-/// Fails against a retry on `needs_paint` alone, which every mark below the node sets.
+/// The descendant painted before the node panicked, so its first mark finds it clean and reaches
+/// the node. Fails against a retry on `needs_paint` alone, which every mark below the node sets.
 #[test]
 fn a_descendants_mark_does_not_retry_a_poisoned_node() {
-    let switches = Switches::armed();
+    let switches = Switches::default();
     let mut run = trip_beside_a_sibling(&switches);
+    let trip = run.id("trip");
     let inside = run.id("inside");
+    switches.arm(true);
+    run.owner_mut().mark_needs_paint(trip);
+    frame(&mut run);
+    assert_eq!(
+        switches.paints(),
+        2,
+        "premise: the node painted, then panicked"
+    );
+
     run.owner_mut().mark_needs_paint(inside);
+    assert!(
+        !run.is_clean(),
+        "premise: the clean descendant's mark asks for a frame"
+    );
     frame(&mut run);
     for _ in 0..60 {
         run.owner_mut().mark_needs_paint(inside);
@@ -430,7 +445,7 @@ fn a_descendants_mark_does_not_retry_a_poisoned_node() {
     }
     assert_eq!(
         switches.paints(),
-        1,
+        2,
         "a descendant's mark does not retry the node"
     );
     assert_eq!(run.paint_panics().len(), 1);
