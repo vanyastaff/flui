@@ -126,7 +126,7 @@ impl CaughtPaints {
         owner
             .paint_poison
             .commit(with(PassPaint::Caught), with(PassPaint::Recovered), |id| {
-                changed.push(id)
+                changed.push(id);
             });
         for report in self.reports.drain(..) {
             owner.paint_panics.push(report);

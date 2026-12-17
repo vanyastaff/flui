@@ -72,12 +72,11 @@ impl tracing::Subscriber for PanicsOnce {
             }
             Trigger::SpanOpens(_) => false,
         };
-        if fires && self.fires() {
-            panic!(
-                "a subscriber that cannot report {:?}",
-                event.metadata().name()
-            );
-        }
+        assert!(
+            !(fires && self.fires()),
+            "a subscriber that cannot report {:?}",
+            event.metadata().name()
+        );
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
