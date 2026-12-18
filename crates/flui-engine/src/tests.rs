@@ -38,6 +38,8 @@ mod compositing_readback;
 #[cfg(feature = "testing")]
 mod cubic_resample_readback;
 #[cfg(feature = "testing")]
+mod elliptical_stroke_readback;
+#[cfg(feature = "testing")]
 mod fragment_program_readback;
 #[cfg(feature = "testing")]
 mod glyph_atlas_growth_readback;

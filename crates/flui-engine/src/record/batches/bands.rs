@@ -16,7 +16,7 @@ use flui_painting::{
 use super::{
     super::{
         command_ir::{DrawRun, DrawSegment},
-        state_stack::GpuStateStack,
+        state_stack::{Fitted, GpuStateStack},
     },
     DrawBatcher, RecordTarget,
 };
@@ -79,24 +79,69 @@ pub(super) fn solid_source_over(paint: &Paint) -> bool {
         && !DrawBatcher::shades_with_gradient_pipeline(paint)
 }
 
-/// The outer box of a stroke of `rrect` whose ink is a concentric band of
-/// the stroke's width: a solid `SrcOver` stroke, not dashed, of a positive
-/// width, on circular corners that are all rounded or meet in a round join,
-/// so the stroke's outer edge is the box inflated by half the width with
-/// each radius `r + w/2`. `None` for any other stroke.
-pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
+/// The width of a stroke of `rrect` whose ink is every point within half the
+/// width of its contour, which a distance field draws exactly: a solid
+/// `SrcOver` stroke, not dashed, of a positive width, on corners that are all
+/// rounded on both axes or meet in a round join. A square corner under a
+/// miter or bevel join has ink the distance does not reach. `None` for any
+/// other stroke.
+pub(super) fn contour_stroke_width(rrect: &RRect, paint: &Paint) -> Option<f64> {
     let rrect = rrect.normalized();
     let width = paint.stroke_width;
     if paint.style != PaintStyle::Stroke
         || !solid_source_over(paint)
         || paint.dash_pattern.is_some()
         || !(width.is_finite() && width > 0.0)
-        || !crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect))
     {
         return None;
     }
-    let rounded = corners(&rrect).into_iter().all(|radius| radius.x > 0.0);
-    (rounded || paint.stroke_join == StrokeJoin::Round).then(|| rrect.inflate(width * 0.5))
+    let rounded = corners(&rrect)
+        .into_iter()
+        .all(|radius| radius.x > 0.0 && radius.y > 0.0);
+    (rounded || paint.stroke_join == StrokeJoin::Round).then_some(width)
+}
+
+/// The outer box of a stroke of `rrect` whose ink is a concentric band of
+/// the stroke's width: a [`contour_stroke_width`] stroke on circular corners,
+/// so the stroke's outer edge is the box inflated by half the width with
+/// each radius `r + w/2`. `None` for any other stroke.
+pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
+    let rrect = rrect.normalized();
+    let width = contour_stroke_width(&rrect, paint)?;
+    crate::record::instancing::is_direct_circular_box(rrect.rect, corners(&rrect))
+        .then(|| rrect.inflate(width * 0.5))
+}
+
+/// The device scale on each axis of the grid a [`GpuStateStack::fit_ring`]
+/// result was fitted on.
+pub(super) fn grid_scale(state: &GpuStateStack) -> [f64; 2] {
+    state
+        .ctm()
+        .pixel_frame()
+        .expect("BUG: a fitted ring is fitted on a Direct grid")
+        .scale()
+}
+
+/// The sides of the fitted ring `outer` less `inner`, `[left, top, right,
+/// bottom]` in local units, on a grid of device `scale`.
+pub(super) fn fitted_local_insets(scale: [f64; 2], outer: &Fitted, inner: &Fitted) -> [f64; 4] {
+    let (outer, inner) = (outer.device(), inner.device());
+    [
+        (inner.left() - outer.left()) / scale[0],
+        (inner.top() - outer.top()) / scale[1],
+        (outer.right() - inner.right()) / scale[0],
+        (outer.bottom() - inner.bottom()) / scale[1],
+    ]
+}
+
+/// The one width the four `insets` share, `None` when fitting left them
+/// different.
+pub(super) fn uniform_inset(insets: [f64; 4]) -> Option<f64> {
+    let width = insets[0];
+    insets
+        .iter()
+        .all(|&inset| (inset - width).abs() <= 1e-6 * width.max(1.0))
+        .then_some(width)
 }
 
 impl DrawBatcher {
@@ -123,25 +168,12 @@ impl DrawBatcher {
         let color: Color = paint.color;
         let instance = match state.fit_ring(outer.rect, inner_rect) {
             Ok((fitted_outer, fitted_inner)) => {
-                let scale = state
-                    .ctm()
-                    .pixel_frame()
-                    .expect("BUG: a fitted ring is fitted on a Direct grid")
-                    .scale();
-                let (device_outer, device_inner) = (fitted_outer.device(), fitted_inner.device());
-                let local_insets = [
-                    (device_inner.left() - device_outer.left()) / scale[0],
-                    (device_inner.top() - device_outer.top()) / scale[1],
-                    (device_outer.right() - device_inner.right()) / scale[0],
-                    (device_outer.bottom() - device_inner.bottom()) / scale[1],
-                ];
-                let fitted_width = local_insets[0];
-                if !local_insets
-                    .iter()
-                    .all(|&inset| (inset - fitted_width).abs() <= 1e-6 * fitted_width.max(1.0))
-                {
+                let scale = grid_scale(state);
+                let Some(fitted_width) =
+                    uniform_inset(fitted_local_insets(scale, &fitted_outer, &fitted_inner))
+                else {
                     return false;
-                }
+                };
                 let placement =
                     crate::record::instancing::FittedPlacement::new(&fitted_outer, scale);
                 let band_units = fitted_width * placement.radius_scale();

@@ -55,7 +55,10 @@ impl super::FramePainter {
     /// circular and no longer than half the shorter side, and as an
     /// `EllipticalRectInstance` otherwise; the SDF evaluator in
     /// `rect_instanced.wgsl` or `rect_elliptical.wgsl` cuts the rounded
-    /// boundary in the fragment shader, so no tessellation is needed.
+    /// boundary in the fragment shader, so no tessellation is needed. A solid
+    /// `SrcOver` stroke takes the same instances: a `RectInstance` band on
+    /// circular corners, an `EllipticalRectInstance` on any other corners
+    /// that are all rounded or under a round join (ADR-0427 §1).
     pub(crate) fn draw_rrect(
         &mut self,
         rrect: flui_foundation::geometry::RRect,
@@ -187,10 +190,11 @@ impl super::FramePainter {
 
     /// Draw a double rounded rectangle (annular ring / bordered shape).
     ///
-    /// Renders the area between `outer` and `inner` rounded rectangles.
-    /// Typical use: a border or ring where `inner` carves out the fill.
-    /// Both shapes must be coaxial (same center); the behaviour is undefined
-    /// if `inner` extends beyond `outer`.
+    /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
+    /// is the outer one's concentric band on circular corners is a
+    /// `RectInstance`; one whose inner shape provably nests in the outer one
+    /// is an `EllipticalRectInstance`; any other ring tessellates the
+    /// difference (ADR-0427 §1).
     pub(crate) fn draw_drrect(
         &mut self,
         outer: flui_foundation::geometry::RRect,

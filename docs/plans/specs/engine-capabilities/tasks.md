@@ -78,7 +78,7 @@
 | T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | не начата | нет |
 | T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
-| T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
+| T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) §1) | сделана: тесты `elliptical_stroke_readback.rs` | нет |
 
 Порядок задач задаёт раздел «Программа по направлениям». Задача, начатая до него (T1 в
 сессии, которая его строит), доводится до конца и проверяется заново, когда до её направления
@@ -1742,3 +1742,21 @@
   записью в `docs/gaps.md`. Запись `docs/gaps.md:811` закрывается.
 - **Проверка:** readback штриха и рамки с четырьмя независимыми эллиптическими углами под
   поворотом и неравным масштабом против эталона контура (AGENTS.md, «Review guidelines»).
+- **Сделано:** `EllipticalRectInstance` (148 байт) рисует заливку, штрих по центру контура и
+  вложенное кольцо как покрытие ближнего края минус покрытие дальнего; поле эллиптического угла
+  стало евклидовым расстоянием по обе стороны контура (`ellipseNearestPoint`, касательная к дуге
+  рядом с узким углом). Маршрут в `record/batches/elliptical_rings.rs`; решение в ADR-0427 §1.
+  - Тесты `elliptical_stroke_readback.rs` сверяют каждый пиксель с точным контуром в `f64` при
+    четырёх фазах, прямо, под неравным масштабом сетки, под поворотом и под поворотом с неравным
+    масштабом: `an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`,
+    `an_elliptical_border_is_the_outer_box_less_the_inner_one`,
+    `a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`. Допуски и их
+    вывод названы в тесте.
+  - `elliptical_strokes_and_nested_rings_draw_as_one_instance` держит, что уходит с тесселяции:
+    штрих со всеми скруглёнными углами или с круглым стыком, вложенное кольцо; квадратный угол
+    под митрой и невложенное кольцо остаются контуром.
+  - Суперэллипс с эллиптическими углами остаётся контуром: запись ADR-0427 §1 в `docs/gaps.md`.
+  - Ловушка: окрестность острого угла (квадратный угол кольца, угол отверстия штриха) покрыта
+    одной дистанцией, а не площадью → `SHARP_TOLERANCE` в `elliptical_stroke_readback.rs`.
+  - Ловушка: `rrect_strictly_nests` консервативна, и кольцо, которое она не признаёт
+    вложенным, уходит в тесселяцию → `elliptical_strokes_and_nested_rings_draw_as_one_instance`.

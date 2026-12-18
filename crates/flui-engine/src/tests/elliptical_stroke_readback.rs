@@ -1,0 +1,809 @@
+//! GPU readback of strokes and `draw_drrect` rings of rounded boxes whose
+//! corners are ellipses, which one `EllipticalRectInstance` draws (ADR-0427
+//! §1), against the contour computed here in `f64`: every pixel of the target
+//! at four pixel phases, upright on the device grid, upright under a
+//! non-uniform grid scale, turned, and turned under a non-uniform scale, with
+//! four independent corners, one of them square.
+//!
+//! The oracle is the exact shape: a stroke is every point within half its
+//! width of the contour, measured by the Euclidean distance to the four sides
+//! and the four quarter ellipses; a ring is the outer box less the inner one.
+//! It covers each pixel by 16 x 16 samples.
+
+use std::{fmt::Write as _, sync::Arc};
+
+use flui_foundation::geometry::{Offset, RRect, Radius, Rect};
+use flui_painting::{
+    paint::{Paint, StrokeJoin},
+    styling::Color,
+};
+use glam::{DAffine2, DVec2, dvec2};
+
+use crate::painter::FramePainter;
+
+const SIDE: u32 = 160;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Samples of the oracle across each axis of a pixel.
+const ORACLE_GRID: u32 = 16;
+/// Levels of 255 a pixel may differ from the oracle. The shader's edge is a
+/// smoothstep one device pixel wide across the distance, the oracle's a box
+/// filter: on a straight edge the two differ by up to 25 levels, and the 256
+/// samples quantize the oracle by 1 more. A pixel that holds a bend of the
+/// edge sharper than itself (the tip of a narrow arc, the crease of a
+/// stroke's inner edge past a corner narrower than half its width) differs
+/// by up to 37, measured. An edge moved by a tenth of a device pixel moves
+/// an upright edge's pixels by 25 levels more; half a pixel, the bar of the
+/// elliptical corner, is 128.
+const TOLERANCE: u8 = 40;
+/// Levels a pixel within `SHARP_REACH` device pixels of a sharp corner's
+/// vertex may differ from the oracle. One distance carries the nearer edge
+/// only, so a pixel centred on a convex vertex covers half of itself where
+/// the corner's area is a quarter, 64 levels, beside the smoothstep's 25:
+/// 79 measured.
+const SHARP_TOLERANCE: u8 = 96;
+const SHARP_REACH: f64 = 1.5;
+
+/// A corner's horizontal and vertical semi-axes; zero is a square corner.
+#[derive(Clone, Copy, Debug)]
+struct Corner {
+    rx: f64,
+    ry: f64,
+}
+
+const fn corner(rx: f64, ry: f64) -> Corner {
+    Corner { rx, ry }
+}
+
+/// A box `[left, top, right, bottom]` whose corners `[tl, tr, br, bl]` are
+/// quarter ellipses, in local units.
+#[derive(Clone, Copy, Debug)]
+struct RoundedBox {
+    edges: [f64; 4],
+    corners: [Corner; 4],
+}
+
+/// The parameter steps over which a quarter arc's distance is scanned for
+/// local minima before each is bisected.
+const ARC_SCAN: u32 = 96;
+
+impl RoundedBox {
+    fn rrect(&self) -> RRect {
+        let [left, top, right, bottom] = self.edges;
+        let radius = |corner: Corner| Radius::new(corner.rx, corner.ry);
+        RRect::from_rect_and_corners(
+            Rect::from_ltrb(left, top, right, bottom),
+            radius(self.corners[0]),
+            radius(self.corners[1]),
+            radius(self.corners[2]),
+            radius(self.corners[3]),
+        )
+    }
+
+    /// The box with each side moved in by `insets` `[left, top, right,
+    /// bottom]`, its corners `corners`.
+    fn inset(&self, insets: [f64; 4], corners: [Corner; 4]) -> Self {
+        let [left, top, right, bottom] = self.edges;
+        Self {
+            edges: [
+                left + insets[0],
+                top + insets[1],
+                right - insets[2],
+                bottom - insets[3],
+            ],
+            corners,
+        }
+    }
+
+    /// The box with each edge `[left, top, right, bottom]` replaced.
+    fn with_edges(&self, edges: [f64; 4]) -> Self {
+        Self { edges, ..*self }
+    }
+
+    /// The corners `[tl, tr, br, bl]`, one zero on either axis square, as
+    /// the engine takes it.
+    fn corners(&self) -> [Corner; 4] {
+        self.corners.map(|arc| {
+            if arc.rx > 0.0 && arc.ry > 0.0 {
+                arc
+            } else {
+                corner(0.0, 0.0)
+            }
+        })
+    }
+
+    /// The vertices of the square corners.
+    fn square_vertices(&self) -> impl Iterator<Item = DVec2> {
+        self.arcs()
+            .into_iter()
+            .filter(|(_, _, arc)| arc.rx == 0.0)
+            .map(|(centre, _, _)| centre)
+    }
+
+    /// Each corner: its ellipse's centre, its outward signs and its semi-axes.
+    fn arcs(&self) -> [(DVec2, DVec2, Corner); 4] {
+        let [left, top, right, bottom] = self.edges;
+        let [tl, tr, br, bl] = self.corners();
+        [
+            (dvec2(left + tl.rx, top + tl.ry), dvec2(-1.0, -1.0), tl),
+            (dvec2(right - tr.rx, top + tr.ry), dvec2(1.0, -1.0), tr),
+            (dvec2(right - br.rx, bottom - br.ry), dvec2(1.0, 1.0), br),
+            (dvec2(left + bl.rx, bottom - bl.ry), dvec2(-1.0, 1.0), bl),
+        ]
+    }
+
+    fn contains(&self, p: DVec2) -> bool {
+        let [left, top, right, bottom] = self.edges;
+        if !(left..=right).contains(&p.x) || !(top..=bottom).contains(&p.y) {
+            return false;
+        }
+        self.arcs().into_iter().all(|(centre, sign, arc)| {
+            let q = (p - centre) * sign;
+            if arc.rx <= 0.0 || arc.ry <= 0.0 || q.x <= 0.0 || q.y <= 0.0 {
+                return true;
+            }
+            (q.x / arc.rx).powi(2) + (q.y / arc.ry).powi(2) <= 1.0
+        })
+    }
+
+    /// The Euclidean distance from `p` to the contour.
+    fn contour_distance(&self, p: DVec2) -> f64 {
+        let [left, top, right, bottom] = self.edges;
+        let [tl, tr, br, bl] = self.corners();
+        let sides = [
+            (dvec2(left + tl.rx, top), dvec2(right - tr.rx, top)),
+            (dvec2(right, top + tr.ry), dvec2(right, bottom - br.ry)),
+            (dvec2(right - br.rx, bottom), dvec2(left + bl.rx, bottom)),
+            (dvec2(left, bottom - bl.ry), dvec2(left, top + tl.ry)),
+        ];
+        let mut nearest = sides
+            .into_iter()
+            .map(|(from, to)| segment_distance(p, from, to))
+            .fold(f64::INFINITY, f64::min);
+        for (centre, sign, arc) in self.arcs() {
+            if arc.rx <= 0.0 || arc.ry <= 0.0 {
+                continue;
+            }
+            // The arc lies in its radius box: no point of it is nearer than
+            // the box.
+            let q = (p - centre) * sign;
+            let outside_box = dvec2(
+                (-q.x).max(q.x - arc.rx).max(0.0),
+                (-q.y).max(q.y - arc.ry).max(0.0),
+            );
+            if outside_box.length() >= nearest {
+                continue;
+            }
+            let arc_distance = if q.x >= 0.0 && q.y >= 0.0 {
+                ellipse_distance(q, arc)
+            } else {
+                quarter_arc_distance(q, arc)
+            };
+            nearest = nearest.min(arc_distance);
+        }
+        nearest
+    }
+}
+
+/// The distance from `q >= 0` to the ellipse with semi-axes `arc`, whose
+/// nearest point to `q` lies in the same quadrant: Eberly's bisection on the
+/// root of the nearest point's equation ("Distance from a Point to an
+/// Ellipse, an Ellipsoid, or a Hyperellipsoid", Geometric Tools, 2013).
+fn ellipse_distance(q: DVec2, arc: Corner) -> f64 {
+    let (major, minor, y0, y1) = if arc.rx >= arc.ry {
+        (arc.rx, arc.ry, q.x, q.y)
+    } else {
+        (arc.ry, arc.rx, q.y, q.x)
+    };
+    if y1 > 0.0 {
+        if y0 == 0.0 {
+            return (y1 - minor).abs();
+        }
+        let (z0, z1) = (y0 / major, y1 / minor);
+        let g = z0 * z0 + z1 * z1 - 1.0;
+        if g == 0.0 {
+            return 0.0;
+        }
+        let ratio = (major / minor).powi(2);
+        let scaled = ratio * z0;
+        let (mut low, mut high) = (z1 - 1.0, if g < 0.0 { 0.0 } else { scaled.hypot(z1) - 1.0 });
+        let mut s = low;
+        for _ in 0..1100 {
+            s = f64::midpoint(low, high);
+            if s == low || s == high {
+                break;
+            }
+            let value = (scaled / (s + ratio)).powi(2) + (z1 / (s + 1.0)).powi(2) - 1.0;
+            if value > 0.0 {
+                low = s;
+            } else if value < 0.0 {
+                high = s;
+            } else {
+                break;
+            }
+        }
+        let (x0, x1) = (ratio * y0 / (s + ratio), y1 / (s + 1.0));
+        return (x0 - y0).hypot(x1 - y1);
+    }
+    let along = major * y0;
+    let spread = major * major - minor * minor;
+    if along < spread {
+        let x = along / spread;
+        (major * x - y0).hypot(minor * (1.0 - x * x).sqrt())
+    } else {
+        (y0 - major).abs()
+    }
+}
+
+fn segment_distance(p: DVec2, from: DVec2, to: DVec2) -> f64 {
+    let along = to - from;
+    let length_squared = along.length_squared();
+    if length_squared == 0.0 {
+        return p.distance(from);
+    }
+    let t = ((p - from).dot(along) / length_squared).clamp(0.0, 1.0);
+    p.distance(from + along * t)
+}
+
+/// The distance from `q` to the arc `(rx cos t, ry sin t)`, `t` in
+/// `[0, pi/2]`: the least over its ends and over every local minimum of the
+/// squared distance, each found by bisecting the sign change of its
+/// derivative.
+fn quarter_arc_distance(q: DVec2, arc: Corner) -> f64 {
+    let (a, b) = (arc.rx, arc.ry);
+    let squared = |t: f64| (dvec2(a * t.cos(), b * t.sin()) - q).length_squared();
+    // Half the derivative of `squared`.
+    let slope = |t: f64| {
+        let (sin, cos) = t.sin_cos();
+        (b * b - a * a) * sin * cos + a * q.x * sin - b * q.y * cos
+    };
+    let end = std::f64::consts::FRAC_PI_2;
+    let mut least = squared(0.0).min(squared(end));
+    let step = end / f64::from(ARC_SCAN);
+    for index in 0..ARC_SCAN {
+        let (mut low, mut high) = (step * f64::from(index), step * f64::from(index + 1));
+        if !(slope(low) < 0.0 && slope(high) >= 0.0) {
+            continue;
+        }
+        for _ in 0..60 {
+            let middle = f64::midpoint(low, high);
+            if slope(middle) < 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        least = least.min(squared(f64::midpoint(low, high)));
+    }
+    least.sqrt()
+}
+
+/// What one instance draws of a rounded box.
+#[derive(Clone, Copy, Debug)]
+enum Ink {
+    /// Every point within half `width` of the contour.
+    Stroke { shape: RoundedBox, width: f64 },
+    /// `outer` less `inner`.
+    Ring {
+        outer: RoundedBox,
+        inner: RoundedBox,
+    },
+}
+
+impl Ink {
+    /// Whether the local point `p` is ink, given the contour distance where
+    /// a stroke needs it.
+    fn covers(&self, p: DVec2) -> bool {
+        match self {
+            Self::Stroke { shape, width } => shape.contour_distance(p) <= width * 0.5,
+            Self::Ring { outer, inner } => outer.contains(p) && !inner.contains(p),
+        }
+    }
+
+    /// Whether every point within `reach` of `p` is ink, or none is;
+    /// `None` when that is not certain.
+    fn firm(&self, p: DVec2, reach: f64) -> Option<bool> {
+        match self {
+            Self::Stroke { shape, width } => {
+                let distance = shape.contour_distance(p);
+                if distance + reach < width * 0.5 {
+                    Some(true)
+                } else if distance - reach > width * 0.5 {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            // No contour within reach: every sample is on the side `p` is.
+            Self::Ring { outer, inner } => (outer.contour_distance(p) > reach
+                && inner.contour_distance(p) > reach)
+                .then(|| self.covers(p)),
+        }
+    }
+
+    /// The vertices of the ink's sharp corners, local: a ring's square
+    /// corners, and the hole's corner inside a square corner of a stroke,
+    /// whose round join leaves its outside round.
+    fn sharp_vertices(&self) -> Vec<DVec2> {
+        match self {
+            Self::Stroke { shape, width } => shape
+                .arcs()
+                .into_iter()
+                .filter(|(_, _, arc)| arc.rx == 0.0)
+                .map(|(vertex, sign, _)| vertex - sign * (width * 0.5))
+                .collect(),
+            Self::Ring { outer, inner } => outer
+                .square_vertices()
+                .chain(inner.square_vertices())
+                .collect(),
+        }
+    }
+
+    fn draw(&self, painter: &mut FramePainter, join: StrokeJoin) {
+        match *self {
+            Self::Stroke { shape, width } => {
+                let mut paint = Paint::stroke(Color::WHITE, width);
+                paint.stroke_join = join;
+                painter.draw_rrect(shape.rrect(), &paint);
+            }
+            Self::Ring { outer, inner } => {
+                painter.draw_drrect(outer.rrect(), inner.rrect(), &Paint::fill(Color::WHITE));
+            }
+        }
+    }
+
+    /// The ink a grid-fitted draw of this one lands as: the stroke's ink box
+    /// and hole, or the ring's two boxes, with every edge on the pixel
+    /// boundary `fit` takes it to (ADR-0425 §4), the corners as recorded.
+    fn fitted(&self, fit: impl Fn([f64; 4]) -> [f64; 4]) -> Self {
+        match *self {
+            Self::Stroke { shape, width } => {
+                let half = width * 0.5;
+                let [left, top, right, bottom] = shape.edges;
+                let ink = fit([left - half, top - half, right + half, bottom + half]);
+                let hole = fit([left + half, top + half, right - half, bottom - half]);
+                let fitted_width = hole[0] - ink[0];
+                let centre = [
+                    ink[0] + fitted_width * 0.5,
+                    ink[1] + fitted_width * 0.5,
+                    ink[2] - fitted_width * 0.5,
+                    ink[3] - fitted_width * 0.5,
+                ];
+                Self::Stroke {
+                    shape: shape.with_edges(centre),
+                    width: fitted_width,
+                }
+            }
+            Self::Ring { outer, inner } => Self::Ring {
+                outer: outer.with_edges(fit(outer.edges)),
+                inner: inner.with_edges(fit(inner.edges)),
+            },
+        }
+    }
+}
+
+/// Where a draw stands: `device = T(centre + phase) * R(angle) * S(scale) *
+/// local`, the painter's operations in that order.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    phase: (f64, f64),
+    angle: f32,
+    scale: (f32, f32),
+}
+
+impl Placement {
+    fn apply(&self, painter: &mut FramePainter) {
+        let centre = f64::from(SIDE) * 0.5;
+        painter.translate(Offset::new(centre + self.phase.0, centre + self.phase.1));
+        painter.rotate(self.angle);
+        painter.scale(self.scale.0, self.scale.1);
+    }
+
+    fn to_device(self) -> DAffine2 {
+        let centre = f64::from(SIDE) * 0.5;
+        DAffine2::from_translation(dvec2(centre + self.phase.0, centre + self.phase.1))
+            * DAffine2::from_angle(f64::from(self.angle))
+            * DAffine2::from_scale(dvec2(f64::from(self.scale.0), f64::from(self.scale.1)))
+    }
+
+    /// An upright placement lands its edges on the grid: each local edge is
+    /// taken to its device boundary and back.
+    fn fit_edges(&self, edges: [f64; 4]) -> [f64; 4] {
+        let to_device = self.to_device();
+        let to_local = to_device.inverse();
+        let fit = |x: f64| (x + 0.5).floor();
+        let near = to_device.transform_point2(dvec2(edges[0], edges[1]));
+        let far = to_device.transform_point2(dvec2(edges[2], edges[3]));
+        let near = to_local.transform_point2(dvec2(fit(near.x), fit(near.y)));
+        let far = to_local.transform_point2(dvec2(fit(far.x), fit(far.y)));
+        [near.x, near.y, far.x, far.y]
+    }
+
+    /// The ink this placement draws: fitted when it is upright.
+    fn drawn(&self, ink: Ink) -> Ink {
+        if self.angle == 0.0 {
+            ink.fitted(|edges| self.fit_edges(edges))
+        } else {
+            ink
+        }
+    }
+}
+
+/// The coverage of every pixel by `ink` under `placement`, 16 x 16 samples a
+/// pixel, in levels of 255.
+fn oracle(ink: Ink, placement: Placement) -> Vec<u8> {
+    let to_local = placement.to_device().inverse();
+    // The farthest a sample lies from its pixel's centre, in local units.
+    let matrix = to_local.matrix2;
+    let reach = 0.5 * (matrix.x_axis.abs() + matrix.y_axis.abs()).length();
+    let mut levels = Vec::with_capacity((SIDE * SIDE) as usize);
+    for row in 0..SIDE {
+        for column in 0..SIDE {
+            let centre = dvec2(f64::from(column) + 0.5, f64::from(row) + 0.5);
+            let local_centre = to_local.transform_point2(centre);
+            let coverage = if let Some(firm) = ink.firm(local_centre, reach) {
+                if firm { 1.0 } else { 0.0 }
+            } else {
+                let mut inside = 0_u32;
+                // A sheared lattice: each of the 256 samples has a column
+                // and a row of its own, so an axis-parallel edge moves the
+                // coverage by 1/256 rather than by a whole row of 16.
+                let grid = f64::from(ORACLE_GRID);
+                for sample_row in 0..ORACLE_GRID {
+                    for sample_column in 0..ORACLE_GRID {
+                        let (column, row) = (f64::from(sample_column), f64::from(sample_row));
+                        let offset = dvec2(
+                            (column + (row + 0.5) / grid) / grid - 0.5,
+                            (row + (column + 0.5) / grid) / grid - 0.5,
+                        );
+                        if ink.covers(to_local.transform_point2(centre + offset)) {
+                            inside += 1;
+                        }
+                    }
+                }
+                f64::from(inside) / f64::from(ORACLE_GRID * ORACLE_GRID)
+            };
+            levels.push((coverage * 255.0).round() as u8);
+        }
+    }
+    levels
+}
+
+/// What `ink` drew under `placement`: the alpha of every pixel and the
+/// rounded boxes the segment recorded (`RectInstance`, `EllipticalRectInstance`,
+/// tessellated vertices).
+fn render(ink: Ink, placement: Placement, join: StrokeJoin) -> (Vec<u8>, (usize, usize, usize)) {
+    let (device, queue) = crate::tests::support::test_device_and_queue("elliptical stroke");
+    let (texture, view) = crate::tests::support::create_target(
+        &device,
+        "elliptical stroke target",
+        SIDE,
+        SIDE,
+        FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::TRANSPARENT);
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        FORMAT,
+        (SIDE, SIDE),
+    );
+    placement.apply(&mut painter);
+    ink.draw(&mut painter, join);
+    let counts = painter.current_rounded_box_counts();
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some("elliptical stroke"));
+    painter
+        .render(
+            crate::frame::FrameDestination::sampleable(&view, &texture),
+            &mut encoder,
+        )
+        .expect("the painter renders");
+    queue.submit(encoder.finish());
+    let alpha = crate::tests::support::readback_pixels(&device, &queue, &texture, SIDE, SIDE)
+        .into_iter()
+        .map(|[_, _, _, alpha]| alpha)
+        .collect();
+    (alpha, counts)
+}
+
+/// The box every case strokes or rings: four corners of different semi-axes,
+/// the top right one narrow and tall, the bottom right one square.
+const SHAPE: RoundedBox = RoundedBox {
+    edges: [-40.0, -28.0, 40.0, 28.0],
+    corners: [
+        corner(22.0, 9.0),
+        corner(5.0, 24.0),
+        corner(0.0, 0.0),
+        corner(16.0, 7.0),
+    ],
+};
+
+/// The phases every placement is drawn at, in device pixels.
+const PHASES: [(f64, f64); 4] = [(0.0, 0.0), (0.25, 0.5), (0.5, 0.125), (0.75, 0.875)];
+
+/// Upright on the grid, upright under a non-uniform grid scale, turned, and
+/// turned under a non-uniform scale.
+const FRAMES: [(&str, f32, (f32, f32)); 4] = [
+    ("upright", 0.0, (1.0, 1.0)),
+    ("upright, scaled 1.5 by 0.75", 0.0, (1.5, 0.75)),
+    ("turned 25 degrees", 0.436_332_3, (1.0, 1.0)),
+    (
+        "turned 25 degrees, scaled 1.3 by 0.8",
+        0.436_332_3,
+        (1.3, 0.8),
+    ),
+];
+
+/// Draws `ink` at every frame and phase and holds each readback against the
+/// oracle, and the draw to one `EllipticalRectInstance` with no tessellation.
+fn assert_matches_the_contour(label: &str, ink: Ink, join: StrokeJoin) {
+    let mut failures = Vec::new();
+    for (frame, angle, scale) in FRAMES {
+        for phase in PHASES {
+            let placement = Placement {
+                phase,
+                angle,
+                scale,
+            };
+            let (alpha, counts) = render(ink, placement, join);
+            assert_eq!(
+                counts,
+                (0, 1, 0),
+                "{label}, {frame}, phase {phase:?}: the draw is not one elliptical instance"
+            );
+            let drawn_ink = placement.drawn(ink);
+            let expected = oracle(drawn_ink, placement);
+            let to_device = placement.to_device();
+            let vertices: Vec<DVec2> = drawn_ink
+                .sharp_vertices()
+                .into_iter()
+                .map(|vertex| to_device.transform_point2(vertex))
+                .collect();
+            let bound = |index: usize| {
+                let centre = dvec2(
+                    f64::from(index as u32 % SIDE) + 0.5,
+                    f64::from(index as u32 / SIDE) + 0.5,
+                );
+                if vertices
+                    .iter()
+                    .any(|vertex| vertex.distance(centre) <= SHARP_REACH)
+                {
+                    SHARP_TOLERANCE
+                } else {
+                    TOLERANCE
+                }
+            };
+            let (excess, worst, index) = alpha
+                .iter()
+                .zip(&expected)
+                .map(|(drawn, oracle)| drawn.abs_diff(*oracle))
+                .enumerate()
+                .map(|(index, difference)| {
+                    (
+                        i16::from(difference) - i16::from(bound(index)),
+                        difference,
+                        index,
+                    )
+                })
+                .max()
+                .expect("the target has pixels");
+            let covered = expected
+                .iter()
+                .map(|&level| usize::from(level == 255))
+                .sum::<usize>();
+            assert!(
+                covered > 400,
+                "{label}, {frame}: the oracle covers only {covered} pixels"
+            );
+            if excess > 0 {
+                let (x, y) = (index as u32 % SIDE, index as u32 / SIDE);
+                let local = placement
+                    .to_device()
+                    .inverse()
+                    .transform_point2(dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                let mut around = String::new();
+                for row in y.saturating_sub(2)..(y + 3).min(SIDE) {
+                    for column in x.saturating_sub(2)..(x + 3).min(SIDE) {
+                        let at = (row * SIDE + column) as usize;
+                        write!(around, " {:>3}/{:<3}", alpha[at], expected[at])
+                            .expect("a String takes any text");
+                    }
+                    around.push('\n');
+                }
+                failures.push(format!(
+                    "{frame}, phase {phase:?}: {worst} levels, {excess} past its bound, at \
+                     ({x}, {y}), local {local:?}, drawn/oracle around it:\n{around}"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{label} differs from its contour by more than {TOLERANCE} levels, \
+         {SHARP_TOLERANCE} beside a sharp corner:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// A stroke 12 wide of a box with four independent elliptical corners and
+/// a square one under a round join covers every point within 6 of the
+/// contour: past the narrow 5 by 24 corner on its inner side, where the arc
+/// is nearer than either side, and round outside the square corner.
+#[test]
+fn an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour() {
+    assert_matches_the_contour(
+        "stroke",
+        Ink::Stroke {
+            shape: SHAPE,
+            width: 12.0,
+        },
+        StrokeJoin::Round,
+    );
+}
+
+/// A border as `BoxDecoration` paints it with elliptical radii: a ring whose
+/// inner box is the outer one deflated by 5, each semi-axis 5 shorter. Its
+/// inner edge is that ellipse, not the outer contour's offset.
+#[test]
+fn an_elliptical_border_is_the_outer_box_less_the_inner_one() {
+    let inner = SHAPE.inset(
+        [5.0; 4],
+        SHAPE
+            .corners
+            .map(|arc| corner((arc.rx - 5.0).max(0.0), (arc.ry - 5.0).max(0.0))),
+    );
+    assert_matches_the_contour(
+        "border",
+        Ink::Ring {
+            outer: SHAPE,
+            inner,
+        },
+        StrokeJoin::Miter,
+    );
+}
+
+/// A ring whose sides are inset by four different widths and whose inner
+/// corners are their own, one rounded inside the outer square corner.
+#[test]
+fn a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one() {
+    let inner = SHAPE.inset(
+        [6.0, 4.0, 9.0, 5.0],
+        [
+            corner(14.0, 6.0),
+            corner(3.0, 18.0),
+            corner(4.0, 4.0),
+            corner(9.0, 3.0),
+        ],
+    );
+    assert_matches_the_contour(
+        "unequal ring",
+        Ink::Ring {
+            outer: SHAPE,
+            inner,
+        },
+        StrokeJoin::Miter,
+    );
+}
+
+/// The rounded boxes `draw` records on a device that runs nothing:
+/// `RectInstance`s, `EllipticalRectInstance`s and tessellated vertices.
+fn recorded(draw: impl FnOnce(&mut FramePainter)) -> (usize, usize, usize) {
+    let (device, queue) = crate::tests::support::noop_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIDE, SIDE));
+    painter.translate(Offset::new(80.0, 80.0));
+    draw(&mut painter);
+    painter.current_rounded_box_counts()
+}
+
+/// Which strokes and rings leave the tessellated route. A stroke whose
+/// corners are all rounded is one instance under any join, and one with a
+/// square corner only under a round join, whose ink the contour's distance
+/// reaches; under a miter join its square corner keeps the tessellated
+/// route. A ring is one instance while its inner box provably nests in the
+/// outer one; one that crosses it keeps the tessellated difference. A
+/// concentric ring with circular corners stays the `RectInstance` band.
+#[test]
+fn elliptical_strokes_and_nested_rings_draw_as_one_instance() {
+    let rounded = RoundedBox {
+        corners: [
+            corner(22.0, 9.0),
+            corner(5.0, 24.0),
+            corner(12.0, 3.0),
+            corner(16.0, 7.0),
+        ],
+        ..SHAPE
+    };
+    let stroke = |shape: RoundedBox, join: StrokeJoin| {
+        recorded(|painter| {
+            let mut paint = Paint::stroke(Color::WHITE, 6.0);
+            paint.stroke_join = join;
+            painter.draw_rrect(shape.rrect(), &paint);
+        })
+    };
+    assert_eq!(stroke(rounded, StrokeJoin::Miter), (0, 1, 0));
+    assert_eq!(stroke(SHAPE, StrokeJoin::Round), (0, 1, 0));
+    let (_, elliptical, vertices) = stroke(SHAPE, StrokeJoin::Miter);
+    assert_eq!(
+        elliptical, 0,
+        "a square corner under a miter join is drawn analytically"
+    );
+    assert!(
+        vertices > 0,
+        "a square corner under a miter join is not drawn"
+    );
+
+    let ring = |outer: RoundedBox, inner: RoundedBox| {
+        recorded(|painter| {
+            painter.draw_drrect(outer.rrect(), inner.rrect(), &Paint::fill(Color::WHITE));
+        })
+    };
+    let nested = SHAPE.inset([6.0, 4.0, 9.0, 5.0], [corner(10.0, 4.0); 4]);
+    assert_eq!(ring(SHAPE, nested), (0, 1, 0));
+    // The inner box's square top right corner lies outside the outer box's
+    // narrow arc there.
+    let crossing = SHAPE.inset([6.0, 1.0, 1.0, 5.0], [corner(0.0, 0.0); 4]);
+    let (_, elliptical, vertices) = ring(SHAPE, crossing);
+    assert_eq!(
+        elliptical, 0,
+        "a ring that does not nest is drawn as one instance"
+    );
+    assert!(vertices > 0, "a ring that does not nest is not drawn");
+    let circular = RoundedBox {
+        edges: SHAPE.edges,
+        corners: [corner(12.0, 12.0); 4],
+    };
+    let concentric = circular.inset([4.0; 4], [corner(8.0, 8.0); 4]);
+    assert_eq!(ring(circular, concentric), (1, 0, 0));
+}
+
+/// The oracle's distance agrees with the closed form of a box whose corners
+/// are circles, inside it and outside it.
+#[test]
+fn the_oracle_distance_is_the_closed_form_on_circular_corners() {
+    let (half, radius) = (dvec2(30.0, 20.0), 8.0);
+    let shape = RoundedBox {
+        edges: [-half.x, -half.y, half.x, half.y],
+        corners: [corner(radius, radius); 4],
+    };
+    for row in 0..=40 {
+        for column in 0..=40 {
+            let p = dvec2(
+                -45.0 + 90.0 * f64::from(column) / 40.0,
+                -35.0 + 70.0 * f64::from(row) / 40.0,
+            );
+            let q = p.abs() - half + DVec2::splat(radius);
+            let closed = (q.x.max(q.y).min(0.0) + q.max(DVec2::ZERO).length() - radius).abs();
+            let distance = shape.contour_distance(p);
+            assert!(
+                (distance - closed).abs() < 1e-9,
+                "at {p:?}: {distance} against {closed}"
+            );
+        }
+    }
+}
+
+/// Eberly's distance to an ellipse agrees with the scan of its quarter arc,
+/// inside it and outside it, on wide and tall ellipses.
+#[test]
+fn the_oracle_ellipse_distance_agrees_with_the_arc_scan() {
+    for arc in [
+        corner(22.0, 9.0),
+        corner(5.0, 24.0),
+        corner(16.0, 7.0),
+        corner(40.0, 2.0),
+    ] {
+        for row in 0..=30 {
+            for column in 0..=30 {
+                let q = dvec2(
+                    (arc.rx + 8.0) * f64::from(column) / 30.0,
+                    (arc.ry + 8.0) * f64::from(row) / 30.0,
+                );
+                let (bisected, scanned) = (ellipse_distance(q, arc), quarter_arc_distance(q, arc));
+                assert!(
+                    (bisected - scanned).abs() < 1e-9,
+                    "{arc:?} at {q:?}: {bisected} against {scanned}"
+                );
+            }
+        }
+    }
+}

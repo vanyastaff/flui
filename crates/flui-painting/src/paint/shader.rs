@@ -716,6 +716,8 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "sdRoundedBoxNormal"
             | "sdRoundedSuperellipseNormal"
             | "ellipseQuadrantField"
+            | "ellipseNearestPoint"
+            | "ellipseNormal"
             | "ellipticalCorner"
             | "ellipticalRoundedBoxField"
             | "concentricBand"

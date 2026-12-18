@@ -1,20 +1,36 @@
 // Instanced rounded box whose corners are ellipses, four independent `(rx, ry)`
 // (`EllipticalRectInstance`, ADR-0427 §1): the light variant beside
 // `rect_instanced.wgsl`, so a box with circular corners keeps the cheaper
-// one-radius field.
+// one-radius field. One instance draws the box's fill, a stroke centred on its
+// contour, or the ring between it and a second box nested in it.
 //
 // The vertex stage is `rect_instanced.wgsl`'s: local bounds under a full 2x3
 // affine, the quad grown by a 1.5 device-pixel fringe. The fragment measures
-// in local units the distance to the box intersected with each corner's
-// ellipse wherever the point lies in that corner's radius box. Every radius box
-// is consulted, not only the quadrant's, since an elliptical corner may reach
+// in local units the Euclidean distance to the box intersected with each
+// corner's ellipse wherever the point lies in that corner's radius box or
+// level with it inside the box (`ellipticalCorner`). Every corner is
+// consulted, not only the quadrant's, since an elliptical corner may reach
 // past the box's midpoint (`RRect::contains` reads the corners the same way).
+//
+// Every form is the coverage of a near edge less the coverage of a far one:
+// a fill has no far edge, a stroke's edges are the contour's distance less and
+// plus half the width, a ring's are its two boxes. A band thinner than a
+// device pixel fades with its width rather than vanishing, since each edge's
+// coverage is taken on its own.
+
+// Bit 2 of `shape_flags` (`ELLIPTICAL_FLAG_RING`): the instance draws its box
+// less the box `inner_insets` cuts from it.
+const ELLIPTICAL_FLAG_RING: u32 = 4u;
+
+// The distance a form without a far edge gives it: far outside every pixel,
+// so its coverage is zero.
+const NO_EDGE: f32 = 1e30;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
 }
 
-// Per-instance data, 96 bytes.
+// Per-instance data, 148 bytes.
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,              // [x_local, y_local, width_local, height_local]
     @location(3) color: vec4<f32>,               // [r, g, b, a] in 0-1 range
@@ -22,8 +38,15 @@ struct InstanceInput {
     @location(5) radii_y: vec4<f32>,             // [tl, tr, br, bl] vertical semi-axes
     @location(6) transform: vec4<f32>,           // 2x2 linear affine col-major: [a, b, c, d]
     @location(7) transform_translate: vec2<f32>, // [tx, ty]
-    @location(8) clip_id: u32,                   // index into @group(2) clip_table (0 = unclipped)
-    @location(9) shape_flags: u32,               // RECT_FLAG_ALIASED
+    // [clip_id, shape_flags]: the index into @group(2) clip_table (0 =
+    // unclipped), and RECT_FLAG_ALIASED | ELLIPTICAL_FLAG_RING. One location
+    // for both keeps every location under 13, the floor the engine's
+    // pipelines hold to.
+    @location(8) clip_and_flags: vec2<u32>,
+    @location(9) inner_insets: vec4<f32>,        // a ring's hole: [left, top, right, bottom] from bounds
+    @location(10) inner_radii_x: vec4<f32>,      // the hole's horizontal semi-axes
+    @location(11) inner_radii_y: vec4<f32>,      // the hole's vertical semi-axes
+    @location(12) stroke_width: f32,             // a stroke centred on the contour; 0 fills
 }
 
 struct VertexOutput {
@@ -36,6 +59,11 @@ struct VertexOutput {
     @location(5) world_pos: vec2<f32>,
     @location(6) @interpolate(flat) clip_id: u32,
     @location(7) @interpolate(flat) shape_flags: u32,
+    // The hole's centre relative to the box's and its half size.
+    @location(8) @interpolate(flat) inner_box: vec4<f32>,
+    @location(9) @interpolate(flat) inner_radii_x: vec4<f32>,
+    @location(10) @interpolate(flat) inner_radii_y: vec4<f32>,
+    @location(11) @interpolate(flat) stroke_width: f32,
 }
 
 struct Viewport {
@@ -77,20 +105,52 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.radii_x = instance.radii_x;
     out.radii_y = instance.radii_y;
     out.world_pos = device_pos;
-    out.clip_id = instance.clip_id;
-    out.shape_flags = instance.shape_flags;
+    out.clip_id = instance.clip_and_flags.x;
+    out.shape_flags = instance.clip_and_flags.y;
+    let insets = instance.inner_insets;
+    out.inner_box = vec4<f32>(
+        (insets.xy - insets.zw) * 0.5,
+        (instance.bounds.zw - insets.xy - insets.zw) * 0.5,
+    );
+    out.inner_radii_x = instance.inner_radii_x;
+    out.inner_radii_y = instance.inner_radii_y;
+    out.stroke_width = instance.stroke_width;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = (in.uv - 0.5) * in.rect_size;
-    let field = ellipticalRoundedBoxField(p, in.rect_size * 0.5, in.radii_x, in.radii_y);
-    // Both coverages are evaluated, so the derivatives `sdfToAlpha` takes
-    // stay in uniform control flow.
+    // A stroke's bounds are its ink: the contour it is centred on lies half
+    // the width inside them.
+    let half_stroke = in.stroke_width * 0.5;
+    let field = ellipticalRoundedBoxField(
+        p,
+        in.rect_size * 0.5 - half_stroke,
+        in.radii_x,
+        in.radii_y,
+    );
+    let ring = (in.shape_flags & ELLIPTICAL_FLAG_RING) != 0u;
+    var hole = vec3<f32>(NO_EDGE, field.yz);
+    if (ring) {
+        hole = ellipticalRoundedBoxField(
+            p - in.inner_box.xy,
+            in.inner_box.zw,
+            in.inner_radii_x,
+            in.inner_radii_y,
+        );
+    }
+    let near = vec3<f32>(field.x - half_stroke, field.yz);
+    let far = select(
+        select(vec3<f32>(NO_EDGE, field.yz), vec3<f32>(field.x + half_stroke, field.yz), half_stroke > 0.0),
+        hole,
+        ring,
+    );
+    // Both coverages are evaluated outside the branch above, so the
+    // derivatives `sdfToAlpha` takes stay in uniform control flow.
     let alpha = select(
-        sdfToAlpha(field.x, p, field.yz),
-        step(field.x, 0.0),
+        max(sdfToAlpha(near.x, p, near.yz) - sdfToAlpha(far.x, p, far.yz), 0.0),
+        max(step(near.x, 0.0) - step(far.x, 0.0), 0.0),
         (in.shape_flags & RECT_FLAG_ALIASED) != 0u,
     );
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
