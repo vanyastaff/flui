@@ -1635,6 +1635,8 @@ impl UiRuntime {
             recording_cache_evictions = raster.map(|raster| raster.recording_cache_evictions),
             recording_cache_bytes = raster.map(|raster| raster.recording_cache_bytes),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
+            ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
+            ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =

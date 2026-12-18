@@ -1399,12 +1399,89 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
     let wire = serde_json::to_value(&original).expect("an image serializes");
     let restored: Image = serde_json::from_value(wire).expect("a valid image deserializes");
     assert_eq!(restored.size(), original.size());
-    assert_eq!(restored.data(), original.data());
+    assert_eq!(
+        restored.content().pixel_bytes(),
+        original.content().pixel_bytes()
+    );
     let empty: Image = serde_json::from_value(
         serde_json::to_value(Image::default()).expect("an empty image serializes"),
     )
     .expect("a zero-sized image remains valid");
-    assert_eq!(empty.data(), [0_u8; 0]);
+    assert_eq!(empty.content().pixel_bytes(), Some(&[0_u8; 0][..]));
+}
+
+/// A `KTX 2.0` image serializes as its container and comes back as the same
+/// blocks, not as pixels, through JSON and through CBOR, whose maps carry the
+/// field count the image declares; a payload naming both forms, neither,
+/// `pixels` beside `ktx2`, or a size its container does not have is refused.
+///
+/// Red-check: declare four fields for a `KTX2` image and its CBOR map is cut
+/// short; accept any `pixels` beside `ktx2` and that payload deserializes.
+#[cfg(feature = "serde")]
+pub(crate) fn a_ktx2_image_round_trips_through_serde() {
+    use flui_painting::paint::{Image, ImageContent, ImagePixels, Ktx2Format, Ktx2Image};
+
+    let red = [255_u8, 0, 0, 255].repeat(8 * 8);
+    let level_zero = Ktx2Image::compress_rgba8_to_bc1(8, 8, &red);
+    let level_one = Ktx2Image::compress_rgba8_to_bc1(4, 4, &red[..4 * 4 * 4]);
+    let container = Ktx2Image::encode(Ktx2Format::Bc1RgbaSrgb, 8, 8, &[level_zero, level_one])
+        .expect("two BC1 levels encode");
+    let original = Image::from_ktx2_bytes(&container).expect("the container parses");
+
+    let wire = serde_json::to_value(&original).expect("a KTX2 image serializes");
+    assert!(wire.get("data").is_none(), "no pixels are written: {wire}");
+    let restored: Image = serde_json::from_value(wire.clone()).expect("a KTX2 image deserializes");
+    let (ImageContent::Ktx2(restored), ImageContent::Ktx2(blocks)) =
+        (restored.content(), original.content())
+    else {
+        panic!("a KTX2 image comes back as blocks");
+    };
+    assert_eq!(restored, blocks);
+
+    let pixels = Image::try_from_pixels(1, 1, vec![0; 8], ImagePixels::Rgba16Float)
+        .expect("one float pixel");
+    for image in [&original, &pixels] {
+        let mut cbor = Vec::new();
+        ciborium::into_writer(image, &mut cbor).expect("an image writes as CBOR");
+        let read: Image = ciborium::from_reader(cbor.as_slice()).expect("an image reads from CBOR");
+        assert_eq!(
+            (read.width(), read.height(), read.pixels()),
+            (image.width(), image.height(), image.pixels())
+        );
+        match (read.content(), image.content()) {
+            (ImageContent::Ktx2(read), ImageContent::Ktx2(written)) => assert_eq!(read, written),
+            (read, written) => {
+                assert!(written.pixel_bytes().is_some(), "the image holds pixels");
+                assert_eq!(read.pixel_bytes(), written.pixel_bytes());
+            }
+        }
+    }
+
+    let mut both = wire.clone();
+    both["data"] = serde_json::json!([0, 0, 0, 0]);
+    let mut neither = wire.clone();
+    neither
+        .as_object_mut()
+        .expect("an image serializes as a map")
+        .remove("ktx2");
+    let mut with_pixels = wire.clone();
+    with_pixels["pixels"] = serde_json::to_value(ImagePixels::Rgba8).expect("a format serializes");
+    let mut wider = wire.clone();
+    wider["width"] = serde_json::json!(16);
+    let mut taller = wire;
+    taller["height"] = serde_json::json!(16);
+    for (case, rejected) in [
+        ("both", both),
+        ("neither", neither),
+        ("pixels beside ktx2", with_pixels),
+        ("wider", wider),
+        ("taller", taller),
+    ] {
+        assert!(
+            serde_json::from_value::<Image>(rejected).is_err(),
+            "{case} is refused"
+        );
+    }
 }
 
 pub(crate) fn cubic_resampler_validates_bounds_and_canonicalizes_negative_zero() {

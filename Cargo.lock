@@ -2420,6 +2420,7 @@ dependencies = [
 name = "flui-painting"
 version = "0.1.0-dev"
 dependencies = [
+ "ciborium",
  "color",
  "criterion",
  "cursor-icon",

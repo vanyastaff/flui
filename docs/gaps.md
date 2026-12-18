@@ -631,10 +631,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   `visible_rows_decode_first_after_a_fling_over_ten_thousand_rows` pins the cache's order and the
   harness row `image_marks_its_display_demand_painted_at_its_first_paint` the paint record, and
   the headless `Tester` cannot hold its lanes to order decodes.
-- A `KTX 2.0` entry is charged its RGBA8 first level alone: the blocks and mip levels it keeps for
-  the upload count nowhere against `ImageCacheConfig::budget`, and a format with no CPU decode in
-  the build keeps a zero-filled RGBA8 copy. The fuzz target of `Image::decode` builds without
-  `ktx2-software-decode`, so `texture2ddecoder` decodes no fuzzed block.
+- The fuzz target of `Image::decode` builds without `ktx2-software-decode`, so `texture2ddecoder`
+  decodes no fuzzed block.
 - The check is a host without the capability decoding a large image with the frame clock showing the cost.
 
 ### The Web host embeds only as the whole viewport or the page's own canvas

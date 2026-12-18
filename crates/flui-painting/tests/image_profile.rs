@@ -13,6 +13,14 @@ use flui_painting::paint::{
 use flui_painting::styling::Color;
 use image::ImageEncoder as _;
 
+/// The decoded pixel bytes `image` holds, in the format its `pixels` names.
+fn bytes(image: &Image) -> &[u8] {
+    image
+        .content()
+        .pixel_bytes()
+        .expect("a decoded image holds pixels")
+}
+
 /// `pixels` encoded as a PNG carrying `profile` in its `iCCP` chunk.
 fn png_tagged(pixels: &image::RgbaImage, profile: Vec<u8>) -> Vec<u8> {
     let mut png = Vec::new();
@@ -76,12 +84,12 @@ fn srgb_profile() -> Vec<u8> {
 fn float_pixel(image: &Image, index: usize) -> [f32; 4] {
     assert_eq!(image.pixels(), ImagePixels::Rgba16Float);
     let at = index * 8;
+    let data = bytes(image);
     std::array::from_fn(|channel| {
-        let bytes = [
-            image.data()[at + channel * 2],
-            image.data()[at + channel * 2 + 1],
-        ];
-        half_to_f32(u16::from_le_bytes(bytes))
+        half_to_f32(u16::from_le_bytes([
+            data[at + channel * 2],
+            data[at + channel * 2 + 1],
+        ]))
     })
 }
 
@@ -112,7 +120,7 @@ pub(crate) fn an_icc_tagged_png_converts_at_decode() {
     });
     let decoded = Image::decode(&png_tagged(&wide, display_p3_profile())).expect("the PNG decodes");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba16Float);
-    assert_eq!(decoded.data().len(), 2 * 8);
+    assert_eq!(bytes(&decoded).len(), 2 * 8);
     let expected = Color::display_p3(1.0, 0.0, 0.0, 1.0).to_rgba_f32_array();
     let red = float_pixel(&decoded, 0);
     for (channel, (got, want)) in red.into_iter().zip(expected).enumerate() {
@@ -139,7 +147,7 @@ pub(crate) fn an_icc_tagged_png_converts_at_decode() {
     let decoded =
         Image::decode(&png_tagged(&greys, display_p3_profile())).expect("the PNG decodes");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
-    for (got, want) in decoded.data().iter().zip(greys.as_raw()) {
+    for (got, want) in bytes(&decoded).iter().zip(greys.as_raw()) {
         assert!(got.abs_diff(*want) <= 1, "{got} against {want}");
     }
 
@@ -154,7 +162,7 @@ pub(crate) fn an_icc_tagged_png_converts_at_decode() {
     });
     let decoded = Image::decode(&png_tagged(&colours, srgb_profile())).expect("the PNG decodes");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
-    assert_eq!(decoded.data(), colours.as_raw().as_slice());
+    assert_eq!(bytes(&decoded), colours.as_raw().as_slice());
 
     // A 16-bit P3 source converts from its own depth: a red of 32768/65535, half way
     // between two 8-bit codes, keeps the value no RGBA8 copy holds (127 or 128 land
@@ -184,7 +192,7 @@ pub(crate) fn an_icc_tagged_png_converts_at_decode() {
             .iter()
             .map(|&word| u8::try_from((u32::from(word) + 128) / 257).expect("fits"))
             .collect();
-        for (got, want) in decoded.data().iter().zip(&narrowed) {
+        for (got, want) in bytes(&decoded).iter().zip(&narrowed) {
             assert!(got.abs_diff(*want) <= 1, "{what}: {got} against {want}");
         }
     }
@@ -243,7 +251,7 @@ pub(crate) fn a_grey_profile_converts_at_decode() {
     })
     .expect("the PNG decodes");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
-    for pixel in decoded.data().as_chunks::<4>().0 {
+    for pixel in bytes(&decoded).as_chunks::<4>().0 {
         assert!(
             pixel[..3].iter().all(|channel| channel.abs_diff(188) <= 1) && pixel[3] == 255,
             "{pixel:?}"
@@ -266,7 +274,7 @@ pub(crate) fn an_image_serde_form_carries_its_pixels() {
     let json = serde_json::to_string(&wide).expect("an image serializes");
     let back: Image = serde_json::from_str(&json).expect("an image deserializes");
     assert_eq!(back.pixels(), ImagePixels::Rgba16Float);
-    assert_eq!(back.data(), wide.data());
+    assert_eq!(bytes(&back), bytes(&wide));
     assert_eq!((back.width(), back.height()), (2, 1));
 
     let narrow = Image::from_rgba8(1, 1, vec![1, 2, 3, 4]);
@@ -278,7 +286,7 @@ pub(crate) fn an_image_serde_form_carries_its_pixels() {
         .expect("the form names its pixels");
     let older: Image = serde_json::from_value(value).expect("an older form deserializes");
     assert_eq!(older.pixels(), ImagePixels::Rgba8);
-    assert_eq!(older.data(), [1, 2, 3, 4]);
+    assert_eq!(bytes(&older), [1, 2, 3, 4]);
 }
 
 /// Counts the warnings on `flui.painting`, and those named `image_profile_refused`.
@@ -348,7 +356,7 @@ pub(crate) fn a_refused_profile_decodes_as_srgb() {
         })
         .expect("a refused profile still decodes");
         assert_eq!(decoded.pixels(), ImagePixels::Rgba8, "{what}");
-        assert_eq!(decoded.data(), pixels.as_raw().as_slice(), "{what}");
+        assert_eq!(bytes(&decoded), pixels.as_raw().as_slice(), "{what}");
         assert_eq!(
             (
                 warnings.warnings.load(Ordering::Relaxed),
@@ -464,13 +472,13 @@ pub(crate) fn a_float_image_is_bounded_at_its_stored_depth() {
     let grey = palette_png(WIDTH, height, [128, 128, 128], &display_p3_profile());
     let decoded = Image::decode(&grey).expect("an image within sRGB fits as RGBA8");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
-    assert_eq!(decoded.data().len() as u64, pixels * 4);
+    assert_eq!(bytes(&decoded).len() as u64, pixels * 4);
 
     // A small P3 red image fits as its float copy.
     let small = Image::decode(&palette_png(16, 16, [255, 0, 0], &display_p3_profile()))
         .expect("a small wide image decodes");
     assert_eq!(small.pixels(), ImagePixels::Rgba16Float);
-    assert_eq!(small.data().len(), 16 * 16 * 8);
+    assert_eq!(bytes(&small).len(), 16 * 16 * 8);
 }
 
 /// An `Rgba16Float` image holds finite channels and an alpha in `0.0..=1.0`: a
@@ -490,7 +498,7 @@ pub(crate) fn a_float_image_refuses_a_channel_that_is_not_finite() {
     let wide = [0x3D00, 0xB400, 0x7BFF, 0x3C00];
     let image = image_of(&[wide, wide]).expect("finite channels");
     assert_eq!(image.pixels(), ImagePixels::Rgba16Float);
-    assert_eq!(image.data().len(), 16);
+    assert_eq!(bytes(&image).len(), 16);
     for (what, bad) in [
         ("an infinite red", [0x7C00, 0, 0, 0x3C00]),
         ("a NaN blue", [0, 0, 0x7E00, 0x3C00]),
