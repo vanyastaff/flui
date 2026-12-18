@@ -1,22 +1,28 @@
 //! Lazy, bounded 3D GPU mesh cache, fallback material textures, shadow-map
-//! target, and frame-idle attachment reclamation.
+//! target, and idle attachment reclamation.
+//!
+//! The meshes are a cache-class holder of the memory ledger (ADR-0461), the
+//! attachments and the shadow map a transient one, which the ledger's one
+//! order evicts and which go after 60 draws unused.
 
 use std::num::NonZeroU64;
 
-use flui_foundation::memory::MemoryPressureLevel;
+use flui_foundation::MemoryHolderKind;
 use flui_painting::scene3d::{Mesh3d, Vertex3d};
 use rustc_hash::FxHashMap;
 use wgpu::util::DeviceExt;
 
 use crate::graph::RenderGraph;
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+};
 
 use super::{DEPTH_FORMAT, SHADOW_MAP_SIZE, uniforms::GpuVertex3d};
 
 /// Maximum cached `Mesh3d` GPU vertex/index buffer pairs retained.
 const MAX_CACHED_MESHES: usize = 256;
-/// Maximum GPU byte budget for cached `Mesh3d` buffers (64 MiB).
-const MAX_MESH_CACHE_BYTES: usize = 64 * 1024 * 1024;
-/// Frames an MSAA / depth / WBOIT attachment can stay unused before reclamation.
+/// Draws an MSAA / depth / WBOIT attachment or the shadow map can stay unused
+/// before the memory pass evicts it.
 const MAX_ATTACHMENT_IDLE_FRAMES: u64 = 60;
 
 pub(super) struct CachedGpuMesh {
@@ -37,6 +43,17 @@ pub(super) struct AttachmentKey {
 
 const MAX_CACHED_ATTACHMENTS: usize = 4;
 
+/// The bytes of the shadow map.
+fn shadow_map_bytes() -> u64 {
+    u64::from(SHADOW_MAP_SIZE) * u64::from(SHADOW_MAP_SIZE) * 4
+}
+
+/// The bytes of an attachment of `key`, every sample counted.
+fn attachment_bytes(key: &AttachmentKey) -> u64 {
+    let texel = u64::from(key.format.block_copy_size(None).unwrap_or(4));
+    u64::from(key.width) * u64::from(key.height) * texel * u64::from(key.samples)
+}
+
 pub(super) struct CachedAttachment {
     _texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
@@ -53,6 +70,10 @@ pub(super) struct AttachmentCache {
         CachedAttachment,
         MAX_CACHED_ATTACHMENTS,
     >,
+    /// The bytes of the attachments dropped since the last report, pushed
+    /// out of the full cache or evicted, which work already submitted may
+    /// still read.
+    dropped: u64,
     #[cfg(all(test, feature = "testing"))]
     creations: u64,
 }
@@ -66,6 +87,14 @@ impl AttachmentCache {
         bindable: bool,
         frame: u64,
     ) -> &wgpu::TextureView {
+        // A full cache pushes its least recently used attachment out, the
+        // last of the iteration, to make room for a missing one.
+        if self.entries.len() == MAX_CACHED_ATTACHMENTS
+            && !self.entries.iter().any(|(held, _)| *held == key)
+            && let Some((victim, _)) = self.entries.iter().last()
+        {
+            self.dropped = self.dropped.saturating_add(attachment_bytes(victim));
+        }
         #[cfg(all(test, feature = "testing"))]
         let creations = &mut self.creations;
         let entry = self.entries.get_or_insert_with(
@@ -107,13 +136,36 @@ impl AttachmentCache {
         &entry.view
     }
 
-    pub(super) fn evict_idle(&mut self, frame: u64, max_idle: u64) -> bool {
-        self.entries
-            .retain(|_, att| frame.saturating_sub(att.last_used_frame) <= max_idle)
+    /// Drops the attachments last used before `before`; answers whether it
+    /// dropped any.
+    pub(super) fn evict_before(&mut self, before: u64) -> bool {
+        let held = self.bytes();
+        let dropped = self.entries.retain(|_, att| att.last_used_frame >= before);
+        self.dropped = self
+            .dropped
+            .saturating_add(held.saturating_sub(self.bytes()));
+        dropped
     }
 
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
+    /// The draw count of the least recently used attachment.
+    fn oldest(&self) -> Option<u64> {
+        self.entries
+            .iter()
+            .map(|(_, att)| att.last_used_frame)
+            .min()
+    }
+
+    /// The bytes of the cached attachments, every sample counted.
+    fn bytes(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|(key, _)| attachment_bytes(key))
+            .sum()
+    }
+
+    /// The bytes dropped since the last call.
+    fn take_dropped(&mut self) -> u64 {
+        std::mem::take(&mut self.dropped)
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -144,12 +196,17 @@ pub(super) struct MaterialViews {
 /// vectors owned by [`crate::resources::GpuResources`].
 pub(crate) struct Scene3dResources {
     pub(super) meshes: FxHashMap<NonZeroU64, CachedGpuMesh>,
-    /// Current-frame overflow meshes when a single frame exceeds `MAX_CACHED_MESHES`
-    /// or `MAX_MESH_CACHE_BYTES`, keeping persistent `meshes` within cap while never
-    /// dropping draws in the active frame.
+    /// Current-frame overflow meshes when a single frame exceeds `MAX_CACHED_MESHES`,
+    /// keeping persistent `meshes` within cap while never dropping draws in the
+    /// active frame.
     pub(super) frame_overflow_meshes: FxHashMap<NonZeroU64, CachedGpuMesh>,
     total_mesh_bytes: usize,
+    /// The ledger's draw tick now being drawn.
     current_frame: u64,
+    /// The meshes and the shadow map dropped since the last report, which
+    /// work already submitted may still read; the attachment caches keep
+    /// their own.
+    dropped: DroppedBytes,
     fallbacks: Option<FallbackTextures>,
     shadow_map: Option<(wgpu::Texture, wgpu::TextureView, u64)>,
     pub(super) shadow_sampler: wgpu::Sampler,
@@ -226,6 +283,7 @@ impl Scene3dResources {
             frame_overflow_meshes: FxHashMap::default(),
             total_mesh_bytes: 0,
             current_frame: 0,
+            dropped: DroppedBytes::default(),
             fallbacks: None,
             shadow_map: None,
             shadow_sampler,
@@ -269,33 +327,23 @@ impl Scene3dResources {
         self.encode_worker.recorded()
     }
 
-    pub(crate) fn end_frame(&mut self) {
-        self.frame_overflow_meshes.clear();
-        // The frame that ends is the one material groups were marked in.
-        self.bind_groups.end_frame(self.current_frame);
-        self.current_frame = self.current_frame.saturating_add(1);
-        let frame = self.current_frame;
-        self.msaa_color
-            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
-        self.depth_attachment
-            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
-        let wboit_evicted = self
-            .wboit_accum
-            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES)
-            | self
-                .wboit_reveal
-                .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
-        self.wboit_accum_msaa
-            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
-        self.wboit_reveal_msaa
-            .evict_idle(frame, MAX_ATTACHMENT_IDLE_FRAMES);
-        self.frame_data.end_frame();
+    /// Drops the attachments and the shadow map last used before `before`,
+    /// and the bind groups over them; answers the bytes dropped.
+    fn evict_attachments(&mut self, before: u64) -> u64 {
+        let held = self.attachment_bytes();
+        self.msaa_color.evict_before(before);
+        self.depth_attachment.evict_before(before);
+        let wboit_evicted =
+            self.wboit_accum.evict_before(before) | self.wboit_reveal.evict_before(before);
+        self.wboit_accum_msaa.evict_before(before);
+        self.wboit_reveal_msaa.evict_before(before);
         let shadow_evicted = self
             .shadow_map
             .as_ref()
-            .is_some_and(|(_, _, used)| frame.saturating_sub(*used) > MAX_ATTACHMENT_IDLE_FRAMES);
+            .is_some_and(|(_, _, used)| *used < before);
         if shadow_evicted {
             self.shadow_map = None;
+            self.dropped.add(MemoryClass::Transient, shadow_map_bytes());
         }
         // A kept group holds the views it names alive: the evicted textures
         // are freed only once the groups over them go too.
@@ -305,43 +353,86 @@ impl Scene3dResources {
         if wboit_evicted {
             self.bind_groups.forget_wboit_resolve();
         }
+        held - self.attachment_bytes()
     }
 
-    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
+    /// Drops the meshes last used before `before`, the oldest first, until
+    /// `need` bytes are gone; answers the bytes dropped.
+    fn evict_meshes(&mut self, before: u64, need: u64) -> u64 {
+        let mut freed = 0u64;
+        while freed < need
+            && let Some((&oldest_id, _)) = self
+                .meshes
+                .iter()
+                .filter(|(_, entry)| entry.last_used_frame < before)
+                .min_by_key(|(_, entry)| entry.last_used_frame)
+        {
+            if let Some(evicted) = self.meshes.remove(&oldest_id) {
+                self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
+                freed = freed.saturating_add(evicted.byte_size as u64);
+                self.dropped
+                    .add(MemoryClass::Cache, evicted.byte_size as u64);
+            }
+        }
+        if self.meshes.is_empty() {
+            self.meshes.shrink_to_fit();
+        }
+        freed
+    }
+
+    /// The bytes of the attachments and the shadow map.
+    fn attachment_bytes(&self) -> u64 {
+        let shadow = if self.shadow_map.is_some() {
+            shadow_map_bytes()
+        } else {
+            0
+        };
+        [
+            &self.msaa_color,
+            &self.depth_attachment,
+            &self.wboit_accum,
+            &self.wboit_reveal,
+            &self.wboit_accum_msaa,
+            &self.wboit_reveal_msaa,
+        ]
+        .into_iter()
+        .map(AttachmentCache::bytes)
+        .sum::<u64>()
+        .saturating_add(shadow)
+    }
+
+    /// The draw count of the least recently used attachment or shadow map.
+    fn oldest_attachment(&self) -> Option<u64> {
+        [
+            &self.msaa_color,
+            &self.depth_attachment,
+            &self.wboit_accum,
+            &self.wboit_reveal,
+            &self.wboit_accum_msaa,
+            &self.wboit_reveal_msaa,
+        ]
+        .into_iter()
+        .filter_map(AttachmentCache::oldest)
+        .chain(self.shadow_map.as_ref().map(|(_, _, used)| *used))
+        .min()
+    }
+
+    /// Lets go of what a scene keeps between frames beyond its charged bytes:
+    /// the bind groups, the frame buffer's room, the fallback textures and the
+    /// scratch vectors. Called under critical memory pressure, between frames.
+    pub(crate) fn release_scratch(&mut self) {
         self.frame_overflow_meshes.clear();
-        self.msaa_color.clear();
-        self.depth_attachment.clear();
-        self.wboit_accum.clear();
-        self.wboit_reveal.clear();
-        self.wboit_accum_msaa.clear();
-        self.wboit_reveal_msaa.clear();
         self.bind_groups.clear();
         self.frame_data.reclaim();
-        self.shadow_map = None;
-        if level == MemoryPressureLevel::Moderate {
-            let cutoff = self.current_frame.saturating_sub(2);
-            let mut kept_bytes = 0usize;
-            self.meshes.retain(|_, entry| {
-                let keep = entry.last_used_frame >= cutoff;
-                if keep {
-                    kept_bytes = kept_bytes.saturating_add(entry.byte_size);
-                }
-                keep
-            });
-            self.total_mesh_bytes = kept_bytes;
-        } else {
-            self.meshes.clear();
-            self.total_mesh_bytes = 0;
-            self.fallbacks = None;
-            self.spare_recordings = Vec::new();
-            self.region_bytes = Vec::new();
-            self.batcher = super::batches::InstanceBatcher::default();
-            self.opaque_cards = Vec::new();
-            self.wboit_cards = Vec::new();
-            self.live_textures = Vec::new();
-            self.mat_views = Vec::new();
-            self.rendered_cards = Vec::new();
-        }
+        self.fallbacks = None;
+        self.spare_recordings = Vec::new();
+        self.region_bytes = Vec::new();
+        self.batcher = super::batches::InstanceBatcher::default();
+        self.opaque_cards = Vec::new();
+        self.wboit_cards = Vec::new();
+        self.live_textures = Vec::new();
+        self.mat_views = Vec::new();
+        self.rendered_cards = Vec::new();
     }
 
     pub(super) fn current_frame(&self) -> u64 {
@@ -484,23 +575,20 @@ impl Scene3dResources {
         let index_bytes = std::mem::size_of_val(mesh.indices());
         let byte_size = vertex_bytes.saturating_add(index_bytes);
 
-        if byte_size <= MAX_MESH_CACHE_BYTES {
-            while (self.meshes.len() >= MAX_CACHED_MESHES
-                || self.total_mesh_bytes.saturating_add(byte_size) > MAX_MESH_CACHE_BYTES)
-                && !self.meshes.is_empty()
-            {
-                // Never evict a mesh already uploaded or touched in the current frame.
-                let Some((&oldest_id, _)) = self
-                    .meshes
-                    .iter()
-                    .filter(|(_, entry)| entry.last_used_frame < frame)
-                    .min_by_key(|(_, entry)| entry.last_used_frame)
-                else {
-                    break;
-                };
-                if let Some(evicted) = self.meshes.remove(&oldest_id) {
-                    self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
-                }
+        while self.meshes.len() >= MAX_CACHED_MESHES && !self.meshes.is_empty() {
+            // Never evict a mesh already uploaded or touched in the current frame.
+            let Some((&oldest_id, _)) = self
+                .meshes
+                .iter()
+                .filter(|(_, entry)| entry.last_used_frame < frame)
+                .min_by_key(|(_, entry)| entry.last_used_frame)
+            else {
+                break;
+            };
+            if let Some(evicted) = self.meshes.remove(&oldest_id) {
+                self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
+                self.dropped
+                    .add(MemoryClass::Cache, evicted.byte_size as u64);
             }
         }
 
@@ -539,9 +627,7 @@ impl Scene3dResources {
             last_used_frame: frame,
         };
 
-        if self.meshes.len() < MAX_CACHED_MESHES
-            && self.total_mesh_bytes.saturating_add(byte_size) <= MAX_MESH_CACHE_BYTES
-        {
+        if self.meshes.len() < MAX_CACHED_MESHES {
             self.total_mesh_bytes = self.total_mesh_bytes.saturating_add(byte_size);
             self.meshes.insert(mesh.id(), gpu_mesh);
         } else {
@@ -561,6 +647,80 @@ impl Scene3dResources {
     }
 }
 
+impl MemoryHolder for Scene3dResources {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let meshes = self.total_mesh_bytes as u64;
+        report.held(MemoryHolderKind::SceneMeshes, MemoryClass::Cache, meshes);
+        let attachments = self.attachment_bytes();
+        report.held(
+            MemoryHolderKind::SceneAttachments,
+            MemoryClass::Transient,
+            attachments,
+        );
+        let mut attachments = DroppedBytes::default();
+        for cache in [
+            &mut self.msaa_color,
+            &mut self.depth_attachment,
+            &mut self.wboit_accum,
+            &mut self.wboit_reveal,
+            &mut self.wboit_accum_msaa,
+            &mut self.wboit_reveal_msaa,
+        ] {
+            attachments.add(MemoryClass::Transient, cache.take_dropped());
+        }
+        let mut meshes = DroppedBytes::default();
+        std::mem::swap(&mut meshes, &mut self.dropped);
+        // The shadow map is an attachment; the meshes the only cache bytes.
+        let shadow = meshes.take(MemoryClass::Transient);
+        attachments.add(MemoryClass::Transient, shadow);
+        report.dropped(MemoryHolderKind::SceneAttachments, &mut attachments);
+        report.dropped(MemoryHolderKind::SceneMeshes, &mut meshes);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        if now.count() == self.current_frame {
+            return;
+        }
+        self.frame_overflow_meshes.clear();
+        // The draw that ends is the one material groups were marked in.
+        self.bind_groups.end_frame(self.current_frame);
+        self.frame_data.end_frame();
+        self.current_frame = now.count();
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        let oldest = match class {
+            MemoryClass::Transient => self.oldest_attachment()?,
+            MemoryClass::Cache => self
+                .meshes
+                .values()
+                .map(|entry| entry.last_used_frame)
+                .min()?,
+            _ => return None,
+        };
+        let oldest = DrawTick::from_count(oldest);
+        (oldest < now).then_some(oldest)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        let bytes = match class {
+            MemoryClass::Transient => self.evict_attachments(before.count()),
+            MemoryClass::Cache => self.evict_meshes(before.count(), need),
+            _ => return Evicted::default(),
+        };
+        // A prepared scene names its meshes and attachments only within the
+        // frame that drew it, and the draw's own entries are never evicted.
+        Evicted {
+            bytes,
+            invalidates: false,
+        }
+    }
+
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Transient).then_some(MAX_ATTACHMENT_IDLE_FRAMES)
+    }
+}
+
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
@@ -569,7 +729,7 @@ mod tests {
     /// over them along, so nothing holds the evicted textures alive.
     ///
     /// Red-check: drop the `forget_scene_groups` or the `forget_wboit_resolve`
-    /// call from `end_frame` and a group outlives the texture it names.
+    /// call from `evict_attachments` and a group outlives the texture it names.
     #[test]
     fn evicting_an_idle_shadow_map_or_wboit_target_drops_the_groups_over_it() {
         let Some((device, queue)) =
@@ -636,10 +796,17 @@ mod tests {
             .wboit_resolve(&device, &layouts, &accum, &reveal);
         assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
 
+        let mut ledger = crate::resources::memory::MemoryLedger::default();
         for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
-            resources.end_frame();
+            ledger.advance_tick();
+            resources.begin_draw(ledger.tick());
+            let _ = crate::resources::memory::evict_aged(&ledger, &mut [&mut resources]);
         }
         assert!(resources.shadow_map.is_none() && resources.wboit_accum.is_empty());
+        let _ = ledger.measure(&mut [&mut resources]);
+        let done = crate::device::domain::SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut resources]).transient, 0);
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 0, false),
@@ -751,10 +918,7 @@ mod tests {
             let _ = cache.ensure(&device, "depth", key, false, 10 + u64::from(i));
         }
         assert_eq!(cache.entries.len(), MAX_CACHED_ATTACHMENTS);
-        assert!(cache.evict_idle(
-            10 + MAX_ATTACHMENT_IDLE_FRAMES + 10,
-            MAX_ATTACHMENT_IDLE_FRAMES
-        ));
+        assert!(cache.evict_before(10 + MAX_CACHED_ATTACHMENTS as u64));
         assert!(cache.is_empty());
     }
 }

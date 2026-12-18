@@ -116,7 +116,6 @@ impl GpuReplay {
             &op.segment,
             RenderTarget::sampleable(fg_msaa.view(), &foreground.view, &foreground.texture),
             tight_dim,
-            surface_format,
             device,
             queue,
             pipelines,
@@ -154,9 +153,7 @@ impl GpuReplay {
         };
         let prepared = fg_result.and_then(|()| {
             self.prepare_viewport_binding(device, pipelines, resources)
-                .and_then(|()| {
-                    self.admit_filter_composite(viewport_size, surface_format, resources)
-                })
+                .and_then(|()| self.admit_filter_composite(viewport_size, resources))
         });
         if prepared.is_ok() {
             flush_advanced_layer(
@@ -195,7 +192,6 @@ impl GpuReplay {
         segment: &DrawSegment,
         destination: RenderTarget<'_>,
         viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
@@ -203,7 +199,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
-            resources.admit_foreground_target(viewport_size, surface_format, 1)?;
+            resources.admit_foreground_target(viewport_size, 1)?;
         }
         self.flush_segment(
             segment,
@@ -252,7 +248,7 @@ impl GpuReplay {
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
-            resources.admit_foreground_target(viewport_size, surface_format, 1)?;
+            resources.admit_foreground_target(viewport_size, 1)?;
         }
 
         self.replay_items(
@@ -369,21 +365,14 @@ impl GpuReplay {
                 .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
                 .ok_or(crate::error::Error::PreparedResourceOverflow)?;
             resources.admit_effect_work(work)?;
-            resources.admit_foreground_target(tight_dim, surface_format, layer.filters.len())?;
-            let metadata = layer
-                .filters
-                .len()
-                .checked_mul(80)
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: metadata,
-                cpu_bytes: metadata,
-                objects: layer
+            resources.admit_foreground_target(tight_dim, layer.filters.len())?;
+            resources.reserve_prepared(crate::device::domain::PreparedCost::objects(
+                layer
                     .filters
                     .len()
                     .checked_mul(6)
                     .ok_or(crate::error::Error::PreparedResourceOverflow)?,
-            })?;
+            ))?;
         }
 
         let offscreen = fold_layer_filter_chain(

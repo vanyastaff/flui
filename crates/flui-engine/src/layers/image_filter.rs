@@ -52,12 +52,7 @@ impl GpuReplay {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
         // for such a filter.
-        resources.admit_foreground_filter(
-            op.fb_dim,
-            surface_format,
-            &op.passes,
-            &op.pass_frames,
-        )?;
+        resources.admit_foreground_filter(op.fb_dim, &op.passes, &op.pass_frames)?;
         let (input_step, _) = resources.frame_graph().filter(op.stage);
         let input = resources.frame_graph().target(input_step);
         self.render_filter_input(
@@ -147,7 +142,6 @@ impl GpuReplay {
                 &op.input,
                 destination,
                 op.fb_dim,
-                surface_format,
                 device,
                 queue,
                 pipelines,

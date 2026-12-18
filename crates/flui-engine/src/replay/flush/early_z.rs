@@ -20,6 +20,8 @@
 //! different clips share one draw.
 
 use super::{Arc, DrawRun, DrawSegment, GpuResources, PipelineSet, ScissorRect, scissor_texels};
+use flui_foundation::MemoryHolderKind;
+
 use crate::{
     pixel_space::TexelRect,
     record::{
@@ -28,6 +30,7 @@ use crate::{
             CircleInstance, GlyphInstance, GlyphPageKind, RectInstance, pack_texel_scissor,
         },
     },
+    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
 
 /// The most translucent runs one pass reorders. Each run is tested against
@@ -45,12 +48,27 @@ const IDENTITY_MAPPING: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 struct DepthAttachment {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// The draw that last depth-tested against it.
+    last_used: DrawTick,
+}
+
+/// The bytes of a 4x multisampled `Depth32Float` attachment of `size`.
+fn depth_bytes((width, height): (u32, u32)) -> u64 {
+    u64::from(width.max(1)) * u64::from(height.max(1)) * 4 * 4
 }
 
 /// Scratch arenas and 2-slot `Depth32Float` attachment LRU owned by
 /// [`super::GpuReplay`] for Painter's-Order Early-Z passes (ADR-0427 §3).
+///
+/// The attachments are a transient holder of the memory ledger (ADR-0461):
+/// an attachment is charged while it sits in the LRU, after the prepared
+/// admission of the segment that made it has retired.
 pub(crate) struct EarlyZState {
     depth_textures: crate::resources::small_lru::SmallLru<(u32, u32), DepthAttachment, 2>,
+    now: DrawTick,
+    /// The attachments dropped since the last report, which work already
+    /// submitted may still read.
+    dropped: DroppedBytes,
     opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
     rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
     circles: Vec<crate::record::instancing::CompactCircleInstance>,
@@ -65,6 +83,8 @@ impl EarlyZState {
     pub(crate) fn new() -> Self {
         Self {
             depth_textures: crate::resources::small_lru::SmallLru::new(),
+            now: DrawTick::default(),
+            dropped: DroppedBytes::default(),
             opaque_rects: Vec::new(),
             rounded_rects: Vec::new(),
             circles: Vec::new(),
@@ -76,8 +96,9 @@ impl EarlyZState {
         }
     }
 
-    pub(crate) fn reclaim_critical(&mut self) {
-        self.depth_textures.clear();
+    /// Lets the scratch arenas' room go; the attachments leave through the
+    /// memory ledger.
+    pub(crate) fn release_scratch(&mut self) {
         self.opaque_rects.clear();
         self.opaque_rects.shrink_to_fit();
         self.rounded_rects.clear();
@@ -112,22 +133,23 @@ impl EarlyZState {
         resources: &mut GpuResources,
     ) -> Option<wgpu::TextureView> {
         let (vp_w, vp_h) = viewport_size;
-        self.depth_textures
+        let now = self.now;
+        // A new attachment in a full LRU pushes the least recently used one
+        // out: its bytes are what the held total lost beyond the new one.
+        let held = self.depth_bytes();
+        let missing = !self
+            .depth_textures
+            .iter()
+            .any(|(size, _)| *size == viewport_size);
+        let view = self
+            .depth_textures
             .try_get_or_insert_with(
                 &viewport_size,
                 || viewport_size,
                 || -> Result<DepthAttachment, ()> {
                     // 4x MSAA Depth32Float attachment (ADR-0454 §2 & §3).
-                    let depth_bytes = (vp_w.max(1) as usize)
-                        .saturating_mul(vp_h.max(1) as usize)
-                        .saturating_mul(4)
-                        .saturating_mul(4);
                     if resources
-                        .reserve_prepared(crate::device::domain::PreparedCost {
-                            gpu_bytes: depth_bytes,
-                            cpu_bytes: 0,
-                            objects: 2,
-                        })
+                        .reserve_prepared(crate::device::domain::PreparedCost::objects(2))
                         .is_err()
                     {
                         // Tight prepared budget cannot admit a depth attachment: fall
@@ -154,11 +176,29 @@ impl EarlyZState {
                     Ok(DepthAttachment {
                         _texture: depth_tex,
                         view: depth_view,
+                        last_used: now,
                     })
                 },
             )
             .ok()
-            .map(|att| att.view.clone())
+            .map(|att| {
+                att.last_used = now;
+                att.view.clone()
+            });
+        if missing && view.is_some() {
+            let pushed_out = held
+                .saturating_add(depth_bytes(viewport_size))
+                .saturating_sub(self.depth_bytes());
+            self.dropped.add(MemoryClass::Transient, pushed_out);
+        }
+        view
+    }
+
+    fn depth_bytes(&self) -> u64 {
+        self.depth_textures
+            .iter()
+            .map(|(size, _)| depth_bytes(*size))
+            .sum()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -711,11 +751,7 @@ impl super::GpuReplay {
                             * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                     });
                 };
-                resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
-                    cpu_bytes: stops.len(),
-                    objects: 2,
-                })?;
+                resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
                 Some(self.prepare_pooled_gradient_bind_group(device, queue, pipelines, stops, rows))
             }
         } else {
@@ -965,6 +1001,44 @@ impl super::GpuReplay {
     }
 }
 
+impl MemoryHolder for EarlyZState {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.depth_bytes();
+        let kind = MemoryHolderKind::DepthAttachments;
+        report.held(kind, MemoryClass::Transient, bytes);
+        report.dropped(kind, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Transient {
+            return None;
+        }
+        self.depth_textures
+            .iter()
+            .map(|(_, att)| att.last_used)
+            .filter(|tick| *tick < now)
+            .min()
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+        if class != MemoryClass::Transient {
+            return Evicted::default();
+        }
+        let held = self.depth_bytes();
+        self.depth_textures.retain(|_, att| att.last_used >= before);
+        let bytes = held - self.depth_bytes();
+        self.dropped.add(MemoryClass::Transient, bytes);
+        Evicted {
+            bytes,
+            invalidates: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1125,11 +1199,49 @@ mod tests {
 
 #[cfg(all(test, feature = "testing"))]
 mod early_z_state_tests {
-    use super::EarlyZState;
+    use super::{EarlyZState, depth_bytes};
     use crate::{
-        device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits},
+        device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits, SubmissionSerial},
         resources::GpuResources,
+        resources::memory::{MemoryHolder, MemoryLedger, evict_to},
     };
+
+    /// An attachment in the LRU keeps its charge after the prepared
+    /// admission of the segment that made it retires, and the ledger's
+    /// order releases it only once a later draw no longer uses it.
+    #[test]
+    fn an_early_z_attachment_stays_charged_while_it_sits_in_its_lru() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let domain = DeviceDomain::new(std::sync::Arc::clone(&device), queue);
+        let mut resources = GpuResources::new(domain);
+        let mut ledger = MemoryLedger::default();
+        let mut state = EarlyZState::new();
+        state.begin_draw(ledger.tick());
+
+        let _ = state
+            .acquire_depth_view((16, 8), &device, &mut resources)
+            .expect("the depth attachment is admitted");
+        drop(resources.take_prepared_permits());
+        assert_eq!(
+            ledger.measure(&mut [&mut state]).transient,
+            depth_bytes((16, 8)),
+            "the attachment is counted while the LRU keeps it"
+        );
+
+        let _ = evict_to(&mut ledger, &mut [&mut state], 0);
+        assert_eq!(
+            ledger.measure(&mut [&mut state]).transient,
+            depth_bytes((16, 8)),
+            "the draw that used it keeps it"
+        );
+        ledger.advance_tick();
+        state.begin_draw(ledger.tick());
+        let _ = evict_to(&mut ledger, &mut [&mut state], 0);
+        assert!(state.depth_textures.is_empty());
+        let done = SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut state]).transient, 0);
+    }
 
     #[test]
     fn early_z_state_caches_two_depth_sizes_refuses_over_budget_and_reclaims_arenas() {
@@ -1138,12 +1250,9 @@ mod early_z_state_tests {
             std::sync::Arc::clone(&device),
             queue,
             PreparedIrLimits {
-                cost: PreparedCost {
-                    // At 4x MSAA: 4x4 (256 B) + 8x8 (1024 B) = 1280 B fits; 16x16 (4096 B) does not.
-                    gpu_bytes: 1400,
-                    cpu_bytes: 1024 * 1024,
-                    objects: 64,
-                },
+                // Two objects per attachment: the 4x4 and 8x8 fit, a
+                // third does not.
+                cost: PreparedCost::objects(4),
                 submissions: 16,
                 frame_submissions: 16,
             },
@@ -1183,8 +1292,11 @@ mod early_z_state_tests {
         state.run_bounds.reserve(16);
         state.run_links.reserve(16);
 
-        state.reclaim_critical();
-        assert!(state.depth_textures.is_empty());
+        state.release_scratch();
+        assert!(
+            !state.depth_textures.is_empty(),
+            "the ledger owns the attachments"
+        );
         assert_eq!(state.opaque_rects.capacity(), 0);
         assert_eq!(state.rounded_rects.capacity(), 0);
         assert_eq!(state.circles.capacity(), 0);

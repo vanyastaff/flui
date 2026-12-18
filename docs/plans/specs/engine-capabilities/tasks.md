@@ -42,7 +42,7 @@
 | T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), принят | построена: ADR-0470 и ADR-0477 (`cICP` через `png`, PQ и HLG, карты усиления JPEG, `image_sample` с запасом окна); остаются заряд изображений и карт в бюджет ADR-0461 (ждёт T13), чтение карты материалами 3D и карточками (`docs/gaps.md`), время GPU выборки с картой и прогоны на HDR-, P3- и Ultra HDR-устройствах | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
-| T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
+| T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), принят | сделана: книга, такт, бюджет, один порядок и давление (`memory::tests`, `memory_tests.rs`, `tests/memory_ledger.rs`); поколения §3 ушли в T41, счёт созданий тёплого кадра в T35, поле `AppConfig` в запись ADR-0461 в `docs/gaps.md` | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
@@ -70,7 +70,7 @@
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | не начата | T29 |
-| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, предложен | не начата | T13 |
+| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | в работе: заряд, порядок по такту и страницы атласа построены в T13; остались поколения §3 вместо эпохи | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
@@ -231,7 +231,8 @@
 - **Что:** код ADR-0454 поверх построенного варианта 1: четыре сэмпла только на проходе, чьи
   прогоны держат тесселированную геометрию, через `RenderTarget::begin_pass`; сэмплы не
   переживают проход (`Clear`, `Discard`, разрешение в конце прохода, засев следующего прохода из
-  изображения); вложения в кэше `SampleAttachments` с `TRANSIENT_ATTACHMENT` и пределом 192 MiB;
+  изображения); вложения в кэше `SampleAttachments` с `TRANSIENT_ATTACHMENT`, держатель книги
+  памяти ADR-0461 без своего предела;
   `PipelineKey` без числа сэмплов и пары `One`/`Four` в списках воркера; понижение прохода до
   одного сэмпла; глубина early-Z снова одного сэмпла; тонкие штрихи по §5; снятие закрытия
   сегмента после не-`SrcOver` контура; закрывает запись «ADR-0454, four samples per pass» в
@@ -250,6 +251,11 @@
   perf-сценарий при 3840×2160 держит 0 созданий текстур на тёплом кадре. Число сэмплов прохода
   удваивает пространство ключей конвейеров (у SDF-конвейеров `Samples::Four` зашито,
   `pipelines/unit_quad.rs:163`): T2 считает двойников `One` в своём списке.
+- **Ловушка из T13:** кэш `SampleAttachments` заряжает каждое вложение в книгу памяти
+  (`MemoryLedger::charge`, класс `Transient` в простое и `Pinned`, пока проход держит его) и
+  отвечает `MemoryHolder`, иначе 192 MiB вложений лежат вне бюджета и вне `Critical`; новый
+  `MemoryHolderKind` для него
+  → `sample_attachments_are_shared_aged_and_bounded` проверяет заряд и уход по `Moderate`.
 
 ### T2. Сборка конвейеров вне кадра
 
@@ -589,29 +595,33 @@
 
 ### T13. Одна книга памяти движка: бюджет, один порядок, давление
 
-- **Что:** код ADR-0461:
-  - `resources::memory::MemoryLedger` у `GpuResources`, заряд `Charge` на каждую запись
-    держателя в момент создания, классы `Pinned`, `Cache`, `Transient`; байтовые поля книги
-    устройства и константы держателей уходят, удержанная цель заряжается один раз;
-  - `DrawTick` книги вместо счётчиков кадров держателей: исполнитель продвигает его раз за ход,
-    что рисует, headless и painter вызывающего раз за кадр; возрасты прежние в тиках; удержанное
-    изображение слота своего класса вне бюджета, `GpuContext::reclaim`
-    обходит слоты;
-  - бюджет на кэш и переходный класс: больше из 256 МиБ и `ш × в × b × 12` по показанным
-    слотам, или `GpuInit::memory_budget` из `AppConfig::memory_budget`; вытеснение при заряде
-    по одному порядку, с `Evicted { bytes, invalidates }` и остановкой без прогресса;
-  - один проход в `FramePainter::finish_frame`; `ReclaimMode` и пять проходов уходят; простой
-    освобождает переходный класс, `Moderate` ещё кэш до половины, `Critical` всё, кроме
-    показанной зафиксированной цели; ушедшая цель пишет долг в `DamageTracker`;
-  - `flui_foundation::EngineMemory` в `RasterCounters::memory`, `HeadlessRenderer::memory()`;
-    `recording_cache_bytes` уходит.
+- **Что:** код ADR-0461, сделано:
+  - `resources::memory::MemoryLedger`, простое значение у `GpuResources`; `Charge` без
+    освобождения на `Drop`, возврат через `release` или `retire` по серийному номеру отправки,
+    сбор в `sweep` в начале такта и после опроса устройства; классы `Pinned`, `Cache`,
+    `Transient`, `Retained`; байтовые поля книги устройства и константы держателей ушли,
+    удержанная цель и её запасная заряжаются один раз, в класс `Retained`;
+  - `DrawTick` книги вместо счётчиков кадров держателей: `RasterBackend::begin_turn` открывает
+    ход, первый кадр хода продвигает такт; headless и painter вызывающего раз за кадр;
+  - бюджет на кэш и переходный класс: больше из 256 МиБ и `ш × в × b × 12` по показанным окнам,
+    или `GpuContext::set_memory_budget` и `HeadlessRenderer::set_memory_budget`; вытеснение
+    одним порядком `memory::evict_to` в проходе кадра и на границе куска для кэша путей, с
+    `Evicted { bytes, invalidates }` и пропуском держателя без прогресса;
+  - один проход `FramePainter::memory_pass` из `finish_frame` и из `draw_window` для кадра без
+    покраски; `ReclaimMode`, `end_frame_maintenance`, `settle_recording_cache`,
+    `reclaim_transient_pools` ушли; простой освобождает переходный класс, `Moderate` ещё кэш до
+    половины бюджета, `Critical` оба класса, запасную показанного окна и оба изображения
+    скрытого;
+  - `flui_foundation::EngineMemory` в `RasterCounters::memory`, `GpuContext::memory()`,
+    `HeadlessRenderer::memory()`; `recording_cache_bytes` ушёл.
 
-  Принятие записи переписывает правило кэша вложений в ADR-0454 §3 и `ReclaimMode` в ADR-0458;
-  строка `docs/gaps.md` о потолке уходит, когда код в `main`.
+  Не здесь: поколения §3 (T41), счёт созданий тёплого кадра (T35), поле `AppConfig`, которое
+  доводит бюджет приложения до `GpuContext::set_memory_budget` (запись ADR-0461 в
+  `docs/gaps.md`).
 - **До кода:** ловушки чтения ADR-0461; каждая держится названным тестом или комментарием:
   - жёсткий допуск по байтам переживает книгу: `DeviceDomain::check_footprint` и `reserve`
     (`device/domain.rs:506-512`) отказывают `DomainError::Budget` по 256 МиБ GPU, и окно 4K
-    `Rgba16Float` с удержанным изображением и целью 4× упирается в него при бюджете книги выше;
+    `Rgba16Float` с целью и запасной упирается в него при бюджете книги выше;
     байтовые поля уходят вместе с отказом по ним, допуск отправок остаётся
     → `a_4k_rgba16float_window_is_admitted_above_the_old_256_mib_prepared_cap`;
   - `Charge` живёт, пока жива память, а не пока жив владелец: `Slot::drop` отдаёт текстуру в
@@ -619,8 +629,9 @@
     на две записи после ухода разрешения `reserve_prepared` (`replay/flush/early_z.rs:48-51,124`);
     заряд едет с объектом в отложенное освобождение и в LRU, иначе сверка с `counters` wgpu
     расходится, а повтор после OOM видит «освобождённое»
-    → `a_dropped_target_keeps_its_charge_until_its_submissions_retire` и
-    `an_early_z_attachment_stays_charged_while_it_sits_in_its_lru`;
+    → `a_dropped_target_keeps_its_charge_until_its_submissions_retire`,
+    `an_early_z_attachment_stays_charged_while_it_sits_in_its_lru` и
+    `a_retired_charge_stays_counted_until_its_submission_completes`;
   - группа привязки держит `TextureView` и этим текстуру, уже вычтенную из книги:
     `ImageBindGroupCache` (`replay/flush.rs:49-95`) ключует `atlas_pages` номером страницы, и
     сброс или рост атласа не снимает группу старой страницы; группа уходит с вытеснением записи
@@ -634,13 +645,14 @@
   - «0 созданий текстур на тёплом кадре» нечем наблюдать: живые счётчики wgpu гасят
     создание с последующим освобождением, в `GpuWork` нет счёта созданий (есть только
     `scene3d_bind_groups_created`); счёт создания растёт там, где объект делается
-    → `warm_frame_creates_no_textures_or_bind_groups`;
+    → перенесено в T35, которая заводит этот счёт (`warm_frame_creates_no_textures_or_bind_groups`);
   - второй порядок вытеснения внутри кадра: `PathCache::prepare_insert` и `insert_fresh`
     (`record/path_cache.rs:437-482`) отказывают и вытесняют по своему `max_bytes`, как и
     `RecordingCache::with_budget`; вместе с константой уходит и проверка при вставке, остаётся
-    ответ заряда «бюджет держится» и `evict_oldest` painter-а на границе куска
-    → `a_frame_of_ten_thousand_distinct_paths_holds_the_budget_at_each_chunk_boundary`;
-  - `GpuInit::memory_budget` теряется на пути, который строит состояние заново: `bootstrap`,
+    порядок книги на границе куска по всем держателям, без записей текущего хода
+    → `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths` и
+    `a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget`;
+  - бюджет приложения теряется на пути, который строит состояние заново: `bootstrap`,
     `offscreen`, `from_device` (`gpu_context.rs:160-202`), `adopt` и `install_requested`
     (`gpu_context/rebuild.rs:236-264`); значение приложения молча заменяется умолчанием
     → `a_device_rebuild_keeps_the_applications_memory_budget`;
@@ -649,7 +661,26 @@
     заново заполнил кэши; проверка «кэш и переходный класс равны нулю» читает книгу через
     `HeadlessRenderer::memory()` и `GpuContext`, а не `RasterCounters`
     → `critical_is_read_from_the_ledger_not_from_the_next_frames_counters`.
-- **Проверка:** раздел Confirmation ADR-0461.
+- **После чтения дизайна и кода:** ловушки, которые решение оставляет в силе:
+  - кандидат кадра, который упал или раскрутился, уносит свой заряд; заряд лежит в
+    `RetainedTarget`, пока кадр рисуется
+    → `a_candidate_dropped_without_a_commit_releases_its_charge`;
+  - painter, отпущенный паникой или отказом устройства, роняет свою книгу; её место занимает
+    `MemoryLedger::survivor`, и контекст подметает её до следующего painter-а
+    → `a_failed_or_unwound_frame_leaves_only_what_is_still_held`;
+  - проход памяти посреди хода вытесняет записи окна, которое ход ещё не нарисовал
+    → `a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`;
+  - пропущенный кадр с нулевым снимком обнуляет свёртку
+    → `a_skipped_frame_leaves_the_painters_work_to_the_next_report`.
+- **Проверка:** раздел Confirmation ADR-0461; кроме тестов ловушек:
+  `the_slots_one_turn_draws_share_one_draw_tick`,
+  `critical_drops_a_shown_windows_spare_until_a_moderate_notice_or_a_quiet_horizon`,
+  `a_window_drawing_under_critical_pressure_makes_one_candidate_not_one_a_frame`,
+  `a_detached_window_takes_its_retained_images_out_of_the_ledger`,
+  `moderate_leaves_the_cache_at_most_half_the_budget`,
+  `a_float_image_is_charged_at_eight_bytes_a_pixel`,
+  `a_holder_that_evicts_nothing_leaves_the_order_to_the_others`,
+  `a_grown_page_is_freed_whole_only_after_a_draw_that_uses_none_of_its_glyphs`.
 
 ### T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи
 
@@ -1609,6 +1640,10 @@
     поле остаётся до записи, которая их заменит (направление 12).
 - **Проверка:** счётный тест тёплого кадра с 20 сегментами градиентов и клипов и с чередованием
   20 и 3 сегментов: счётчики созданных текстур и групп привязок равны 0.
+- **Ловушка из T13:** живые счётчики wgpu гасят создание с последующим освобождением, так что
+  счёт созданий растёт там, где объект делается (`create_texture` и `create_bind_group`
+  движка), а не читается из wgpu; тот же счёт держит строку Confirmation ADR-0461 о тёплом кадре
+  → `warm_frame_creates_no_textures_or_bind_groups`.
 
 ### T36. Граф проходов: мёртвое планирование, корзины размеров
 
@@ -1812,12 +1847,11 @@
 
 ### T41. Кэш текстур на учёте ADR-0461
 
-- **Что:** кэш текстур уходит на учёт ADR-0461 (T13): вытеснение по такту рисования, старые
-  первыми (сейчас крупнейшие из не рисованных в этом кадре, `texture_cache.rs:648-679`, и при
-  занятом наборе выше 100 МиБ ничего); страницы атласа, до 4 × 16 МиБ, учитываются по странице;
-  вытеснение проверяется поколением ADR-0461 §3, а не продвигает эпоху кэша записей
-  (`painter.rs:898-902`), так что анимированное изображение больше не опустошает кэш записей
-  каждый кадр.
+- **Что:** вытеснение изображений и глифов проверяется поколением ADR-0461 §3 при сращивании
+  записи, а не продвигает эпоху кэша записей (`FramePainter::follow_eviction`,
+  `painter/memory.rs`), так что анимированное изображение больше не опустошает кэш записей
+  каждый кадр; группы привязок изображений по ключу и поколению. Заряд кэша текстур, вытеснение
+  по такту, старые первыми, и учёт страниц атласа построены в T13.
 - **Проверка:** анимированное изображение 60 кадров при превышенном бюджете оставляет записи
   кэша записей; изображение, не рисованное дольше других, вытесняется первым; страница атласа в
   учёте.

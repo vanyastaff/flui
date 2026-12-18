@@ -10,8 +10,6 @@
 
 use std::sync::Arc;
 
-use flui_foundation::memory::MemoryPressureLevel;
-
 use crate::{
     layers::compositor::LayerCompositor,
     pipelines::library::PipelineLibrary,
@@ -124,6 +122,10 @@ pub struct FramePainter {
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
 
+    /// Whether the memory pass waits for the end of the executor's turn
+    /// rather than running at each frame's end (ADR-0461).
+    memory_pass_deferred: bool,
+
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
     current_segment: Box<DrawSegment>,
@@ -219,6 +221,9 @@ impl FramePainter {
     pub fn begin_frame(&mut self) -> crate::error::Result<()> {
         let scope = self.domain.begin_frame_scope()?;
         self.frame_scope = Some(scope);
+        // A caller's painter draws one frame at a time: each is a draw of
+        // the memory ledger's clock (ADR-0461).
+        self.begin_draw();
         self.reset_frame_state();
         Ok(())
     }
@@ -266,18 +271,35 @@ impl FramePainter {
         self.region_pass = pass;
     }
 
+    /// The memory ledger of this painter's holders (ADR-0461).
+    pub(crate) fn memory_mut(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        &mut self.resources.memory
+    }
+
     /// Finish a caller-owned frame after submitting its final encoder.
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
-    /// Advances resource reclamation and releases frame-local uniform allocations.
-    /// Do not call between flushes of one frame: later passes can still reference
-    /// resources used by earlier passes.
+    /// Rewinds the frame's pools and runs the memory ledger's one pass
+    /// (ADR-0461). Do not call between flushes of one frame: `render` runs
+    /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
+    /// passes can still reference resources used by earlier passes.
     pub fn finish_frame(&mut self) {
         self.resources.pass_profiler_mut().abort_frame();
         self.retire_prepared_after_external_submit();
         self.replay
             .finish_external_frame(self.resources.layer_texture_pool_mut());
-        self.end_frame_maintenance();
+        // Every encoded flush in this frame must retain distinct writable buffers
+        // until the final submission. Resetting after a render aliases encoders.
+        self.resources.buffer_pool_mut().reset();
+        self.state.recycle_frame_clips();
+        // Rewinding per `render` would alias a backdrop-flush uniform with a
+        // final-render uniform in the same frame (`UniformPool::reset_frame`).
+        self.resources.uniform_pool_mut().reset_frame();
+        self.resources.end_frame_loans();
+        // After the final submit every pooled buffer is free, and an object a
+        // holder drops stays counted until the submissions that read it
+        // finish, so the pass never frees memory the frame in flight reads.
+        self.end_frame_memory();
         if !self.current_segment.has_retained_capacity()
             && let Some(recycled) = self.segment_pool.take_warm_segment()
         {
@@ -444,6 +466,7 @@ impl FramePainter {
             suppressed_layer_depth: 0,
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
+            memory_pass_deferred: false,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             background_clears: Vec::new(),
@@ -526,51 +549,6 @@ impl FramePainter {
     #[cfg(test)]
     pub(crate) fn pipeline_sets_built(&self) -> usize {
         self.pipelines.sets_built()
-    }
-
-    /// Give back GPU and CPU cache memory the next frames can rebuild, for `level`.
-    ///
-    /// [`Moderate`](MemoryPressureLevel::Moderate) trims the spare vertex, index
-    /// and uniform buffers, idle layer targets, cached paths, the colour LUTs and
-    /// 3D scenes not drawn recently, and standalone image textures not drawn in the
-    /// last frame. [`Critical`](MemoryPressureLevel::Critical) empties the
-    /// painter's pools and caches, resets the glyph atlas, and drops every image
-    /// texture with its atlas pages and the fragment programs; its built-in
-    /// pipelines stay. At either level the recording epoch advances, which evicts
-    /// every kept recording.
-    /// Call between frames, after the last submit, when every pooled buffer is
-    /// free.
-    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        let replay = &mut self.replay;
-        self.resources
-            .reclaim(crate::resources::ReclaimMode::Pressure(level), |pool| {
-                replay.reclaim(level, pool);
-            });
-        self.batcher.reclaim(level);
-        if level != MemoryPressureLevel::Moderate {
-            self.segment_pool.clear();
-            self.pipelines.reclaim_fragment_programs();
-            self.glyph_atlas.reset();
-            self.state.clear_clip_pool();
-        }
-        // Images and, at Critical, glyphs are placed anew: no kept recording
-        // names their texels any more, and the memory goes with them.
-        self.recording_cache.advance_epoch();
-    }
-
-    /// Reclaim transient GPU and CPU scratch pools, while preserving warm
-    /// `GlyphAtlas`, `PipelineLibrary` and `RecordingCache` state, so the next
-    /// frame refills the pools and re-records nothing: called when no slot is
-    /// shown and when the executor stands idle.
-    pub(crate) fn reclaim_transient_pools(&mut self) {
-        let replay = &mut self.replay;
-        self.resources
-            .reclaim(crate::resources::ReclaimMode::Transient, |pool| {
-                replay.reclaim(MemoryPressureLevel::Critical, pool);
-            });
-        self.state.clear_clip_pool();
-        self.batcher.reclaim_scratch();
-        self.segment_pool.clear();
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -716,8 +694,6 @@ impl FramePainter {
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.current_segment.recording_result()?;
-        // Advance batcher cache frame counters and evict stale entries.
-        self.batcher.path_cache.advance_frame();
 
         // Log rendering stats before finalising (so counts reflect pre-drain state).
         let glyph_count = self.current_segment.glyph_batch.len();
@@ -963,59 +939,6 @@ impl FramePainter {
         )
     }
 
-    /// Run end-of-frame maintenance: close the glyph atlas' frame, evict over-budget
-    /// textures, reclaim a full atlas that holds stale entries, then reset
-    /// use-counters.
-    ///
-    /// Call EXACTLY ONCE per frame, after the final `FramePainter::render` flush.
-    /// `render` must not do this itself: it runs once per pass (backdrop-filter
-    /// flushes invoke it mid-frame), so per-call maintenance would reset
-    /// use-counters between passes and drop textures still in use this frame.
-    pub(crate) fn end_frame_maintenance(&mut self) {
-        // Every encoded flush in this frame must retain distinct writable buffers
-        // until the final submission. Resetting after a render aliases encoders.
-        self.resources.buffer_pool_mut().reset();
-        self.state.recycle_frame_clips();
-        // Close the glyph atlas' frame: the slots this frame drew become
-        // evictable at a page's limit. Must run here (the once-per-frame
-        // seam), not per `render` pass: advancing mid-frame would let an
-        // earlier backdrop-filter pass's glyphs be evicted under a later pass.
-        self.glyph_atlas.end_frame();
-
-        // Rewind the filter/composite uniform pool for next-frame reuse. Same
-        // once-per-frame seam: rewinding per `render` would alias a backdrop-
-        // flush uniform with a final-render uniform in the same frame. See
-        // `UniformPool::reset_frame`.
-        self.resources.uniform_pool_mut().reset_frame();
-
-        // Reclaim over-budget vertex/index buffers (LRU-first). Must run here,
-        // after the final submit, where every pooled buffer is free: dropping a
-        // `wgpu::Buffer` only schedules the GPU free once submissions finish, so
-        // this never reclaims memory the in-flight frame still reads. See
-        // `BufferPool::evict_over_budget`.
-        self.resources
-            .buffer_pool_mut()
-            .evict_over_budget(crate::resources::buffer_pool::DEFAULT_BUDGET_BYTES);
-
-        let maint = self.resources.texture_cache_mut().end_frame_maintenance();
-        if maint.evicted > 0 || maint.atlas_reset {
-            // A kept recording may name an evicted image or its old atlas
-            // rectangle.
-            self.recording_cache.advance_epoch();
-            tracing::debug!(
-                evicted = maint.evicted,
-                atlas_reset = maint.atlas_reset,
-                memory_bytes = self.resources.texture_cache().memory_bytes(),
-                "Texture cache maintenance"
-            );
-        }
-        self.replay
-            .sync_texture_bind_group_epoch(self.resources.texture_cache().bind_group_epoch());
-        self.sync_resource_epoch();
-        self.resources.end_frame_caches();
-        self.recording_cache.end_frame();
-    }
-
     /// Resize the viewport.
     ///
     /// Call this when the window is resized.
@@ -1237,6 +1160,12 @@ impl FramePainter {
         self.replay.cached_standalone_bind_group_count()
     }
 
+    /// The painter's pools and caches, for a test that puts an entry in one.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn resources_mut(&mut self) -> &mut GpuResources {
+        &mut self.resources
+    }
+
     pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
         self.resources.pass_profiler_mut().take_timings()
     }
@@ -1281,6 +1210,9 @@ impl FramePainter {
     ) -> ChunkStart {
         use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey, RecordingKey};
         self.capturing = false;
+        self.hold_budget();
+        #[cfg(test)]
+        self.note_chunk_boundary();
         if policy == CachePolicy::Bypass
             || !chunk.textures().is_empty()
             || self.suppressed_layer_depth != 0
@@ -1397,12 +1329,6 @@ impl FramePainter {
         self.recording_cache.sync_node(node, content);
     }
 
-    /// Evicts kept recordings over the cache's budget, least recently
-    /// rastered first.
-    pub(crate) fn settle_recording_cache(&mut self) {
-        self.recording_cache.settle();
-    }
-
     /// Take the count of the pipelines compiled on the frame path, for any
     /// format this painter drew with, since this was last asked.
     #[cfg_attr(
@@ -1485,17 +1411,10 @@ impl FramePainter {
         )
     }
 
-    /// Holds the recording cache to `budget` bytes from now on, the
-    /// recordings it keeps already among them.
-    #[cfg(test)]
-    pub(crate) fn set_recording_cache_budget(&mut self, budget: usize) {
-        self.recording_cache.set_budget(budget);
-    }
-
     /// How many kept recordings left the cache since this was last asked,
     /// and the bytes it holds now.
-    pub(crate) fn take_recording_cache_counts(&mut self) -> (u64, u64) {
-        self.recording_cache.take_counts()
+    pub(crate) fn take_recording_cache_evictions(&mut self) -> u64 {
+        self.recording_cache.take_evictions()
     }
 
     /// The `KTX2` levels the texture cache decoded and the images it refused
@@ -1664,6 +1583,7 @@ mod mesh_surface;
 mod opacity_elision;
 mod projective;
 pub(crate) use projective::TransformScope;
+mod memory;
 mod shader_mask;
 mod transform_clip;
 

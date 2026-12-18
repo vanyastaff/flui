@@ -32,6 +32,10 @@ pub(super) struct DrawState<'a> {
 }
 
 /// What a draw the backend was asked for came to.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one answer lives on the stack per draw; boxing the counters would allocate on every frame (ADR-0328)"
+)]
 pub(super) enum Drawn {
     /// Drawn: `outcome` is [`PresentOutcome::Presented`] for a draw on the screen, or
     /// [`PresentOutcome::NoDamage`] for one with no damage to show, as the backend answered it.

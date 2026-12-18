@@ -95,13 +95,11 @@ impl ImageBindGroupCache {
         }
     }
 
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+    pub(crate) fn reclaim(&mut self) {
         self.entries.clear();
-        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.entries.shrink_to_fit();
-            self.atlas_pages.clear();
-            self.atlas_pages.shrink_to_fit();
-        }
+        self.entries.shrink_to_fit();
+        self.atlas_pages.clear();
+        self.atlas_pages.shrink_to_fit();
     }
 
     /// Binds `source`, a sampler and the texture's view, under `key` with its
@@ -263,20 +261,6 @@ impl GpuReplay {
             return Ok(None);
         }
 
-        let slots_cpu_bytes = segment
-            .tess_batches
-            .len()
-            .checked_mul(std::mem::size_of::<u32>())
-            .ok_or(crate::error::Error::PreparedResourceLimit {
-                resource: "tessellated clip slot bytes",
-                requested: usize::MAX,
-                limit: usize::MAX - 1,
-            })?;
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: slots_cpu_bytes,
-            objects: 0,
-        })?;
         let mut batch_clip_slots: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
         batch_clip_slots
             .try_reserve_exact(segment.tess_batches.len())
@@ -317,22 +301,11 @@ impl GpuReplay {
                         limit: u32::MAX as usize,
                     }
                 })?;
-                let next_unique = unique_uniforms.len() + 1;
-                let map_entry_bytes = std::mem::size_of::<([u8; CLIP_BYTES], u32)>() + 16;
-                let extra_map_bytes = match next_unique.cmp(&(CLIP_INDEX_THRESHOLD + 1)) {
-                    std::cmp::Ordering::Equal => next_unique * 2 * map_entry_bytes,
-                    std::cmp::Ordering::Greater => map_entry_bytes,
-                    std::cmp::Ordering::Less => 0,
-                };
                 let reused_identity =
                     bytes == unclipped_bytes && self.identity_tess_clip_bind_group.is_some();
-                resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: if reused_identity { 0 } else { CLIP_BYTES },
-                    cpu_bytes: std::mem::size_of::<wgpu::BindGroup>()
-                        + CLIP_BYTES
-                        + extra_map_bytes,
-                    objects: if reused_identity { 0 } else { 2 },
-                })?;
+                if !reused_identity {
+                    resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+                }
                 unique_uniforms.push(bytes);
                 if let Some(map) = &mut uniform_slots {
                     map.insert(bytes, idx);
@@ -793,16 +766,8 @@ impl GpuReplay {
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
                 resources.retain_external_lease(lease.clone())?;
-                let requested = std::mem::size_of::<(
-                    super::CapturedExternalBinding,
-                    (usize, crate::resources::external_textures::ExternalSampling),
-                )>();
-                let charge =
-                    resources.reserve_external_binding(crate::device::domain::PreparedCost {
-                        gpu_bytes: 0,
-                        cpu_bytes: requested,
-                        objects: 1,
-                    })?;
+                let charge = resources
+                    .reserve_external_binding(crate::device::domain::PreparedCost::objects(1))?;
                 self.external_bindings.try_reserve(1).map_err(|source| {
                     crate::error::Error::PreparedResourceAllocation {
                         resource: "external binding cache",
@@ -1334,7 +1299,6 @@ pub(super) mod ordered;
 
 #[cfg(all(test, feature = "testing"))]
 mod image_cache_tests {
-    use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::paint::Image;
 
     use super::{CachedImageBinding, ImageBindGroupCache};
@@ -1411,24 +1375,13 @@ mod image_cache_tests {
             Some(CachedImageBinding::Standalone(_))
         ));
 
-        let page_bg_before = cache.atlas_pages[0].clone().expect("page 0 populated");
-        cache.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!(cache.entry_count(), 0);
-        assert_eq!(
-            cache.atlas_pages[0].as_ref(),
-            Some(&page_bg_before),
-            "moderate reclaim retains shared atlas page bind groups"
-        );
-
-        cache.ensure_entry(&key_a, Some(0), source, &sdr, &device, &layout);
-        assert_eq!(cache.entry_count(), 1);
-
         cache.sync_epoch(2);
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.atlas_pages.len(), 0);
 
         cache.ensure_entry(&key_standalone, None, source, &sdr, &device, &layout);
-        cache.reclaim(MemoryPressureLevel::Critical);
+        cache.ensure_entry(&key_a, Some(0), source, &sdr, &device, &layout);
+        cache.reclaim();
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.entries.capacity(), 0);
         assert_eq!(cache.atlas_pages.capacity(), 0);
