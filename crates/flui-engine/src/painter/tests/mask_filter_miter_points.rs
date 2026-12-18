@@ -239,6 +239,44 @@ fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
     assert_eq!(pixel(69, 92), [0, 0, 0, 255], "beside the ring, unblurred");
 }
 
+/// A circle of radius zero or less drawn through a shader and a mask filter,
+/// filled or stroked, draws as the same paint without the mask filter: the
+/// renderer's own rule for a circle with no radius holds. A canvas stops a
+/// negative radius in a debug build; a painter receives one from a release
+/// canvas.
+///
+/// Red-check: drop `r > 0.0` from `FramePainter::draw_circle` and a
+/// negative radius takes the blurred route.
+#[test]
+fn a_shaded_circle_of_no_radius_draws_as_without_its_mask_filter() {
+    let (device, queue) = test_device_and_queue();
+    let flat = flui_painting::paint::Shader::simple_linear(
+        Offset::new(0.0, 0.0),
+        Offset::new(1.0, 0.0),
+        vec![Color::BLUE, Color::BLUE],
+    );
+    for (name, paint) in [
+        ("filled", Paint::fill(Color::RED)),
+        ("stroked", Paint::stroke(Color::RED, 8.0)),
+    ] {
+        let paint = paint.with_shader(flat.clone());
+        for radius in [0.0, -4.0] {
+            let draw = |paint: &Paint| {
+                render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+                    painter.draw_circle(Point::new(64.0, 64.0), radius, paint);
+                })
+            };
+            let blurred = paint.clone().with_mask_filter(
+                MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a positive sigma"),
+            );
+            assert!(
+                draw(&blurred) == draw(&paint),
+                "{name} circle of radius {radius} draws as without its mask filter"
+            );
+        }
+    }
+}
+
 /// `Paint::stroke_miter_limit` controls the miter-to-bevel threshold on acute
 /// corners without colliding in the path tessellation cache.
 #[test]
