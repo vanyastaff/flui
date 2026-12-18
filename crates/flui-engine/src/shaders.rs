@@ -286,6 +286,7 @@ shader_texts! {
     TEXTURE_INSTANCED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
@@ -294,6 +295,7 @@ shader_texts! {
     TEXTURE_ISOLATION = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
@@ -302,6 +304,7 @@ shader_texts! {
     TEXTURE_FILTERED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
@@ -310,15 +313,19 @@ shader_texts! {
     TEXTURE_FILTERED_ISOLATION = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
     );
     /// A two-plane Y'CbCr texture sampled in place and converted at the draw
-    /// (`pipelines::external_yuv`, ADR-0444).
+    /// (`pipelines::external_yuv`, ADR-0444). Its group 1 holds the planes, not
+    /// an image's range, and no `Image` reaches it: `image_sample` returns the
+    /// texel.
     TEXTURE_YUV = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        "fn image_sample(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32) -> vec4<f32> { return t; }\n",
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
@@ -387,6 +394,7 @@ shader_texts! {
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/coverage.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         wgsl_source!("image_shader.wgsl"),
         wgsl_source!("include/fragment_folded.wgsl"),
     );
