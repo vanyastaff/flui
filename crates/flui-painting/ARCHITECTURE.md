@@ -273,7 +273,12 @@ them into `offset` rounds the fraction at the translation's magnitude. A glyph
 whose pen alone is outside the `i32` range is omitted
 (`placed_glyphs_omit_a_pen_the_split_would_saturate`). For a non-negative
 position these are the rules cosmic-text placed glyphs with; cosmic-text
-truncated, which placed a glyph differently on each side of 0. The atlas draws through the `GlyphRasterizer` trait: a key type
+truncated, which placed a glyph differently on each side of 0.
+`ShapedRun::grid_placement` returns the `GridPlacement` that rule computes once per run, and
+`GridPlacement::place` places one glyph by it: the engine places a colour glyph of a field-route
+run at rest that way, after `FontRegistry::colour_glyph` names it as drawn in colour from its
+`COLR` paint or colour bitmap, with the ink box its face states in ems (`ColourGlyph`,
+ADR-0471 §2, `the_face_names_its_colour_glyphs_and_the_box_their_image_inks`). The atlas draws through the `GlyphRasterizer` trait: a key type
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
 use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,

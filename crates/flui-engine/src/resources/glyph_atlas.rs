@@ -995,7 +995,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// Replaces the coverage table the glyph shaders read, so a test draws
     /// text as it was drawn before the correction ([`CoverageTable::linear`]).
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn set_coverage_table(&mut self, table: &CoverageTable) {
+    pub(crate) fn set_coverage_table(&self, table: &CoverageTable) {
         table.write(&self.queue, &self.coverage_table);
     }
 

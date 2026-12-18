@@ -138,3 +138,64 @@ pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// `FontRegistry::colour_glyph` names the glyphs the rasterizer draws in
+/// colour, with the box their image can ink in ems from the pen, y down: a
+/// `COLR` glyph without a clip box by its face's `head` box, (0, 0) to
+/// (900, 800) units of 1000; a bitmap by its strike, 16 texels at 8 ppem from
+/// the baseline up, from the outline's left bearing of 50 units as `sbix`
+/// places it. An outline glyph and a face the registry does not hold are not
+/// colour glyphs.
+pub(crate) fn the_face_names_its_colour_glyphs_and_the_box_their_image_inks() {
+    let faces = [
+        (1, colrv1_gradient_font()),
+        (
+            2,
+            sbix_strike_font(8, 16, 16, &[255, 0, 0, 255].repeat(256)),
+        ),
+    ]
+    .map(|(blob_id, bytes)| (FaceKey { blob_id, index: 0 }, bytes));
+    let mut registry = FontRegistry::new();
+    for (face, bytes) in &faces {
+        registry
+            .register_face(*face, Arc::new(bytes.clone()) as FontBytes)
+            .expect("the generated font is a face");
+    }
+    let [colr, strike] = faces.map(|(face, _)| face);
+    let unheld = FaceKey {
+        blob_id: 3,
+        index: 0,
+    };
+    // (row, face, glyph, the ink box the answer holds)
+    let rows: [(&str, FaceKey, u16, Option<Option<[f32; 4]>>); 4] = [
+        ("a COLR glyph", colr, 1, Some(Some([0.0, -0.8, 0.9, 0.0]))),
+        ("a COLR face's outline glyph", colr, 2, None),
+        (
+            "a bitmap glyph",
+            strike,
+            1,
+            Some(Some([0.05, -2.0, 2.05, 0.0])),
+        ),
+        ("a face the registry does not hold", unheld, 1, None),
+    ];
+    let mut failed = Vec::new();
+    for (row, face, glyph, want) in rows {
+        // Twice: the second answer comes from what the first found.
+        for pass in ["first", "second"] {
+            let got = registry
+                .colour_glyph(face, glyph)
+                .map(|colour| colour.ink_ems);
+            let close = match (got, want) {
+                (Some(Some(got)), Some(Some(want))) => got
+                    .iter()
+                    .zip(want)
+                    .all(|(got, want)| (got - want).abs() < 1e-4),
+                (got, want) => got == want,
+            };
+            if !close {
+                failed.push(format!("{row}, {pass} ask: {got:?}, want {want:?}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

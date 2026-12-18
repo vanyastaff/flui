@@ -150,6 +150,16 @@ fn zoom(row: &str, at: impl Fn(f64) -> Matrix4) {
         .expect("the settled frame renders");
     let settled = capture.read_rgba().expect("the settled frame reads back");
     let (moving, rest) = (ink_box(&last_moving), ink_box(&settled));
+    // The colour glyph ends the line: its blue right edge is the box's.
+    let colour_edge = (0..SIZE.1).any(|y| {
+        let index = usize::try_from(y * SIZE.0 + rest.2).expect("BUG: a pixel index fits usize");
+        let pixel = settled.as_chunks::<4>().0[index];
+        pixel[2] > pixel[0].saturating_add(64)
+    });
+    assert!(
+        colour_edge,
+        "{row}: precondition: the colour glyph sets the ink box's right edge"
+    );
     let jump = [
         moving.0.abs_diff(rest.0),
         moving.1.abs_diff(rest.1),

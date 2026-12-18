@@ -815,6 +815,26 @@ and a glyph run is a primitive family of the segment.
   (`a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`,
   `each_run_takes_the_route_its_transform_and_size_give_it`). A field glyph whose quad misses the
   scissor records no instance (`a_field_glyph_outside_the_scissor_records_no_instance`).
+- **A resting colour glyph draws at its device size**
+  ([ADR-0471](../../docs/adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
+  §2). On a field-route run at rest under a grid with agreeing scales, the recorder places the
+  run as the grid would and asks the face (`FontRegistry::colour_glyph`) before any key: a colour
+  glyph up to `COLOUR_MAX_DEVICE_SIZE` (256 px) is rasterised at its device size on the colour
+  page, a larger one is its 256 px image scaled about its pen, and one whose face-stated ink box
+  misses the scissor is not rasterised. One the atlas cannot place draws its 48 px field image
+  and is counted in `RasterCounters::colour_glyphs_unplaced`
+  (`a_resting_colour_glyph_draws_at_its_device_size`,
+  `a_resting_colour_glyph_outside_the_scissor_is_not_rasterized`,
+  `an_unplaced_colour_glyph_draws_its_field_image`).
+- **Coverage is corrected for the blend in sRGB encoding** (ADR-0471 §1). The atlas uploads
+  Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
+  8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)
+  picks the row from the clamped luma of the instance's encoded colour and corrects a mask's and
+  a distance field's coverage in both glyph pipelines
+  (`text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `coverage_table_matches_skia_at_sampled_points`). A colour glyph's texels and a shadow's
+  silhouette, whose page carries `GLYPH_PAGE_UNCORRECTED`, are not corrected
+  (`a_text_shadow_silhouette_is_not_corrected`).
 - **Text shadows** (`DrawOp::ParagraphShadow`, ADR-0309 §3) draw with `GlyphInk::Silhouette`,
   so a colour glyph casts its coverage. A blurred shadow opens an image-filter layer around its
   glyphs (`FramePainter::draw_paragraph_shadow`), its device sigma clamped to

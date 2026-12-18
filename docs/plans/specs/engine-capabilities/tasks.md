@@ -49,7 +49,7 @@
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), предложен | не начата | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
-| T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
+| T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), принят | сделана (`resources::glyph_coverage::tests`, `painter::tests::glyph_coverage`, `painter::tests::colour_glyph_route`, `tests::colour_glyph_readback`, `text_zoom_readback` с эмодзи; строка паритета `text-weight-against-the-platforms-text`; золотые кадры текста ниже) | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
@@ -964,8 +964,18 @@
   - тест масштаба ADR-0430 со строкой с эмодзи держится: в движении ключ не меняется →
     `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`;
   - золотые кадры текста перегенерируются один раз в PR кода §1, и тело PR называет каждый.
-- **Проверка:** тесты раздела подтверждения ADR-0471; строка паритета: вес текста на Apple
-  против Core Text (нужна ли другая таблица).
+- **Проверка:** сделано. `coverage_table_matches_skia_at_sampled_points`,
+  `coverage_table_is_identity_at_its_ends`, `extended_text_colour_clamps_its_luminance`
+  (`resources/glyph_coverage.rs`); `text_ink_gap_between_light_and_dark_narrows`,
+  `both_glyph_pipelines_apply_one_correction`, `a_text_shadow_silhouette_is_not_corrected`
+  (`painter/tests/glyph_coverage.rs`); `a_resting_colour_glyph_draws_at_its_device_size`,
+  `a_resting_colour_glyph_outside_the_scissor_is_not_rasterized`
+  (`painter/tests/colour_glyph_route.rs`); `an_unplaced_colour_glyph_draws_its_field_image`
+  (`tests/colour_glyph_readback.rs`); `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`
+  со строкой, которую кончает глиф `COLRv1`; `the_face_names_its_colour_glyphs_and_the_box_their_image_inks`
+  (flui-painting). Комментарий об отсечении до растра стоит в `resting_colour_glyph`
+  (`record/batches/text.rs`). Строка паритета `text-weight-against-the-platforms-text`
+  (`crates/flui-native/platform-parity.toml`) держит сравнение с Core Text и другими хостами.
 
 ### T21. LCD-сглаживание текста
 

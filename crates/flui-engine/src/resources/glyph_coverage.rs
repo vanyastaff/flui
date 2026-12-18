@@ -178,7 +178,7 @@ mod tests {
             }
         }
         fn from_luma(v: f64) -> f64 {
-            if v <= 0.0031308 {
+            if v <= 0.003_130_8 {
                 v * 12.92
             } else {
                 1.055 * v.powf(1.0 / 2.4) - 0.055
@@ -333,6 +333,7 @@ mod tests {
     }
 
     /// The Rec. 709 luma of an encoded colour as a byte, by its definition.
+    #[cfg(feature = "testing")]
     fn luma_byte(rgb: [f32; 3]) -> f32 {
         255.0 * (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
     }

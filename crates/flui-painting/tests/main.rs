@@ -188,6 +188,10 @@ fn glyph_raster_contract() {
                 "only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it",
                 glyph_key::only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it,
             ),
+            (
+                "the_face_names_its_colour_glyphs_and_the_box_their_image_inks",
+                glyph_key::the_face_names_its_colour_glyphs_and_the_box_their_image_inks,
+            ),
         ],
     );
 }

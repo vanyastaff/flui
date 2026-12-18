@@ -103,7 +103,7 @@ fn render(table: Table, clear: Color, draw: impl FnOnce(&mut FramePainter)) -> (
 
 /// Opens the transform `placement` stands the string under.
 fn stand(painter: &mut FramePainter, placement: Placement) {
-    if let Placement::Rotated = placement {
+    if matches!(placement, Placement::Rotated) {
         painter.open_transform_layer(&TransformLayer::at_rest(Matrix4::rotation_z(0.3)));
     }
 }
