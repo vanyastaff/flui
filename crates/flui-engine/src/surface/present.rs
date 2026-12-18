@@ -359,6 +359,9 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
+        // The images of the frame are sampled for the headroom the blit maps
+        // to: one value of the slot's configuration (ADR-0477 §2).
+        self.painter.sample_images_for(self.output.headroom());
         let recorded = crate::frame::protocol::record_frame_content(
             self.painter,
             self.scene,

@@ -754,6 +754,19 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   sRGB views, linear-light and HDR inputs are refused. A CPU frame of an external texture is
   RGBA8: an `Rgba16Float` frame is refused with `UnsupportedFormat`
   (`a_float_frame_is_refused_and_keeps_the_previous_image`).
+- **An image's range** (ADR-0477 §2). Every 2D shader that samples an `Image` (the texture draws,
+  their image-filter and isolation variants, and the image shader) reads it through
+  `image_sample` in `shaders/include/image_sample.wgsl`, on every sampling path: nearest,
+  bilinear, minified and hardware. Group 1 binds the image's gain map at binding 3 and its
+  range's parameters at binding 4, a 6x1 `Rgba32Float` texture; the frame's headroom rides in the
+  viewport uniform and reaches the fragment stage as a flat varying, since a device may bind two
+  uniform buffers a stage (`a_ranged_image_draws_on_a_device_with_two_fragment_uniforms`). A
+  window frame sets the headroom its blit maps to (`FramePainter::sample_images_for`), every other
+  frame takes the painter at `1`, and a bind group made at one headroom is keyed by it. A gain map
+  is weighted by the headroom and applied per channel to the straight texel; an HDR image on a
+  window without headroom is scaled by its brightest channel. An image with a range is never
+  atlas-packed, and its map and parameters are charged to its texture entry
+  (`an_image_range_is_charged_to_its_texture_entry`).
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`,
   transform each texel before premultiplication, interpolation and tint, and batch only when
   texture, scissor, blend and filter agree. `color_filter.wgsl` owns the arithmetic layer effects

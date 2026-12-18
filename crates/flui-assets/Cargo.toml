@@ -45,6 +45,8 @@ flui-foundation = { path = "../flui-foundation", features = ["testing"] }
 # The decoder hooks `image_decode_scheduling` observes decodes through: the
 # same `image` crate `flui-painting/decode` decodes with.
 image = { workspace = true }
+# `gain_mapped_jpeg`, the gain-mapped JPEG whose map a budget test charges.
+flui-painting = { path = "../flui-painting", features = ["decode", "testing"] }
 
 [features]
 # CPU decode of BC7, ETC2 and ASTC 4x4 KTX2 blocks, so every `Ktx2Format` a

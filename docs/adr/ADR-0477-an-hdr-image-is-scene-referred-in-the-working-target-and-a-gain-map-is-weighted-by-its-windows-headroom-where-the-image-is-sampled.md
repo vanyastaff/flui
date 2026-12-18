@@ -1,14 +1,12 @@
 # ADR-0477: An HDR image is scene-referred in the working target, and a gain map is weighted by its window's headroom where the image is sampled
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-17
 - **Related:**
   [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md) (§3 the working
   space, §5 the headroom `h` and the one tone-map curve),
   [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
   (§3 decoding into the working encoding),
-  [ADR-0474](ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md)
-  (`ImageContent`),
   [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (`decode_at`),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the ledger),
@@ -19,18 +17,19 @@
 
 ## Context and problem statement
 
-At `origin/main`:
+Before this record:
 
 | Fact | Evidence |
 |---|---|
-| The working target holds extended sRGB encoding with SDR white at `1.0`, and blends there | ADR-0256 §3; `crates/flui-engine/src/surface/color.rs:56-70` |
-| An `Hdr` or `WideGamut` window's blit tone-maps the brightest linear channel above `1.0` toward `h`, hue-preserving; an SDR window has no blit and its 8-bit target clamps each channel | ADR-0256 §5; `shaders/effects/present_transform.wgsl:64-78`; `surface/color.rs:56-61` |
-| `h` is read when the surface is configured: the display's report, the potential EDR headroom on Apple, the highest HDR/SDR ratio on Android, else 4 | ADR-0256 §5; `surface/color.rs:17,321-368`; `crates/flui-native/src/display/android.rs:83-107` |
-| `Image::decode` reads an ICC profile through `image` and converts it with `moxcms` into extended sRGB, stored as `Rgba16Float` where it leaves sRGB; `image` exposes no `cICP`, so a PNG tagged only by `cICP` decodes as sRGB | `crates/flui-painting/src/paint/image_decode.rs`, `paint/image_profile.rs`; ADR-0470 §3; `docs/gaps.md` |
-| An image is sampled by `texture_instanced.wgsl` (with its image-filter and YUV variants), `image_shader.wgsl` and the 3D materials; the texture cache uploads `Rgba8Unorm`, and `Rgba16Float` outside the atlas for an image wider than sRGB | `crates/flui-engine/src/shaders.rs:282-379`; `resources/texture_cache.rs:28-32` |
-| `png` 0.18.1 exposes `cICP`, `mDCv` and `cLLi` | `png` `src/common.rs:689-693` |
-| `zune-jpeg` 0.5.15 exposes the ISO 21496-1 APP2 payloads, the MPF segment and its offset, and the XMP packet | `zune-jpeg` `src/decoder.rs:756,970-1004`, `src/headers.rs:600-661` |
-| `moxcms` 0.8.1 has the PQ and HLG transfer functions and reads an ICC `cicp` tag | `moxcms` `src/cicp.rs:369-400,552-563`, `src/profile.rs:928` |
+| The working target holds extended sRGB encoding with SDR white at `1.0`, and blends there | ADR-0256 §3; `crates/flui-engine/src/surface/color.rs` |
+| An `Hdr` or `WideGamut` window's blit tone-maps the brightest linear channel above `1.0` toward `h`, hue-preserving; an SDR window has no blit and its 8-bit target clamps each channel | ADR-0256 §5; `shaders/effects/present_transform.wgsl` |
+| `h` is read when the surface is configured: the display's report, the potential EDR headroom on Apple, the highest HDR/SDR ratio on Android, else 4 | ADR-0256 §5; `surface/color.rs`; `crates/flui-native/src/display/android.rs` |
+| `Image::decode` read an ICC profile through `image` and converted it with `moxcms` into extended sRGB, stored as `Rgba16Float` where it leaves sRGB; `image` exposes no `cICP`, so a PNG tagged only by `cICP` decoded as sRGB | ADR-0470 §3 |
+| An image is sampled by `texture_instanced.wgsl` (with its image-filter, isolation and YUV variants), `image_shader.wgsl` and the 3D materials | `crates/flui-engine/src/shaders.rs` |
+| `png` 0.18.1 exposes `cICP`, `mDCv` and `cLLi` | `png` `src/common.rs` |
+| `zune-jpeg` 0.5.15 exposes the ISO 21496-1 APP2 payloads, the MPF segment and its offset, and the XMP packet | `zune-jpeg` `src/decoder.rs`, `src/headers.rs` |
+| `moxcms` 0.8.1 reads an ICC `cicp` tag; the PQ and HLG curves it builds from code points are 1024-entry tables, its HLG raises each channel to the system gamma, and its own PQ and HLG profiles state a BT.709 matrix and a narrow range | `moxcms` `src/cicp.rs`, `src/gamma.rs`, `src/defaults.rs` |
+| ICC's `cicp` tag holds an RGB profile's matrix at zero; its range is often full and may be narrow | ICC, "ICC.1 CICP tag" |
 
 Two kinds of HDR image reach an application:
 - **Scene-referred images:** PQ or HLG, as a PNG with `cICP` or a profile with a `cicp` tag.
@@ -67,14 +66,15 @@ Chosen option: 2.
   and about 20 operations per pixel. That is not worth the memory.
 - **Option 1:** it discards the gain maps and shows PQ photos as SDR.
 
-Skia weights a gain map by the destination's HDR ratio at draw time, in the gain map's own
-colour space (`src/shaders/SkGainmapShader.cpp:124-133` on `main`).
+Skia weights a gain map by the destination's HDR ratio at draw time
+(`src/shaders/SkGainmapShader.cpp` on `main`).
 
 ```rust
-// flui-painting
-#[derive(Clone, Debug, PartialEq)]
+// flui-painting, `paint`
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum ImageRange {
+    #[default]
     Sdr,
     /// PQ or HLG, decoded into the working encoding relative to 203-nit white (BT.2408).
     Hdr,
@@ -82,13 +82,13 @@ pub enum ImageRange {
     GainMapped(GainMap),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct GainMap {
-    pub pixels: GainMapPixels,          // one or three channels, R8 or Rgba8, sides ≤ the base's
-    pub metadata: GainMapMetadata,
+pub struct GainMap { /* GainMapPixels, GainMapMetadata */ }
+impl GainMap {
+    pub fn try_new(pixels: GainMapPixels, metadata: GainMapMetadata) -> Result<Self, InvalidGainMap>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GainMapPixels { /* width, height, GainMapChannels::{One, Three}, bytes */ }
+
 #[non_exhaustive]
 pub struct GainMapMetadata {
     pub gain_min: [f32; 3],             // log2, per channel
@@ -98,100 +98,145 @@ pub struct GainMapMetadata {
     pub offset_alternate: [f32; 3],
     pub headroom_base: f32,             // log2
     pub headroom_alternate: f32,        // log2
-    pub base_is_hdr: bool,
-    pub math_in_base_space: bool,       // else the alternate's primaries, per ISO 21496-1
 }
 
 impl Image {
     pub fn range(&self) -> &ImageRange;
+    /// A new identity; a map larger than the base is refused.
+    pub fn try_with_range(self, range: ImageRange) -> Result<Self, InvalidGainMap>;
 }
 ```
+
+`GainMapMetadata` holds every value finite and in range (log2 gains and headrooms within 16,
+offsets within 1, gamma in `(0, 16]`, `gain_min ≤ gain_max`, the two headrooms apart); `try_new`
+and the serde form refuse the rest. The gain applies in the working space's linear sRGB: a map in
+the alternate's primaries is refused at decode, and for one in the base's primaries the two agree
+where its channels share their metadata.
 
 ### §1. Decoding
 
 The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode follows it.
 
-- **PNG** is decoded by `png` directly; `image` keeps JPEG's fallback, GIF and the formats ADR-0474
-  adds.
-  - A `cICP` chunk, or an ICC profile whose `cicp` tag, names PQ or HLG with BT.2020 or BT.709
-    primaries makes the image `Hdr`.
-  - `moxcms` converts PQ to linear light over 203 nits. HLG takes the BT.2100 OOTF for a 1000-nit
-    nominal peak (system gamma 1.2) first.
-  - The result is encoded into extended sRGB as `Rgba16Float`, negative channels kept.
-  - Other `cICP` values and ICC follow ADR-0470 §3, which this record narrows: CICP is read, and
-    PNG does not go through `image`.
-- **JPEG** is decoded by `zune-jpeg`.
-  - An ISO 21496-1 payload, else an XMP `hdrgm` packet, gives the metadata.
-  - The MPF entry it names must lie inside the file and decode to a JPEG whose sides are at most
-    the base's.
-  - A payload over 64 KiB, a value out of range, a failed or panicking decode of the map (under
-    `flui_foundation::panic::catch`), or a map whose size overflows the budget, keeps the base as
-    `Sdr` and logs `image_gain_map_refused` at `warn`.
-  - The base and the map count together against `MAX_DECODED_IMAGE_BYTES`.
+- **PNG** is decoded by `png` directly; `image` keeps JPEG, GIF and the other formats.
+  - The `iCCP` chunk is found and inflated by FLUI, bounded at 1 MiB as it inflates
+    (`fdeflate::decompress_to_vec_bounded`); `png`'s own inflation of the chunk is turned off.
+  - A `cICP` chunk wins over the profile. One, or a profile's `cicp` tag, naming PQ or HLG over
+    BT.709, Display P3 or BT.2020 primaries, full range and an RGB matrix, makes the image `Hdr`.
+    The tag is read with the matrix and range it states: one that names PQ or HLG with another
+    matrix or a narrow range (as `moxcms`'s own profiles do) is logged as `image_profile_refused`,
+    and the profile's curves decide.
+  - PQ converts to linear light over 203 nits. HLG takes the BT.2100 inverse OETF, then the OOTF of
+    ITU-R BT.2100 Table 5 (`F_D = α · Y_S^(γ−1) · E`) for a 1000-nit nominal peak (system gamma
+    1.2), over 203 nits. `Y_S` is the scene luminance, which BT.2100 writes with BT.2020's
+    coefficients over BT.2020 RGB; for BT.709 or Display P3 primaries it is taken with those
+    primaries' own coefficients, the same luminance as the colour's BT.2020 RGB would give, and the
+    scaled colour then converts to sRGB's primaries. The curves are written from the standards, not
+    taken from `moxcms`'s tables.
+  - A reduced decode of a 16-bit source filters its 16-bit codes, so a PQ or HLG curve keeps its
+    depth through the reduction.
+  - The result is encoded into extended sRGB as `Rgba16Float`, negative channels kept, and its
+    size is checked against `MAX_DECODED_IMAGE_BYTES` before the copy is allocated.
+  - Another `cICP` (an SDR transfer with wide primaries) converts as a profile does under ADR-0470
+    §3. A narrow-range or non-RGB `cICP` is refused, logged as `image_profile_refused`, and the
+    profile, if any, decides.
+- **JPEG** decodes its base through `image` as before; its headers and its gain map are read with
+  `zune-jpeg`.
+  - The map is the second image of the Multi-Picture Format index; every count and offset is
+    checked before it is followed, and the entry must lie inside the file.
+  - Its ISO 21496-1 payload, else its XMP `hdrgm` attributes, gives the metadata. Each payload is
+    one segment's body, so a JPEG's 16-bit segment length bounds it under 64 KiB.
+  - An XMP field the packet states in a form or with a value that does not read refuses the map;
+    only a field left out takes its default.
+  - A value out of range, a map in the alternate's colour space, an Ultra HDR base marked as the
+    HDR rendition, a map larger than its base, a map whose bytes with the base's pass
+    `MAX_DECODED_IMAGE_BYTES` (checked before the map's decode), or a failed or panicking decode of
+    the map (under `flui_foundation::panic::catch`) keeps the base as `Sdr` and logs
+    `image_gain_map_refused` at `warn`.
   - `decode_at` scales the map by the base's factor.
-- **KTX2** carries no gain map. AVIF, HEIF and JPEG XL wait on a decoder in the build, and
-  `docs/gaps.md` names them.
-- **Pixel access.** `Image::content()` (ADR-0474) gives the base's pixels; `range()` gives the
-  rest. An image's identity covers both.
+- **KTX2** carries no range: an image that holds a `KTX 2.0` container's blocks (ADR-0474) has
+  no decoded pixels for a gain to act on per texel before filtering, so `Image::try_with_range`
+  refuses it (`InvalidGainMap::NotPixels`) and its `range()` is `Sdr`. Its texture entry is
+  charged its blocks, a ranged image's entry its pixels, map and parameters. AVIF, HEIF and JPEG
+  XL wait on a decoder in the build, and `docs/gaps.md` names them.
+- **Pixel access.** `Image::content()` gives the base's pixels; `range()` gives the rest. An
+  image's identity covers both: `try_with_range` allocates the new image before it frees the old,
+  so the two never share a `data_ptr`, and the display list's fingerprint reads the range, the
+  map's samples and its metadata. An image cache charges an image `Image::held_bytes`: its base's
+  and its map's bytes.
 
 ### §2. Sampling
 
-- **One include.** Every shader that samples an `Image` reads it through one WGSL function,
-  `image_sample`, in `shaders/include/image_sample.wgsl`: the texture draws, the image filters, the
-  image shader and the 3D materials.
-- **`h` is a frame uniform,** and it is the same value the blit's parameters carry: the slot's
-  configured `OutputTransform::headroom` (`1` with no blit). It is written once per frame by the
-  slot.
+- **One include.** Every 2D shader that samples an `Image` reads it through one WGSL function,
+  `image_sample`, in `shaders/include/image_sample.wgsl`: the texture draws, their image-filter and
+  isolation variants, and the image shader. A texture's bind group carries the image's map at
+  binding 3 and its range's parameters at binding 4, a 6x1 `Rgba32Float` texture: the fragment
+  stage already binds two uniform buffers, and the engine draws on a device that allows two per
+  stage (`limited_fragment_uniforms_clip_refusal_recovers`). A texture that is not an
+  `Image` with a range binds the texture cache's SDR range, whose mode returns the texel. The YUV variant samples no
+  `Image`. The 3D materials and projective cards read the base alone, which `docs/gaps.md` names.
+- **`h` is a frame uniform,** carried in the viewport uniform and handed from the vertex stage to
+  the fragment stage as a flat varying, for the same limit. It is the value the blit's parameters
+  carry: a window slot's configured `OutputEncoding::headroom`
+  (`1` with no blit). The slot sets it on the painter before each frame
+  (`FramePainter::sample_images_for`); a frame drawn outside a slot samples for `1`.
 - **For `GainMapped`.**
   - Following ISO 21496-1, the weight is `W = clamp((log2 h − headroom_base) /
-    (headroom_alternate − headroom_base), 0, 1)`, negated for an HDR base.
-  - The map is applied per channel in linear light, with its gamma and offsets, in the space
-    `math_in_base_space` names, and the result is re-encoded.
-  - At `W = 0` the base is returned unsampled.
-  - The texture cache uploads the map as a second plane of the image's entry, under the same key,
-    charged to the ledger with it. A draw whose map is not resident draws the base and counts
-    `gain_maps_missing`.
+    (headroom_alternate − headroom_base), 0, 1)`, which serves either order of the two headrooms.
+  - The map is applied per channel to the straight texel in linear light, with its gamma and
+    offsets, and the result is re-encoded before the texel is premultiplied, filtered or blended,
+    so opacity and colour filters act on the rendition.
+  - At `W = 0` the base is returned and the map is not sampled.
+  - The texture cache uploads the map (`R8Unorm` or `Rgba8Unorm`) beside its image's texture in
+    the same entry, under the same key, and counts its bytes in the entry's size. An image with a
+    range is never packed into the atlas. The charge to ADR-0461's ledger, and a
+    `gain_maps_missing` count for a map evicted apart from its base, wait on that record.
 - **For `Hdr` at `h = 1`.** The texel takes ADR-0256 §5's curve with `h = 1`, a hue-preserving
-  clamp of the peak, so an SDR window does not clamp per channel. On an HDR window the texel is
-  returned as it is, and the blit maps it.
+  scale by its peak, so an SDR window does not clamp per channel. On a window with headroom the
+  texel is returned as it is, and the blit maps it.
 - **What does not depend on `h`.** The recording, the chunk IR (ADR-0304) and the recording
   cache hold neither `h` nor `W`.
 
 ### §3. Copies that hold `h`
 
-A change of `h` happens at a reconfigure, which owes a full frame. With it the slot drops what holds
-a gain-mapped image's pixels at the old `h`:
-- the retained image, which is redrawn;
-- the raster caches;
-- ADR-0473's scene images.
-
-A snapshot (ADR-0472) is of the retained image at the `h` of its frame, converted to 8-bit sRGB.
-Tracking the display's current headroom, rather than the maximum it reports at configure, is
-ADR-0256 §5's question, and `docs/gaps.md` already names it.
+A change of `h` happens at a reconfigure, which owes a full frame and drops the retained image, so
+the next frame redraws it at the new `h` from the same recordings. ADR-0473's scene images and
+ADR-0472's snapshots, once built, are dropped with it: a snapshot is of the retained image at the
+`h` of its frame. Tracking the display's current headroom, rather than the maximum it reports at
+configure, is ADR-0256 §5's question, and `docs/gaps.md` already names it.
 
 ### Targets
 
 | Target | Bar | Held by |
 |---|---|---|
-| A PQ ramp 0..1000 nits | each texel `nits/203` within 0.5%, encoded | `a_pq_image_decodes_relative_to_203_nits` |
-| An HLG ramp | the OOTF at 1000 nits, then the PQ path, within 0.5% | `an_hlg_image_applies_its_ootf` |
-| A PQ image sampled at `h = 1` | no channel above `1.0`, hue within 1° of the source | `an_hdr_image_keeps_its_hue_on_an_sdr_window` |
-| One Ultra HDR JPEG and one ISO 21496-1 JPEG with a one-channel map, at `h` 1, 2 and their alternate headroom | base within 1/255; the rendition at `W` within 1% of the metadata's formula | `a_gain_map_is_weighted_by_the_headroom` |
+| A PQ ramp 0..1000 nits, by `cICP`, by a profile's `cicp` tag, and by `cICP` beside an sRGB profile | each texel `nits/203` within 0.5% | `a_pq_image_decodes_relative_to_203_nits` |
+| An HLG ramp | the inverse OETF and the OOTF at 1000 nits over 203, within 0.5% | `an_hlg_image_applies_its_ootf` |
+| A P3 `cICP` PNG; a narrow-range `cICP`; a PQ PNG past the budget | wide `Rgba16Float`; refused once, sRGB; `TooLarge` with the float copy's bytes | `a_cicp_tagged_png_converts_at_decode` |
+| A profile inflating to 8 MiB | refused, sRGB, no allocation above 2 MiB and 64 KiB | `a_refused_profile_decodes_as_srgb` |
+| An HDR texel at twice SDR white sampled at `h = 1`, as an image and through an image shader | no channel above `1.0`, hue within 1° of the source | `an_hdr_image_keeps_its_hue_on_an_sdr_window` |
+| One Ultra HDR JPEG and one ISO 21496-1 JPEG with a one-channel map, at `h` 1, 2 and their alternate headroom, as an image and through an image shader | base within 1/255; the rendition at `W` within 1% of the metadata's formula | `a_gain_map_is_weighted_by_the_headroom` |
 | A gain-mapped image at 50% opacity over black | half the opaque result within 1% | `a_translucent_gain_mapped_image_blends_scene_referred` |
-| An MPF offset past the end, a map larger than its base, a panic in the map's decode, a 65 KiB payload | base alone, `Sdr`, logged | `a_refused_gain_map_keeps_its_base` |
-| A recording drawn at `h` 2, then 4 | one recording, two results, the slot's caches dropped | `a_change_of_headroom_drops_the_slots_copies` |
-| A 4096x4096 gain-mapped draw against the plain draw, on the CI GPU | at most 1.3x the plain draw's GPU time | `perf: gain_mapped_image_draw` |
+| ISO one-channel, ISO per-colour and Ultra HDR per-colour JPEGs, whole and reduced | map and metadata kept, the base equal to a plain decode | `a_gain_mapped_jpeg_keeps_its_map_and_metadata` |
+| An MPF offset past the end, a map larger than its base, a gamma of 0, a map in the alternate's space, an HDR Ultra HDR base | base alone, `Sdr`, logged once | `a_refused_gain_map_keeps_its_base` |
+| A panic in the map's decode; a map one byte past the budget | base alone; refused before the decode runs | `a_refused_gain_map_keeps_its_base_when_its_decode_panics`, `a_gain_map_past_the_budget_is_refused_before_its_decode` |
+| A recording drawn at `h` 2, then 4 | one recording, replayed in the full frame the reconfigure owes, sampled for the new `h` | `a_change_of_headroom_drops_the_slots_copies` |
+| PQ and HLG in BT.709, Display P3 and BT.2020 primaries | each channel of the BT.2100 conversion within 0.5% | `pq_and_hlg_convert_from_each_primaries` |
+| A per-channel map with asymmetric gains, gammas and offsets, its headrooms in both orders, at `h` 1, 2 and 16, drawn bilinear, nearest, minified through the taps and the sampler, through a rotated image shader, under a rounded clip, in a translucent layer and under `Screen` | each channel within 1% of the metadata's formula | `a_per_channel_gain_map_reads_alike_on_every_sampling_path` |
+| A gain map over an HDR base; one painter at `h` 2, 4, 1, 2, 4; a device with two uniform buffers a fragment stage | the base's linear light gained; each frame at its own `h`; drawn | `a_gain_map_over_an_hdr_base_gains_its_linear_light`, `one_painter_samples_each_frame_for_its_own_headroom`, `a_ranged_image_draws_on_a_device_with_two_fragment_uniforms` |
+| Metadata outside its ranges, an empty or short map, a map larger than its base, a `KTX 2.0` image with a range | `InvalidGainMap` naming the field; `NotPixels` | `a_gain_map_outside_its_ranges_is_refused`, `an_image_with_a_range_is_a_new_image_of_pixels` |
+| An SDR image and the same pixels HDR or gain-mapped, maps that differ in one sample or one metadata field | distinct fingerprints | `a_fingerprint_reads_what_the_commands_draw` |
+| A gain-mapped image in the image cache and in the texture cache | charged its base and its map, and the range's parameters on the GPU | `a_gain_mapped_image_is_charged_its_map`, `an_image_range_is_charged_to_its_texture_entry` |
 
-The tests run in `flui-engine` with a context whose surface colour is built from a `DisplayColor`
-carrying a `Headroom`, as `gpu_context/tests.rs:3018` does. The headless host has no blit, and its
-`h` is 1.
+The perf scenarios count CPU work; the GPU cost of a gain-mapped sample against a plain one (a
+second fetch and the per-channel arithmetic) is unmeasured until a scenario reads GPU time on a
+device, which `docs/gaps.md` names.
 
 ### Consequences
 
 - Good, because PQ, HLG and gain-map photos show on SDR and HDR windows, and every blend and filter
   keeps the working target's one meaning.
 - Good, because one texture set serves every window.
-- Bad, because a gain-mapped sample costs a second fetch and per-channel arithmetic.
+- Bad, because a gain-mapped sample costs a second fetch and per-channel arithmetic, and a ranged
+  image is not batched through the atlas.
 - Bad, because the blit's curve, not the image's mastering peak, decides how highlights compress
   on an HDR window, and the gain map's rendition above `1.0` is compressed by it like any other
   value.
@@ -199,8 +244,8 @@ carrying a `Headroom`, as `gpu_context/tests.rs:3018` does. The headless host ha
 
 ### Confirmation
 
-The targets' tests and perf scenario, and the parity rows for an HDR display (Windows), an EDR
-display (macOS) and an Ultra HDR capable Android device, none run yet.
+The targets' tests, and the parity rows for an HDR display (Windows), an EDR display (macOS) and an
+Ultra HDR capable Android device, none run yet.
 
 ## Pros and cons of the options
 

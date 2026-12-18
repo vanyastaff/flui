@@ -77,6 +77,150 @@ pub(crate) fn each_format_decodes_to_its_pixels() {
     }
 }
 
+/// Each PNG colour type and depth decodes to its straight RGBA8 pixels: a palette
+/// with a `tRNS` alpha per entry, grey below eight bits scaled to eight, a `tRNS`
+/// colour made transparent, sixteen-bit samples read big-endian (a sample whose
+/// bytes swap reads as another), and Adam7's passes put back in place.
+pub(crate) fn each_png_form_decodes_to_its_pixels() {
+    use crate::png_chunks::{PngHeader, png_of_rows};
+
+    let header = |bit_depth, colour_type| PngHeader {
+        bit_depth,
+        colour_type,
+        adam7: false,
+    };
+    let sixteen = |samples: &[u16]| {
+        let mut row = vec![0_u8];
+        for sample in samples {
+            row.extend_from_slice(&sample.to_be_bytes());
+        }
+        row
+    };
+    let palette: &[u8] = &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+    /// What a case is, its PNG, and the RGBA8 pixels it decodes to.
+    type Case<'a> = (&'a str, Vec<u8>, &'a [[u8; 4]]);
+    let cases: [Case<'_>; 9] = [
+        (
+            "a two-bit palette with an alpha per entry",
+            png_of_rows(
+                (4, 1),
+                header(2, 3),
+                &[(b"PLTE", palette), (b"tRNS", &[255, 128])],
+                &[0, 0b00_01_10_11],
+            ),
+            &[
+                [255, 0, 0, 255],
+                [0, 255, 0, 128],
+                [0, 0, 255, 255],
+                [255, 255, 255, 255],
+            ],
+        ),
+        (
+            "two-bit grey",
+            png_of_rows((4, 1), header(2, 0), &[], &[0, 0b00_01_10_11]),
+            &[
+                [0, 0, 0, 255],
+                [85, 85, 85, 255],
+                [170, 170, 170, 255],
+                [255, 255, 255, 255],
+            ],
+        ),
+        (
+            "eight-bit grey with a transparent grey",
+            png_of_rows(
+                (2, 1),
+                header(8, 0),
+                &[(b"tRNS", &[0, 0x80])],
+                &[0, 0x80, 0x40],
+            ),
+            &[[128, 128, 128, 0], [64, 64, 64, 255]],
+        ),
+        (
+            "eight-bit RGB with a transparent colour",
+            png_of_rows(
+                (2, 1),
+                header(8, 2),
+                &[(b"tRNS", &[0, 10, 0, 20, 0, 30])],
+                &[0, 10, 20, 30, 10, 20, 31],
+            ),
+            &[[10, 20, 30, 0], [10, 20, 31, 255]],
+        ),
+        (
+            "sixteen-bit grey",
+            png_of_rows((2, 1), header(16, 0), &[], &sixteen(&[0x4000, 0xC000])),
+            &[[64, 64, 64, 255], [191, 191, 191, 255]],
+        ),
+        (
+            "sixteen-bit grey and alpha",
+            png_of_rows(
+                (2, 1),
+                header(16, 4),
+                &[],
+                &sixteen(&[0x4000, 0xFFFF, 0xC000, 0x8000]),
+            ),
+            &[[64, 64, 64, 255], [191, 191, 191, 128]],
+        ),
+        (
+            "sixteen-bit RGBA",
+            png_of_rows(
+                (1, 1),
+                header(16, 6),
+                &[],
+                &sixteen(&[0x4000, 0x8000, 0xC000, 0xFFFF]),
+            ),
+            &[[64, 128, 191, 255]],
+        ),
+        (
+            "sixteen-bit RGB",
+            png_of_rows(
+                (1, 1),
+                header(16, 2),
+                &[],
+                &sixteen(&[0xC000, 0x4000, 0x0100]),
+            ),
+            &[[191, 64, 1, 255]],
+        ),
+        (
+            // A 2x2 image keeps pass one's (0, 0), pass six's (1, 0) and pass seven's
+            // whole second row.
+            "Adam7 RGBA",
+            png_of_rows(
+                (2, 2),
+                PngHeader {
+                    adam7: true,
+                    ..header(8, 6)
+                },
+                &[],
+                &[
+                    0, 255, 0, 0, 255, //
+                    0, 0, 255, 0, 255, //
+                    0, 0, 0, 255, 255, 255, 255, 255, 128,
+                ],
+            ),
+            &[
+                [255, 0, 0, 255],
+                [0, 255, 0, 255],
+                [0, 0, 255, 255],
+                [255, 255, 255, 128],
+            ],
+        ),
+    ];
+    for (what, png, expected) in cases {
+        let image = Image::decode(&png).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let decoded = pixels(&image).as_chunks::<4>().0;
+        assert_eq!(decoded.len(), expected.len(), "{what}");
+        for (pixel, wanted) in decoded.iter().zip(expected) {
+            assert!(
+                pixel
+                    .iter()
+                    .zip(wanted)
+                    .all(|(got, want)| got.abs_diff(*want) <= 1),
+                "{what}: decoded {decoded:?}, not {expected:?}"
+            );
+        }
+    }
+}
+
 /// A 75-byte PNG whose header declares 60000x60000 (14.4 GB of RGBA8) is
 /// refused with the size its header asked for. That figure comes only from
 /// the check of the header's dimensions, which runs before the decoder

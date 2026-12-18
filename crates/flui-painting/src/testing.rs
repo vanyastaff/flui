@@ -18,9 +18,13 @@
 mod bitmap_font;
 mod colr_font;
 mod font_file;
+#[cfg(feature = "decode")]
+mod gain_map_jpeg;
 
 pub use bitmap_font::sbix_strike_font;
 pub use colr_font::{colrv1_foreground_font, colrv1_gradient_font};
+#[cfg(feature = "decode")]
+pub use gain_map_jpeg::{GainMapForm, gain_mapped_jpeg};
 
 use crate::paint::BlendMode;
 use crate::{Canvas, DisplayList, FontCollection, HostFontFeed, HostFonts, TextContext};
