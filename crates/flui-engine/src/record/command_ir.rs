@@ -1118,8 +1118,66 @@ pub(crate) struct ShaderFillOp {
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: crate::record::clip_chain::ClipChain,
     pub(crate) attachment_to_root: [f64; 6],
-    pub(crate) mesh: Option<(Vec<[f32; 2]>, Vec<u32>)>,
+    /// The triangles drawn in place of the rounded box.
+    pub(crate) mesh: Option<ShaderFillMesh>,
 }
+
+/// The triangles a [`ShaderFillOp`] draws in place of its rounded box.
+pub(crate) enum ShaderFillMesh {
+    /// Positions in the op's bounds, `0..=1` on each axis: the triangles are the
+    /// coverage and the shader is evaluated where they land.
+    Positions {
+        positions: Vec<[f32; 2]>,
+        indices: Vec<u32>,
+    },
+    /// A mesh whose vertices name the point the image shader is sampled at
+    /// (ADR-0457 §2); only an image shader draws one.
+    Textured {
+        vertices: Vec<TexturedMeshVertex>,
+        indices: Vec<u32>,
+        /// How the vertex colours combine with the sample; `None` for a mesh
+        /// without colours, which draws the sample alone.
+        blend: Option<flui_painting::paint::VertexBlendMode>,
+    },
+}
+
+impl ShaderFillMesh {
+    /// The vertex bytes and the indices the GPU reads.
+    pub(crate) fn buffers(&self) -> (&[u8], &[u32]) {
+        match self {
+            Self::Positions { positions, indices } => (bytemuck::cast_slice(positions), indices),
+            Self::Textured {
+                vertices, indices, ..
+            } => (bytemuck::cast_slice(vertices), indices),
+        }
+    }
+
+    /// The pipeline geometry that reads these buffers.
+    pub(crate) const fn geometry(&self) -> crate::pipelines::fragment_program::ShaderGeometryKind {
+        match self {
+            Self::Positions { .. } => crate::pipelines::fragment_program::ShaderGeometryKind::Mesh,
+            Self::Textured { .. } => {
+                crate::pipelines::fragment_program::ShaderGeometryKind::TexturedMesh
+            }
+        }
+    }
+}
+
+/// One vertex of a [`ShaderFillMesh::Textured`], as `vs_textured_mesh` of
+/// `image_shader.wgsl` reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct TexturedMeshVertex {
+    /// Where the vertex lies in the op's bounds, `0..=1` on each axis.
+    pub(crate) unit: [f32; 2],
+    /// Where the image shader is sampled, in local coordinates relative to the
+    /// bounds' origin.
+    pub(crate) shader_point: [f32; 2],
+    /// The vertex colour, premultiplied; white where the mesh has none.
+    pub(crate) color: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
 // `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`

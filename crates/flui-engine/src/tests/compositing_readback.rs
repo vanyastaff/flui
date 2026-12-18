@@ -631,10 +631,14 @@ fn optimized_fxc_tessellated_clip_readback() {
         // A mesh reaches the failing Specialized Shape Pipeline directly;
         // a large filled Path is tessellated and drawn at the content target's four samples.
         canvas.draw_vertices(
-            vertices.clone(),
-            None,
-            None,
-            vec![0, 1, 2],
+            flui_painting::VertexMesh::new(
+                flui_painting::paint::VertexMode::Triangles,
+                vertices.clone(),
+                None,
+                None,
+                vec![0, 1, 2],
+            ),
+            flui_painting::paint::VertexBlendMode::Modulate,
             &Paint::fill(color).with_blend_mode(mode),
         );
         let mut builder = SceneBuilder::new();

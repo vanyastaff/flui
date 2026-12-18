@@ -45,7 +45,8 @@ fn geometry_scope(error: &GeometryError) -> ErrorScope {
         | GeometryError::NonFiniteInverse
         | GeometryError::InvalidExtent
         | GeometryError::InvalidRadius
-        | GeometryError::Unrepresentable { .. } => ErrorScope::Layer(LayerFault::Geometry),
+        | GeometryError::Unrepresentable { .. }
+        | GeometryError::VertexIndexOutOfRange { .. } => ErrorScope::Layer(LayerFault::Geometry),
     }
 }
 
@@ -141,6 +142,13 @@ mod tests {
         );
         assert_eq!(
             geometry(GeometryError::Unrepresentable { context: "rect" }),
+            Layer(LayerFault::Geometry)
+        );
+        assert_eq!(
+            geometry(GeometryError::VertexIndexOutOfRange {
+                index: 3,
+                vertex_count: 3
+            }),
             Layer(LayerFault::Geometry)
         );
         assert_eq!(

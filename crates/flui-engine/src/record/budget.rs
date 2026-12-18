@@ -147,6 +147,28 @@ impl RecordingBudget {
         }
     }
 
+    /// Whether `elements` more live elements fit, without charging them: a
+    /// caller checks a count before it builds what the count describes. When
+    /// they do not fit the recording fails with a `Limit` on `resource`.
+    pub(crate) fn admits_elements(&mut self, resource: &'static str, elements: usize) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        if self
+            .used_elements
+            .checked_add(elements)
+            .is_some_and(|next| next <= self.elements)
+        {
+            return true;
+        }
+        self.record_error(RecordError::Limit {
+            resource,
+            requested: self.used_elements.saturating_add(elements),
+            limit: self.elements,
+        });
+        false
+    }
+
     pub(crate) fn charge(&mut self, bytes: usize, elements: usize) -> bool {
         if bytes == 0 {
             return self.charge_elements(elements);

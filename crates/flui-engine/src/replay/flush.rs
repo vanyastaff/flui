@@ -31,8 +31,30 @@ pub(crate) struct TextureBatchDraw<'a> {
     /// The range of the image `texture_view` holds; `None` for a texture that
     /// is not an image with a range, which binds the cache's SDR range.
     pub range: Option<&'a ImageRangeBinding>,
-    pub sampling: wgpu::FilterMode,
+    pub sampling: BatchSampling,
     pub scissor: ScissorRect,
+}
+
+/// The sampler a batch of textured quads binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchSampling {
+    /// The nearest texel.
+    Nearest,
+    /// Bilinear and trilinear without anisotropy: a composited layer.
+    Linear,
+    /// A decoded image's trilinear sampler, with anisotropy
+    /// ([`crate::pipelines::samplers::TRILINEAR_IMAGE`]).
+    Image,
+}
+
+impl BatchSampling {
+    /// The sampling of a composite whose foreground is read by `filter`.
+    pub(crate) const fn composite(filter: wgpu::FilterMode) -> Self {
+        match filter {
+            wgpu::FilterMode::Nearest => Self::Nearest,
+            wgpu::FilterMode::Linear => Self::Linear,
+        }
+    }
 }
 
 struct PreparedTess {
@@ -523,11 +545,13 @@ impl GpuReplay {
             if draw.filter.is_none() {
                 pipelines.ensure_texture_composite(device, draw.mode);
             }
-            if let Some(cached) = resources.texture_cache_mut().get(&draw.key) {
+            if let Some(cached) = resources.texture_cache_mut().get(&draw.key)
+                && let Some(view) = cached.tile_view(draw.key.tile())
+            {
                 self.image_bindings.ensure_entry(
                     &draw.key,
                     cached.atlas_page(),
-                    (&self.default_sampler, &cached.view),
+                    (self.image_sampler.bind(), view),
                     cached.range.as_ref().unwrap_or(&sdr),
                     device,
                     &pipelines.texture_bind_group_layout,
@@ -678,7 +702,7 @@ impl GpuReplay {
                             target,
                             texture_view,
                             range: range.as_ref(),
-                            sampling: wgpu::FilterMode::Linear,
+                            sampling: BatchSampling::Image,
                             scissor: active_scissor,
                         },
                         active_filter,
@@ -687,11 +711,14 @@ impl GpuReplay {
                     )?;
                 }
                 active_texture_id = Some(texture_id.clone());
-                active_texture = ctx
-                    .resources
-                    .texture_cache_mut()
-                    .get(texture_id)
-                    .map(|cached| (cached.view.clone(), cached.range.clone()));
+                active_texture =
+                    ctx.resources
+                        .texture_cache_mut()
+                        .get(texture_id)
+                        .and_then(|cached| {
+                            let view = cached.tile_view(texture_id.tile())?.clone();
+                            Some((view, cached.range.clone()))
+                        });
             }
 
             active_scissor = *scissor;
@@ -706,7 +733,7 @@ impl GpuReplay {
                         target,
                         texture_view,
                         range: range.as_ref(),
-                        sampling: wgpu::FilterMode::Linear,
+                        sampling: BatchSampling::Image,
                         scissor: active_scissor,
                     },
                     active_filter,
@@ -723,7 +750,7 @@ impl GpuReplay {
                     target,
                     texture_view,
                     range: range.as_ref(),
-                    sampling: wgpu::FilterMode::Linear,
+                    sampling: BatchSampling::Image,
                     scissor: active_scissor,
                 },
                 active_filter,
@@ -784,7 +811,7 @@ impl GpuReplay {
                 })?;
                 let sampler = match sampling {
                     crate::resources::external_textures::ExternalSampling::Nearest => {
-                        &self.nearest_sampler
+                        self.nearest_sampler.bind()
                     }
                     crate::resources::external_textures::ExternalSampling::Linear => {
                         &self.external_linear_sampler
@@ -1069,7 +1096,7 @@ impl GpuReplay {
                 device,
                 &pipelines.texture_bind_group_layout,
                 "Texture Instance Bind Group",
-                (&self.default_sampler, texture_view),
+                (self.default_sampler.bind(), texture_view),
                 resources.texture_cache().sdr_range(),
             )
         });
@@ -1210,8 +1237,9 @@ impl GpuReplay {
         }
 
         let sampler = match sampling {
-            wgpu::FilterMode::Nearest => &self.nearest_sampler,
-            wgpu::FilterMode::Linear => &self.default_sampler,
+            BatchSampling::Nearest => self.nearest_sampler.bind(),
+            BatchSampling::Linear => self.default_sampler.bind(),
+            BatchSampling::Image => self.image_sampler.bind(),
         };
         // Both of these are now `&pipelines` (shared) borrows — no conflict.
         let texture_bind_group = texture_bind_group(

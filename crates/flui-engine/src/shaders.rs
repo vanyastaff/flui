@@ -288,6 +288,7 @@ shader_texts! {
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/image_sample.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
     );
@@ -297,6 +298,7 @@ shader_texts! {
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/image_sample.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
     );
@@ -306,6 +308,7 @@ shader_texts! {
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/image_sample.wgsl"),
         composed_wgsl!("image_source_filter"),
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
     );
@@ -315,6 +318,7 @@ shader_texts! {
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/image_sample.wgsl"),
         composed_wgsl!("image_source_filter"),
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
     );
@@ -327,6 +331,7 @@ shader_texts! {
         wgsl_source!("include/clip_table.wgsl"),
         "fn image_sample(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32) -> vec4<f32> { return t; }\n",
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
     );
@@ -394,6 +399,8 @@ shader_texts! {
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/coverage.wgsl"),
+        wgsl_source!("blend_math.wgsl"),
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("include/image_sample.wgsl"),
         wgsl_source!("image_shader.wgsl"),
         wgsl_source!("include/fragment_folded.wgsl"),
@@ -401,7 +408,7 @@ shader_texts! {
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).
-    RESAMPLE = wgsl_source!("effects/resample.wgsl");
+    RESAMPLE = composed_wgsl!("effects/resample");
     /// Advanced blend-mode composite (`filters::advanced_blend`).
     ADVANCED_BLEND = composed_wgsl!("advanced_blend");
     /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
