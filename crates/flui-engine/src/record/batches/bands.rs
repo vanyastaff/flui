@@ -99,12 +99,40 @@ pub(super) fn stroke_band_outer(rrect: &RRect, paint: &Paint) -> Option<RRect> {
     (rounded || paint.stroke_join == StrokeJoin::Round).then(|| rrect.inflate(width * 0.5))
 }
 
+/// Whether the band of `width` local units inside `rect` keeps its two
+/// opposite sides apart on each axis as the band shader draws it under the
+/// drawing transform.
+///
+/// The edges `x = left` and `x = right` lie `|det| / |M e_y|` device pixels
+/// apart per local unit, whatever the rotation or skew, and likewise `y` with
+/// `M e_x`. A side thinner than one device pixel is drawn one pixel wide about
+/// its centre line, `width / 2` inside the box (`bandCoverage`,
+/// `include/sdf.wgsl`), and its smoothstep edges reach one device pixel
+/// either side of that line. The shader's field measures only the nearer
+/// side, so where the reaches of two opposite sides overlap a fragment loses
+/// one of them: their centre lines lie `(extent - width)` device pixels apart,
+/// and they stay apart when that is at least two. A side a pixel or more wide
+/// is drawn at its width, as any analytic box is.
+fn band_sides_stay_apart(state: &GpuStateStack, rect: Rect<f64>, width: f64) -> bool {
+    let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+    let det = (m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x).abs();
+    let across = [
+        (rect.width(), det / m.y_axis.x.hypot(m.y_axis.y)),
+        (rect.height(), det / m.x_axis.x.hypot(m.x_axis.y)),
+    ];
+    across
+        .into_iter()
+        .all(|(extent, per_unit)| width * per_unit >= 1.0 || (extent - width) * per_unit >= 2.0)
+}
+
 impl DrawBatcher {
     /// Records the band of `width` local units inside `outer`, whose
     /// corners are circular. On the grid both edges go through
     /// [`GpuStateStack::fit_ring`] (ADR-0425 §4) and the band is recorded
     /// only when the four fitted insets are one width; `false` when it is
-    /// not, so the caller keeps its tessellated route.
+    /// not, so the caller keeps its tessellated route. Off the grid, a band
+    /// thinner than a pixel in a box too small for its two sides to stay
+    /// apart keeps the tessellated route too ([`band_sides_stay_apart`]).
     pub(super) fn try_record_concentric_band(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -150,6 +178,7 @@ impl DrawBatcher {
                 )
                 .band(band_units as f32)
             }
+            Err(_) if !band_sides_stay_apart(state, outer.rect, width) => return false,
             Err(route) => {
                 let Some(instance) = super::shapes::affine_rect_instance(
                     target.segment,

@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod band_route;
 mod command_transform;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;
@@ -18,6 +19,7 @@ mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
+mod thin_early_z;
 mod vertex_alpha;
 
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
