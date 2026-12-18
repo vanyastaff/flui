@@ -46,9 +46,7 @@ use smallvec::SmallVec;
 
 use crate::record::recency::{EntryId, RecencyList};
 use crate::record::tallied_map::TalliedMap;
-use crate::resources::memory::{
-    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
-};
+use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 
 /// The lineage of the scene version each target of a painter last drew.
 ///
@@ -169,7 +167,6 @@ pub(crate) struct RecordingCache {
     recency: RecencyList<Box<Entry>>,
     /// What the kept recordings hold, each with [`ENTRY_OVERHEAD`].
     bytes: usize,
-    charge: HeldBytes,
     /// The ledger's draw tick now being drawn.
     frame: u64,
     mint: IdMint<NonZeroU64>,
@@ -196,7 +193,6 @@ impl RecordingCache {
             retired_scan: Vec::new(),
             recency: RecencyList::new(),
             bytes: 0,
-            charge: HeldBytes::new(MemoryHolderKind::Recordings, MemoryClass::Cache),
             frame: 0,
             mint,
             epoch,
@@ -661,9 +657,15 @@ impl RecordingCache {
 }
 
 impl MemoryHolder for RecordingCache {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = u64::try_from(self.bytes).unwrap_or(u64::MAX);
-        self.charge.set(ledger, bytes);
+        report.held(MemoryHolderKind::Recordings, MemoryClass::Cache, bytes);
+    }
+
+    /// An evicted image or glyph slot may sit under a kept recording's
+    /// texels: every recording goes, and later ones key a new epoch.
+    fn follow_invalidation(&mut self) {
+        self.advance_epoch();
     }
 
     /// Ages the candidates the last draw did not draw, and starts `now`.
@@ -682,13 +684,7 @@ impl MemoryHolder for RecordingCache {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
         if class != MemoryClass::Cache {
             return Evicted::default();
         }
@@ -704,7 +700,6 @@ impl MemoryHolder for RecordingCache {
             self.evict(oldest);
         }
         self.release_if_empty();
-        self.settle(ledger);
         // A recording names no GPU object: dropping one leaves every other
         // recording valid.
         Evicted {
@@ -1006,7 +1001,6 @@ mod tests {
 
         /// Holds the ledger's one order to `budget` bytes.
         fn hold(&mut self, cache: &mut RecordingCache, budget: u64) {
-            cache.settle(&mut self.0);
             let _ = evict_to(&mut self.0, &mut [cache], budget);
         }
     }
@@ -1208,7 +1202,6 @@ mod tests {
                 "an eviction",
                 |cache, _| {
                     let _ = cache.evict_oldest(
-                        &mut MemoryLedger::default(),
                         MemoryClass::Cache,
                         DrawTick::from_count(u64::MAX),
                         u64::MAX,

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use flui_foundation::MemoryHolderKind;
 
 use crate::resources::memory::{
-    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
 };
 
 /// Universal uniform-buffer offset alignment across WebGPU, DX12, Vulkan,
@@ -82,7 +82,9 @@ pub(crate) struct UniformPool {
     /// The draw the pool serves, and the last that allocated from the ring.
     now: DrawTick,
     last_used: DrawTick,
-    charge: HeldBytes,
+    /// The rings dropped since the last report, which work already
+    /// submitted may still read.
+    dropped: DroppedBytes,
     #[cfg(all(test, feature = "testing"))]
     write_buffer_calls: u64,
 }
@@ -104,7 +106,7 @@ impl UniformPool {
             retired_rings: Vec::new(),
             now: DrawTick::default(),
             last_used: DrawTick::default(),
-            charge: HeldBytes::new(MemoryHolderKind::Uniforms, MemoryClass::Transient),
+            dropped: DroppedBytes::default(),
             #[cfg(all(test, feature = "testing"))]
             write_buffer_calls: 0,
         }
@@ -239,10 +241,13 @@ impl UniformPool {
         self.ring_cursor = 0;
         self.flushed_cursor = 0;
         self.batch_depth = 0;
+        let retired: u64 = self.retired_rings.iter().map(wgpu::Buffer::size).sum();
+        self.dropped.add(MemoryClass::Transient, retired);
         self.retired_rings.clear();
         if self.ring_capacity > INITIAL_RING_CAPACITY * 4 && used * 4 <= self.ring_capacity {
             self.low_usage_frames = self.low_usage_frames.saturating_add(1);
             if self.low_usage_frames >= SHRINK_HYSTERESIS_FRAMES {
+                self.dropped.add(MemoryClass::Transient, self.ring_capacity);
                 self.ring = None;
                 self.ring_capacity = 0;
                 self.cpu_staging.clear();
@@ -262,9 +267,10 @@ impl UniformPool {
 }
 
 impl MemoryHolder for UniformPool {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.held_bytes();
-        self.charge.set(ledger, bytes);
+        report.held(MemoryHolderKind::Uniforms, MemoryClass::Transient, bytes);
+        report.dropped(MemoryHolderKind::Uniforms, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -278,13 +284,7 @@ impl MemoryHolder for UniformPool {
             .filter(|tick| *tick < now)
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        _need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
         if class != MemoryClass::Transient
             || self.ring.is_none()
             || self.ring_cursor != 0
@@ -293,6 +293,7 @@ impl MemoryHolder for UniformPool {
             return Evicted::default();
         }
         let bytes = self.held_bytes();
+        self.dropped.add(MemoryClass::Transient, bytes);
         self.flushed_cursor = 0;
         self.batch_depth = 0;
         self.retired_rings.clear();
@@ -301,7 +302,6 @@ impl MemoryHolder for UniformPool {
         self.ring_capacity = 0;
         self.cpu_staging.clear();
         self.cpu_staging.shrink_to_fit();
-        self.settle(ledger);
         Evicted {
             bytes,
             invalidates: false,
@@ -336,26 +336,27 @@ mod tests {
     fn the_ring_is_charged_and_evicted_only_between_frames() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut pool = UniformPool::new(device, queue);
-        let ledger = &mut MemoryLedger::default();
+        let ledger = &mut crate::resources::memory::MemoryLedger::default();
         let payload = vec![0u8; 128 * 1024];
         let _slice = pool.alloc(&payload);
-        pool.settle(ledger);
         assert_eq!(
-            ledger.class_bytes(MemoryClass::Transient),
+            ledger.measure(&mut [&mut pool]).transient,
             pool.ring_capacity()
         );
         assert!(pool.ring_capacity() >= 128 * 1024);
 
         ledger.advance_tick();
         let before = ledger.tick();
-        let open = pool.evict_oldest(ledger, MemoryClass::Transient, before, u64::MAX);
+        let open = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
         assert_eq!(open, Evicted::default(), "the open frame writes the ring");
 
         pool.reset_frame();
-        let evicted = pool.evict_oldest(ledger, MemoryClass::Transient, before, u64::MAX);
+        let evicted = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
         assert!(evicted.bytes >= 128 * 1024);
         assert_eq!(pool.ring_capacity(), 0);
-        assert_eq!(ledger.class_bytes(MemoryClass::Transient), 0);
+        let completed = crate::device::domain::SubmissionSerial::default();
+        ledger.sweep(completed, completed);
+        assert_eq!(ledger.measure(&mut [&mut pool]).transient, 0);
     }
 
     #[test]

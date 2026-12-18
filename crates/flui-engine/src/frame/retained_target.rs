@@ -6,7 +6,10 @@
 //! retained class (ADR-0461). A slot that goes leaves its charge here, keyed
 //! by the last submission that may read it, until the presentation hands it
 //! to the ledger ([`RetainedTarget::settle`]); a slot's `Drop` cannot reach
-//! the ledger, so every slot leaves through [`RetainedTarget::retire`].
+//! the ledger, so every slot leaves through [`RetainedTarget::retire`]. A
+//! candidate's charge stays here while the frame draws it: a frame that
+//! fails or unwinds drops the candidate without a commit, and the next
+//! settle retires the charge it left.
 
 use std::sync::Arc;
 
@@ -25,6 +28,13 @@ pub(crate) struct RetainedTarget {
     /// The charges of slots that went, each with the last submission that
     /// may read its image, until [`Self::settle`] hands them to the ledger.
     retiring: Vec<(SubmissionSerial, Charge)>,
+    /// The charge of the candidate out for a frame, with its device: the
+    /// commit moves it onto the committed slot, and a settle with no commit
+    /// since retires it, the candidate being gone with its frame.
+    lent: Option<(Arc<DeviceDomain>, Charge)>,
+    /// Whether a commit drops the image it replaces rather than keeping it
+    /// as the spare: set by critical memory pressure until a lower notice.
+    spare_held_back: bool,
 }
 
 struct Slot {
@@ -100,9 +110,20 @@ impl RetainedTarget {
         self.retire(spare);
     }
 
+    /// While `held_back`, a commit drops the image it replaces instead of
+    /// keeping it as the spare, so between frames the window keeps one
+    /// image; each frame's candidate is made anew.
+    pub(crate) fn hold_back_spare(&mut self, held_back: bool) {
+        self.spare_held_back = held_back;
+    }
+
     /// Hands the charges of the slots that went to `ledger`, each released
-    /// once the last submission that may read its image completes.
+    /// once the last submission that may read its image completes, and the
+    /// charge a candidate left when its frame ended without a commit.
     pub(crate) fn settle(&mut self, ledger: &mut MemoryLedger) {
+        if let Some((domain, charge)) = self.lent.take() {
+            self.retiring.push((domain.last_submission(), charge));
+        }
         for (after, charge) in self.retiring.drain(..) {
             ledger.retire(charge, after);
         }
@@ -111,6 +132,9 @@ impl RetainedTarget {
     /// Forgets every charge: the ledger that counted them went with the
     /// device, and the new device's never did.
     pub(crate) fn forget_charges(&mut self) {
+        if let Some((_, charge)) = self.lent.take() {
+            charge.forget();
+        }
         for (_, charge) in self.retiring.drain(..) {
             charge.forget();
         }
@@ -228,12 +252,10 @@ impl RetainedTarget {
             domain.poll()?;
         }
         self.settle(ledger);
-        let source = if partial { self.slot.as_ref() } else { None };
-        let candidate = CandidateTarget(
-            if let Some(slot) = reusable {
-                slot
-            } else {
-                let permit = domain.reserve(PreparedCost::objects(2))?;
+        let mut slot = if let Some(slot) = reusable {
+            slot
+        } else {
+            let permit = domain.reserve(PreparedCost::objects(2))?;
                 let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
                     label: Some("FLUI Candidate Frame Target"),
                     size: wgpu::Extent3d {
@@ -266,9 +288,14 @@ impl RetainedTarget {
                         bytes,
                     )),
                 }
-            },
-            source.map(|source| Arc::clone(&source.permit)),
-        );
+        };
+        // The candidate's charge stays with the target while its frame runs.
+        self.lent = slot
+            .charge
+            .take()
+            .map(|charge| (Arc::clone(domain), charge));
+        let source = if partial { self.slot.as_ref() } else { None };
+        let candidate = CandidateTarget(slot, source.map(|source| Arc::clone(&source.permit)));
         if let Some(source) = source {
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -296,11 +323,16 @@ impl RetainedTarget {
     /// Commits `candidate`; the image it replaces becomes the spare when it
     /// matches, and goes otherwise.
     pub(crate) fn commit(&mut self, candidate: CandidateTarget) {
-        let replaced = self.slot.replace(candidate.0);
+        let mut committed = candidate.0;
+        if let Some((_, charge)) = self.lent.take() {
+            committed.charge = Some(charge);
+        }
+        let replaced = self.slot.replace(committed);
         let current = self.slot.as_ref().expect("BUG: slot just inserted");
         let (spare, gone) = match replaced {
             Some(old)
-                if old.size == current.size
+                if !self.spare_held_back
+                    && old.size == current.size
                     && old.format == current.format
                     && Arc::ptr_eq(&old.domain, &current.domain) =>
             {
@@ -411,7 +443,7 @@ mod tests {
 
         target.release();
         target.settle(ledger);
-        ledger.sweep(domain.completed_submission());
+        ledger.sweep(domain.completed_submission(), domain.last_submission());
         assert_eq!(
             ledger.class_bytes(MemoryClass::Retained),
             float_bytes(64, 32),
@@ -419,8 +451,91 @@ mod tests {
         );
 
         domain.poll().expect("the queue answers");
-        ledger.sweep(domain.completed_submission());
+        ledger.sweep(domain.completed_submission(), domain.last_submission());
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 0);
+    }
+
+    /// A frame that fails or unwinds after its candidate was made drops the
+    /// candidate without a commit: its charge is retired at the next settle,
+    /// and the committed image keeps its own.
+    ///
+    /// Red-check: leave the candidate's charge on its slot (no `lent`), and
+    /// the dropped candidate's bytes stay counted after the sweep.
+    #[test]
+    fn a_candidate_dropped_without_a_commit_releases_its_charge() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let domain = Arc::new(DeviceDomain::new(device, queue));
+        let ledger = &mut MemoryLedger::default();
+        let mut target = RetainedTarget::default();
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let begin = |target: &mut RetainedTarget, ledger: &mut MemoryLedger| {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+            target
+                .begin_encoded(&domain, (64, 32), format, false, &mut encoder, ledger)
+                .expect("a candidate")
+        };
+        let committed = begin(&mut target, ledger);
+        target.commit(committed);
+        for (row, end) in [
+            ("a failed frame", (|candidate| drop(candidate)) as fn(CandidateTarget)),
+            ("an unwound frame", |candidate| {
+                let unwound = flui_foundation::panic::catch(move || {
+                    let _candidate = candidate;
+                    panic!("the frame unwinds");
+                });
+                let Err(caught) = unwound;
+                flui_foundation::panic::discard_payload(caught.into_payload());
+            }),
+        ] {
+            let candidate = begin(&mut target, ledger);
+            assert_eq!(
+                ledger.class_bytes(MemoryClass::Retained),
+                2 * float_bytes(64, 32),
+                "{row}: the committed image and the candidate"
+            );
+            end(candidate);
+            target.settle(ledger);
+            domain.poll().expect("the queue answers");
+            ledger.sweep(domain.completed_submission(), domain.last_submission());
+            assert_eq!(
+                ledger.class_bytes(MemoryClass::Retained),
+                float_bytes(64, 32),
+                "{row}: only the committed image is counted"
+            );
+        }
+    }
+
+    /// While critical pressure holds the spare back, a commit drops the
+    /// image it replaces: between frames the window keeps one image.
+    ///
+    /// Red-check: ignore `spare_held_back` in `commit`, and two images stay.
+    #[test]
+    fn a_held_back_spare_is_not_kept_after_a_commit() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let domain = Arc::new(DeviceDomain::new(device, queue));
+        let ledger = &mut MemoryLedger::default();
+        let mut target = RetainedTarget::default();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let image = 64 * 32 * 4;
+        let frame = |target: &mut RetainedTarget, ledger: &mut MemoryLedger| {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+            let candidate = target
+                .begin_encoded(&domain, (64, 32), format, false, &mut encoder, ledger)
+                .expect("a candidate");
+            target.commit(candidate);
+            target.settle(ledger);
+            domain.poll().expect("the queue answers");
+            ledger.sweep(domain.completed_submission(), domain.last_submission());
+            ledger.class_bytes(MemoryClass::Retained)
+        };
+        assert_eq!(frame(&mut target, ledger), image);
+        assert_eq!(frame(&mut target, ledger), 2 * image, "a spare is kept");
+        target.release_spare();
+        target.hold_back_spare(true);
+        assert_eq!(frame(&mut target, ledger), image, "no spare under pressure");
+        assert_eq!(frame(&mut target, ledger), image);
+        target.hold_back_spare(false);
+        assert_eq!(frame(&mut target, ledger), 2 * image, "a lower notice");
     }
 
     /// Red-check: put back a byte cap on `PreparedCost` at 256 MiB and the
@@ -458,5 +573,35 @@ mod tests {
         );
         assert!(5 * float_bytes(3840, 2160) > 256 * 1024 * 1024);
         target.commit(candidate);
+    }
+
+    /// The engine's whole past four budgets refuses the frame that asks for
+    /// more, with a typed error naming the bytes and the limit.
+    ///
+    /// Red-check: drop the ledger's admission from
+    /// `GpuResources::admit_foreground_target`, and the 8 MiB target is
+    /// admitted under a 1 MiB budget.
+    #[test]
+    fn a_foreground_target_past_the_hard_limit_refuses_the_frame() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut resources =
+            crate::resources::GpuResources::new(DeviceDomain::new(device, queue));
+        resources.memory.set_explicit_budget(Some(1024 * 1024));
+        let refused = resources.admit_foreground_target((1024, 1024), 1);
+        assert!(
+            matches!(
+                refused,
+                Err(Error::PreparedResourceLimit {
+                    resource: "foreground attachment bytes",
+                    requested: 8_388_608,
+                    limit: 4_194_304,
+                })
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            resources.admit_foreground_target((256, 256), 1).is_ok(),
+            "a target below the limit is admitted"
+        );
     }
 }

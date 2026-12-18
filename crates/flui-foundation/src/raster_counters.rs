@@ -162,7 +162,12 @@ impl core::ops::AddAssign for RasterCounters {
         self.recording_cache_evictions = self
             .recording_cache_evictions
             .saturating_add(rhs.recording_cache_evictions);
-        self.memory = rhs.memory;
+        // A snapshot, not a count: the later one, unless that report took
+        // none (a ledger always reports its budget, so an empty snapshot is
+        // no snapshot).
+        if rhs.memory != EngineMemory::default() {
+            self.memory = rhs.memory;
+        }
         self.pipeline_builds = self.pipeline_builds.saturating_add(rhs.pipeline_builds);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
@@ -206,11 +211,13 @@ pub enum MemoryHolderKind {
     ColorLuts,
     /// The 3D scenes' mesh buffers.
     SceneMeshes,
+    /// The target textures of offscreen slots, the retained class.
+    OffscreenTargets,
 }
 
 impl MemoryHolderKind {
     /// How many holders there are.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
 
     /// Every holder, in the order [`EngineMemory::holder`] stores them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -226,6 +233,7 @@ impl MemoryHolderKind {
         Self::Glyphs,
         Self::ColorLuts,
         Self::SceneMeshes,
+        Self::OffscreenTargets,
     ];
 
     const fn index(self) -> usize {
@@ -242,6 +250,28 @@ impl MemoryHolderKind {
             Self::Glyphs => 9,
             Self::ColorLuts => 10,
             Self::SceneMeshes => 11,
+            Self::OffscreenTargets => 12,
+        }
+    }
+
+    /// The holder's name in the frame's telemetry fields and trace args,
+    /// `memory_<name>_bytes`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RetainedImages => "retained_images",
+            Self::LayerTextures => "layer_textures",
+            Self::Buffers => "buffers",
+            Self::Uniforms => "uniforms",
+            Self::DepthAttachments => "depth_attachments",
+            Self::SceneAttachments => "scene_attachments",
+            Self::Recordings => "recordings",
+            Self::Paths => "paths",
+            Self::Images => "images",
+            Self::Glyphs => "glyphs",
+            Self::ColorLuts => "color_luts",
+            Self::SceneMeshes => "scene_meshes",
+            Self::OffscreenTargets => "offscreen_targets",
         }
     }
 }
@@ -249,8 +279,11 @@ impl MemoryHolderKind {
 /// One snapshot of the engine's memory ledger (ADR-0461 §5), in bytes the
 /// engine asked for, not what the driver holds.
 ///
-/// The budget bounds [`Self::cache`] and [`Self::transient`]; pinned and
-/// retained bytes are outside it and reported.
+/// The budget bounds every class: the ledger evicts cache and transient
+/// bytes until the whole fits, so pinned and retained bytes leave the caches
+/// less room. What cannot be evicted is never refused below the ledger's
+/// hard limit, and [`Self::overrun`] reports a frame that ran past the
+/// budget.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EngineMemory {
@@ -263,10 +296,14 @@ pub struct EngineMemory {
     /// What only saves an allocation: pooled buffers and uniform rings, idle
     /// layer textures, depth and 3D attachments.
     pub transient: u64,
-    /// The windows' committed images and their spares.
+    /// The windows' committed images and their spares, and the offscreen
+    /// slots' targets.
     pub retained: u64,
-    /// The bound on cache and transient bytes.
+    /// The bound on the four classes together.
     pub budget: u64,
+    /// The most bytes past [`Self::budget`] the draw held, because what was
+    /// over could be evicted only by taking what the draw itself uses.
+    pub overrun: u64,
     holders: [u64; MemoryHolderKind::COUNT],
 }
 
@@ -284,9 +321,12 @@ impl EngineMemory {
         self
     }
 
-    /// The bytes the budget bounds: cache and transient.
+    /// The bytes of the four classes, which the budget bounds.
     #[must_use]
-    pub const fn budgeted(&self) -> u64 {
-        self.cache.saturating_add(self.transient)
+    pub const fn total(&self) -> u64 {
+        self.pinned
+            .saturating_add(self.cache)
+            .saturating_add(self.transient)
+            .saturating_add(self.retained)
     }
 }

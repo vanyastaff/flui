@@ -288,6 +288,11 @@ impl FrameProtocol {
         self.retained.release_spare();
     }
 
+    /// While `held_back`, the retained target keeps no spare between frames.
+    pub(crate) fn hold_back_spare(&mut self, held_back: bool) {
+        self.retained.hold_back_spare(held_back);
+    }
+
     /// Hands the charges of the retained images that went to `ledger`.
     pub(crate) fn settle_memory(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
         self.retained.settle(ledger);

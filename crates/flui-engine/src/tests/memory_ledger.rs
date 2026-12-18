@@ -47,7 +47,9 @@ fn critical_is_read_from_the_ledger_not_from_the_next_frames_counters() {
         "the image is cached: {filled:?}"
     );
 
-    renderer.reclaim(MemoryPressureLevel::Critical);
+    renderer
+        .reclaim(MemoryPressureLevel::Critical)
+        .expect("between captures");
     let released = renderer.memory().expect("between captures");
     assert_eq!(
         (released.cache, released.transient),
@@ -94,7 +96,9 @@ fn moderate_leaves_the_cache_at_most_half_the_budget() {
         .set_memory_budget(Some(budget))
         .expect("between captures");
 
-    renderer.reclaim(MemoryPressureLevel::Moderate);
+    renderer
+        .reclaim(MemoryPressureLevel::Moderate)
+        .expect("between captures");
     let released = renderer.memory().expect("between captures");
     assert_eq!(released.transient, 0, "{released:?}");
     assert!(

@@ -481,6 +481,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             told |= ticked.told;
             drew |= serviced.rendered || ticked.rendered;
         }
+        first.contain(|| self.backend.end_turn());
         if self.shared.health() != ExecutorHealth::Died {
             self.follow_idle(drew, &mut first);
         }

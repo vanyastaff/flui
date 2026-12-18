@@ -226,6 +226,11 @@ pub trait RasterBackend {
     /// used, so a cache entry ages by the turns that drew, not by the number
     /// of windows (ADR-0461).
     fn begin_turn(&mut self) {}
+
+    /// The turn begun by [`Self::begin_turn`] ended, after every slot of it
+    /// drew: the memory ledger's one pass runs now, so no window's frame
+    /// evicts what a window drawn later in the same turn uses (ADR-0461).
+    fn end_turn(&mut self) {}
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -342,5 +347,9 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn begin_turn(&mut self) {
         (**self).begin_turn();
+    }
+
+    fn end_turn(&mut self) {
+        (**self).end_turn();
     }
 }

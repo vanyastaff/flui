@@ -798,6 +798,10 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["memory_transient_bytes"] = json!(raster.memory.transient);
         args["memory_retained_bytes"] = json!(raster.memory.retained);
         args["memory_budget_bytes"] = json!(raster.memory.budget);
+        args["memory_overrun_bytes"] = json!(raster.memory.overrun);
+        for kind in flui_sdk::foundation::MemoryHolderKind::ALL {
+            args[format!("memory_{}_bytes", kind.name())] = json!(raster.memory.holder(kind));
+        }
         args["pipeline_builds"] = json!(raster.pipeline_builds);
         args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
         args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);

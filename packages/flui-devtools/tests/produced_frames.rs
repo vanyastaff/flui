@@ -425,18 +425,10 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
     assert_eq!(report.raster, Some(expected));
 
     // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters,
-    //    read from the frame's trace: its memory is the classes and the budget,
-    //    without each holder's bytes.
+    //    each holder's bytes included.
     let produced = capture.produced_frames_of(runtime.id());
     assert_eq!(produced.len(), 1, "{produced:?}");
-    let mut traced = expected;
-    traced.memory = flui_sdk::foundation::EngineMemory::default();
-    traced.memory.pinned = expected.memory.pinned;
-    traced.memory.cache = expected.memory.cache;
-    traced.memory.transient = expected.memory.transient;
-    traced.memory.retained = expected.memory.retained;
-    traced.memory.budget = expected.memory.budget;
-    assert_eq!(produced[0].raster(), Some(traced));
+    assert_eq!(produced[0].raster(), Some(expected));
 
     // 4. Verify Chrome DevTools trace export carries exact GPU telemetry args.
     let trace: serde_json::Value =
@@ -480,7 +472,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
-    use flui_sdk::foundation::{GpuWork, RasterCounters};
+    use flui_sdk::foundation::{GpuWork, MemoryHolderKind, RasterCounters};
 
     let mut counters = RasterCounters::default();
     counters.nodes_entered = 1;
@@ -506,6 +498,10 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         .draws(20)
         .texture_copies(21)
         .clip_masks(22);
+    counters.memory.overrun = 23;
+    for (bytes, kind) in (24_u64..).zip(MemoryHolderKind::ALL) {
+        counters.memory = counters.memory.with_holder(kind, bytes);
+    }
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -556,5 +552,10 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     ];
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
+    }
+    assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(23), "{args}");
+    for (value, kind) in (24_u64..).zip(MemoryHolderKind::ALL) {
+        let key = format!("memory_{}_bytes", kind.name());
+        assert_eq!(args[key.as_str()].as_u64(), Some(value), "{key}: {args}");
     }
 }

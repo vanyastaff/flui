@@ -72,7 +72,7 @@ use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRaste
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::resources::memory::{
-    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
 };
 
 /// Transparent texel moat reserved on each side of a packed glyph slot when
@@ -602,10 +602,9 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     drawn_at: DrawTick,
     /// The bytes of both pages at their first size.
     initial_bytes: u64,
-    /// The first pages, which every text frame binds: pinned, never evicted.
-    first_pages: HeldBytes,
-    /// What the pages grew past their first size: the cache class.
-    growth: HeldBytes,
+    /// The page textures dropped since the last report, outgrown or reset,
+    /// which work already submitted may still sample.
+    dropped: DroppedBytes,
     /// Whether a glyph was dropped this frame because a page could not grow.
     reported_full: bool,
     /// Whether a slot was freed (evicted, or the atlas reset) since
@@ -695,8 +694,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             draw_tick: DrawTick::default(),
             drawn_at: DrawTick::default(),
             initial_bytes,
-            first_pages: HeldBytes::new(MemoryHolderKind::Glyphs, MemoryClass::Pinned),
-            growth: HeldBytes::new(MemoryHolderKind::Glyphs, MemoryClass::Cache),
+            dropped: DroppedBytes::default(),
             reported_full: false,
             slots_lost: false,
             slot_log: SlotLog::default(),
@@ -895,7 +893,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if let Some(allocation) = page.packer.allocate(wanted) {
                 return Some((allocation, pad));
             }
+            let outgrown = page.bytes();
             if page.grow(&self.device) {
+                // The smaller texture goes; work already submitted may read it.
+                self.dropped.add(MemoryClass::Cache, outgrown);
                 self.bind_group = create_bind_group(
                     &self.device,
                     &self.layout,
@@ -981,6 +982,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.churn.evictions += self.arena.entries.len() as u64;
         }
         self.arena.clear();
+        self.dropped.add(MemoryClass::Cache, self.page_bytes());
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);
         self.bind_group = create_bind_group(
@@ -1106,11 +1108,18 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
 }
 
 impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    /// The first pages, which every text frame binds, are pinned; what the
+    /// pages grew past their first size is the cache class.
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.page_bytes();
-        self.first_pages.set(ledger, self.initial_bytes);
-        self.growth
-            .set(ledger, bytes.saturating_sub(self.initial_bytes));
+        let kind = MemoryHolderKind::Glyphs;
+        report.held(kind, MemoryClass::Pinned, self.initial_bytes);
+        report.held(
+            kind,
+            MemoryClass::Cache,
+            bytes.saturating_sub(self.initial_bytes),
+        );
+        report.dropped(kind, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -1125,13 +1134,7 @@ impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
         (self.drawn_at < now).then_some(self.drawn_at)
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        _need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
         if class != MemoryClass::Cache || self.page_bytes() <= self.initial_bytes {
             return Evicted::default();
         }
@@ -1140,7 +1143,6 @@ impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
         }
         let held = self.page_bytes();
         self.reset();
-        self.settle(ledger);
         Evicted {
             bytes: held.saturating_sub(self.page_bytes()),
             invalidates: true,
@@ -1536,13 +1538,14 @@ mod rasterizer_tests {
                 assert!(atlas.slot(key).is_some(), "{row}: tile {key} is placed");
                 key += 1;
             }
-            atlas.settle(&mut ledger);
             let grown = atlas.page_bytes();
+            // The outgrown pages retire at the report and go at the sweep.
+            let _ = ledger.measure(&mut [&mut atlas]);
+            let done = crate::device::domain::SubmissionSerial::default();
+            ledger.sweep(done, done);
+            let memory = ledger.measure(&mut [&mut atlas]);
             assert_eq!(
-                (
-                    ledger.class_bytes(MemoryClass::Pinned),
-                    ledger.class_bytes(MemoryClass::Cache)
-                ),
+                (memory.pinned, memory.cache),
                 (first, grown - first),
                 "{row}: the first pages are pinned, the growth is cache"
             );
@@ -1555,7 +1558,7 @@ mod rasterizer_tests {
                 atlas.end_frame();
             }
             let now = atlas.draw_tick;
-            let evicted = atlas.evict_oldest(&mut ledger, MemoryClass::Cache, now, u64::MAX);
+            let evicted = atlas.evict_oldest(MemoryClass::Cache, now, u64::MAX);
             if used_in_the_next_draw {
                 assert_eq!(
                     (atlas.oldest(MemoryClass::Cache, now), evicted.bytes),
@@ -1569,12 +1572,11 @@ mod rasterizer_tests {
                     (grown - first, true),
                     "{row}: the growth goes whole"
                 );
+                let _ = ledger.measure(&mut [&mut atlas]);
+                ledger.sweep(done, done);
+                let memory = ledger.measure(&mut [&mut atlas]);
                 assert_eq!(
-                    (
-                        atlas.page_bytes(),
-                        ledger.class_bytes(MemoryClass::Pinned),
-                        ledger.class_bytes(MemoryClass::Cache)
-                    ),
+                    (atlas.page_bytes(), memory.pinned, memory.cache),
                     (first, first, 0),
                     "{row}: the first pages stay pinned"
                 );

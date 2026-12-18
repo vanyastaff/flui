@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 
 use crate::graph::RenderGraph;
 use crate::resources::memory::{
-    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
 };
 
 use super::{DEPTH_FORMAT, SHADOW_MAP_SIZE, uniforms::GpuVertex3d};
@@ -43,6 +43,17 @@ pub(super) struct AttachmentKey {
 
 const MAX_CACHED_ATTACHMENTS: usize = 4;
 
+/// The bytes of the shadow map.
+fn shadow_map_bytes() -> u64 {
+    u64::from(SHADOW_MAP_SIZE) * u64::from(SHADOW_MAP_SIZE) * 4
+}
+
+/// The bytes of an attachment of `key`, every sample counted.
+fn attachment_bytes(key: &AttachmentKey) -> u64 {
+    let texel = u64::from(key.format.block_copy_size(None).unwrap_or(4));
+    u64::from(key.width) * u64::from(key.height) * texel * u64::from(key.samples)
+}
+
 pub(super) struct CachedAttachment {
     _texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
@@ -59,6 +70,10 @@ pub(super) struct AttachmentCache {
         CachedAttachment,
         MAX_CACHED_ATTACHMENTS,
     >,
+    /// The bytes of the attachments dropped since the last report, pushed
+    /// out of the full cache or evicted, which work already submitted may
+    /// still read.
+    dropped: u64,
     #[cfg(all(test, feature = "testing"))]
     creations: u64,
 }
@@ -72,6 +87,14 @@ impl AttachmentCache {
         bindable: bool,
         frame: u64,
     ) -> &wgpu::TextureView {
+        // A full cache pushes its least recently used attachment out, the
+        // last of the iteration, to make room for a missing one.
+        if self.entries.len() == MAX_CACHED_ATTACHMENTS
+            && !self.entries.iter().any(|(held, _)| *held == key)
+            && let Some((victim, _)) = self.entries.iter().last()
+        {
+            self.dropped = self.dropped.saturating_add(attachment_bytes(victim));
+        }
         #[cfg(all(test, feature = "testing"))]
         let creations = &mut self.creations;
         let entry = self.entries.get_or_insert_with(
@@ -116,7 +139,12 @@ impl AttachmentCache {
     /// Drops the attachments last used before `before`; answers whether it
     /// dropped any.
     pub(super) fn evict_before(&mut self, before: u64) -> bool {
-        self.entries.retain(|_, att| att.last_used_frame >= before)
+        let held = self.bytes();
+        let dropped = self.entries.retain(|_, att| att.last_used_frame >= before);
+        self.dropped = self
+            .dropped
+            .saturating_add(held.saturating_sub(self.bytes()));
+        dropped
     }
 
     /// The draw count of the least recently used attachment.
@@ -131,11 +159,13 @@ impl AttachmentCache {
     fn bytes(&self) -> u64 {
         self.entries
             .iter()
-            .map(|(key, _)| {
-                let texel = u64::from(key.format.block_copy_size(None).unwrap_or(4));
-                u64::from(key.width) * u64::from(key.height) * texel * u64::from(key.samples)
-            })
+            .map(|(key, _)| attachment_bytes(key))
             .sum()
+    }
+
+    /// The bytes dropped since the last call.
+    fn take_dropped(&mut self) -> u64 {
+        std::mem::take(&mut self.dropped)
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -173,8 +203,10 @@ pub(crate) struct Scene3dResources {
     total_mesh_bytes: usize,
     /// The ledger's draw tick now being drawn.
     current_frame: u64,
-    mesh_charge: HeldBytes,
-    attachment_charge: HeldBytes,
+    /// The meshes and the shadow map dropped since the last report, which
+    /// work already submitted may still read; the attachment caches keep
+    /// their own.
+    dropped: DroppedBytes,
     fallbacks: Option<FallbackTextures>,
     shadow_map: Option<(wgpu::Texture, wgpu::TextureView, u64)>,
     pub(super) shadow_sampler: wgpu::Sampler,
@@ -251,11 +283,7 @@ impl Scene3dResources {
             frame_overflow_meshes: FxHashMap::default(),
             total_mesh_bytes: 0,
             current_frame: 0,
-            mesh_charge: HeldBytes::new(MemoryHolderKind::SceneMeshes, MemoryClass::Cache),
-            attachment_charge: HeldBytes::new(
-                MemoryHolderKind::SceneAttachments,
-                MemoryClass::Transient,
-            ),
+            dropped: DroppedBytes::default(),
             fallbacks: None,
             shadow_map: None,
             shadow_sampler,
@@ -315,6 +343,8 @@ impl Scene3dResources {
             .is_some_and(|(_, _, used)| *used < before);
         if shadow_evicted {
             self.shadow_map = None;
+            self.dropped
+                .add(MemoryClass::Transient, shadow_map_bytes());
         }
         // A kept group holds the views it names alive: the evicted textures
         // are freed only once the groups over them go too.
@@ -341,6 +371,8 @@ impl Scene3dResources {
             if let Some(evicted) = self.meshes.remove(&oldest_id) {
                 self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
                 freed = freed.saturating_add(evicted.byte_size as u64);
+                self.dropped
+                    .add(MemoryClass::Cache, evicted.byte_size as u64);
             }
         }
         if self.meshes.is_empty() {
@@ -352,7 +384,7 @@ impl Scene3dResources {
     /// The bytes of the attachments and the shadow map.
     fn attachment_bytes(&self) -> u64 {
         let shadow = if self.shadow_map.is_some() {
-            u64::from(SHADOW_MAP_SIZE) * u64::from(SHADOW_MAP_SIZE) * 4
+            shadow_map_bytes()
         } else {
             0
         };
@@ -556,6 +588,8 @@ impl Scene3dResources {
             };
             if let Some(evicted) = self.meshes.remove(&oldest_id) {
                 self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
+                self.dropped
+                    .add(MemoryClass::Cache, evicted.byte_size as u64);
             }
         }
 
@@ -615,11 +649,33 @@ impl Scene3dResources {
 }
 
 impl MemoryHolder for Scene3dResources {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let meshes = self.total_mesh_bytes as u64;
-        self.mesh_charge.set(ledger, meshes);
+        report.held(MemoryHolderKind::SceneMeshes, MemoryClass::Cache, meshes);
         let attachments = self.attachment_bytes();
-        self.attachment_charge.set(ledger, attachments);
+        report.held(
+            MemoryHolderKind::SceneAttachments,
+            MemoryClass::Transient,
+            attachments,
+        );
+        let mut attachments = DroppedBytes::default();
+        for cache in [
+            &mut self.msaa_color,
+            &mut self.depth_attachment,
+            &mut self.wboit_accum,
+            &mut self.wboit_reveal,
+            &mut self.wboit_accum_msaa,
+            &mut self.wboit_reveal_msaa,
+        ] {
+            attachments.add(MemoryClass::Transient, cache.take_dropped());
+        }
+        let mut meshes = DroppedBytes::default();
+        std::mem::swap(&mut meshes, &mut self.dropped);
+        // The shadow map is an attachment; the meshes the only cache bytes.
+        let shadow = meshes.take(MemoryClass::Transient);
+        attachments.add(MemoryClass::Transient, shadow);
+        report.dropped(MemoryHolderKind::SceneAttachments, &mut attachments);
+        report.dropped(MemoryHolderKind::SceneMeshes, &mut meshes);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -647,19 +703,12 @@ impl MemoryHolder for Scene3dResources {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
         let bytes = match class {
             MemoryClass::Transient => self.evict_attachments(before.count()),
             MemoryClass::Cache => self.evict_meshes(before.count(), need),
             _ => return Evicted::default(),
         };
-        self.settle(ledger);
         // A prepared scene names its meshes and attachments only within the
         // frame that drew it, and the draw's own entries are never evicted.
         Evicted {
@@ -748,14 +797,17 @@ mod tests {
             .wboit_resolve(&device, &layouts, &accum, &reveal);
         assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
 
-        let mut ledger = MemoryLedger::default();
+        let mut ledger = crate::resources::memory::MemoryLedger::default();
         for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
             ledger.advance_tick();
             resources.begin_draw(ledger.tick());
             let _ = crate::resources::memory::evict_aged(&mut ledger, &mut [&mut resources]);
         }
         assert!(resources.shadow_map.is_none() && resources.wboit_accum.is_empty());
-        assert_eq!(ledger.class_bytes(MemoryClass::Transient), 0);
+        let _ = ledger.measure(&mut [&mut resources]);
+        let done = crate::device::domain::SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut resources]).transient, 0);
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 0, false),

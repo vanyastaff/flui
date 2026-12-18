@@ -339,9 +339,14 @@ impl WindowSlot {
         self.frame.release_spare();
     }
 
+    /// While `held_back`, the window keeps one retained image between
+    /// frames: critical pressure sets it, a moderate notice clears it.
+    pub(crate) fn hold_back_spare(&mut self, held_back: bool) {
+        self.frame.hold_back_spare(held_back);
+    }
+
     /// Drops both retained images, the one the window shows included, and
-    /// hands their charges to `ledger`: a hidden window under critical
-    /// pressure, and a slot being detached.
+    /// hands their charges to `ledger`: a slot being detached.
     pub(crate) fn release_images(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
         self.frame.release_target();
         self.frame.settle_memory(ledger);

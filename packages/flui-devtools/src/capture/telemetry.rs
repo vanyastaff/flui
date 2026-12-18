@@ -10,7 +10,7 @@
 use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
-use flui_sdk::foundation::{PresentationId, RasterCounters, UiRuntimeId};
+use flui_sdk::foundation::{MemoryHolderKind, PresentationId, RasterCounters, UiRuntimeId};
 use tracing::field::{Field, Visit};
 use tracing::{Level, Metadata};
 use web_time::Duration;
@@ -299,6 +299,14 @@ impl TelemetryFields {
     }
 }
 
+/// The memory holder a `memory_<holder>_bytes` field names.
+fn memory_holder_of(field: &str) -> Option<MemoryHolderKind> {
+    let name = field.strip_prefix("memory_")?.strip_suffix("_bytes")?;
+    MemoryHolderKind::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name)
+}
+
 impl Visit for TelemetryFields {
     fn record_u64(&mut self, field: &Field, value: u64) {
         match field.name() {
@@ -358,6 +366,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.memory.budget = value;
             }
+            "memory_overrun_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.overrun = value;
+            }
             "pipeline_builds" => {
                 self.has_raster = true;
                 self.raster.pipeline_builds = u32::try_from(value).unwrap_or(u32::MAX);
@@ -404,7 +416,12 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.gpu.clip_masks = value;
             }
-            _ => {}
+            other => {
+                if let Some(kind) = memory_holder_of(other) {
+                    self.has_raster = true;
+                    self.raster.memory = self.raster.memory.with_holder(kind, value);
+                }
+            }
         }
     }
 

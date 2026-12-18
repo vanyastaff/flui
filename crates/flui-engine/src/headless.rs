@@ -301,11 +301,20 @@ impl HeadlessRenderer {
         Ok(capture.context.memory())
     }
 
-    /// Releases memory as the application's executor does under the
-    /// operating system's `level` of memory pressure, between captures.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) {
-        crate::executor::RasterBackend::reclaim(&mut *self.context(), level);
+    /// Releases memory as the application's executor does under `level` of
+    /// memory pressure, between captures. A headless renderer has no
+    /// operating system notice of its own: its host passes one here, and
+    /// without one the ledger's budget alone bounds it.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        crate::executor::RasterBackend::reclaim(&mut capture.context, level);
+        Ok(())
     }
 
     /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
@@ -1172,7 +1181,7 @@ impl RetainedCapture {
         self.last_plan = Some(plan);
         if plan == FramePlan::Skip {
             // A frame with no damage still ages the entries, as a window's.
-            self.painter.memory_pass();
+            self.painter.end_frame_memory();
             return Ok(PresentOutcome::NoDamage);
         }
         let mut steps = CaptureFrame {

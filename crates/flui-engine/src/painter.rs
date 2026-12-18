@@ -122,6 +122,10 @@ pub struct FramePainter {
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
 
+    /// Whether the memory pass waits for the end of the executor's turn
+    /// rather than running at each frame's end (ADR-0461).
+    memory_pass_deferred: bool,
+
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
     current_segment: Box<DrawSegment>,
@@ -273,10 +277,10 @@ impl FramePainter {
         // final-render uniform in the same frame (`UniformPool::reset_frame`).
         self.resources.uniform_pool_mut().reset_frame();
         self.resources.end_frame_loans();
-        // After the final submit every pooled buffer is free, and dropping a
-        // GPU object only schedules its free once the submissions that read
-        // it finish, so the pass never frees memory the frame in flight reads.
-        self.memory_pass();
+        // After the final submit every pooled buffer is free, and an object a
+        // holder drops stays counted until the submissions that read it
+        // finish, so the pass never frees memory the frame in flight reads.
+        self.end_frame_memory();
         if !self.current_segment.has_retained_capacity()
             && let Some(recycled) = self.segment_pool.take_warm_segment()
         {
@@ -403,6 +407,7 @@ impl FramePainter {
             suppressed_layer_depth: 0,
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
+            memory_pass_deferred: false,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             background_clears: Vec::new(),

@@ -39,6 +39,7 @@ pub(super) struct ContextFaults {
     panics_ahead: u32,
     fail_next_frame: bool,
     panic_in_next_setup: bool,
+    panic_in_next_draw_setup: bool,
     #[cfg(not(target_arch = "wasm32"))]
     panic_in_warmup: bool,
     panic_in_slot_warmup: bool,
@@ -64,6 +65,7 @@ impl ContextFaults {
             panics_ahead: 0,
             fail_next_frame: false,
             panic_in_next_setup: false,
+            panic_in_next_draw_setup: false,
             #[cfg(not(target_arch = "wasm32"))]
             panic_in_warmup: false,
             panic_in_slot_warmup: false,
@@ -95,6 +97,10 @@ impl ContextFaults {
 
     pub(super) fn take_setup_panic(&mut self) -> bool {
         std::mem::take(&mut self.panic_in_next_setup)
+    }
+
+    pub(super) fn take_draw_setup_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_next_draw_setup)
     }
 
     pub(super) fn take_cleanup_panic(&mut self) -> bool {
@@ -227,6 +233,12 @@ impl GpuContext {
 
     pub(crate) fn panic_in_next_setup(&mut self) {
         self.faults.panic_in_next_setup = true;
+    }
+
+    /// The next window frame panics after its painter is checked out and
+    /// its draw began, before the frame runs.
+    pub(crate) fn panic_in_next_draw_setup(&mut self) {
+        self.faults.panic_in_next_draw_setup = true;
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -1,17 +1,25 @@
 //! The engine's one book of memory (ADR-0461).
 //!
-//! Every byte a holder keeps for later is charged here when it is made, in
-//! one of four [`MemoryClass`]es, and the budget on the cache and transient
-//! classes is held in one order across every holder: transient before cache,
-//! the entry the oldest draw used first, never one the current draw used.
+//! Every byte the engine keeps is counted here in one of four
+//! [`MemoryClass`]es, and one budget bounds them together: the ledger evicts
+//! the cache and transient classes in one order across every holder
+//! (transient before cache, the entry the oldest draw used first, never one
+//! the current draw used) until the whole fits.
+//!
+//! A holder keeps its own running count of what it holds, which it changes
+//! when it makes or evicts an entry, and the ledger reads every holder's
+//! count wherever it is read ([`MemoryLedger::measure`]): it keeps no copy
+//! that could lag. What a holder cannot count is charged here as a
+//! [`Charge`]: a window's retained images and an offscreen slot's target,
+//! and the bytes of every GPU object a holder dropped while submitted work
+//! may still read it, retired until that submission completes.
 //!
 //! The ledger is a plain value the owner thread keeps in
 //! [`GpuResources`](crate::resources::GpuResources). A [`Charge`] is a token
-//! the holder keeps beside what it charged and hands back through
-//! [`MemoryLedger::release`], or through [`MemoryLedger::retire`] while
-//! submitted work may still read the object. Nothing releases on drop: a lost
-//! charge stays counted and shows in every report, where a release of memory
-//! that is still alive would hide it.
+//! handed back through [`MemoryLedger::release`], or through
+//! [`MemoryLedger::retire`] while submitted work may still read the object.
+//! Nothing releases on drop: a lost charge stays counted and shows in every
+//! report, where a release of memory that is still alive would hide it.
 
 use flui_foundation::{EngineMemory, MemoryHolderKind};
 
@@ -26,21 +34,47 @@ pub(crate) const MIN_BUDGET_BYTES: u64 = 256 * MIB;
 /// How many images of a shown window's size the window-derived budget allows.
 const IMAGES_PER_WINDOW: u64 = 12;
 
-/// Which bound a charge's bytes answer to.
+/// How many budgets the engine's whole memory may reach before an
+/// allocation the open frame asks for is refused with a typed error.
+///
+/// The budget is twelve images of each shown window; a frame whose working
+/// set passes forty-eight of them (1 GiB at the floor) is a degenerate scene,
+/// nested masks or filters over the whole window, and refusing its frame is
+/// what the device's 256 MiB prepared cap did before, scaled to the windows
+/// so that a 4K float window is never refused.
+pub(crate) const HARD_LIMIT_BUDGETS: u64 = 4;
+
+/// Which part of the budget a charge's bytes take, and whether the ledger
+/// may evict them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemoryClass {
     /// Read by the open frame, or bound by every frame (the glyph atlas's
-    /// first pages): outside the budget, never evicted.
+    /// first pages): counted, never evicted.
     Pinned,
     /// Reused by a later frame and rebuilt at a cost when evicted.
     Cache,
     /// Only saves an allocation: the first evicted.
     Transient,
-    /// A window's committed image and its spare: outside the budget.
+    /// A window's committed image and its spare, an offscreen slot's target:
+    /// counted, released by its window or slot.
     Retained,
 }
 
-/// The bytes one holder's entry keeps, charged to a [`MemoryLedger`].
+impl MemoryClass {
+    const ALL: [Self; 4] = [Self::Pinned, Self::Cache, Self::Transient, Self::Retained];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Pinned => 0,
+            Self::Cache => 1,
+            Self::Transient => 2,
+            Self::Retained => 3,
+        }
+    }
+}
+
+/// The bytes of one object a holder cannot count itself, charged to a
+/// [`MemoryLedger`].
 ///
 /// A token, not a guard: it is handed back through
 /// [`MemoryLedger::release`] or [`MemoryLedger::retire`], and one dropped
@@ -54,12 +88,6 @@ pub(crate) struct Charge {
 }
 
 impl Charge {
-    /// The bytes charged.
-    #[cfg(test)]
-    pub(crate) fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
     /// Drops a charge of a ledger that is gone with its device: the new
     /// device's ledger never counted it.
     pub(crate) fn forget(self) {
@@ -117,43 +145,84 @@ impl std::ops::AddAssign for Evicted {
     }
 }
 
-/// One holder's bytes of one class, charged as one [`Charge`] set to the
-/// holder's figure at each point the ledger is read or the budget held.
-///
-/// The form of a holder whose entries are made where the ledger cannot be
-/// reached (a pool lent through a hundred call sites in the middle of a
-/// replay): its entries carry their bytes and draw tick, and the holder's
-/// [`MemoryHolder::settle`] sets this charge to their sum.
-#[derive(Debug)]
-pub(crate) struct HeldBytes {
-    holder: MemoryHolderKind,
-    class: MemoryClass,
-    charge: Option<Charge>,
+/// The bytes of the GPU objects a holder dropped since it last reported,
+/// by class: submitted work may still read them, so the ledger retires them
+/// at the holder's next report.
+#[derive(Debug, Default)]
+pub(crate) struct DroppedBytes([u64; 4]);
+
+impl DroppedBytes {
+    /// Notes `bytes` of `class` dropped.
+    pub(crate) fn add(&mut self, class: MemoryClass, bytes: u64) {
+        let slot = &mut self.0[class.index()];
+        *slot = slot.saturating_add(bytes);
+    }
+
+    /// Takes the bytes of `class` noted so far.
+    pub(crate) fn take(&mut self, class: MemoryClass) -> u64 {
+        std::mem::take(&mut self.0[class.index()])
+    }
 }
+
+/// What the holders tell the ledger at one reading: the bytes each keeps,
+/// and the GPU objects each dropped.
+#[derive(Debug)]
+pub(crate) struct HolderReport<'a> {
+    ledger: &'a mut MemoryLedger,
+    held: HeldBytes,
+}
+
+impl HolderReport<'_> {
+    /// `holder` keeps `bytes` of `class` now.
+    pub(crate) fn held(&mut self, holder: MemoryHolderKind, class: MemoryClass, bytes: u64) {
+        let slot = &mut self.held.0[kind_index(holder)][class.index()];
+        *slot = slot.saturating_add(bytes);
+    }
+
+    /// `holder` dropped `dropped` since its last report: each class is
+    /// retired until the last submission the ledger saw completes.
+    pub(crate) fn dropped(&mut self, holder: MemoryHolderKind, dropped: &mut DroppedBytes) {
+        // Every submission the ledger saw has completed: nothing reads them.
+        let idle = self.ledger.last_submitted <= self.ledger.last_completed;
+        for class in MemoryClass::ALL {
+            let bytes = std::mem::take(&mut dropped.0[class.index()]);
+            if bytes > 0 && !idle {
+                let charge = self.ledger.charge(holder, class, bytes);
+                let after = self.ledger.last_submitted;
+                self.ledger.retire(charge, after);
+            }
+        }
+    }
+}
+
+/// The bytes the holders reported at one reading, by holder and class.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct HeldBytes([[u64; 4]; MemoryHolderKind::COUNT]);
 
 impl HeldBytes {
-    /// No bytes of `holder` in `class` charged yet.
-    pub(crate) const fn new(holder: MemoryHolderKind, class: MemoryClass) -> Self {
-        Self {
-            holder,
-            class,
-            charge: None,
-        }
-    }
-
-    /// Sets the charge to `bytes`.
-    pub(crate) fn set(&mut self, ledger: &mut MemoryLedger, bytes: u64) {
-        match self.charge.as_mut() {
-            Some(charge) => ledger.resize(charge, bytes),
-            None => self.charge = Some(ledger.charge(self.holder, self.class, bytes)),
+    /// Adds every holder's bytes to `memory`.
+    fn add_into(&self, memory: &mut EngineMemory) {
+        for (kind, classes) in MemoryHolderKind::ALL.into_iter().zip(self.0) {
+            for class in MemoryClass::ALL {
+                add_to(memory, kind, class, classes[class.index()]);
+            }
         }
     }
 }
 
-/// A holder whose entries the ledger's one order evicts.
+/// Where `kind` stands in [`MemoryHolderKind::ALL`].
+fn kind_index(kind: MemoryHolderKind) -> usize {
+    MemoryHolderKind::ALL
+        .iter()
+        .position(|held| *held == kind)
+        .expect("BUG: every holder kind is listed in ALL")
+}
+
+/// A holder whose entries the ledger counts and its one order evicts.
 pub(crate) trait MemoryHolder {
-    /// Sets its charges to the bytes its entries hold now.
-    fn settle(&mut self, ledger: &mut MemoryLedger);
+    /// Reports the bytes it keeps now, from its own running counts, and the
+    /// GPU objects it dropped since its last report.
+    fn report(&mut self, report: &mut HolderReport<'_>);
 
     /// A draw begins at `now`: the entries it uses are stamped with it.
     fn begin_draw(&mut self, now: DrawTick) {
@@ -165,15 +234,8 @@ pub(crate) trait MemoryHolder {
     fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick>;
 
     /// Evicts its entries of `class` last used before `before`, oldest
-    /// first, until `need` bytes are released or none that old is left, and
-    /// settles its charges into `ledger`.
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        need: u64,
-    ) -> Evicted;
+    /// first, until `need` bytes are released or none that old is left.
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted;
 
     /// How many draws an entry of `class` may go unused before the memory
     /// pass evicts it whatever the budget; `None` keeps it until the budget
@@ -182,38 +244,65 @@ pub(crate) trait MemoryHolder {
         let _ = class;
         None
     }
+
+    /// Another holder evicted texels a kept entry of this one may sample:
+    /// those entries go too, in the same step of the order.
+    fn follow_invalidation(&mut self) {}
 }
 
-/// The engine's book of memory: every holder's charges, the budget on the
-/// cache and transient classes, and the draw tick entries are aged by.
+/// The engine's book of memory: the charges no holder counts itself, the
+/// budget, the draw tick entries are aged by, and the submission the
+/// holders' dropped objects wait on.
 #[derive(Debug, Default)]
 pub(crate) struct MemoryLedger {
-    totals: EngineMemory,
+    /// The charges: retained images, offscreen targets and retiring bytes.
+    charged: EngineMemory,
     explicit_budget: Option<u64>,
     window_budget: u64,
     tick: DrawTick,
     /// Charges of objects that submitted work may still read, each released
     /// once the submission it waits on completes.
     retiring: Vec<(SubmissionSerial, Charge)>,
-    /// The most budgeted bytes a chunk boundary of a frame left, and the
-    /// boundaries noted.
+    /// The bytes of [`Self::retiring`].
+    retiring_bytes: u64,
+    /// The offscreen slots' targets, which their context reports.
+    offscreen: Option<Charge>,
+    /// The last submission the device admitted, as of the last sweep.
+    last_submitted: SubmissionSerial,
+    /// The last submission the device completed, as of the last sweep.
+    last_completed: SubmissionSerial,
+    /// The whole as of the last [`Self::measure`].
+    measured: u64,
+    /// What the holders reported at the last [`Self::measure`].
+    held: HeldBytes,
+    /// The bytes [`Self::admit`] let the open frame ask for since then.
+    admitted: u64,
+    /// The most bytes past the budget the current draw held.
+    overrun: u64,
+    /// The most bytes a chunk boundary of a frame left, and the boundaries
+    /// noted.
     #[cfg(test)]
     held_peak: (u64, u64),
 }
 
 #[cfg(test)]
 impl MemoryLedger {
-    /// Notes the budgeted bytes a chunk boundary left.
-    pub(crate) fn note_held(&mut self) {
-        self.held_peak.0 = self.held_peak.0.max(self.budgeted());
+    /// Notes the bytes a chunk boundary left.
+    pub(crate) fn note_held(&mut self, held: u64) {
+        self.held_peak.0 = self.held_peak.0.max(held);
         self.held_peak.1 += 1;
     }
 
-    /// The most budgeted bytes a chunk boundary left since the last call,
-    /// and the boundaries noted.
+    /// The most bytes a chunk boundary left since the last call, and the
+    /// boundaries noted.
     #[cfg(feature = "testing")]
     pub(crate) fn take_held_peak(&mut self) -> (u64, u64) {
         std::mem::take(&mut self.held_peak)
+    }
+
+    /// The charged bytes of `class`: what no holder counts itself.
+    pub(crate) fn class_bytes(&self, class: MemoryClass) -> u64 {
+        class_of(&self.charged, class)
     }
 }
 
@@ -233,7 +322,7 @@ impl MemoryLedger {
         class: MemoryClass,
         bytes: u64,
     ) -> Charge {
-        self.add(holder, class, bytes);
+        add_to(&mut self.charged, holder, class, bytes);
         Charge {
             holder,
             class,
@@ -247,33 +336,49 @@ impl MemoryLedger {
         reason = "the token is taken by value so that a charge is released once"
     )]
     pub(crate) fn release(&mut self, charge: Charge) {
-        self.subtract(charge.holder, charge.class, charge.bytes);
+        subtract_from(&mut self.charged, charge.holder, charge.class, charge.bytes);
     }
 
     /// Releases `charge` once submission `after` completes: work submitted
     /// until then may still read its object, so its bytes stay counted.
     pub(crate) fn retire(&mut self, charge: Charge, after: SubmissionSerial) {
+        self.retiring_bytes = self.retiring_bytes.saturating_add(charge.bytes);
+        if let Some((serial, last)) = self.retiring.last_mut()
+            && *serial == after
+            && last.holder == charge.holder
+            && last.class == charge.class
+        {
+            last.bytes = last.bytes.saturating_add(charge.bytes);
+            return;
+        }
         self.retiring.push((after, charge));
     }
 
     /// Releases every retired charge whose submission is at or before
-    /// `completed`.
-    pub(crate) fn sweep(&mut self, completed: SubmissionSerial) {
+    /// `completed`, and notes `submitted`, the last submission the device
+    /// admitted, for the objects the holders drop from now on.
+    pub(crate) fn sweep(&mut self, completed: SubmissionSerial, submitted: SubmissionSerial) {
+        self.last_submitted = self.last_submitted.max(submitted);
+        self.last_completed = self.last_completed.max(completed);
         let mut index = 0;
         while index < self.retiring.len() {
             if self.retiring[index].0 <= completed {
                 let (_, charge) = self.retiring.swap_remove(index);
+                self.retiring_bytes = self.retiring_bytes.saturating_sub(charge.bytes);
                 self.release(charge);
             } else {
                 index += 1;
             }
         }
+        if self.retiring.is_empty() {
+            self.retiring.shrink_to_fit();
+        }
     }
 
     /// Sets `charge` to `bytes`.
     pub(crate) fn resize(&mut self, charge: &mut Charge, bytes: u64) {
-        self.subtract(charge.holder, charge.class, charge.bytes);
-        self.add(charge.holder, charge.class, bytes);
+        subtract_from(&mut self.charged, charge.holder, charge.class, charge.bytes);
+        add_to(&mut self.charged, charge.holder, charge.class, bytes);
         charge.bytes = bytes;
     }
 
@@ -283,16 +388,23 @@ impl MemoryLedger {
     }
 
     /// A draw turn begins: entries used from now on are newer than every
-    /// entry used before.
+    /// entry used before, and the overrun counts again from nothing.
     pub(crate) fn advance_tick(&mut self) {
         self.tick = self.tick.next();
+        self.overrun = 0;
     }
 
-    /// The bound on cache and transient bytes: the application's, or the
+    /// The bound on the four classes together: the application's, or the
     /// larger of [`MIN_BUDGET_BYTES`] and the shown windows' share.
     pub(crate) fn budget(&self) -> u64 {
         self.explicit_budget
             .unwrap_or_else(|| self.window_budget.max(MIN_BUDGET_BYTES))
+    }
+
+    /// The whole past which an allocation the open frame asks for is
+    /// refused: [`HARD_LIMIT_BUDGETS`] budgets.
+    pub(crate) fn hard_limit(&self) -> u64 {
+        self.budget().saturating_mul(HARD_LIMIT_BUDGETS)
     }
 
     /// The application's budget; `None` derives it from the windows.
@@ -313,82 +425,182 @@ impl MemoryLedger {
         });
     }
 
-    /// The bytes the budget bounds.
-    pub(crate) fn budgeted(&self) -> u64 {
-        self.totals.budgeted()
-    }
-
-    /// The bytes of `class`.
+    /// What the shown windows derive of the budget, for a test to read.
     #[cfg(test)]
-    pub(crate) fn class_bytes(&self, class: MemoryClass) -> u64 {
-        match class {
-            MemoryClass::Pinned => self.totals.pinned,
-            MemoryClass::Cache => self.totals.cache,
-            MemoryClass::Transient => self.totals.transient,
-            MemoryClass::Retained => self.totals.retained,
-        }
+    pub(crate) const fn window_budget(&self) -> u64 {
+        self.window_budget
     }
 
-    /// The ledger as the reports carry it.
-    pub(crate) fn snapshot(&self) -> EngineMemory {
-        let mut memory = self.totals;
+    /// The offscreen slots' targets hold `bytes` now: what they dropped since
+    /// the last call retires until the last submission, which may read it,
+    /// completes.
+    pub(crate) fn hold_offscreen_targets(&mut self, bytes: u64) {
+        let held = self.offscreen.as_ref().map_or(0, |charge| charge.bytes);
+        if held == bytes {
+            return;
+        }
+        let mut charge = self.offscreen.take().unwrap_or_else(|| {
+            self.charge(
+                MemoryHolderKind::OffscreenTargets,
+                MemoryClass::Retained,
+                0,
+            )
+        });
+        if bytes < held {
+            let dropped = self.charge(
+                MemoryHolderKind::OffscreenTargets,
+                MemoryClass::Retained,
+                held - bytes,
+            );
+            let after = self.last_submitted;
+            self.retire(dropped, after);
+        }
+        self.resize(&mut charge, bytes);
+        self.offscreen = Some(charge);
+    }
+
+    /// The bytes of retired charges: already on their way out, so the
+    /// eviction order does not evict more for them.
+    pub(crate) fn retiring_bytes(&self) -> u64 {
+        self.retiring_bytes
+    }
+
+    /// Reads every holder's count and adds the charges: the engine's memory
+    /// now. The GPU objects the holders dropped since their last report are
+    /// retired here.
+    pub(crate) fn measure(&mut self, holders: &mut [&mut dyn MemoryHolder]) -> EngineMemory {
+        let mut report = HolderReport {
+            ledger: self,
+            held: HeldBytes::default(),
+        };
+        for holder in holders.iter_mut() {
+            holder.report(&mut report);
+        }
+        let held = report.held;
+        self.held = held;
+        let mut memory = self.charged;
+        held.add_into(&mut memory);
         memory.budget = self.budget();
+        memory.overrun = self.overrun;
+        self.measured = memory.total();
+        self.admitted = 0;
         memory
     }
 
-    /// The ledger that survives its painter, dropped after a panic: the
-    /// retained images' charges, the budget and the tick. The painter's
-    /// holders went with it, and so did what they charged.
-    pub(crate) fn survivor(self) -> Self {
-        let mut totals = EngineMemory::default();
-        totals.retained = self.totals.retained;
-        let held = self.totals.holder(MemoryHolderKind::RetainedImages);
-        totals = totals.with_holder(MemoryHolderKind::RetainedImages, held);
-        let retiring = self
-            .retiring
-            .into_iter()
-            .filter(|(_, charge)| charge.class == MemoryClass::Retained)
-            .collect();
+    /// The charges and what the holders reported at the last
+    /// [`Self::measure`], without asking them again: a report of a ledger
+    /// whose holders are out of reach.
+    pub(crate) fn snapshot(&self) -> EngineMemory {
+        let mut memory = self.charged;
+        self.held.add_into(&mut memory);
+        memory.budget = self.budget();
+        memory.overrun = self.overrun;
+        memory
+    }
+
+    /// Lets the open frame make `bytes` for `resource`, or refuses its frame
+    /// when the engine's whole would pass [`Self::hard_limit`]. Below the
+    /// limit nothing the frame needs is refused.
+    pub(crate) fn admit(&mut self, resource: &'static str, bytes: u64) -> crate::error::Result<()> {
+        let requested = self
+            .measured
+            .saturating_add(self.admitted)
+            .saturating_add(bytes);
+        let limit = self.hard_limit();
+        if requested > limit {
+            return Err(crate::error::Error::PreparedResourceLimit {
+                resource,
+                requested: usize::try_from(requested).unwrap_or(usize::MAX),
+                limit: usize::try_from(limit).unwrap_or(usize::MAX),
+            });
+        }
+        self.admitted = self.admitted.saturating_add(bytes);
+        Ok(())
+    }
+
+    /// Notes that `held` bytes stayed after the order evicted all it could
+    /// without the current draw's entries.
+    pub(crate) fn note_overrun(&mut self, held: u64) {
+        self.overrun = self.overrun.max(held.saturating_sub(self.budget()));
+    }
+
+    /// The ledger that survives its painter, dropped after a panic: its
+    /// charges, the retiring ones of every class included, the budget and
+    /// the tick. The painter's holders go with it, and what they last
+    /// reported retires until the last submission, which may read their
+    /// objects, completes.
+    pub(crate) fn survivor(mut self) -> Self {
+        let held = std::mem::take(&mut self.held);
+        let after = self.last_submitted;
+        for (kind, classes) in MemoryHolderKind::ALL.into_iter().zip(held.0) {
+            for class in MemoryClass::ALL {
+                let bytes = classes[class.index()];
+                if bytes > 0 {
+                    let charge = self.charge(kind, class, bytes);
+                    self.retire(charge, after);
+                }
+            }
+        }
         Self {
-            totals,
-            explicit_budget: self.explicit_budget,
-            window_budget: self.window_budget,
-            tick: self.tick,
-            retiring,
+            measured: 0,
+            admitted: 0,
+            overrun: 0,
             #[cfg(test)]
             held_peak: (0, 0),
-        }
-    }
-
-    fn add(&mut self, holder: MemoryHolderKind, class: MemoryClass, bytes: u64) {
-        let slot = self.class_mut(class);
-        *slot = slot.saturating_add(bytes);
-        let held = self.totals.holder(holder).saturating_add(bytes);
-        self.totals = self.totals.with_holder(holder, held);
-    }
-
-    fn subtract(&mut self, holder: MemoryHolderKind, class: MemoryClass, bytes: u64) {
-        let slot = self.class_mut(class);
-        debug_assert!(*slot >= bytes, "BUG: a {class:?} charge released twice");
-        *slot = slot.saturating_sub(bytes);
-        let held = self.totals.holder(holder).saturating_sub(bytes);
-        self.totals = self.totals.with_holder(holder, held);
-    }
-
-    fn class_mut(&mut self, class: MemoryClass) -> &mut u64 {
-        match class {
-            MemoryClass::Pinned => &mut self.totals.pinned,
-            MemoryClass::Cache => &mut self.totals.cache,
-            MemoryClass::Transient => &mut self.totals.transient,
-            MemoryClass::Retained => &mut self.totals.retained,
+            ..self
         }
     }
 }
 
-/// Evicts across `holders` in the ledger's one order until the budgeted
-/// bytes are at most `target`: transient before cache, and within a class
-/// the entry the oldest draw used first, never one the current draw used.
-/// Stops when no holder has an entry left to evict.
+#[cfg(test)]
+fn class_of(memory: &EngineMemory, class: MemoryClass) -> u64 {
+    match class {
+        MemoryClass::Pinned => memory.pinned,
+        MemoryClass::Cache => memory.cache,
+        MemoryClass::Transient => memory.transient,
+        MemoryClass::Retained => memory.retained,
+    }
+}
+
+fn add_class(memory: &mut EngineMemory, class: MemoryClass, bytes: u64) {
+    let slot = match class {
+        MemoryClass::Pinned => &mut memory.pinned,
+        MemoryClass::Cache => &mut memory.cache,
+        MemoryClass::Transient => &mut memory.transient,
+        MemoryClass::Retained => &mut memory.retained,
+    };
+    *slot = slot.saturating_add(bytes);
+}
+
+fn add_to(memory: &mut EngineMemory, holder: MemoryHolderKind, class: MemoryClass, bytes: u64) {
+    add_class(memory, class, bytes);
+    *memory = memory.with_holder(holder, memory.holder(holder).saturating_add(bytes));
+}
+
+fn subtract_from(
+    memory: &mut EngineMemory,
+    holder: MemoryHolderKind,
+    class: MemoryClass,
+    bytes: u64,
+) {
+    let slot = match class {
+        MemoryClass::Pinned => &mut memory.pinned,
+        MemoryClass::Cache => &mut memory.cache,
+        MemoryClass::Transient => &mut memory.transient,
+        MemoryClass::Retained => &mut memory.retained,
+    };
+    debug_assert!(*slot >= bytes, "BUG: a {class:?} charge released twice");
+    *slot = slot.saturating_sub(bytes);
+    *memory = memory.with_holder(holder, memory.holder(holder).saturating_sub(bytes));
+}
+
+/// Evicts across `holders` in the ledger's one order until the bytes still
+/// held, the retiring ones aside, are at most `target`: transient before
+/// cache, and within a class the entry the oldest draw used first, never
+/// one the current draw used. An eviction that changes texels a kept entry
+/// may sample drops those entries in the same step, so the order counts
+/// them gone before it evicts more. Stops when no holder has an entry left
+/// to evict.
 pub(crate) fn evict_to(
     ledger: &mut MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
@@ -404,7 +616,14 @@ pub(crate) fn evict_to(
         // The holders that reported an entry they then could not evict: a
         // second try would answer the same, so the order goes on without them.
         let mut stalled = 0_u64;
-        while ledger.budgeted() > target {
+        loop {
+            let held = ledger
+                .measure(holders)
+                .total()
+                .saturating_sub(ledger.retiring_bytes());
+            if held <= target {
+                break;
+            }
             let oldest = holders
                 .iter()
                 .enumerate()
@@ -415,10 +634,14 @@ pub(crate) fn evict_to(
             let Some((tick, index)) = oldest else {
                 break;
             };
-            let need = ledger.budgeted() - target;
-            let step = holders[index].evict_oldest(ledger, class, tick.next(), need);
+            let step = holders[index].evict_oldest(class, tick.next(), held - target);
             if step.bytes == 0 {
                 stalled |= 1 << index;
+            }
+            if step.invalidates {
+                for holder in holders.iter_mut() {
+                    holder.follow_invalidation();
+                }
             }
             evicted += step;
         }
@@ -433,12 +656,18 @@ pub(crate) fn evict_aged(
 ) -> Evicted {
     let mut evicted = Evicted::default();
     let now = ledger.tick();
-    for holder in holders.iter_mut() {
+    for index in 0..holders.len() {
         for class in [MemoryClass::Transient, MemoryClass::Cache] {
-            let Some(age) = holder.max_age(class) else {
+            let Some(age) = holders[index].max_age(class) else {
                 continue;
             };
-            evicted += holder.evict_oldest(ledger, class, now.before(age), u64::MAX);
+            let step = holders[index].evict_oldest(class, now.before(age), u64::MAX);
+            if step.invalidates {
+                for holder in holders.iter_mut() {
+                    holder.follow_invalidation();
+                }
+            }
+            evicted += step;
         }
     }
     evicted
@@ -454,8 +683,14 @@ pub(crate) fn evict_class(
 ) -> Evicted {
     let mut evicted = Evicted::default();
     let after = ledger.tick().next();
-    for holder in holders.iter_mut() {
-        evicted += holder.evict_oldest(ledger, class, after, u64::MAX);
+    for index in 0..holders.len() {
+        let step = holders[index].evict_oldest(class, after, u64::MAX);
+        if step.invalidates {
+            for holder in holders.iter_mut() {
+                holder.follow_invalidation();
+            }
+        }
+        evicted += step;
     }
     evicted
 }
@@ -473,9 +708,9 @@ mod tests {
             4096,
         );
         ledger.retire(charge, SubmissionSerial::new(3));
-        ledger.sweep(SubmissionSerial::new(2));
+        ledger.sweep(SubmissionSerial::new(2), SubmissionSerial::new(3));
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 4096);
-        ledger.sweep(SubmissionSerial::new(3));
+        ledger.sweep(SubmissionSerial::new(3), SubmissionSerial::new(3));
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 0);
         assert_eq!(
             ledger.snapshot().holder(MemoryHolderKind::RetainedImages),
@@ -495,18 +730,46 @@ mod tests {
         ledger.set_explicit_budget(Some(MIB));
         assert_eq!(ledger.budget(), MIB);
         assert_eq!(ledger.snapshot().budget, MIB);
+        assert_eq!(ledger.hard_limit(), 4 * MIB);
     }
 
-    /// A holder of entries `(tick, bytes, charge)` of one class.
-    struct Entries(MemoryClass, Vec<(DrawTick, Charge)>);
+    /// A holder of entries `(tick, bytes)` of one class, under `kind`; its
+    /// evictions are GPU objects when `gpu`, which the ledger retires.
+    struct Entries {
+        class: MemoryClass,
+        kind: MemoryHolderKind,
+        gpu: bool,
+        entries: Vec<(DrawTick, u64)>,
+        dropped: DroppedBytes,
+        invalidates: bool,
+        invalidated: bool,
+    }
+
+    impl Entries {
+        fn new(class: MemoryClass, kind: MemoryHolderKind) -> Self {
+            Self {
+                class,
+                kind,
+                gpu: false,
+                entries: Vec::new(),
+                dropped: DroppedBytes::default(),
+                invalidates: false,
+                invalidated: false,
+            }
+        }
+    }
 
     impl MemoryHolder for Entries {
-        fn settle(&mut self, _ledger: &mut MemoryLedger) {}
+        fn report(&mut self, report: &mut HolderReport<'_>) {
+            let held = self.entries.iter().map(|(_, bytes)| bytes).sum();
+            report.held(self.kind, self.class, held);
+            report.dropped(self.kind, &mut self.dropped);
+        }
 
         fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
-            (class == self.0)
+            (class == self.class)
                 .then(|| {
-                    self.1
+                    self.entries
                         .iter()
                         .map(|(tick, _)| *tick)
                         .filter(|t| *t < now)
@@ -515,37 +778,37 @@ mod tests {
                 .flatten()
         }
 
-        fn evict_oldest(
-            &mut self,
-            ledger: &mut MemoryLedger,
-            class: MemoryClass,
-            before: DrawTick,
-            need: u64,
-        ) -> Evicted {
+        fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
             let mut evicted = Evicted::default();
-            if class != self.0 {
+            if class != self.class {
                 return evicted;
             }
-            self.1.sort_by_key(|(tick, _)| *tick);
-            while evicted.bytes < need && self.1.first().is_some_and(|(t, _)| *t < before) {
-                let (_, charge) = self.1.remove(0);
-                evicted.bytes += charge.bytes();
-                ledger.release(charge);
+            self.entries.sort_by_key(|(tick, _)| *tick);
+            while evicted.bytes < need && self.entries.first().is_some_and(|(t, _)| *t < before) {
+                let (_, bytes) = self.entries.remove(0);
+                evicted.bytes += bytes;
+                evicted.invalidates = self.invalidates;
+                if self.gpu {
+                    self.dropped.add(self.class, bytes);
+                }
             }
             evicted
+        }
+
+        fn follow_invalidation(&mut self) {
+            self.invalidated = true;
+            self.entries.clear();
         }
     }
 
     #[test]
     fn eviction_takes_transient_before_cache_and_the_oldest_first() {
         let mut ledger = MemoryLedger::new(Some(300));
-        let mut cache = Entries(MemoryClass::Cache, Vec::new());
-        let mut transient = Entries(MemoryClass::Transient, Vec::new());
+        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        let mut transient = Entries::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
         for tick in 0..3 {
-            let charge = ledger.charge(MemoryHolderKind::Paths, MemoryClass::Cache, 100);
-            cache.1.push((DrawTick(tick), charge));
-            let charge = ledger.charge(MemoryHolderKind::Buffers, MemoryClass::Transient, 100);
-            transient.1.push((DrawTick(5 + tick), charge));
+            cache.entries.push((DrawTick(tick), 100));
+            transient.entries.push((DrawTick(5 + tick), 100));
             ledger.advance_tick();
         }
         // Every entry is older than the current tick; 600 bytes over a 300 budget.
@@ -554,13 +817,13 @@ mod tests {
         }
         let evicted = evict_to(&mut ledger, &mut [&mut cache, &mut transient], 300);
         assert_eq!(evicted.bytes, 300);
-        assert!(transient.1.is_empty(), "transient goes first");
-        assert_eq!(cache.1.len(), 3);
+        assert!(transient.entries.is_empty(), "transient goes first");
+        assert_eq!(cache.entries.len(), 3);
         let evicted = evict_to(&mut ledger, &mut [&mut cache, &mut transient], 100);
         assert_eq!(evicted.bytes, 200);
-        assert_eq!(cache.1.len(), 1);
+        assert_eq!(cache.entries.len(), 1);
         assert_eq!(
-            cache.1[0].0,
+            cache.entries[0].0,
             DrawTick(2),
             "the oldest cache entries go first"
         );
@@ -569,31 +832,24 @@ mod tests {
     #[test]
     fn eviction_never_takes_an_entry_the_current_draw_used() {
         let mut ledger = MemoryLedger::new(Some(0));
-        let mut cache = Entries(MemoryClass::Cache, Vec::new());
-        let charge = ledger.charge(MemoryHolderKind::Paths, MemoryClass::Cache, 100);
-        cache.1.push((ledger.tick(), charge));
+        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        cache.entries.push((ledger.tick(), 100));
         let evicted = evict_to(&mut ledger, &mut [&mut cache], 0);
         assert_eq!(evicted, Evicted::default());
-        assert_eq!(ledger.budgeted(), 100);
+        assert_eq!(ledger.measure(&mut [&mut cache]).total(), 100);
     }
 
     /// A holder that reports an old entry and evicts nothing.
     struct Stuck;
 
     impl MemoryHolder for Stuck {
-        fn settle(&mut self, _ledger: &mut MemoryLedger) {}
+        fn report(&mut self, _report: &mut HolderReport<'_>) {}
 
         fn oldest(&self, class: MemoryClass, _now: DrawTick) -> Option<DrawTick> {
             (class == MemoryClass::Cache).then_some(DrawTick(0))
         }
 
-        fn evict_oldest(
-            &mut self,
-            _ledger: &mut MemoryLedger,
-            _class: MemoryClass,
-            _before: DrawTick,
-            _need: u64,
-        ) -> Evicted {
+        fn evict_oldest(&mut self, _class: MemoryClass, _before: DrawTick, _need: u64) -> Evicted {
             Evicted::default()
         }
     }
@@ -601,33 +857,151 @@ mod tests {
     #[test]
     fn a_holder_that_evicts_nothing_leaves_the_order_to_the_others() {
         let mut ledger = MemoryLedger::new(Some(0));
-        let mut cache = Entries(MemoryClass::Cache, Vec::new());
-        let charge = ledger.charge(MemoryHolderKind::Paths, MemoryClass::Cache, 100);
-        cache.1.push((DrawTick(1), charge));
+        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        cache.entries.push((DrawTick(1), 100));
         ledger.advance_tick();
         ledger.advance_tick();
         // `Stuck` reports the oldest entry, tick 0, and gives back nothing.
         let evicted = evict_to(&mut ledger, &mut [&mut Stuck, &mut cache], 0);
         assert_eq!(evicted.bytes, 100);
-        assert_eq!(ledger.budgeted(), 0);
+        assert_eq!(ledger.measure(&mut [&mut Stuck, &mut cache]).total(), 0);
     }
 
     #[test]
     fn a_pressure_class_eviction_takes_the_current_draws_entries_too() {
         let mut ledger = MemoryLedger::new(None);
-        let mut cache = Entries(MemoryClass::Cache, Vec::new());
-        let mut transient = Entries(MemoryClass::Transient, Vec::new());
-        let charge = ledger.charge(MemoryHolderKind::Paths, MemoryClass::Cache, 100);
-        cache.1.push((ledger.tick(), charge));
-        let charge = ledger.charge(MemoryHolderKind::Buffers, MemoryClass::Transient, 50);
-        transient.1.push((ledger.tick(), charge));
+        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        let mut transient = Entries::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
+        cache.entries.push((ledger.tick(), 100));
+        transient.entries.push((ledger.tick(), 50));
         let evicted = evict_class(
             &mut ledger,
             &mut [&mut cache, &mut transient],
             MemoryClass::Transient,
         );
         assert_eq!(evicted.bytes, 50);
-        assert_eq!(ledger.class_bytes(MemoryClass::Cache), 100);
-        assert_eq!(ledger.class_bytes(MemoryClass::Transient), 0);
+        let memory = ledger.measure(&mut [&mut cache, &mut transient]);
+        assert_eq!((memory.cache, memory.transient), (100, 0));
+    }
+
+    /// Pinned and retained bytes take their part of the budget: the order
+    /// evicts the caches until the whole fits.
+    ///
+    /// Red-check: bound only cache and transient bytes, and the cache keeps
+    /// all 300 bytes beside the 250 pinned ones.
+    #[test]
+    fn pinned_and_retained_bytes_leave_the_caches_less_room() {
+        let mut ledger = MemoryLedger::new(Some(400));
+        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Images);
+        let mut pinned = Entries::new(MemoryClass::Pinned, MemoryHolderKind::LayerTextures);
+        cache.entries.extend([(DrawTick(0), 100), (DrawTick(1), 100), (DrawTick(2), 100)]);
+        pinned.entries.push((DrawTick(0), 200));
+        let retained = ledger.charge(
+            MemoryHolderKind::RetainedImages,
+            MemoryClass::Retained,
+            50,
+        );
+        for _ in 0..3 {
+            ledger.advance_tick();
+        }
+        let evicted = evict_to(&mut ledger, &mut [&mut cache, &mut pinned], 400);
+        assert_eq!(evicted.bytes, 200, "the cache gives room for the pinned and retained");
+        let memory = ledger.measure(&mut [&mut cache, &mut pinned]);
+        assert_eq!(
+            (memory.cache, memory.pinned, memory.retained),
+            (100, 200, 50)
+        );
+        ledger.release(retained);
+    }
+
+    /// A GPU object a holder evicts stays counted until the submission that
+    /// may read it completes, and the order counts it on its way out rather
+    /// than evicting more for it.
+    ///
+    /// Red-check: release the dropped bytes at the report, and the
+    /// transient class reads 0 before the submission completes; count the
+    /// retiring bytes against the target, and the order evicts every entry.
+    #[test]
+    fn an_evicted_gpu_object_stays_counted_until_its_submission_completes() {
+        let mut ledger = MemoryLedger::new(Some(100));
+        ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(7));
+        let mut pool = Entries::new(MemoryClass::Transient, MemoryHolderKind::LayerTextures);
+        pool.gpu = true;
+        pool.entries.extend([(DrawTick(0), 100), (DrawTick(1), 100)]);
+        ledger.advance_tick();
+        ledger.advance_tick();
+        let evicted = evict_to(&mut ledger, &mut [&mut pool], 100);
+        assert_eq!(evicted.bytes, 100, "one entry goes, the other stays");
+        assert_eq!(pool.entries.len(), 1);
+        let memory = ledger.measure(&mut [&mut pool]);
+        assert_eq!(
+            (memory.transient, memory.holder(MemoryHolderKind::LayerTextures)),
+            (200, 200),
+            "the evicted texture is counted until submission 7 completes"
+        );
+        ledger.sweep(SubmissionSerial::new(6), SubmissionSerial::new(7));
+        assert_eq!(ledger.measure(&mut [&mut pool]).transient, 200);
+        ledger.sweep(SubmissionSerial::new(7), SubmissionSerial::new(7));
+        assert_eq!(ledger.measure(&mut [&mut pool]).transient, 100);
+    }
+
+    /// An eviction that invalidates kept entries drops them in the same step,
+    /// so the order stops as soon as the bytes fit and evicts no more images
+    /// than the budget needs.
+    ///
+    /// Red-check: follow the invalidation only after the order, and it
+    /// evicts all three images.
+    #[test]
+    fn an_invalidating_eviction_drops_its_dependents_before_the_order_goes_on() {
+        let mut ledger = MemoryLedger::new(Some(300));
+        let mut images = Entries::new(MemoryClass::Cache, MemoryHolderKind::Images);
+        images.invalidates = true;
+        images.entries.extend([(DrawTick(0), 10), (DrawTick(1), 10), (DrawTick(2), 10)]);
+        let mut recordings = Entries::new(MemoryClass::Cache, MemoryHolderKind::Recordings);
+        recordings.entries.push((DrawTick(4), 300));
+        for _ in 0..5 {
+            ledger.advance_tick();
+        }
+        let evicted = evict_to(&mut ledger, &mut [&mut images, &mut recordings], 300);
+        assert!(evicted.invalidates);
+        assert!(recordings.invalidated && recordings.entries.is_empty());
+        assert_eq!(images.entries.len(), 2, "one image went, and the recordings with it");
+    }
+
+    /// A painter dropped after a panic takes its holders along: what they
+    /// last reported retires with the submissions that may read it.
+    ///
+    /// Red-check: let `survivor` drop the held bytes, and the snapshot
+    /// reads 0 while submission 2 is in flight.
+    #[test]
+    fn the_survivor_of_a_panicked_painter_retires_what_its_holders_held() {
+        let mut ledger = MemoryLedger::new(None);
+        ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(2));
+        let mut pool = Entries::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
+        pool.entries.push((DrawTick(0), 64));
+        let _ = ledger.measure(&mut [&mut pool]);
+        drop(pool);
+        let mut survivor = ledger.survivor();
+        assert_eq!(
+            survivor.snapshot().holder(MemoryHolderKind::Buffers),
+            64
+        );
+        survivor.sweep(SubmissionSerial::new(2), SubmissionSerial::new(2));
+        assert_eq!(survivor.snapshot().total(), 0);
+    }
+
+    #[test]
+    fn the_whole_past_the_hard_limit_refuses_the_frame() {
+        let mut ledger = MemoryLedger::new(Some(100));
+        assert!(ledger.admit("layer targets", 300).is_ok());
+        assert!(ledger.admit("layer targets", 100).is_ok());
+        assert!(matches!(
+            ledger.admit("layer targets", 1),
+            Err(crate::error::Error::PreparedResourceLimit {
+                requested: 401,
+                limit: 400,
+                ..
+            })
+        ));
     }
 }

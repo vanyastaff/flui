@@ -4211,15 +4211,146 @@ fn trim_evicts_image_textures_by_level() {
     }
 }
 
-/// The path cache grows inside a frame's recording, so the painter holds the
-/// budget at each chunk boundary: ten thousand distinct paths, in a hundred
-/// chunks, never leave more than the budget at a boundary, the entries the
-/// open frame drew going least recently used first once older ones are gone.
+/// The painter holds the budget at each chunk boundary across every holder:
+/// an image an earlier draw left is evicted as soon as the frame's paths put
+/// the whole over the budget, and the paths the frame drew stay, so none is
+/// tessellated again. Under a budget only the frame's own entries pass, the
+/// frame runs over it and reports by how much.
 ///
-/// Red-check: drop `hold_budget` from `FramePainter::begin_chunk` and the
-/// path cache passes the budget by most of its 512 entries.
+/// Red-check: let `hold_budget` evict only the path cache, and the image is
+/// still cached at the end of the recording; let it take the current draw's
+/// entries, and the path cache holds fewer than the frame's paths.
 #[test]
-fn a_frame_of_ten_thousand_distinct_paths_holds_the_budget_at_each_chunk_boundary() {
+fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths() {
+    use flui_foundation::{MemoryHolderKind, RenderId, SurfaceGeneration, geometry::Point};
+    use flui_layer::{BoundaryContent, Chunk, SceneOp, SceneOwner};
+    use flui_painting::{
+        Canvas,
+        paint::{Image, Paint, Path},
+        styling::Color,
+    };
+
+    const CHUNKS: u32 = 10;
+    const PATHS_PER_CHUNK: u32 = 10;
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    let record = |painter: &mut FramePainter, owner: &SceneOwner| {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+        crate::layers::walk::record_scene(
+            owner.current(),
+            None,
+            crate::record::cache::CachePolicy::Bypass,
+            &mut dispatcher,
+        )
+        .expect("the scene records");
+    };
+    let scene = |chunks: Vec<flui_painting::DisplayList>| {
+        let mut owner = SceneOwner::new();
+        {
+            let mut writer = owner.writer();
+            let mut content = BoundaryContent::builder();
+            for (index, picture) in (0_u32..).zip(chunks) {
+                content.chunk(Arc::new(Chunk::new(
+                    RenderId::new(2),
+                    index,
+                    writer.next_content_version().expect("a content version"),
+                    picture,
+                )));
+            }
+            writer.push(SceneOp::Publish {
+                node: writer.current().root(),
+                content: Arc::new(content.finish()),
+            });
+        }
+        owner
+            .apply(flui_layer::SurfaceKey {
+                size: (64, 64),
+                generation: SurfaceGeneration::ZERO,
+            })
+            .expect("the scene applies");
+        owner
+    };
+
+    // An earlier draw leaves an image in the texture cache.
+    let mut canvas = Canvas::new();
+    let image = Image::from_rgba8(300, 300, vec![90; 300 * 300 * 4]);
+    canvas.draw_image(image, flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 32.0, 32.0), None);
+    let imaged = scene(vec![canvas.finish()]);
+    painter.begin_frame().expect("the frame begins");
+    record(&mut painter, &imaged);
+    painter.finish_frame();
+    let before = painter.memory_snapshot();
+    let image_bytes = before.holder(MemoryHolderKind::Images);
+    assert!(image_bytes > 0, "the image is cached: {before:?}");
+
+    let paths = scene(
+        (0..CHUNKS)
+            .map(|chunk| {
+                let mut canvas = Canvas::new();
+                for index in 0..PATHS_PER_CHUNK {
+                    // A distinct apex per path, so no two share a cache key.
+                    let apex = f64::from(chunk * PATHS_PER_CHUNK + index) * 1e-3;
+                    let mut path = Path::new();
+                    path.move_to(Point::new(2.0, 2.0));
+                    path.line_to(Point::new(40.0 + apex, 6.0));
+                    path.line_to(Point::new(14.0, 50.0));
+                    path.close();
+                    canvas.draw_path(&path, &Paint::stroke(Color::RED, 1.5));
+                }
+                canvas.finish()
+            })
+            .collect(),
+    );
+    let frame_paths = (CHUNKS * PATHS_PER_CHUNK) as usize;
+    for (row, budget) in [
+        (
+            "the image over the budget",
+            before.total() - before.transient - image_bytes / 2,
+        ),
+        ("only the frame's own entries", 0),
+    ] {
+        painter.memory_mut().set_explicit_budget(None);
+        painter.begin_frame().expect("the frame begins");
+        if row == "only the frame's own entries" {
+            record(&mut painter, &imaged);
+        }
+        painter.memory_mut().set_explicit_budget(Some(budget));
+        record(&mut painter, &paths);
+        let held = painter.memory_snapshot();
+        assert_eq!(
+            painter.batcher.path_cache.len(),
+            frame_paths,
+            "{row}: every path the frame drew is kept"
+        );
+        if row == "the image over the budget" {
+            assert_eq!(
+                held.holder(MemoryHolderKind::Images),
+                0,
+                "{row}: the earlier draw's image went: {held:?}"
+            );
+        } else {
+            assert!(
+                held.holder(MemoryHolderKind::Images) > 0 && held.overrun > 0,
+                "{row}: the frame's image stays and the frame runs over: {held:?}"
+            );
+        }
+        painter.finish_frame();
+    }
+}
+
+/// Ten thousand distinct paths in a hundred chunks: a boundary that cannot
+/// meet the budget without the frame's own entries leaves the frame over it,
+/// and the frame's report carries the most any boundary held past it.
+///
+/// Red-check: drop `note_overrun` from `FramePainter::hold_budget`, and the
+/// report says the frame fit.
+#[test]
+fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget() {
     use flui_foundation::{RenderId, SurfaceGeneration, geometry::Point};
     use flui_layer::{BoundaryContent, Chunk, SceneOp, SceneOwner};
     use flui_painting::{
@@ -4290,16 +4421,15 @@ fn a_frame_of_ten_thousand_distinct_paths_holds_the_budget_at_each_chunk_boundar
     }
     let (peak, boundaries) = painter.memory_mut().take_held_peak();
     assert_eq!(boundaries, u64::from(CHUNKS), "one boundary per chunk");
-    assert!(
-        peak <= budget,
-        "a chunk boundary left {peak} bytes over a budget of {budget}"
+    let held = painter.memory_snapshot();
+    assert_eq!(
+        held.overrun,
+        peak.saturating_sub(budget),
+        "the most a boundary held past the budget is the frame's overrun: {held:?}"
     );
     assert!(
-        painter
-            .memory_snapshot()
-            .holder(flui_foundation::MemoryHolderKind::Paths)
-            > 0,
-        "the paths were cached, so the bound was held, not idle"
+        held.holder(flui_foundation::MemoryHolderKind::Paths) > 0,
+        "the paths were cached, so the hold ran, not idle"
     );
 }
 

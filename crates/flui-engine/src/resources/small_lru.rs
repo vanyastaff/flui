@@ -127,7 +127,6 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     }
 
     /// Returns the number of cached entries.
-    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn len(&self) -> usize {
         self.slots.iter().filter(|s| s.is_some()).count()
     }

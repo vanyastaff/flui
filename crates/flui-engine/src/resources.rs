@@ -296,14 +296,17 @@ impl GpuResources {
     }
 
     /// Admit `count` targets of `dimensions` for a foreground filter domain:
-    /// the dimension the device allows and their objects. Their bytes are
-    /// loans of the layer pool, which the memory ledger counts; the caller
-    /// separately admits pass work and metadata.
+    /// the dimension the device allows, their objects, and their bytes under
+    /// the memory ledger's hard limit, at eight bytes a texel, the widest
+    /// format a layer target takes. Their bytes are loans of the layer pool,
+    /// which the ledger counts; the caller separately admits pass work and
+    /// metadata.
     pub(crate) fn admit_foreground_target(
         &mut self,
         dimensions: (u32, u32),
         count: usize,
     ) -> crate::error::Result<()> {
+        const WIDEST_TEXEL_BYTES: u64 = 8;
         let limit = self.domain.device().limits().max_texture_dimension_2d;
         if dimensions.0 == 0 || dimensions.1 == 0 || dimensions.0.max(dimensions.1) > limit {
             return Err(crate::error::Error::PreparedResourceLimit {
@@ -312,6 +315,11 @@ impl GpuResources {
                 limit: limit as usize,
             });
         }
+        let bytes = u64::from(dimensions.0)
+            .saturating_mul(u64::from(dimensions.1))
+            .saturating_mul(WIDEST_TEXEL_BYTES)
+            .saturating_mul(u64::try_from(count).unwrap_or(u64::MAX));
+        self.memory.admit("foreground attachment bytes", bytes)?;
         self.reserve_prepared(crate::device::domain::PreparedCost::objects(
             count
                 .checked_mul(2)

@@ -190,14 +190,15 @@ fn retained(memory: &EngineMemory) -> u64 {
 }
 
 /// Under critical pressure a shown window keeps the image it shows and drops
-/// its spare, and a hidden window keeps neither; each charge leaves the
+/// its spare, and keeps no spare over the frames that follow until a
+/// moderate notice; a hidden window keeps neither. Each charge leaves the
 /// ledger once the submissions that read its image complete.
 ///
-/// Red-check: release every window's target in
-/// `GpuContext::release_retained_images` and the shown window's image goes;
-/// skip the window walk and the spare stays.
+/// Red-check: release every window's target in `GpuContext::hold_back_spares`
+/// and the shown window's image goes; drop `hold_back_spare` from it and the
+/// next frames keep a spare again.
 #[test]
-fn critical_keeps_a_shown_windows_image_and_drops_its_spare() {
+fn critical_keeps_a_shown_windows_image_and_no_spare_until_a_moderate_notice() {
     let (mut context, slot, _window, _refused) =
         noop_context_with_a_scripted_window(ScriptedAcquire::Success);
     let scene = square_and_glyph();
@@ -222,6 +223,30 @@ fn critical_keeps_a_shown_windows_image_and_drops_its_spare() {
     assert_eq!(retained(&memory), image, "the shown image stays");
     assert_eq!((memory.cache, memory.transient), (0, 0));
 
+    let mut draw_twice = |context: &mut GpuContext| {
+        for _ in 0..2 {
+            let (answered, _) = window_frame(context, slot, frame, &scene, FULL);
+            assert!(
+                matches!(answered, Ok(PresentOutcome::Presented)),
+                "{answered:?}"
+            );
+            frame = frame_after(frame);
+        }
+        let _ = context.domain.poll();
+        retained(&context.memory())
+    };
+    assert_eq!(
+        draw_twice(&mut context),
+        image,
+        "no spare is kept while the pressure is critical"
+    );
+    RasterBackend::reclaim(&mut context, MemoryPressureLevel::Moderate);
+    assert_eq!(
+        draw_twice(&mut context),
+        2 * image,
+        "a moderate notice lets the window keep a spare again"
+    );
+
     context.set_visibility(slot, SlotVisibility::Hidden);
     RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
     assert_eq!(retained(&context.memory()), 0, "a hidden window keeps none");
@@ -243,4 +268,240 @@ fn a_detached_window_takes_its_retained_images_out_of_the_ledger() {
     assert!(retained(&context.memory()) > 0);
     assert!(context.detach(slot));
     assert_eq!(retained(&context.memory()), 0);
+}
+
+/// The share of the budget the windows derive follows a window hidden, shown
+/// again, resized and detached, not only the next frame.
+///
+/// Red-check: drop `refresh_slot_memory` from `set_visibility`,
+/// `resize_slot` or `detach`, and the share stays at its last value.
+#[test]
+fn the_window_budget_follows_a_hide_a_resize_and_a_detach() {
+    let (mut context, slot, _window, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    let (answered, _) = window_frame(&mut context, slot, drawn_frame(), &square_and_glyph(), FULL);
+    assert!(
+        matches!(answered, Ok(PresentOutcome::Presented)),
+        "{answered:?}"
+    );
+    // Twelve images of four bytes a pixel per shown window.
+    let share = |width: u64, height: u64| width * height * 4 * 12;
+    let window_budget = |context: &mut GpuContext| {
+        context
+            .painter
+            .as_mut()
+            .expect("a frame built the painter")
+            .memory_mut()
+            .window_budget()
+    };
+    assert_eq!(window_budget(&mut context), share(32, 16), "drawn");
+    context.set_visibility(slot, SlotVisibility::Hidden);
+    assert_eq!(window_budget(&mut context), 0, "hidden");
+    context.set_visibility(slot, SlotVisibility::Shown);
+    assert_eq!(window_budget(&mut context), share(32, 16), "shown");
+    context
+        .resize_slot(slot, (64, 16))
+        .expect("the window resizes");
+    assert_eq!(window_budget(&mut context), share(64, 16), "resized");
+    assert!(context.detach(slot));
+    assert_eq!(window_budget(&mut context), 0, "detached");
+}
+
+/// An offscreen slot's target is retained memory: charged from its first
+/// frame, the outgrown target retiring on a resize, and none left once the
+/// slot detaches.
+///
+/// Red-check: drop `hold_offscreen_targets` from `refresh_slot_memory` and
+/// the resized target is still counted at its first size.
+#[test]
+fn an_offscreen_slots_target_is_charged_until_it_detaches() {
+    let (mut context, _factory) = noop_context();
+    let slot = SlotMint::default().mint().expect("a slot id");
+    context
+        .attach_offscreen(slot, (16, 16), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the slot attaches");
+    let draw = |context: &mut GpuContext| {
+        context
+            .render(
+                slot,
+                drawn_frame(),
+                &square_and_glyph(),
+                FULL,
+                flui_layer::TrackTime::REST,
+            )
+            .expect("the slot draws");
+    };
+    let targets = |context: &mut GpuContext| {
+        let _ = context.domain.poll();
+        context.memory().holder(MemoryHolderKind::OffscreenTargets)
+    };
+    draw(&mut context);
+    assert_eq!(targets(&mut context), 16 * 16 * 4, "the first target");
+    context
+        .resize_slot(slot, (32, 16))
+        .expect("the slot resizes");
+    assert_eq!(targets(&mut context), 32 * 16 * 4, "the resized target");
+    assert!(context.detach(slot));
+    assert_eq!(targets(&mut context), 0, "no target is left");
+}
+
+/// A frame that fails or unwinds leaves no charge behind: the painter a
+/// panic tears down hands its ledger on, the bytes its holders held retiring
+/// until the device completes the work that may read them, so once it has
+/// only the slot's target is counted. That holds for a panic before the
+/// frame, after the painter is checked out, and for a second panic while
+/// the torn painter is dropped.
+///
+/// Red-check: let `MemoryLedger::survivor` charge the holders' bytes
+/// without retiring them, and the torn painter's caches stay counted.
+#[test]
+fn a_failed_or_unwound_frame_leaves_only_what_is_still_held() {
+    let target = 16 * 16 * 4;
+    let rows: [(&str, fn(&mut GpuContext)); 4] = [
+        ("a failed frame", GpuContext::fail_next_frame),
+        ("a panic in the frame", GpuContext::panic_in_next_frame),
+        (
+            "a panic before the frame",
+            GpuContext::panic_in_next_draw_setup,
+        ),
+        ("a panic in the frame and in its cleanup", |context| {
+            context.panic_in_next_frame();
+            context.panic_in_next_cleanup();
+        }),
+    ];
+    for (row, fault) in rows {
+        let (mut context, _factory) = noop_context();
+        let slot = SlotMint::default().mint().expect("a slot id");
+        context
+            .attach_offscreen(slot, (16, 16), wgpu::TextureFormat::Rgba8Unorm)
+            .expect("the slot attaches");
+        let scene = square_and_glyph();
+        let draw = |context: &mut GpuContext| {
+            flui_foundation::panic::catch(|| {
+                context.render(
+                    slot,
+                    drawn_frame(),
+                    &scene,
+                    FULL,
+                    flui_layer::TrackTime::REST,
+                )
+            })
+        };
+        assert!(matches!(draw(&mut context), Ok(Ok(_))), "{row}");
+        let drawn = context.memory();
+        assert!(drawn.cache + drawn.pinned > 0, "{row}: {drawn:?}");
+
+        fault(&mut context);
+        let failed = draw(&mut context);
+        let torn = match failed {
+            Ok(Err(_)) => false,
+            Err(caught) => {
+                flui_foundation::panic::discard_payload(caught.into_payload());
+                true
+            }
+            Ok(Ok(_)) => panic!("{row}: the fault let the frame present"),
+        };
+        assert_eq!(torn, row != "a failed frame", "{row}");
+        let _ = context.domain.poll();
+        let memory = context.memory();
+        assert_eq!(memory.retained, target, "{row}: {memory:?}");
+        if torn {
+            assert_eq!(
+                (memory.pinned, memory.cache, memory.transient),
+                (0, 0, 0),
+                "{row}: the torn painter's holders are gone: {memory:?}"
+            );
+        }
+        assert!(
+            matches!(draw(&mut context), Ok(Ok(_))),
+            "{row}: the next frame draws"
+        );
+    }
+}
+
+/// The frames of one turn share one memory pass, run when the turn ends,
+/// after every slot has drawn: an entry past its age stays through the
+/// turn's first frame and goes at its end.
+///
+/// Red-check: run the memory pass at each frame's end inside a turn
+/// (ignore `defer_memory_pass`) and the texture goes after the first frame.
+#[test]
+fn a_turns_memory_pass_runs_once_every_slot_has_drawn() {
+    let (mut context, _factory) = noop_context();
+    let mut mint = SlotMint::default();
+    let slots = [
+        mint.mint().expect("a slot id"),
+        mint.mint().expect("a slot id"),
+    ];
+    for slot in slots {
+        context
+            .attach_offscreen(slot, (16, 16), wgpu::TextureFormat::Rgba8Unorm)
+            .expect("the slot attaches");
+    }
+    let scene = square_and_glyph();
+    let draw = |context: &mut GpuContext, slot| {
+        context
+            .render(
+                slot,
+                drawn_frame(),
+                &scene,
+                FULL,
+                flui_layer::TrackTime::REST,
+            )
+            .expect("the slot draws");
+    };
+    draw(&mut context, slots[0]);
+    park_an_idle_layer_texture(&mut context);
+    let layer_textures =
+        |context: &mut GpuContext| context.memory().holder(MemoryHolderKind::LayerTextures);
+    for _ in 0..IDLE_EVICTION_DRAWS {
+        RasterBackend::begin_turn(&mut context);
+        draw(&mut context, slots[0]);
+        RasterBackend::end_turn(&mut context);
+    }
+    assert!(layer_textures(&mut context) > 0, "not yet past its age");
+
+    RasterBackend::begin_turn(&mut context);
+    draw(&mut context, slots[0]);
+    assert!(
+        layer_textures(&mut context) > 0,
+        "the pass waits for the turn's other slots"
+    );
+    draw(&mut context, slots[1]);
+    RasterBackend::end_turn(&mut context);
+    assert_eq!(layer_textures(&mut context), 0, "the turn's pass took it");
+}
+
+/// The executor ends each turn by running the turn's memory pass, so an
+/// idle entry ages out over the turns of an application's frames.
+///
+/// Red-check: drop the `end_turn` call from `RasterExecutor::step` and the
+/// texture stays in the pool.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_executor_turn_runs_the_memory_pass() {
+    use super::tests::{attach_rgba, draw_settled};
+    use crate::executor::RasterExecutor;
+
+    let (context, _factory) = noop_context();
+    let (mut executor, sender) = RasterExecutor::new(
+        context,
+        std::rc::Rc::new(flui_foundation::SystemClock),
+        || {},
+        || {},
+    );
+    let slot = attach_rgba(&sender);
+    let _ = draw_settled(&mut executor, &sender, slot, square_and_glyph());
+    park_an_idle_layer_texture(executor.backend_mut());
+    for _ in 0..=IDLE_EVICTION_DRAWS {
+        let _ = draw_settled(&mut executor, &sender, slot, square_and_glyph());
+    }
+    assert_eq!(
+        executor
+            .backend_mut()
+            .memory()
+            .holder(MemoryHolderKind::LayerTextures),
+        0,
+        "the idle texture aged out over the executor's turns"
+    );
 }

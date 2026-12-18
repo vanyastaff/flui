@@ -159,8 +159,9 @@ impl PainterReports {
     }
 
     /// The counters a window frame hands the executor, as `decided`: none
-    /// for a withheld report, zero for an empty one (the baseline stays),
-    /// and for a committed frame its report, which moves the baseline.
+    /// for a withheld report, no work for an empty one (the baseline stays)
+    /// with the memory the engine holds now, a level and not work, and for
+    /// a committed frame its report, which moves the baseline.
     pub(crate) fn deliver(
         &mut self,
         painter: &mut FramePainter,
@@ -168,7 +169,11 @@ impl PainterReports {
     ) -> Option<RasterCounters> {
         match decided {
             WindowReport::Withheld => None,
-            WindowReport::Empty => Some(RasterCounters::default()),
+            WindowReport::Empty => {
+                let mut empty = RasterCounters::default();
+                empty.memory = painter.memory_snapshot();
+                Some(empty)
+            }
             WindowReport::Committed(recorded) => Some(self.report(painter, *recorded)),
         }
     }

@@ -9,7 +9,7 @@ use crate::{
     graph::PassTarget,
     pipelines::PipelineDevice,
     resources::GpuResources,
-    resources::memory::{DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger},
+    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
 
 #[repr(C)]
@@ -57,7 +57,9 @@ pub(crate) struct LutCache {
     entries: rustc_hash::FxHashMap<std::num::NonZeroU64, CachedLutGpu>,
     /// The ledger's draw tick now being drawn.
     frame: u64,
-    charge: HeldBytes,
+    /// The tables dropped since the last report, which work already
+    /// submitted may still sample.
+    dropped: DroppedBytes,
 }
 
 impl LutCache {
@@ -65,7 +67,7 @@ impl LutCache {
         Self {
             entries: rustc_hash::FxHashMap::default(),
             frame: 0,
-            charge: HeldBytes::new(MemoryHolderKind::ColorLuts, MemoryClass::Cache),
+            dropped: DroppedBytes::default(),
         }
     }
 
@@ -83,8 +85,9 @@ impl LutCache {
                 .iter()
                 .min_by_key(|(_, entry)| entry.last_used_frame)
                 .map(|(&k, _)| k)
+            && let Some(removed) = self.entries.remove(&oldest_key)
         {
-            self.entries.remove(&oldest_key);
+            self.dropped.add(MemoryClass::Cache, removed.bytes());
         }
         let frame = self.frame;
         let cached = self
@@ -101,9 +104,10 @@ impl LutCache {
 }
 
 impl MemoryHolder for LutCache {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.bytes();
-        self.charge.set(ledger, bytes);
+        report.held(MemoryHolderKind::ColorLuts, MemoryClass::Cache, bytes);
+        report.dropped(MemoryHolderKind::ColorLuts, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -121,13 +125,7 @@ impl MemoryHolder for LutCache {
             .min()
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        _need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
         if class != MemoryClass::Cache {
             return Evicted::default();
         }
@@ -138,10 +136,11 @@ impl MemoryHolder for LutCache {
         if self.entries.is_empty() {
             self.entries.shrink_to_fit();
         }
-        self.settle(ledger);
+        let bytes = held - self.bytes();
+        self.dropped.add(MemoryClass::Cache, bytes);
         // A LUT is bound per pass from this cache, never kept in a recording.
         Evicted {
-            bytes: held - self.bytes(),
+            bytes,
             invalidates: false,
         }
     }
@@ -468,7 +467,10 @@ mod tests {
     use flui_painting::paint::ColorLut;
 
     use super::{LutCache, MAX_CACHED_LUTS};
-    use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger};
+    use crate::{
+        device::domain::SubmissionSerial,
+        resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger},
+    };
 
     fn make_lut() -> ColorLut {
         ColorLut::try_from_1d_rgba8([0_u8; 1024]).expect("valid 1D LUT")
@@ -528,13 +530,14 @@ mod tests {
         let _ = cache.get_or_upload(&device, &queue, &extra);
         assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
 
-        cache.settle(&mut ledger);
+        let done = SubmissionSerial::default();
+        ledger.sweep(done, done);
         assert_eq!(
-            ledger.class_bytes(MemoryClass::Cache),
+            ledger.measure(&mut [&mut cache]).cache,
             MAX_CACHED_LUTS as u64 * 1024
         );
         let before = DrawTick::from_count(2);
-        let _ = cache.evict_oldest(&mut ledger, MemoryClass::Cache, before, u64::MAX);
+        let _ = cache.evict_oldest(MemoryClass::Cache, before, u64::MAX);
         assert_eq!(cache.entries.len(), 2);
         assert!(
             cache.entries.contains_key(&promoted_key),
@@ -546,13 +549,17 @@ mod tests {
                 .all(|lut| !cache.entries.contains_key(&lut.id())),
             "the LUTs used before the cut are evicted"
         );
-        assert_eq!(ledger.class_bytes(MemoryClass::Cache), 2 * 1024);
+        let _ = ledger.measure(&mut [&mut cache]);
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut cache]).cache, 2 * 1024);
 
         let after = DrawTick::from_count(u64::MAX);
-        let _ = cache.evict_oldest(&mut ledger, MemoryClass::Cache, after, u64::MAX);
+        let _ = cache.evict_oldest(MemoryClass::Cache, after, u64::MAX);
         assert_eq!(cache.entries.len(), 0);
         assert_eq!(cache.entries.capacity(), 0);
-        assert_eq!(ledger.class_bytes(MemoryClass::Cache), 0);
+        let _ = ledger.measure(&mut [&mut cache]);
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut cache]).cache, 0);
     }
 
     fn next_draw(ledger: &mut MemoryLedger, cache: &mut LutCache) {

@@ -220,7 +220,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         .expect("upload fresh standalone");
     painter.texture_cache_mut().mark_atlas_full();
     let epoch = painter.texture_cache_mut().bind_group_epoch();
-    painter.memory_pass();
+    painter.end_frame_memory();
     assert_eq!(
         painter.texture_cache_mut().bind_group_epoch(),
         epoch,
@@ -243,7 +243,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             .is_some(),
         "fresh atlas icon survives the draw it was uploaded in"
     );
-    painter.memory_pass();
+    painter.end_frame_memory();
     assert!(
         !painter
             .texture_cache_mut()
@@ -332,7 +332,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     // The atlas marked full in part 2 repacks its entries unused since this
     // draw, which clears the mark before part 4 counts its bindings.
     painter.begin_draw();
-    painter.memory_pass();
+    painter.end_frame_memory();
 
     // 4. `FramePainter::memory_pass` syncs `GpuReplay`'s cached standalone bind groups
     //    immediately when `TextureCache::bind_group_epoch` advances, even if no later frame draws images.
@@ -376,7 +376,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             .texture_cache_mut()
             .evict_entry(&TextureKey::from_image(&fresh_standalone))
     );
-    painter.memory_pass();
+    painter.end_frame_memory();
     assert_eq!(
         painter.cached_standalone_bind_group_count(),
         0,

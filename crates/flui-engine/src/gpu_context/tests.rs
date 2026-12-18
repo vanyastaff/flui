@@ -3130,7 +3130,7 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
 
 /// Attach one RGBA offscreen slot of 32×16 to `sender`'s executor.
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_rgba(
+pub(super) fn attach_rgba(
     sender: &crate::executor::RasterSender,
 ) -> (SlotId, PresentationAddress, SurfaceGeneration) {
     let slot = sender.mint_slot().expect("a slot id is left");
@@ -4124,7 +4124,7 @@ fn fragment_scene() -> Scene {
 /// Send `slot` a frame of `scene`, turn the executor and answer what the
 /// frame settled as.
 #[cfg(not(target_arch = "wasm32"))]
-fn draw_settled(
+pub(super) fn draw_settled(
     executor: &mut RasterExecutor<GpuContext>,
     sender: &crate::executor::RasterSender,
     (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),

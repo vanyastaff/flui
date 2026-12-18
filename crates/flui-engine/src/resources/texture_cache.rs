@@ -29,7 +29,7 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
-use super::memory::{DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger};
+use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use super::mipmap::GpuMipmapGenerator;
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -165,7 +165,9 @@ pub(crate) struct TextureCache {
     queue: Arc<Queue>,
     /// The draw the cache serves.
     now: DrawTick,
-    charge: HeldBytes,
+    /// The textures and pages evicted since the last report, which work
+    /// already submitted may still sample.
+    dropped: DroppedBytes,
     atlas_pages: Vec<crate::resources::atlas::TextureAtlas>,
     atlas_full: bool,
     bind_group_epoch: u64,
@@ -189,7 +191,7 @@ impl TextureCache {
             device,
             queue,
             now: DrawTick::default(),
-            charge: HeldBytes::new(MemoryHolderKind::Images, MemoryClass::Cache),
+            dropped: DroppedBytes::default(),
             atlas_pages: Vec::new(),
             atlas_full: false,
             bind_group_epoch: 0,
@@ -734,8 +736,10 @@ impl TextureCache {
         if removed_any {
             self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         }
+        let bytes = held.saturating_sub(self.memory_bytes());
+        self.dropped.add(MemoryClass::Cache, bytes);
         Evicted {
-            bytes: held.saturating_sub(self.memory_bytes()),
+            bytes,
             invalidates: removed_any,
         }
     }
@@ -811,9 +815,10 @@ impl TextureCache {
 }
 
 impl MemoryHolder for TextureCache {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.memory_bytes();
-        self.charge.set(ledger, bytes);
+        report.held(MemoryHolderKind::Images, MemoryClass::Cache, bytes);
+        report.dropped(MemoryHolderKind::Images, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -831,19 +836,11 @@ impl MemoryHolder for TextureCache {
             .min()
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
         if class != MemoryClass::Cache {
             return Evicted::default();
         }
-        let evicted = self.evict(before, need);
-        self.settle(ledger);
-        evicted
+        self.evict(before, need)
     }
 }
 

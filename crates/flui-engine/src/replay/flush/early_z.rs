@@ -28,7 +28,7 @@ use crate::{
         command_ir::spans_within,
         instancing::{CircleInstance, RectInstance, pack_texel_scissor},
     },
-    resources::memory::{DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger},
+    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
 
 /// The most translucent runs one pass reorders. Each run is tested against
@@ -64,7 +64,9 @@ fn depth_bytes((width, height): (u32, u32)) -> u64 {
 pub(crate) struct EarlyZState {
     depth_textures: crate::resources::small_lru::SmallLru<(u32, u32), DepthAttachment, 2>,
     now: DrawTick,
-    charge: HeldBytes,
+    /// The attachments dropped since the last report, which work already
+    /// submitted may still read.
+    dropped: DroppedBytes,
     opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
     rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
     circles: Vec<crate::record::instancing::CompactCircleInstance>,
@@ -80,7 +82,7 @@ impl EarlyZState {
         Self {
             depth_textures: crate::resources::small_lru::SmallLru::new(),
             now: DrawTick::default(),
-            charge: HeldBytes::new(MemoryHolderKind::DepthAttachments, MemoryClass::Transient),
+            dropped: DroppedBytes::default(),
             opaque_rects: Vec::new(),
             rounded_rects: Vec::new(),
             circles: Vec::new(),
@@ -130,7 +132,15 @@ impl EarlyZState {
     ) -> Option<wgpu::TextureView> {
         let (vp_w, vp_h) = viewport_size;
         let now = self.now;
-        self.depth_textures
+        // A new attachment in a full LRU pushes the least recently used one
+        // out: its bytes are what the held total lost beyond the new one.
+        let held = self.depth_bytes();
+        let missing = !self
+            .depth_textures
+            .iter()
+            .any(|(size, _)| *size == viewport_size);
+        let view = self
+            .depth_textures
             .try_get_or_insert_with(
                 &viewport_size,
                 || viewport_size,
@@ -172,7 +182,14 @@ impl EarlyZState {
             .map(|att| {
                 att.last_used = now;
                 att.view.clone()
-            })
+            });
+        if missing && view.is_some() {
+            let pushed_out = held
+                .saturating_add(depth_bytes(viewport_size))
+                .saturating_sub(self.depth_bytes());
+            self.dropped.add(MemoryClass::Transient, pushed_out);
+        }
+        view
     }
 
     fn depth_bytes(&self) -> u64 {
@@ -971,9 +988,11 @@ impl super::GpuReplay {
 }
 
 impl MemoryHolder for EarlyZState {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.depth_bytes();
-        self.charge.set(ledger, bytes);
+        let kind = MemoryHolderKind::DepthAttachments;
+        report.held(kind, MemoryClass::Transient, bytes);
+        report.dropped(kind, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -991,21 +1010,16 @@ impl MemoryHolder for EarlyZState {
             .min()
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        _need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
         if class != MemoryClass::Transient {
             return Evicted::default();
         }
         let held = self.depth_bytes();
         self.depth_textures.retain(|_, att| att.last_used >= before);
-        self.settle(ledger);
+        let bytes = held - self.depth_bytes();
+        self.dropped.add(MemoryClass::Transient, bytes);
         Evicted {
-            bytes: held - self.depth_bytes(),
+            bytes,
             invalidates: false,
         }
     }
@@ -1096,9 +1110,9 @@ mod tests {
 mod early_z_state_tests {
     use super::{EarlyZState, depth_bytes};
     use crate::{
-        device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits},
+        device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits, SubmissionSerial},
         resources::GpuResources,
-        resources::memory::{MemoryClass, MemoryHolder, MemoryLedger, evict_to},
+        resources::memory::{MemoryHolder, MemoryLedger, evict_to},
     };
 
     /// An attachment in the LRU keeps its charge after the prepared
@@ -1117,24 +1131,25 @@ mod early_z_state_tests {
             .acquire_depth_view((16, 8), &device, &mut resources)
             .expect("the depth attachment is admitted");
         drop(resources.take_prepared_permits());
-        state.settle(&mut ledger);
         assert_eq!(
-            ledger.class_bytes(MemoryClass::Transient),
+            ledger.measure(&mut [&mut state]).transient,
             depth_bytes((16, 8)),
-            "the attachment is charged while the LRU keeps it"
+            "the attachment is counted while the LRU keeps it"
         );
 
         let _ = evict_to(&mut ledger, &mut [&mut state], 0);
         assert_eq!(
-            ledger.class_bytes(MemoryClass::Transient),
+            ledger.measure(&mut [&mut state]).transient,
             depth_bytes((16, 8)),
             "the draw that used it keeps it"
         );
         ledger.advance_tick();
         state.begin_draw(ledger.tick());
         let _ = evict_to(&mut ledger, &mut [&mut state], 0);
-        assert_eq!(ledger.class_bytes(MemoryClass::Transient), 0);
         assert!(state.depth_textures.is_empty());
+        let done = SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut state]).transient, 0);
     }
 
     #[test]

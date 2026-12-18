@@ -1,5 +1,5 @@
 //! The painter's side of the memory ledger (ADR-0461): the draw tick its
-//! holders stamp, the one pass at a frame's end, the budget held at each
+//! holders stamp, the one pass at a draw's end, the budget held at each
 //! chunk boundary, and the pressure levels mapped onto the ledger's order.
 //!
 //! The holders are the painter's resources ([`GpuResources::memory_holders`])
@@ -41,13 +41,17 @@ impl FramePainter {
         pass(ledger, &mut holders)
     }
 
-    /// Begins a draw: the ledger's tick advances and every holder stamps the
-    /// entries it uses from now on with it. A frame drawn alone begins one;
-    /// the executor begins one per turn that draws, for all its windows.
-    pub(crate) fn begin_draw(&mut self) {
+    /// Begins a draw of this painter: when `advance`, the ledger's tick
+    /// advances; either way every holder stamps the entries it uses from now
+    /// on with the ledger's tick, so a painter built in the middle of a turn
+    /// draws at the turn's tick. A frame drawn alone advances; the executor
+    /// advances once per turn, for all its windows.
+    pub(crate) fn begin_draw_at(&mut self, advance: bool) {
         self.sweep_memory();
         self.with_holders(|ledger, holders| {
-            ledger.advance_tick();
+            if advance {
+                ledger.advance_tick();
+            }
             let now = ledger.tick();
             for holder in holders.iter_mut() {
                 holder.begin_draw(now);
@@ -55,60 +59,87 @@ impl FramePainter {
         });
     }
 
-    /// The frame's one memory pass, after its last submit: the charges follow
-    /// what each holder keeps, the entries past their age go, then the
-    /// budget holds.
-    pub(crate) fn memory_pass(&mut self) {
-        // Close the glyph atlas's frame: the slots this frame drew become
-        // evictable at a page's limit (ADR-0480). Once per frame and not per
-        // `render` pass: advancing mid-frame would let an earlier
-        // backdrop-filter pass's glyphs be evicted under a later pass.
+    /// Begins a draw that advances the ledger's tick.
+    pub(crate) fn begin_draw(&mut self) {
+        self.begin_draw_at(true);
+    }
+
+    /// Whether the draw's memory pass waits for the end of the executor's
+    /// turn, after every window of the turn has drawn, rather than running
+    /// at each frame's end.
+    pub(crate) fn defer_memory_pass(&mut self, deferred: bool) {
+        self.memory_pass_deferred = deferred;
+    }
+
+    /// What a frame's end owes the ledger, after its last submit: the glyph
+    /// atlas closes its frame (ADR-0480), and the memory pass runs unless the
+    /// turn runs it once for all its windows.
+    pub(crate) fn end_frame_memory(&mut self) {
+        // Once per frame and not per `render` pass: advancing mid-frame would
+        // let an earlier backdrop-filter pass's glyphs be evicted under a
+        // later pass.
         self.glyph_atlas.end_frame();
+        if self.memory_pass_deferred {
+            self.sweep_memory();
+        } else {
+            self.memory_pass();
+        }
+    }
+
+    /// The draw's one memory pass, after its last submit: the entries past
+    /// their age go, then the budget holds, and a draw that stays over it
+    /// reports the overrun.
+    pub(crate) fn memory_pass(&mut self) {
         self.sweep_memory();
-        let repacked = self.resources.texture_cache_mut().repack_atlas();
-        let evicted = self.with_holders(|ledger, holders| {
-            for holder in holders.iter_mut() {
-                holder.settle(ledger);
-            }
-            let mut evicted = evict_aged(ledger, holders);
+        // A repack frees atlas slots a kept recording may sample.
+        if self.resources.texture_cache_mut().repack_atlas() {
+            self.recording_cache.follow_invalidation();
+        }
+        self.with_holders(|ledger, holders| {
+            let _ = evict_aged(ledger, holders);
             let budget = ledger.budget();
-            evicted += evict_to(ledger, holders, budget);
-            evicted
+            let _ = evict_to(ledger, holders, budget);
+            note_overrun(ledger, holders);
         });
-        self.follow_eviction(Evicted {
-            bytes: evicted.bytes,
-            invalidates: evicted.invalidates || repacked,
-        });
+        self.follow_eviction();
     }
 
     /// Holds the budget at a chunk boundary of the frame being recorded.
     ///
-    /// The path cache is the holder a frame's recording grows without bound:
-    /// its entries are copied into the frame's batches when drawn, so even
-    /// the ones this draw used can go, least recently used first, once the
-    /// entries of earlier draws are gone. The other holders hold until the
-    /// frame's memory pass.
+    /// The one order runs across every holder and takes no entry the current
+    /// draw used: what the frame has drawn stays, and what it reuses is not
+    /// built again. When only the current draw's entries are left over the
+    /// budget, the frame runs over it and its report says by how much.
     pub(crate) fn hold_budget(&mut self) {
-        let ledger = &mut self.resources.memory;
-        let paths = &mut self.batcher.path_cache;
-        paths.settle(ledger);
-        let budget = ledger.budget();
-        if ledger.budgeted() > budget {
-            let _ = evict_to(ledger, &mut [&mut *paths], budget);
-            let over = ledger.budgeted().saturating_sub(budget);
-            if over > 0 {
-                let after = ledger.tick().next();
-                let _ = paths.evict_oldest(ledger, MemoryClass::Cache, after, over);
+        // A pass of this frame may have submitted since the draw began, and
+        // an entry dropped at insert may be read by it.
+        self.sweep_memory();
+        let evicted = self.with_holders(|ledger, holders| {
+            let memory = ledger.measure(holders);
+            let held = memory.total().saturating_sub(ledger.retiring_bytes());
+            let budget = ledger.budget();
+            if held <= budget {
+                return Evicted::default();
             }
+            let evicted = evict_to(ledger, holders, budget);
+            note_overrun(ledger, holders);
+            evicted
+        });
+        if evicted.bytes > 0 {
+            self.follow_eviction();
         }
     }
 
-    /// Notes what a chunk boundary left of the budget, the path cache's
-    /// growth since the last settle included, for a test to read.
+    /// Notes what a chunk boundary left of the whole, for a test to read.
     #[cfg(test)]
     pub(crate) fn note_chunk_boundary(&mut self) {
-        self.batcher.path_cache.settle(&mut self.resources.memory);
-        self.resources.memory.note_held();
+        self.with_holders(|ledger, holders| {
+            let held = ledger
+                .measure(holders)
+                .total()
+                .saturating_sub(ledger.retiring_bytes());
+            ledger.note_held(held);
+        });
     }
 
     /// Gives back memory the next frames can rebuild, for `level`, between
@@ -121,62 +152,68 @@ impl FramePainter {
     /// programs and the scratch the pools keep; its built-in pipelines stay.
     /// The retained class is the windows', which their slots release.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
+        // What this drops retires after the newest submission, which may
+        // read it.
+        self.sweep_memory();
         self.return_frame_textures();
-        let evicted = if level == MemoryPressureLevel::Moderate {
+        if level == MemoryPressureLevel::Moderate {
             self.with_holders(|ledger, holders| {
-                let mut evicted = evict_class(ledger, holders, MemoryClass::Transient);
+                let _ = evict_class(ledger, holders, MemoryClass::Transient);
                 let half = ledger.budget() / 2;
-                evicted += evict_to(ledger, holders, half);
-                evicted
-            })
+                let _ = evict_to(ledger, holders, half);
+            });
         } else {
-            let evicted = self.with_holders(|ledger, holders| {
-                let mut evicted = evict_class(ledger, holders, MemoryClass::Transient);
-                evicted += evict_class(ledger, holders, MemoryClass::Cache);
-                evicted
+            self.with_holders(|ledger, holders| {
+                let _ = evict_class(ledger, holders, MemoryClass::Transient);
+                let _ = evict_class(ledger, holders, MemoryClass::Cache);
             });
             self.glyph_atlas.reset();
-            self.glyph_atlas.settle(&mut self.resources.memory);
             self.segment_pool.clear();
             self.pipelines.reclaim_fragment_programs();
             self.state.clear_clip_pool();
             self.batcher.reclaim_scratch();
             self.resources.release_scene3d_scratch();
-            evicted
-        };
-        self.follow_eviction(evicted);
+        }
+        self.follow_eviction();
     }
 
     /// Releases the transient class, which the next frame refills, keeping
     /// the caches warm: called when no slot is shown and when the executor
     /// stands idle.
     pub(crate) fn release_transient(&mut self) {
+        self.sweep_memory();
         self.return_frame_textures();
-        let evicted = self
-            .with_holders(|ledger, holders| evict_class(ledger, holders, MemoryClass::Transient));
+        self.with_holders(|ledger, holders| {
+            let _ = evict_class(ledger, holders, MemoryClass::Transient);
+        });
         self.state.clear_clip_pool();
         self.batcher.reclaim_scratch();
         self.segment_pool.clear();
-        self.follow_eviction(evicted);
+        self.follow_eviction();
     }
 
-    /// Releases the retired charges whose submissions the device completed:
+    /// Releases the retired charges whose submissions the device completed,
+    /// and notes the last submission for the objects dropped from now on:
     /// called at each draw's start, after each poll of the device, and before
     /// a report reads the ledger.
     pub(crate) fn sweep_memory(&mut self) {
         let completed = self.domain.completed_submission();
-        self.resources.memory.sweep(completed);
+        let submitted = self.domain.last_submission();
+        self.resources.memory.sweep(completed, submitted);
     }
 
-    /// The ledger as a report carries it, its charges settled first.
+    /// The engine's memory as a report carries it, read from every holder.
     pub(crate) fn memory_snapshot(&mut self) -> EngineMemory {
         self.sweep_memory();
-        self.with_holders(|ledger, holders| {
-            for holder in holders.iter_mut() {
-                holder.settle(ledger);
-            }
-            ledger.snapshot()
-        })
+        self.with_holders(|ledger, holders| ledger.measure(holders))
+    }
+
+    /// The ledger that outlives this painter, torn down after a panic: the
+    /// holders are read once more, so what they made after the last read
+    /// retires with the rest (`MemoryLedger::survivor`).
+    pub(crate) fn take_surviving_ledger(&mut self) -> crate::resources::memory::MemoryLedger {
+        let _held = self.memory_snapshot();
+        std::mem::take(&mut self.resources.memory).survivor()
     }
 
     /// Returns the filter transients and the clip masks the replay holds to
@@ -190,15 +227,24 @@ impl FramePainter {
         );
     }
 
-    /// What follows an eviction: a kept recording that names an evicted
-    /// image or glyph is recorded again, and a bind group over an evicted
-    /// texture goes now rather than at the next image draw.
-    fn follow_eviction(&mut self, evicted: Evicted) {
-        if evicted.invalidates {
-            self.recording_cache.advance_epoch();
-        }
+    /// What follows an eviction: a bind group over an evicted texture goes
+    /// now rather than at the next image draw, and a glyph slot freed by a
+    /// reset keys a new recording epoch. The recordings over an evicted
+    /// image or glyph went in the order's own step
+    /// ([`MemoryHolder::follow_invalidation`]).
+    fn follow_eviction(&mut self) {
         self.replay
             .sync_texture_bind_group_epoch(self.resources.texture_cache().bind_group_epoch());
         self.sync_resource_epoch();
     }
+}
+
+/// Notes the bytes the draw still holds past the budget once the order has
+/// evicted all it could.
+fn note_overrun(ledger: &mut MemoryLedger, holders: &mut [&mut dyn MemoryHolder]) {
+    let held = ledger
+        .measure(holders)
+        .total()
+        .saturating_sub(ledger.retiring_bytes());
+    ledger.note_overrun(held);
 }

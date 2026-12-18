@@ -30,9 +30,7 @@ use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin};
 use hashbrown::HashTable;
 
-use crate::resources::memory::{
-    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
-};
+use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 
 /// The draws an entry may go unused before the memory pass evicts it.
 const EVICTION_THRESHOLD: u64 = 120;
@@ -77,7 +75,6 @@ pub struct PathCache<S = RandomState> {
     bytes: usize,
     /// The ledger's draw tick now being drawn.
     current_frame: u64,
-    charge: HeldBytes,
 }
 
 impl<S> std::fmt::Debug for PathCache<S> {
@@ -166,8 +163,8 @@ impl CachedPath {
 }
 
 impl PathCache {
-    /// Create a new path cache with the given maximum entry count and the
-    /// default 16 MiB byte budget.
+    /// Create a new path cache of at most `max_entries` entries; its bytes
+    /// are bounded by the engine's memory ledger, not by the cache.
     ///
     /// A reasonable default for most UIs is 512.
     #[must_use]
@@ -200,7 +197,6 @@ impl<S: BuildHasher> PathCache<S> {
             max_entries,
             bytes: 0,
             current_frame: 0,
-            charge: HeldBytes::new(MemoryHolderKind::Paths, MemoryClass::Cache),
         }
     }
 
@@ -566,9 +562,9 @@ impl<S: BuildHasher> PathCache<S> {
 }
 
 impl<S: BuildHasher> MemoryHolder for PathCache<S> {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.bytes as u64;
-        self.charge.set(ledger, bytes);
+        report.held(MemoryHolderKind::Paths, MemoryClass::Cache, bytes);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -583,19 +579,12 @@ impl<S: BuildHasher> MemoryHolder for PathCache<S> {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
         if class != MemoryClass::Cache {
             return Evicted::default();
         }
         let need = usize::try_from(need).unwrap_or(usize::MAX);
         let freed = self.evict_before(before.count(), need);
-        self.settle(ledger);
         // The batcher copies an entry's geometry into its own buffers, so
         // an eviction leaves no recording pointing at it.
         Evicted {
@@ -690,7 +679,7 @@ mod tests {
     use flui_painting::paint::{Paint, Path};
 
     use super::PathCache;
-    use crate::resources::memory::{MemoryClass, MemoryHolder, MemoryLedger, evict_aged, evict_to};
+    use crate::resources::memory::{MemoryHolder, MemoryLedger, evict_aged, evict_to};
 
     /// A hasher under which every key lands in one bucket.
     #[derive(Default)]
@@ -777,7 +766,6 @@ mod tests {
 
         /// Runs the memory pass: the aged entries go, then the budget holds.
         fn pass(&mut self, cache: &mut PathCache, budget: u64) {
-            cache.settle(&mut self.0);
             let _ = evict_aged(&mut self.0, &mut [&mut *cache]);
             let _ = evict_to(&mut self.0, &mut [cache], budget);
         }
@@ -813,7 +801,7 @@ mod tests {
         assert_eq!((cache.len(), cache.bytes()), (3, 168));
         draws.pass(&mut cache, 120);
         assert_eq!((cache.len(), cache.bytes()), (2, 112));
-        assert_eq!(draws.0.class_bytes(MemoryClass::Cache), 112);
+        assert_eq!(draws.0.measure(&mut [&mut cache]).cache, 112);
         assert!(cache.get(&cache.key(&p1, &paint, 1.0)).is_some());
         assert!(cache.get(&cache.key(&p2, &paint, 1.0)).is_none());
         assert!(cache.get(&cache.key(&p3, &paint, 1.0)).is_some());
@@ -827,7 +815,7 @@ mod tests {
         draws.next(&mut cache);
         draws.pass(&mut cache, 0);
         assert!(cache.is_empty());
-        assert_eq!(draws.0.class_bytes(MemoryClass::Cache), 0);
+        assert_eq!(draws.0.measure(&mut [&mut cache]).cache, 0);
     }
 
     /// The cached byte count follows every way an entry changes: replaced in

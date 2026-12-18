@@ -328,7 +328,7 @@ impl GpuContext {
         self.painter_reports.gather(&mut painter);
         // The painter's holders go with it, and what they charged; the
         // windows' retained images stay, counted by the ledger kept here.
-        self.kept_memory = Some(std::mem::take(painter.memory_mut()).survivor());
+        self.kept_memory = Some(painter.take_surviving_ledger());
         #[cfg(test)]
         let cleanup_panics = self.faults.take_cleanup_panic();
         self.pipelines = caught.contain(|| {

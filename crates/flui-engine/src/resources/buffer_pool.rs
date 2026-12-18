@@ -33,7 +33,7 @@ use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device};
 use flui_foundation::MemoryHolderKind;
 
 use crate::resources::memory::{
-    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
 };
 
 /// Floor for bucket capacity. Requests below this round up to it, so tiny
@@ -108,7 +108,9 @@ pub(crate) struct BufferPool {
     /// The draw the pool serves: each acquire stamps its entry with it, and
     /// eviction drops the oldest first.
     now: DrawTick,
-    charge: HeldBytes,
+    /// The buffers evicted since the last report, which work already
+    /// submitted may still read.
+    dropped: DroppedBytes,
 }
 
 impl BufferPool {
@@ -125,7 +127,7 @@ impl BufferPool {
             allocations: 0,
             reuses: 0,
             now: DrawTick::default(),
-            charge: HeldBytes::new(MemoryHolderKind::Buffers, MemoryClass::Transient),
+            dropped: DroppedBytes::default(),
         }
     }
 
@@ -394,6 +396,8 @@ impl BufferPool {
             if let Some(removed) = pool.buckets[b_idx].entries.pop() {
                 pool.total_capacity -= removed.capacity;
                 freed = freed.saturating_add(removed.capacity as u64);
+                self.dropped
+                    .add(MemoryClass::Transient, removed.capacity as u64);
             }
         }
         if self.total_capacity_bytes() == 0 {
@@ -440,9 +444,10 @@ impl BufferPool {
 }
 
 impl MemoryHolder for BufferPool {
-    fn settle(&mut self, ledger: &mut MemoryLedger) {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.total_capacity_bytes() as u64;
-        self.charge.set(ledger, bytes);
+        report.held(MemoryHolderKind::Buffers, MemoryClass::Transient, bytes);
+        report.dropped(MemoryHolderKind::Buffers, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -458,18 +463,11 @@ impl MemoryHolder for BufferPool {
             .filter(|tick| *tick < now)
     }
 
-    fn evict_oldest(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        class: MemoryClass,
-        before: DrawTick,
-        need: u64,
-    ) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
         if class != MemoryClass::Transient {
             return Evicted::default();
         }
         let bytes = self.evict(before, need);
-        self.settle(ledger);
         Evicted {
             bytes,
             invalidates: false,
@@ -494,6 +492,7 @@ pub(crate) struct BufferPoolStats {
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
+    use crate::{device::domain::SubmissionSerial, resources::memory::MemoryLedger};
 
     #[test]
     fn evicting_every_buffer_resets_recall_flag_and_shrinks_empty_buckets() {
@@ -503,19 +502,19 @@ mod tests {
         let _ = pool.acquire_vertex_buffer(&device, &queue, "v0", &[0u8; 256]);
         let _ = pool.acquire_vertex_buffer(&device, &queue, "v1", &[0u8; 256]);
         pool.reset();
-        pool.settle(ledger);
         assert!(pool.needs_recall_before_write);
         assert!(pool.total_capacity_bytes() >= 512);
         assert_eq!(
-            ledger.class_bytes(MemoryClass::Transient),
+            ledger.measure(&mut [&mut pool]).transient,
             pool.total_capacity_bytes() as u64
         );
 
         ledger.advance_tick();
-        let evicted = pool.evict_oldest(ledger, MemoryClass::Transient, ledger.tick(), u64::MAX);
+        let evicted = pool.evict_oldest(MemoryClass::Transient, ledger.tick(), u64::MAX);
         assert_eq!(evicted.bytes, 512);
         assert_eq!(pool.total_capacity_bytes(), 0);
-        assert_eq!(ledger.class_bytes(MemoryClass::Transient), 0);
+        ledger.sweep(SubmissionSerial::default(), SubmissionSerial::default());
+        assert_eq!(ledger.measure(&mut [&mut pool]).transient, 0);
         assert!(
             !pool.needs_recall_before_write,
             "fresh StagingBelt after budget=0 eviction does not need recall before write"
