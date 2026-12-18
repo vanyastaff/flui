@@ -442,21 +442,21 @@ mod tests {
             target.commit(candidate);
         }
         // The next frame's candidate reuses the spare beside the committed
-        // image, and its layers lend two full-window float targets more:
-        // 4 x 63.3 MiB, above the 256 MiB the device's byte cap held.
+        // image, and its layers lend three full-window float targets more:
+        // 5 x 63.3 MiB, above the 256 MiB the device's byte cap held.
         let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
         let candidate = target
             .begin_encoded(&domain, size, format, false, &mut encoder, ledger)
             .expect("the third candidate");
         let mut resources = crate::resources::GpuResources::new(Arc::clone(&domain));
         resources
-            .admit_foreground_target(size, 2)
-            .expect("two full-window layer targets are admitted");
+            .admit_foreground_target(size, 3)
+            .expect("three full-window layer targets are admitted");
         assert_eq!(
             ledger.class_bytes(MemoryClass::Retained),
             2 * float_bytes(3840, 2160)
         );
-        assert!(4 * float_bytes(3840, 2160) > 256 * 1024 * 1024);
+        assert!(5 * float_bytes(3840, 2160) > 256 * 1024 * 1024);
         target.commit(candidate);
     }
 }

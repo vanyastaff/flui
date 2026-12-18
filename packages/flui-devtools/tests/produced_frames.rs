@@ -424,10 +424,19 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
     report.record_snapshot(&snapshot);
     assert_eq!(report.raster, Some(expected));
 
-    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters.
+    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters,
+    //    read from the frame's trace: its memory is the classes and the budget,
+    //    without each holder's bytes.
     let produced = capture.produced_frames_of(runtime.id());
     assert_eq!(produced.len(), 1, "{produced:?}");
-    assert_eq!(produced[0].raster(), Some(expected));
+    let mut traced = expected;
+    traced.memory = flui_sdk::foundation::EngineMemory::default();
+    traced.memory.pinned = expected.memory.pinned;
+    traced.memory.cache = expected.memory.cache;
+    traced.memory.transient = expected.memory.transient;
+    traced.memory.retained = expected.memory.retained;
+    traced.memory.budget = expected.memory.budget;
+    assert_eq!(produced[0].raster(), Some(traced));
 
     // 4. Verify Chrome DevTools trace export carries exact GPU telemetry args.
     let trace: serde_json::Value =
