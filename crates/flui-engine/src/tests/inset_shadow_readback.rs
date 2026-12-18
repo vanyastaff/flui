@@ -374,7 +374,8 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     );
 
     // 6. Edge cases:
-    //    - Anisotropic `scale(4.0, 1.0)` drop shadow chooses the nearest face in device space (no penumbra jump).
+    //    - Anisotropic `scale(4.0, 1.0)` drop shadow stays continuous across the local face diagonal
+    //      (its values against the convolution are `shape_blurs_match_the_convolution_of_each_shape`'s).
     //    - Negative-width `Path::rectangle(Rect::from_xywh(40, 20, -20, 20))` still casts its shadow.
     //    - Oversized single corner `TL = 56` on `64x64`: collapsed cutout excludes `(36, 1)` past midpoint,
     //      and zero-spread cutout preserves `TL = 56` penumbra at `(24, 10)`.

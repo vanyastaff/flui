@@ -242,8 +242,9 @@ impl MotionValue for Color {
     }
     #[inline]
     fn from_vector(v: Self::Vector) -> Self {
-        // f32 is the colour math's precision (ADR-0098 §2); an overshoot past
-        // f32's range saturates like any out-of-gamut channel.
+        // f32 is the colour math's precision (ADR-0098 §2). A channel outside
+        // sRGB keeps its extended value, as `Tween<Color>`'s does (ADR-0470 §1),
+        // bounded where `Color` bounds it.
         #[expect(
             clippy::cast_possible_truncation,
             reason = "spring components narrow to the f32 colour math"

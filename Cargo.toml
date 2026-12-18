@@ -442,6 +442,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # A decode reduced to the size its layout draws (`flui_painting::Image::decode_at`,
 # ADR-0422 §7): fixed-point SIMD convolution over u8 with premultiplied alpha.
 fast_image_resize = "6.2"
+# An image's ICC profile converted into the working encoding at decode
+# (`flui_painting::Image::decode_at`, ADR-0470 §3): the version `image` already
+# builds. `extended_range` keeps a wide colour's channels outside `0..=1`.
+moxcms = { version = "0.8.1", default-features = false, features = ["extended_range"] }
 
 # === Engine/geometry shared math dependencies ===
 # glam: SIMD GPU math used by flui-engine (serde+bytemuck features) and

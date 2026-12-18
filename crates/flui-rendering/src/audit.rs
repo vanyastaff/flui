@@ -307,10 +307,10 @@ fn contrast_ratio(a: Color, b: Color) -> f64 {
 }
 
 /// WCAG's relative luminance of an opaque sRGB colour, computed in `f64` from the colour's `f32`
-/// channels.
+/// channels, an extended channel clipped to `0.0..=1.0` first (WCAG defines it in sRGB).
 fn relative_luminance(color: Color) -> f64 {
     let channel = |value: f32| {
-        let value = f64::from(value);
+        let value = f64::from(value.clamp(0.0, 1.0));
         if value <= 0.040_45 {
             value / 12.92
         } else {

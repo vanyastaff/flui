@@ -39,7 +39,7 @@
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
-| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), предложен; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | не начата | нет |
+| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | в работе: половина ADR-0470 построена (`Color::display_p3`, ICC через `moxcms`, `ImagePixels::Rgba16Float`, дизеринг градиентов, глубокая пара `WideGamut`, белый PQ из отчёта дисплея); осталась ADR-0477 | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
@@ -75,7 +75,7 @@
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
-| T46. Тень формы по свёртке | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
+| T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | не начата | нет |
 | T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
 | T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
@@ -109,7 +109,7 @@
 | 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | E: запись предложена | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: запись предложена | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
-| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: новая запись не нужна | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
+| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
@@ -145,7 +145,7 @@
 | M16 | Фильтры изображения | есть | 18 |
 | M17 | Фильтры в трудных случаях | частично | 18 |
 | M18 | Размытие маски | частично: путь без шейдера; шейдер, текст, изображения теряют размытие (T40) | 18 |
-| M19 | Тени | есть | 15 |
+| M19 | Тени | есть: тень фигуры есть её свёртка с гауссианом (ADR-0479) | 15 |
 | M20 | Фрагментные программы | частично | 17 |
 | M21 | Маска шейдером | частично | 17 |
 | M22 | Загрузка и сжатые форматы | есть | 19 |
@@ -488,6 +488,21 @@
     `a_refused_gain_map_keeps_its_base`.
 - **Проверка:** тесты, названные в разделах подтверждения ADR-0470 и ADR-0477; строки паритета
   для HDR- и P3-дисплеев и устройства Android с Ultra HDR.
+- **Половина ADR-0470 построена.** Ловушки ADR-0470 держат: `color_extended_range_is_finite_and_hashable`
+  (`color_contract`), `paint_fingerprint_distinguishes_extended_colours` (`recording_contract`),
+  `an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
+  `a_float_image_is_bounded_at_its_stored_depth`, `a_float_image_refuses_a_channel_that_is_not_finite`,
+  `a_reduced_icc_tagged_png_converts_at_its_size`, `a_grey_profile_converts_at_decode`,
+  `a_float_sky_projects_its_own_radiance`, `an_image_serde_form_carries_its_pixels`
+  (`image_profile_contract`), `a_dithered_ramp_tracks_the_exact_ramp`,
+  `display_p3_red_keeps_its_gamut_in_a_wide_target`, `a_wide_image_keeps_its_range_on_a_float_target`,
+  `a_wide_image_with_a_mip_chain_keeps_its_range`, `wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces`
+  (`tests/hdr_readback.rs`), `wide_gamut_prefers_a_deeper_p3_pair`, `pq_white_follows_the_display`,
+  `the_presentation_blit_places_pq_white_at_the_display_white` (`surface/color.rs`),
+  `a_float_frame_is_refused_and_keeps_the_previous_image` (`resources/external_textures.rs`),
+  `a_spring_keeps_a_display_p3_colour_wide` (`flui-animation`, `animated_value`); комментарий у `paint/image_decode.rs:decode_at` и запись про AVIF, HEIF и
+  JPEG XL в `docs/gaps.md`. `cICP` PNG не читается: `image` его не отдаёт, и PNG пойдёт через `png`
+  с ADR-0477 §1. T10 остаётся открытой для ADR-0477.
 
 ### T11. Нативные поверхности на каждой платформе
 
@@ -1718,15 +1733,24 @@
 ### T46. Тень формы по свёртке
 
 - **Что:** тень прямоугольника, скругления и суперэллипса (`shaders/effects/shadow.wgsl`)
-  считается по Левиену с членом наименьшей стороны, как `rrect_blur.frag` Impeller и
-  `blurred_rounded_rect.wesl` Vello. Острый угол даёт произведение двух краёв, а не 0,5.
-  Формула и предел ошибки по замеру записываются в ADR-0427.
+  есть свёртка формы с гауссианом. Острый угол даёт произведение двух краёв, а не 0,5.
+  Формула и предел ошибки по замеру в ADR-0479.
 - **Проверка:** readback тени прямоугольника, скругления и суперэллипса против свёртки на CPU:
   - карточка 40×40 при σ = 12;
   - плашка 10×10 при σ = 8;
   - острый угол;
   - поворот на 90° даёт ту же тень (flutter#192189).
   Допуск называет тест.
+- **Сделано:** `blurredBoxCoverage` в `shadow.wgsl`: острый прямоугольник точно (произведение
+  краёв), любой скруглённый угол интегрируется по восьми строкам (Уоллес) вдоль длинной стороны,
+  их среднее умножено на точную массу протяжённости. Тень вставки освещает отверстие той же
+  свёрткой. Варианты, источники по коммитам, ошибки и замер цены в ADR-0479.
+  - Тесты `shape_shadow_readback.rs` сверяют readback со свёрткой в тесте; случаи, допуски и
+    поломки, на которых каждый тест падает, названы в их документации.
+  - `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle` сверяет аналитический
+    прямоугольник с тенью контура на всех пикселях, углы включены.
+  - Цена: группа `shadow_fill` в `benches/render_throughput.rs`.
+  - Ловушка: сдвиг приближён (ADR-0479 §3) → `a_sheared_shape_blurs_within_its_bound`.
 
 ### T47. Покрытие формы уже пикселя
 

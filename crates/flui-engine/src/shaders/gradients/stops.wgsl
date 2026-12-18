@@ -23,12 +23,14 @@ fn gradientStop(index: u32) -> GradientStop {
     return GradientStop(gradientStopTexel(texel), gradientStopTexel(texel + 1u).x);
 }
 
+// The sRGB transfer, mirrored through zero so an extended channel keeps its sign
+// (ADR-0470 §1).
 fn linearToSrgbChannel(c: f32) -> f32 {
-    let clamped = max(c, 0.0);
-    if (clamped <= 0.0031308) {
-        return clamped * 12.92;
+    let magnitude = abs(c);
+    if (magnitude <= 0.0031308) {
+        return c * 12.92;
     }
-    return 1.055 * pow(clamped, 1.0 / 2.4) - 0.055;
+    return sign(c) * (1.055 * pow(magnitude, 1.0 / 2.4) - 0.055);
 }
 
 fn linearToSrgbVec3(rgb: vec3<f32>) -> vec3<f32> {
@@ -53,7 +55,8 @@ fn oklabToLinearSrgb(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
-// Decode interpolated stop color back to straight sRGB (`0` = sRGB, `1` = LinearSrgb, `2` = Oklab).
+// Decode interpolated stop color back to straight sRGB (`0` = sRGB, `1` = LinearSrgb, `2` = Oklab),
+// keeping the extended range of a wide stop.
 fn decodeGradientColor(mixed: vec4<f32>, color_space: u32) -> vec4<f32> {
     if (color_space == 0u) {
         return mixed;
@@ -64,11 +67,11 @@ fn decodeGradientColor(mixed: vec4<f32>, color_space: u32) -> vec4<f32> {
     }
     let unpremul = mixed.rgb / a;
     if (color_space == 1u) {
-        let srgb = clamp(linearToSrgbVec3(unpremul), vec3<f32>(0.0), vec3<f32>(1.0));
+        let srgb = linearToSrgbVec3(unpremul);
         return vec4<f32>(srgb, a);
     }
     let lin = oklabToLinearSrgb(unpremul);
-    let srgb = clamp(linearToSrgbVec3(lin), vec3<f32>(0.0), vec3<f32>(1.0));
+    let srgb = linearToSrgbVec3(lin);
     return vec4<f32>(srgb, a);
 }
 
@@ -124,12 +127,35 @@ fn interpolateGradientRaw(t: f32, stop_count: u32, stop_offset: u32) -> vec4<f32
     return next_stop.color;
 }
 
+// `color` with an 8x8 ordered dither of amplitude `±0.5/255` added to its encoded channels
+// at the fragment `fragment` (ADR-0470 §4). The dither does not depend on the target's
+// format. It is sign-preserving (a channel never crosses zero) and not clamped above, so an
+// extended stop keeps its range.
+fn ditherGradientColor(color: vec4<f32>, fragment: vec2<f32>) -> vec4<f32> {
+    // The 8x8 Bayer threshold of the cell, from the bits of `x ^ y` and `y` interleaved.
+    let x = u32(fragment.x) & 7u;
+    let y = u32(fragment.y) & 7u;
+    let v = x ^ y;
+    let threshold = ((v & 1u) << 5u) | ((y & 1u) << 4u) | ((v & 2u) << 2u)
+        | ((y & 2u) << 1u) | ((v & 4u) >> 1u) | ((y & 4u) >> 2u);
+    let offset = ((f32(threshold) + 0.5) / 64.0 - 0.5) / 255.0;
+    let dithered = color.rgb + vec3<f32>(offset);
+    let kept = select(
+        min(dithered, vec3<f32>(0.0)),
+        max(dithered, vec3<f32>(0.0)),
+        color.rgb >= vec3<f32>(0.0),
+    );
+    return vec4<f32>(kept, color.a);
+}
+
+// The straight sRGB-encoded colour of a gradient at `t`, dithered at the fragment `fragment`.
 fn interpolateGradientInSpace(
     t: f32,
     stop_count: u32,
     stop_offset: u32,
     color_space: u32,
+    fragment: vec2<f32>,
 ) -> vec4<f32> {
     let raw = interpolateGradientRaw(t, stop_count, stop_offset);
-    return decodeGradientColor(raw, color_space);
+    return ditherGradientColor(decodeGradientColor(raw, color_space), fragment);
 }

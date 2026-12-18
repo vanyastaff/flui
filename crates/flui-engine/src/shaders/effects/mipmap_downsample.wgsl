@@ -1,9 +1,12 @@
-// Premultiplied 2x2 box/bilinear mipmap downsample for straight-alpha `Rgba8Unorm` images.
+// Premultiplied 2x2 box/bilinear mipmap downsample for straight-alpha images (`Rgba8Unorm`, and
+// `Rgba16Float` for one wider than sRGB, ADR-0470 §3).
 //
-// `TextureCache` stores decoded images in straight-alpha sRGB `Rgba8Unorm`. Averaging straight RGB
+// `TextureCache` stores decoded images in straight-alpha sRGB. Averaging straight RGB
 // and alpha independently darkens pixels bordering transparent texels (`[1, 1, 1, 1]` and
 // `[0, 0, 0, 0]` average to `[0.5, 0.5, 0.5, 0.5]`, which composites at quarter brightness).
 // Downsampling in premultiplied space and converting back to straight alpha preserves edge chroma.
+// The colour is not clamped: an `Rgba8Unorm` level saturates at its store, and an `Rgba16Float` one
+// keeps the extended range its source holds.
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -42,7 +45,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let pm = mix(mix(p00, p10, w.x), mix(p01, p11, w.x), w.y);
     let rgb = select(
         vec3<f32>(0.0),
-        clamp(pm.rgb / pm.a, vec3<f32>(0.0), vec3<f32>(1.0)),
+        pm.rgb / pm.a,
         pm.a > 0.0,
     );
     return vec4<f32>(rgb, pm.a);

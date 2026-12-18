@@ -4,9 +4,10 @@
 //!
 //! The question: how long the painter takes to record, encode, submit and complete a frame (a
 //! fixed rect, gradient and text scene; ordered rect runs of 32 or 256 draws; draws over 1 or 16
-//! imported allocations), how long it takes to record warm geometry and the allocation sites of
-//! that path without a GPU, and what a partial-damage frame saves against a full repaint at
-//! 1920 × 1080 with 4, 16 and 64 layers, to compare a change to `FramePainter` before and after it.
+//! imported allocations; 60 analytic shadows by route), how long it takes to record warm
+//! geometry and the allocation sites of that path without a GPU, and what a partial-damage frame
+//! saves against a full repaint at 1920 × 1080 with 4, 16 and 64 layers, to compare a change to
+//! `FramePainter` before and after it.
 //!
 //! Benchmark groups (the damage ones are documented on their functions):
 //!
@@ -914,6 +915,79 @@ fn ordered_primitives(c: &mut Criterion) {
     group.finish();
 }
 
+/// A full-HD frame of 60 overlapping analytic shadows at elevation 12 (sigma 12 device pixels),
+/// each 160 by 120: sharp rectangles take the exact product of their edges, rounded rectangles
+/// and ovals the eight-row integral (ADR-0479). The time is the frame's record, encode, submit
+/// and GPU completion, so the difference between the patterns is the fragment cost of the route.
+fn shadow_fill(c: &mut Criterion) {
+    use flui_foundation::geometry::RRect;
+    let (device, queue) = try_create_gpu()
+        .expect("shadow_fill requires an available GPU; absence is not a benchmark result");
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (1920_u32, 1080_u32);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow-fill-target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (width, height),
+    );
+    let mut group = c.benchmark_group("shadow_fill");
+    for pattern in ["rect", "rounded_rect", "oval"] {
+        let paths: Vec<Path> = (0..60_u32)
+            .map(|i| {
+                let rect = Rect::from_xywh(
+                    40.0 + f64::from(i % 10) * 180.0,
+                    40.0 + f64::from(i / 10) * 170.0,
+                    160.0,
+                    120.0,
+                );
+                match pattern {
+                    "rect" => Path::rectangle(rect),
+                    "rounded_rect" => Path::from_rrect(RRect::from_rect_circular(rect, 16.0)),
+                    _ => Path::oval(rect),
+                }
+            })
+            .collect::<Vec<Path>>();
+        let frame = |painter: &mut FramePainter| {
+            painter.begin_frame().expect("benchmark frame begins");
+            for path in &paths {
+                painter.draw_shadow(black_box(path), Color::BLACK, 12.0);
+            }
+            let mut encoder = FrameEncoder::new(&device, None);
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("shadow benchmark scene must encode");
+            queue.submit(encoder.finish());
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("GPU completion must succeed");
+            painter.finish_frame();
+        };
+        // Warm the pipeline and the allocation state outside the measurement.
+        frame(&mut painter);
+        group.bench_function(
+            format!("{pattern}/60/cpu_observed_record_encode_submit_completion"),
+            |b| b.iter(|| frame(&mut painter)),
+        );
+    }
+    group.finish();
+}
 /// CPU recording plus encoding for repeated imported allocations. Completion
 /// is drained outside measured time; this is not a GPU timestamp benchmark.
 fn external_bindings(c: &mut Criterion) {
@@ -1023,6 +1097,7 @@ criterion_group!(
     benches,
     render_throughput,
     ordered_primitives,
+    shadow_fill,
     external_bindings
 );
 criterion_group!(alloc_benches, alloc_micro, warm_path_recording);

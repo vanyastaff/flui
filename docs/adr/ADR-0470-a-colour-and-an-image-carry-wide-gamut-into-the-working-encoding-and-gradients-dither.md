@@ -1,9 +1,13 @@
 # ADR-0470: A colour and an image carry wide gamut into the working encoding, and gradients dither
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
-- **Supersedes on acceptance:** [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)
-  §2 in the pair `WideGamut` takes. ADR-0256's request, working space, blit and tone mapping stay.
+- **Supersedes:** [ADR-0194](ADR-0194-continuous-color-and-opacity.md) for the Decision only in
+  the range of the colour channels; [ADR-0149](ADR-0149-interpolation-contracts.md) for item 2
+  only in its clause "Out-of-gamut results clamp per channel";
+  [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md) for §2 only in
+  the pair `WideGamut` takes, and for §4 only in the PQ white. ADR-0256's request, working space,
+  blit and tone mapping stay.
 - **Related:** [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   (external surfaces keep their own conversion),
   [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
@@ -83,7 +87,10 @@ impl Color {
 
 `Color::from_display_p3`, whose clamping is the old form, is removed with its callers moved to
 `display_p3`. Alpha stays in `0.0..=1.0`. A conversion defined only in range (`to_rgba8`, HSL,
-HSV) clips each channel first; Oklab takes the extended value. Equality and hashing stay lawful,
+HSV) clips each channel first; Oklab takes the extended value. A mix (`Color::lerp`, a tween)
+clips each channel to `0.0..=1.0` joined with the range its endpoints span, and a colour converted
+back from premultiplied Oklab (a spring) keeps a channel outside `0.0..=1.0`, landing one within
+half a code step of it in the range. Equality and hashing stay lawful,
 since channels stay finite and negative zero is still excluded. `LinearRgba` stays the linear form.
 
 ### §2. A narrow target clips
@@ -100,6 +107,7 @@ A decode reads the image's ICC profile through `ImageDecoder::icc_profile`:
   `Cargo.lock`, converts the pixels into extended-range sRGB encoding. The image stays RGBA8 when
   every channel lands within half a code step (`1/510`) of `0.0..=1.0`, clipped there; otherwise it
   is stored as `Rgba16Float`;
+- a grey profile converts the image's grey, which `moxcms` reads only as grey channels;
 - a profile over 1 MiB, or one `moxcms` refuses, decodes as sRGB and logs `image_profile_refused`
   at `warn` on `flui.painting` at the decode that met it.
 
@@ -150,13 +158,22 @@ noise is below one 8-bit step. Nothing else dithers.
   outside sRGB on an `Rgba16Float` working target and as `(1, 0, 0)` on an 8-bit one.
 - `an_icc_tagged_png_converts_at_decode`: a PNG with a Display P3 profile decodes as
   `Rgba16Float` with its red outside sRGB; one whose pixels lie inside sRGB decodes as `Rgba8`;
-  a 16-bit sRGB PNG decodes as `Rgba8`.
+  a 16-bit P3 PNG keeps a value no RGBA8 copy holds; a 16-bit sRGB or untagged PNG decodes as
+  `Rgba8`. `a_reduced_icc_tagged_png_converts_at_its_size` and
+  `a_grey_profile_converts_at_decode` hold a reduced decode and a grey profile.
+- `a_wide_image_keeps_its_range_on_a_float_target` and
+  `a_wide_image_with_a_mip_chain_keeps_its_range`: an `Rgba16Float` image keeps its channels on a
+  float target, at level zero and through its mip chain.
+- `a_spring_keeps_a_display_p3_colour_wide`: a spring between two P3 colours runs outside sRGB.
 - `a_refused_profile_decodes_as_srgb`: an over-sized or malformed profile decodes as sRGB and logs
   once.
 - `a_dithered_ramp_tracks_the_exact_ramp`: a gradient from `#202020` to `#242424` across 1024
   pixels on an 8-bit target: the mean of each 8x8 cell is within `0.1` of a code step of the exact
   ramp (undithered, the error reaches `0.5`); an extended stop survives on a float target.
-- `wide_gamut_prefers_a_deeper_p3_pair`: `resolve` takes a 10-bit or FP16 P3 pair where listed.
+- `wide_gamut_prefers_a_deeper_p3_pair`: `resolve` takes a 10-bit or FP16 P3 pair where listed;
+  `pq_white_follows_the_display` and `the_presentation_blit_places_pq_white_at_the_display_white`:
+  the PQ white is the display's, through the blit, and a reported white that is not finite and
+  positive reads as 203 nits.
 - `color_extended_range_is_finite_and_hashable`: the `Color` laws hold for extended values.
 - `rg "Color::from_display_p3" crates packages` finds nothing.
 - Parity rows for a P3 display (macOS) and an HDR display (Windows).
