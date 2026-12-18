@@ -1367,7 +1367,8 @@ fn a_blurred_fragment_program_keeps_its_uv_on_its_box() {
 /// renders, its other draws intact.
 ///
 /// Red-check: open the layer with `save_layer(Some(extent), ..)`, whose
-/// bounds join the clip chain, and the frame fails as unrepresentable.
+/// bounds join the clip chain, and the list is left out as unrepresentable
+/// (ADR-0463 §2), its green square with it.
 #[test]
 fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
     if crate::tests::support::renderer_or_skip().is_none() {

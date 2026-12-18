@@ -137,7 +137,9 @@ present                           the pre-present hook runs only for a frame tha
   boundary of many chunks replays only those under the damage
   (`a_partial_walk_enters_only_the_boundaries_its_damage_reaches`,
   `a_partial_walk_replays_only_the_chunks_its_damage_reaches`,
-  `a_partial_frame_of_a_version_draws_as_its_flattened_tree`). A hand-built tree reaches the
+  `a_partial_frame_of_a_version_draws_as_its_flattened_tree`), and a full frame skips one that
+  cannot reach its surface (`a_full_frame_does_not_enter_a_node_outside_the_window`). A
+  hand-built tree reaches the
   walk as `SceneVersion::from_tree`, so there is one walk and one damage closure.
 - **One recorder, two exhaustive matches.** `LayerDispatcher` is the only recorder between walk
   and painter, with no trait object or generic between them. `enter_layer` and `exit_layer`
@@ -151,7 +153,22 @@ present                           the pre-present hook runs only for a frame tha
   from the ambient layer CTM and does not save or restore clips; a clip lives until its own scope
   closes (`command_transform_changes_preserve_captured_clips`,
   `display_list_and_save_layer_scopes_own_their_clips`). A command `SaveLayer` owns a state scope
-  and compositor state, and `RestoreLayer` closes both. The scopes assume a balanced list.
+  and compositor state, and `RestoreLayer` closes both. A list records inside a `ChunkScope`
+  (ADR-0463 §1), which holds a floor below which the list's restores do nothing and closes what
+  the list left open where it ends, so an unbalanced list cannot move or swallow a sibling
+  (`an_unbalanced_list_is_closed_by_its_scope`,
+  `a_list_with_extra_restores_keeps_the_walks_save_and_layer`).
+- **A list's own fault leaves the list out.** A layer-local error (`record::fault::error_scope`,
+  one total match) raised inside a `ChunkScope` goes to the budget's fault slot, never its
+  latch; the scope's `finish` rewinds the segment, the draw order, the compositor, the state
+  stack and the walk's scopes to its entry, and the frame counts it in
+  `RasterCounters::chunks_left_out` (`a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`).
+  An effect whose input is refused is not entered. Limits, closing errors and panics stay the
+  frame's.
+- **One stack of walk scopes.** The clips, transforms and followers the walk opens are one
+  `WalkScope` stack stored in the painter and cleared at each frame's start; a pop names the
+  scope it closes, and a pop without its push is warned of and changes nothing
+  (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).
 - **The painter coordinates; the batcher records.** `FramePainter` holds `GpuStateStack`,
   `LayerCompositor`, `GpuResources`, `PipelineLibrary`, the open `DrawSegment`, `draw_order`, the
   `SegmentPool` and `GpuReplay`. Its draws split `self` (`FramePainter::recording`) and hand
@@ -448,7 +465,9 @@ Two IRs sit in a producer/consumer chain
   The segment owns it: `RecordTarget::seal` hands it to the successor from
   `SegmentPool::successor`, and an isolated segment hands its charges and first failure back to
   the parent on every exit (`DrawSegment::record_sibling`, `try_record_sibling`). Admission
-  precedes growth, and the first failure stays latched until the next frame. It excludes
+  precedes growth, and the first failure of the frame's own stays latched until the next frame;
+  a fault of the list or effect being recorded goes to its scope's slot instead and leaves that
+  list or layer out (ADR-0463 §2). It excludes
   allocator slack, `DrawItem` metadata, Lyon output and caches. `DeviceDomain` separately admits
   prepared GPU payloads and keeps submission charges until completion; neither is a process or
   VRAM limit.
@@ -722,8 +741,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   mesh blends, since coverage can make an opaque colour translucent
   (`painter_vertices_use_effective_colors_for_compositing`). A mesh's indices are `u32`; a strip
   or a fan is expanded to a triangle list at recording, its length checked against the recording
-  budget first, and an index past the vertex count fails the frame with
-  `GeometryError::VertexIndexOutOfRange`. A mesh painted with an image shader is a shader fill
+  budget first, and an index past the vertex count is a
+  `GeometryError::VertexIndexOutOfRange` fault that leaves the mesh's list out of the frame
+  (ADR-0463 §2). A mesh painted with an image shader is a shader fill
   (`ShaderFillMesh::Textured`): the shader is sampled at each vertex's texture coordinate and
   combined with its colour by the `VertexBlendMode`
   (`vertex_blend_mode_combines_colours_with_the_shader`).
@@ -1065,7 +1085,8 @@ and a glyph run is a primitive family of the segment.
   (`a_composed_length_is_held_to_the_lone_filters_rule`). On both paths a kernel the device axes
   do not hold under that map and a chain past 16 steps or 8 nested compositions are refused, a
   layer's as a recording error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a
-  backdrop target outside RGBA8, BGRA8 and Rgba16Float
+  backdrop target outside RGBA8, BGRA8 and Rgba16Float, and each leaves its layer out of the
+  frame (ADR-0463 §2)
   (`quarter_turn_backdrops_match_baked_axes`,
   `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
   `a_kernel_under_a_shear_is_refused`,

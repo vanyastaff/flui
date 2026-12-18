@@ -589,6 +589,15 @@ impl ImageFilterSpec {
         }
     }
 
+    /// Whether a pass warps the content by a projective map.
+    pub(crate) fn is_projective(&self) -> bool {
+        self.with_passes(|passes| {
+            passes
+                .iter()
+                .any(|pass| matches!(pass, ImageFilterPass::Projective(_)))
+        })
+    }
+
     /// Validate every pass's shader arithmetic.
     pub(crate) fn validate(&self) -> Result<(), crate::error::GeometryError> {
         self.with_passes(|passes| {

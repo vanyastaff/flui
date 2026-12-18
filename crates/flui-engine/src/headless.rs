@@ -232,6 +232,16 @@ impl HeadlessRenderer {
         )
     }
 
+    /// What the last SDR capture's walk and recording did: zero before the
+    /// first capture and after one that failed.
+    #[cfg(test)]
+    pub(crate) fn last_counters(&self) -> crate::frame::protocol::RasterCounters {
+        let capture = self.capture.borrow();
+        capture
+            .slot
+            .map_or_else(Default::default, |slot| capture.context.slot_counters(slot))
+    }
+
     /// The adapter this renderer draws on, as wgpu reports it: its name and
     /// driver info are how a golden names the one adapter its references
     /// were drawn on (ADR-0400 §6).
@@ -1594,7 +1604,8 @@ mod twin_readback_tests {
         let picture = |size: u32, invalid: bool, clipped: bool| {
             let mut canvas = Canvas::new();
             if invalid {
-                // Finite but inverted: the engine refuses it at the frame.
+                // Finite but inverted: the engine refuses it as a fault of
+                // the list.
                 canvas.clip_rect(Rect::from_xywh(1.0, 0.0, -1.0, 1.0));
             } else if clipped {
                 canvas.clip_rect(Rect::from_xywh(
@@ -1644,13 +1655,22 @@ mod twin_readback_tests {
                 );
             }
         }
-        assert!(matches!(
-            renderer.render_layer_tree(&picture(8, true, false), (8, 8)),
-            Err(super::Error::InvalidGeometry(_))
-        ));
+        // The inverted clip is a fault of its list, which is left out
+        // (ADR-0463 §1): the capture presents without it.
+        let pixels = renderer
+            .render_layer_tree(&picture(8, true, false), (8, 8))
+            .expect("a list with an inverted clip is left out of its capture");
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [255, 255, 255, 255]),
+            "nothing of the left-out list is drawn"
+        );
         let pixels = renderer
             .render_layer_tree(&picture(8, false, false), (8, 8))
-            .expect("failed cached capture discards its painter and recovers");
+            .expect("the capture after a left-out list draws");
         assert!(
             pixels
                 .as_chunks::<4>()

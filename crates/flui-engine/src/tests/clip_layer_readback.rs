@@ -1087,7 +1087,8 @@ fn clip_failures_and_singular_membership_recover() {
             .expect("a non-finite clip is refused at record, not by the frame");
         assert_eq!(sample(&frame, 32, 32), [255, 255, 255, 255]);
     }
-    // Finite but invalid geometry is the engine's typed refusal.
+    // Finite but invalid geometry is the engine's typed refusal, a fault of
+    // the list that leaves it out of the frame (ADR-0463 §1).
     let invalid: [InvalidClip; 2] = [
         |c| c.clip_rect(Rect::from_xywh(8.0, 8.0, -4.0, 32.0)),
         |c| {
@@ -1103,12 +1104,13 @@ fn clip_failures_and_singular_membership_recover() {
             clip(c);
             full_surface(c, Color::BLUE);
         });
-        assert!(
-            matches!(
-                renderer.render_scene(&tree, (SIDE, SIDE)),
-                Err(crate::Error::InvalidGeometry(_))
-            ),
-            "invalid clip returns typed geometry refusal"
+        let frame = renderer
+            .render_scene(&tree, (SIDE, SIDE))
+            .expect("a list with an invalid clip is left out of its frame");
+        assert_eq!(
+            sample(&frame, 32, 32),
+            [255, 255, 255, 255],
+            "nothing of the left-out list is drawn"
         );
         let frame = renderer
             .render_scene(

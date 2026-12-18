@@ -10,7 +10,10 @@ mod state_stack;
 
 use flui_foundation::geometry::Matrix4;
 
-use crate::{painter::FramePainter, record::command_ir::GroupClip};
+use crate::{
+    painter::{ClipFrame, FramePainter, WalkScope},
+    record::command_ir::GroupClip,
+};
 
 /// Records a scene's layers and draw commands into a [`FramePainter`].
 ///
@@ -22,20 +25,6 @@ pub(crate) struct LayerDispatcher<'frame> {
     /// remain active until an explicit scope restore. Layer boundaries flush
     /// the command transform before changing their ambient state.
     active_transform: Option<CommandTransform>,
-    /// One entry per clip layer that is currently open, innermost last.
-    ///
-    /// [`LayerDispatcher::pop_clip`] serves all four `push_clip_*` variants
-    /// and takes no argument, so nothing in the call itself can say whether the
-    /// matching push opened an offscreen. This stack is the only thing that
-    /// can, and [`LayerDispatcher::open_clip_frame`] is the only writer: it performs
-    /// the open and records it in the same call, so a push cannot open a layer
-    /// it did not record or record one it did not open.
-    clip_frames: Vec<ClipFrame>,
-    /// One entry per offset or transform push that is open, innermost last:
-    /// what [`LayerDispatcher::pop_transform`], which takes no argument,
-    /// closes. A transform layer with a perspective row opens an image-filter
-    /// group beside its save (ADR-0437), so the pop cannot be a bare restore.
-    transform_scopes: Vec<crate::painter::TransformScope>,
     /// How many times a command's transform was compared with the installed
     /// one by value, which a test reads to see the address test answer first.
     #[cfg(test)]
@@ -57,30 +46,16 @@ struct CommandTransform {
     parent: crate::record::ctm::Ctm,
 }
 
-/// What one `push_clip_*` did to the painter, and therefore what the matching
-/// `pop_clip` must undo.
-///
-/// The variants name painter operations rather than clip modes on purpose:
-/// `pop_clip` does not need to know which `Clip` was asked for, only what is
-/// open.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ClipFrame {
-    /// `painter.save()` — balanced by `painter.restore()`.
-    Save,
-    /// `painter.save()` then `painter.save_layer_clipped(..)` — balanced by
-    /// `painter.restore_layer()` and then `painter.restore()`, in that order.
-    SaveLayer,
-}
-
 impl<'frame> LayerDispatcher<'frame> {
     /// Create a new LayerDispatcher that borrows the given painter for the frame.
     ///
+    /// The scopes the walk opens live in the painter (ADR-0463 §5): one
+    /// stack, whose capacity outlives this dispatcher and which a frame's
+    /// beginning clears.
     pub(crate) fn new(painter: &'frame mut FramePainter) -> Self {
         Self {
             painter,
             active_transform: None,
-            clip_frames: Vec::new(),
-            transform_scopes: Vec::new(),
             #[cfg(test)]
             value_comparisons: std::cell::Cell::new(0),
         }
@@ -127,10 +102,10 @@ impl<'frame> LayerDispatcher<'frame> {
     /// expression applies at composite; child runs carry their local suffix.
     /// `None` means the push installed its clip per draw and wants no layer.
     ///
-    /// The only writer of `clip_frames`. The open and the record happen here, on
-    /// the two sides of one `if`, so they cannot be set apart: no caller can
-    /// record a `SaveLayer` without opening one, or open one without recording
-    /// it.
+    /// The only writer of a clip's walk scope. The open and the record happen
+    /// here, on the two sides of one `if`, so they cannot be set apart: no
+    /// caller can record a `SaveLayer` without opening one, or open one
+    /// without recording it.
     fn open_clip_frame(&mut self, composite_clip: Option<GroupClip>) {
         let frame = if let Some(clip) = composite_clip {
             // The clip's own scissor, which the caller has just installed: the
@@ -142,7 +117,7 @@ impl<'frame> LayerDispatcher<'frame> {
         } else {
             ClipFrame::Save
         };
-        self.clip_frames.push(frame);
+        self.painter.open_walk_scope(WalkScope::Clip(frame));
     }
 
     /// Install a command's absolute matrix relative to the ambient layer CTM.

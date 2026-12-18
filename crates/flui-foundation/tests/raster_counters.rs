@@ -2,7 +2,10 @@
 //! (atlas occupancy), keeps the later memory snapshot and saturates instead of
 //! wrapping.
 
-use flui_foundation::{EngineMemory, GpuWork, MemoryHolderKind, RasterCounters};
+use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::{
+    EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
+};
 
 /// A snapshot whose every field and holder differs from `base`'s neighbours.
 fn memory(base: u64) -> EngineMemory {
@@ -46,8 +49,19 @@ fn counters(base: u64) -> RasterCounters {
         .clip_masks(base + 18);
     counters.ktx2_levels_decoded = base + 19;
     counters.ktx2_images_refused = base + 20;
-    counters.color_glyphs_unplaced = base + 21;
+    counters.chunks_left_out = base + 21;
+    counters.first_left_out = Some(left_out(base));
+    counters.color_glyphs_unplaced = base + 22;
     counters
+}
+
+/// A left-out region told apart by `base`.
+fn left_out(base: u64) -> LeftOut {
+    let at = i32::try_from(base).expect("a small test count");
+    LeftOut::new(
+        LayerFault::Geometry,
+        Rect::from_min_max(Point::new(at, at), Point::new(at + 1, at + 1)),
+    )
 }
 
 #[test]
@@ -78,8 +92,16 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
         .clip_masks(118 + 18);
     expected.ktx2_levels_decoded = 119 + 19;
     expected.ktx2_images_refused = 120 + 20;
-    expected.color_glyphs_unplaced = 121 + 21;
+    expected.chunks_left_out = 121 + 21;
+    // The first region left out: the earlier side's, not the later one's.
+    expected.first_left_out = Some(left_out(100));
+    expected.color_glyphs_unplaced = 122 + 22;
     assert_eq!(sum, expected);
+
+    // A side with none takes the other's first.
+    let mut none_first = RasterCounters::default();
+    none_first += counters(7);
+    assert_eq!(none_first.first_left_out, Some(left_out(7)));
 
     // The level is the higher of the two whichever side holds it.
     let mut lower_first = counters(0);
@@ -114,6 +136,7 @@ fn a_sum_saturates_every_count() {
     full.color_glyphs_unplaced = u64::MAX;
     full.inbox_wait_us = u64::MAX;
     full.raster_cpu_us = u64::MAX;
+    full.chunks_left_out = u64::MAX;
     full.gpu = GpuWork::default()
         .render_passes(u64::MAX)
         .pipeline_binds(u64::MAX)
@@ -135,5 +158,6 @@ fn a_sum_saturates_every_count() {
     assert_eq!(sum.color_glyphs_unplaced, u64::MAX);
     assert_eq!(sum.inbox_wait_us, u64::MAX);
     assert_eq!(sum.raster_cpu_us, u64::MAX);
+    assert_eq!(sum.chunks_left_out, u64::MAX);
     assert_eq!(sum.gpu, full.gpu);
 }

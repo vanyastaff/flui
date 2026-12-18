@@ -463,7 +463,8 @@ impl DrawSegment {
     ///
     /// A sibling `record` keeps (`Some`) hands its budget back whole. A
     /// sibling it discards (`None`) hands back only its first failure, so a
-    /// refused or invalid draw still fails the frame while the content no one
+    /// refused or invalid draw still fails the frame, or its list's scope where
+    /// the fault is the list's own (ADR-0463 §2), while the content no one
     /// draws is not charged. The budget returns on every exit of `record`,
     /// which is why no other path branches a sibling off.
     pub(crate) fn try_record_sibling<T>(
@@ -689,7 +690,9 @@ impl DrawSegment {
         self.charged_footprint().0 > 0
     }
 
-    fn charged_footprint(&self) -> (usize, usize) {
+    /// The capacity bytes and live elements this segment's arenas have
+    /// charged.
+    pub(crate) fn charged_footprint(&self) -> (usize, usize) {
         let mut bytes = 0usize;
         let mut elems = 0usize;
         let mut add = |(b, e): (usize, usize)| {

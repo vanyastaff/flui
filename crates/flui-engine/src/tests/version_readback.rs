@@ -1484,8 +1484,9 @@ fn a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part() {
 }
 
 /// A frame counts what its walk and recording did (ADR-0304 §9): a full
-/// frame enters every boundary and records every chunk without asking the
-/// cull, a partial frame over one box enters the root and that box, asks the
+/// frame whose surface holds every box enters every boundary and records
+/// every chunk, asking the cull once for each, a partial frame over one box
+/// enters the root and that box, asks the
 /// cull about the root's four slots and the box's chunk, and records that
 /// chunk alone in one pass, and a frame with nothing to draw counts nothing.
 #[test]
@@ -1513,6 +1514,9 @@ fn a_frame_counts_the_chunks_it_records() {
     );
     let mut expected_full = RasterCounters::default();
     expected_full.nodes_entered = 5;
+    // A full frame is culled by the surface: each of the four boxes' slots
+    // and each of their chunks is tested once, and every one lands on it.
+    expected_full.cull_tests = 8;
     expected_full.chunks_recorded = 4;
     expected_full.memory = counters.memory;
     expected_full.pipeline_builds = counters.pipeline_builds;
@@ -3822,12 +3826,14 @@ impl ScrolledList {
     }
 }
 
-/// A list scrolled by whole pixels under a fixed clip replays every row
-/// from the recording cache, the rows the clip's edges cut included: the
-/// scissor is applied at the splice, not keyed (ADR-0306 §2). Each frame
-/// draws, pixel for pixel, what a capture that records every chunk draws,
-/// the glyphs of a row captured while the clip cut it or hid it whole and
-/// scrolled into view since included.
+/// A list scrolled by whole pixels under a fixed clip replays every row it
+/// kept from the recording cache, the rows the clip's edges cut included:
+/// the scissor is applied at the splice, not keyed (ADR-0306 §2). A frame,
+/// full or partial, enters no row the clip hides whole, so a row records
+/// only on the draws that admit it after the scroll brings it under the
+/// clip. Each frame draws, pixel for pixel, what a capture that records
+/// every chunk draws, the glyphs of a row captured while the clip cut it
+/// and scrolled into view since included.
 ///
 /// Red-check: with the scissor in the key, the rows each frame brings under
 /// an edge record again; with the glyphs a captured chunk's scissor hides
@@ -3856,6 +3862,11 @@ fn scroll_one_row_under_fixed_clip() {
                 .render_scene(&Scene::from_version(first.clone()))
                 .expect("the first frame renders");
         }
+        // At most one row enters under the clip's bottom edge a frame, and a
+        // row records on the draws that admit it and never after.
+        let admit = u64::from(DRAWS_TO_ADMIT);
+        let entered = (FRAMES as f64 * step / ROW_HEIGHT).ceil() as u64 + 1;
+        let mut recorded_after_capture = 0;
         for frame in 1..=FRAMES {
             let damage = list.scroll_to(frame as f64 * step);
             let version = list.version();
@@ -3865,27 +3876,30 @@ fn scroll_one_row_under_fixed_clip() {
                 .expect("a scrolled frame renders");
             full_frame(&mut recorded, &version, flui_layer::FullReason::DamageOff);
             // The full frame after the first draws, and so captures, every
-            // row: the ones below the clip with their labels wholly outside
-            // it, which a capture that culls by its scissor would keep none
-            // of. From then on every row the clip shows replays and none is
-            // recorded again.
+            // row the clip shows or cuts, the cut ones with part of their
+            // labels outside it, which a capture that culls by its scissor
+            // would keep none of. From then on those rows replay, and a row
+            // the scroll brings under the clip records until it is admitted.
             let counters = cached.counters();
             if frame + 1 == usize::from(DRAWS_TO_ADMIT) {
                 assert_eq!(
-                    counters.chunks_recorded, rows as u64,
-                    "{row}: precondition: the capture frame draws the rows the clip hides"
+                    counters.chunks_recorded,
+                    VISIBLE as u64 + 1,
+                    "{row}: precondition: the capture frame draws the rows the clip shows or cuts"
                 );
             }
             if frame >= usize::from(DRAWS_TO_ADMIT) {
                 assert!(
-                    counters.recording_cache_hits > VISIBLE as u64,
+                    counters.recording_cache_hits + counters.chunks_recorded > VISIBLE as u64,
                     "{row}, frame {frame}: precondition: every row the clip shows is drawn \
                      ({counters:?})"
                 );
-                assert_eq!(
-                    counters.chunks_recorded, 0,
-                    "{row}, frame {frame}: every row replays, the cut ones included"
+                assert!(
+                    counters.chunks_recorded <= admit,
+                    "{row}, frame {frame}: only the rows the scroll brought in record \
+                     ({counters:?})"
                 );
+                recorded_after_capture += counters.chunks_recorded;
             }
             let pixels = cached.read_rgba().expect("readback");
             assert_eq!(
@@ -3894,6 +3908,11 @@ fn scroll_one_row_under_fixed_clip() {
                 "{row}, frame {frame}: the scrolled frame draws as one that records every row"
             );
         }
+        assert!(
+            recorded_after_capture <= admit * entered,
+            "{row}: every row replays once admitted, the cut ones included \
+             ({recorded_after_capture} recorded for {entered} rows brought in)"
+        );
     }
 }
 
