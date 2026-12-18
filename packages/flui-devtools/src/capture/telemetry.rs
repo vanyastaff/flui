@@ -346,6 +346,14 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.pipeline_builds = u32::try_from(value).unwrap_or(u32::MAX);
             }
+            "ktx2_levels_decoded" => {
+                self.has_raster = true;
+                self.raster.ktx2_levels_decoded = value;
+            }
+            "ktx2_images_refused" => {
+                self.has_raster = true;
+                self.raster.ktx2_images_refused = value;
+            }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
                 self.raster.glyph_atlas_occupancy_permille =

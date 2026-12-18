@@ -6,7 +6,7 @@
 //! block a decode asked for, which no assertion on the decoded image can.
 
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts, largest_allocation_during};
-use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+use flui_painting::paint::{Image, ImageContent, ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
 
 /// How many blocks `work` asked for on this thread, a reallocation counting
 /// as one, with what it returned. Panics when the binary does not install
@@ -42,13 +42,37 @@ pub(crate) fn decodes_within_the_limit_or_fails_typed(bytes: &[u8]) -> u64 {
          {MAX_DECODED_IMAGE_BYTES}"
     );
     match decoded {
-        Ok(image) => {
-            let decoded = u64::try_from(image.data().len()).expect("BUG: a length fits u64");
-            assert!(
-                decoded <= MAX_DECODED_IMAGE_BYTES,
-                "{decoded} decoded bytes are past the limit"
-            );
-        }
+        Ok(image) => match image.content() {
+            ImageContent::Pixels { bytes, .. } => {
+                let decoded = u64::try_from(bytes.len()).expect("BUG: a length fits u64");
+                assert!(
+                    decoded <= MAX_DECODED_IMAGE_BYTES,
+                    "{decoded} decoded bytes are past the limit"
+                );
+            }
+            // The decode an upload to a device without the format asks of
+            // each level (ADR-0474): pixels or a typed refusal, within the
+            // limit.
+            ImageContent::Ktx2(ktx2) => {
+                for level in 0..ktx2.levels().len() {
+                    let (largest, pixels) =
+                        largest_allocation_during(|| ktx2.decode_level_rgba8(level));
+                    assert!(
+                        largest <= MAX_DECODED_IMAGE_BYTES,
+                        "level {level} asked for a block of {largest} bytes, past the limit"
+                    );
+                    if let Ok(pixels) = pixels {
+                        let level = &ktx2.levels()[level];
+                        assert_eq!(
+                            pixels.len(),
+                            level.width() as usize * level.height() as usize * 4,
+                            "a decoded level is its size in RGBA8"
+                        );
+                    }
+                }
+            }
+            _ => {}
+        },
         Err(ImageDecodeError::TooLarge { requested, limit }) => {
             assert!(
                 requested > limit,
