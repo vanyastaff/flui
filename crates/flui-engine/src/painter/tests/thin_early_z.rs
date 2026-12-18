@@ -88,7 +88,10 @@ fn a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader() 
         "the box beside three squares is drawn by the compact rounded shader"
     );
     let (alone, (rounded, _)) = render(thin_box);
-    assert!(!rounded, "the box alone is drawn by the rect instance shader");
+    assert!(
+        !rounded,
+        "the box alone is drawn by the rect instance shader"
+    );
     for y in 0..26 {
         for x in 0..2 {
             let at = (y * 64 + x) * 4;

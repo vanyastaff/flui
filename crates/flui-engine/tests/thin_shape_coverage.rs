@@ -15,7 +15,8 @@
 //! The shapes:
 //! - rectangles 0.02 to 0.7 wide, also on the grid at half scale, lines 0.05
 //!   and 0.3 wide, a 0.3 square, rounded rectangles 0.7 and 0.6 wide with four
-//!   independent circular or elliptical corners and a superellipse 0.6 wide;
+//!   independent circular or elliptical corners, a superellipse 0.6 wide and
+//!   a round superellipse 0.8 across;
 //! - strokes 0.05 to 0.7 wide of a rounded rectangle with four independent
 //!   corners, and the strokes and a ring of boxes under three pixels across,
 //!   on either side of the band instance's bound;
@@ -465,7 +466,7 @@ fn a_rectangle_thinner_than_a_pixel_covers_its_area() {
         Rect::from_ltrb(-0.3, -12.0, 0.3, 12.0),
         0.3,
     ));
-    let failures = failures(
+    let mut found = failures(
         &renderer,
         &shapes,
         &[
@@ -475,7 +476,19 @@ fn a_rectangle_thinner_than_a_pixel_covers_its_area() {
             Placement::Stretched,
         ],
     );
-    assert!(failures.is_empty(), "{failures:#?}");
+    // A superellipse under a pixel across both axes draws its area as a
+    // point, so its sum reads the area its corners leave: circular corners'
+    // would cut 15% more of it.
+    found.extend(failures(
+        &renderer,
+        &[thin_rsuperellipse(
+            "superellipse 0.8 by 0.8",
+            Rect::from_ltrb(-0.4, -0.4, 0.4, 0.4),
+            0.4,
+        )],
+        &[Placement::Upright, Placement::Halved, Placement::Turned],
+    ));
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// A filled rounded superellipse of `n = 4` corners of radius `radius`.
