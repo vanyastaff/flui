@@ -139,13 +139,13 @@ cupertino-icons = []
 # gain map kept beside its base (ADR-0477). The one image decoder: flui-assets
 # and flui-widgets decode through it.
 decode = [
-  "dep:image",
-  "dep:fast_image_resize",
-  "dep:moxcms",
-  "dep:png",
-  "dep:zune-jpeg",
-  "dep:fdeflate",
-  "dep:bytemuck",
+    "dep:image",
+    "dep:fast_image_resize",
+    "dep:moxcms",
+    "dep:png",
+    "dep:zune-jpeg",
+    "dep:fdeflate",
+    "dep:bytemuck",
 ]
 
 # ktx2-software-decode: `Ktx2Image::decode_level_rgba8` decodes BC7, ETC2 and
