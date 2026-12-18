@@ -261,28 +261,38 @@ struct LoadedImage {
     tiles: Option<TileLayout>,
 }
 
+/// What an appended image quad is drawn with: its tint, its clip and the paint's blend
+/// mode and filter.
+#[derive(Clone, Copy)]
+struct ImageInk<'a> {
+    tint: Color,
+    clip_id: u32,
+    state: &'a GpuStateStack,
+    mode: BlendMode,
+    filter: Option<crate::filters::image_source::ImageSourceFilter>,
+}
+
 impl LoadedImage {
     /// Appends `src` of `image` drawn over `quad`: one instance for an image of one
     /// texture, and for a tiled image one per tile `src` reaches, over the part of `quad`
     /// cut at the fractions of `src` the tile holds, its UV inside the tile's apron
     /// (ADR-0457 §3). `false` when `src` is not inside the image or the segment refused an
     /// instance.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one appended image draw: its segment, its source and destination, and its paint"
-    )]
     fn append(
         &self,
         segment: &mut DrawSegment,
         image: &Image,
         quad: &ImageQuad,
         src: Rect<f64>,
-        tint: Color,
-        clip_id: u32,
-        state: &GpuStateStack,
-        mode: BlendMode,
-        filter: Option<crate::filters::image_source::ImageSourceFilter>,
+        ink: ImageInk<'_>,
     ) -> bool {
+        let ImageInk {
+            tint,
+            clip_id,
+            state,
+            mode,
+            filter,
+        } = ink;
         let Some(layout) = self.tiles else {
             let Some(uv) = source_uv(src, image, self.atlas) else {
                 return false;
@@ -577,17 +587,14 @@ impl DrawBatcher {
                 }
                 let checkpoint = target.segment.checkpoint_cached_images();
                 let clip_id = Self::intern_state_clip(target, state);
-                if !loaded.append(
-                    target.segment,
-                    image,
-                    &quad,
-                    src,
+                let ink = ImageInk {
                     tint,
                     clip_id,
                     state,
                     mode,
                     filter,
-                ) {
+                };
+                if !loaded.append(target.segment, image, &quad, src, ink) {
                     target.segment.restore_cached_images(checkpoint);
                 }
                 return;
@@ -701,17 +708,14 @@ impl DrawBatcher {
                         resolved_clip_id = Some(id);
                         id
                     };
-                    if !loaded.append(
-                        target.segment,
-                        image,
-                        &quad,
-                        tile_src,
+                    let ink = ImageInk {
                         tint,
                         clip_id,
                         state,
                         mode,
                         filter,
-                    ) {
+                    };
+                    if !loaded.append(target.segment, image, &quad, tile_src, ink) {
                         if let Some(cp) = checkpoint {
                             target.segment.restore_cached_images(cp);
                         }
@@ -722,21 +726,17 @@ impl DrawBatcher {
             return;
         }
         let recorded = target.segment.try_record_sibling(|content| {
-            let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
+            let ink = ImageInk {
+                tint,
+                clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
+                state,
+                mode,
+                filter,
+            };
             let mut bounds = None;
             if repeat == ImageRepeat::NoRepeat {
                 let quad = ImageQuad::try_new(matrix, dst, state.fit_edges(dst))?;
-                if !loaded.append(
-                    content,
-                    image,
-                    &quad,
-                    src,
-                    tint,
-                    content_clip_id,
-                    state,
-                    mode,
-                    filter,
-                ) {
+                if !loaded.append(content, image, &quad, src, ink) {
                     return None;
                 }
                 union(&mut bounds, quad.bounds);
@@ -815,17 +815,7 @@ impl DrawBatcher {
                             }
                             return None;
                         }
-                        if !loaded.append(
-                            content,
-                            image,
-                            &quad,
-                            tile_src,
-                            tint,
-                            content_clip_id,
-                            state,
-                            mode,
-                            filter,
-                        ) {
+                        if !loaded.append(content, image, &quad, tile_src, ink) {
                             return None;
                         }
                         union(&mut bounds, quad.bounds);
@@ -982,19 +972,15 @@ impl DrawBatcher {
             return;
         }
         if !mode.is_advanced() {
-            let clip_id = Self::intern_state_clip(target, state);
+            let ink = ImageInk {
+                tint,
+                clip_id: Self::intern_state_clip(target, state),
+                state,
+                mode,
+                filter: None,
+            };
             for (quad, src) in validated[..count].iter().flatten() {
-                if !loaded.append(
-                    target.segment,
-                    image,
-                    quad,
-                    *src,
-                    tint,
-                    clip_id,
-                    state,
-                    mode,
-                    None,
-                ) {
+                if !loaded.append(target.segment, image, quad, *src, ink) {
                     return;
                 }
             }
@@ -1002,20 +988,16 @@ impl DrawBatcher {
         }
 
         let recorded = target.segment.try_record_sibling(|content| {
-            let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
+            let ink = ImageInk {
+                tint,
+                clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
+                state,
+                mode,
+                filter: None,
+            };
             let mut bounds = None;
             for (quad, src) in validated[..count].iter().flatten() {
-                if !loaded.append(
-                    content,
-                    image,
-                    quad,
-                    *src,
-                    tint,
-                    content_clip_id,
-                    state,
-                    mode,
-                    None,
-                ) {
+                if !loaded.append(content, image, quad, *src, ink) {
                     return None;
                 }
                 union(&mut bounds, quad.bounds);
@@ -1086,18 +1068,14 @@ impl DrawBatcher {
                     .and_then(|c| c.get(index))
                     .copied()
                     .unwrap_or(Color::WHITE);
-                let tint = paint.map_or(tint, |p| tint.multiply(p.color));
-                if !loaded.append(
-                    target.segment,
-                    image,
-                    &quad,
-                    *src,
-                    tint,
+                let ink = ImageInk {
+                    tint: paint.map_or(tint, |p| tint.multiply(p.color)),
                     clip_id,
                     state,
                     mode,
-                    None,
-                ) {
+                    filter: None,
+                };
+                if !loaded.append(target.segment, image, &quad, *src, ink) {
                     return;
                 }
             }
@@ -1118,18 +1096,14 @@ impl DrawBatcher {
                     .and_then(|c| c.get(index))
                     .copied()
                     .unwrap_or(Color::WHITE);
-                let tint = paint.map_or(tint, |p| tint.multiply(p.color));
-                if !loaded.append(
-                    content,
-                    image,
-                    &quad,
-                    *src,
-                    tint,
-                    content_clip_id,
+                let ink = ImageInk {
+                    tint: paint.map_or(tint, |p| tint.multiply(p.color)),
+                    clip_id: content_clip_id,
                     state,
                     mode,
-                    None,
-                ) {
+                    filter: None,
+                };
+                if !loaded.append(content, image, &quad, *src, ink) {
                     return None;
                 }
                 union(&mut bounds, quad.bounds);

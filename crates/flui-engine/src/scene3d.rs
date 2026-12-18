@@ -426,12 +426,12 @@ pub(super) fn load_material_image(
         // The cache warned once when it stored the refusal.
         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
         // An image larger than the texture side is tiled only by an image
-        // draw; a material samples one texture.
+        // draw; a material samples one texture. Reported when the frame is
+        // finished.
         Err(error) => {
-            tracing::error!(
-                target: "flui.gpu",
-                event = "material_image_not_loaded",
-                "a material's image is not drawn: {error}"
+            resources.texture_cache_mut().note_unsampled(
+                crate::resources::texture_cache::WholeImageReader::Material,
+                error,
             );
             None
         }

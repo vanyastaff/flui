@@ -340,17 +340,17 @@ impl Canvas {
 
     /// Draws `mesh`, as Flutter's `Canvas.drawVertices(vertices, blendMode, paint)`.
     ///
-    /// Where the paint's shader is an image and the mesh has texture
-    /// coordinates, each fragment samples the image at its interpolated texture
-    /// coordinate and combines it with its interpolated vertex colour by
+    /// Where the paint's shader is an image, each fragment samples the image at
+    /// its interpolated texture coordinate (its position, where the mesh has
+    /// none) and combines it with its interpolated vertex colour by
     /// `blend_mode`; [`VertexBlendMode::Modulate`] tints the image by the
     /// colours. Without colours the image is drawn alone; without an image
     /// shader the vertex colours are drawn, or the paint's colour where the mesh
     /// has none. The paint's blend mode composites the result.
     ///
     /// Indices are `u32`, so one mesh may name more than 65 536 vertices; an
-    /// index at or past the vertex count makes the engine refuse the draw with
-    /// a typed error (ADR-0457 §2).
+    /// index at or past the vertex count fails the frame with a typed error, so
+    /// none of the frame's draws is shown (ADR-0457 §2).
     pub fn draw_vertices(
         &mut self,
         mesh: crate::display_list::VertexMesh,

@@ -81,6 +81,59 @@ pub(crate) const EXTERNAL_LINEAR: wgpu::SamplerDescriptor<'static> = wgpu::Sampl
     border_color: None,
 };
 
+/// A sampler the device built from one of the descriptors above. A test build
+/// keeps the descriptor and reads which one each bind group was given
+/// ([`bound::take`]).
+#[derive(Debug, Clone)]
+pub(crate) struct ReplaySampler {
+    #[cfg(all(test, feature = "testing"))]
+    descriptor: &'static wgpu::SamplerDescriptor<'static>,
+    sampler: wgpu::Sampler,
+}
+
+impl ReplaySampler {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        descriptor: &'static wgpu::SamplerDescriptor<'static>,
+    ) -> Self {
+        Self {
+            #[cfg(all(test, feature = "testing"))]
+            descriptor,
+            sampler: device.create_sampler(descriptor),
+        }
+    }
+
+    /// The sampler, for a bind group entry.
+    pub(crate) fn bind(&self) -> &wgpu::Sampler {
+        #[cfg(all(test, feature = "testing"))]
+        bound::record(self.descriptor);
+        &self.sampler
+    }
+}
+
+/// The descriptors of the samplers bound on this thread since the last
+/// [`take`](bound::take), for a test of which sampler a draw binds.
+#[cfg(all(test, feature = "testing"))]
+pub(crate) mod bound {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BOUND: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(descriptor: &'static wgpu::SamplerDescriptor<'static>) {
+        let label = descriptor
+            .label
+            .expect("BUG: every replay sampler is labelled");
+        BOUND.with_borrow_mut(|bound| bound.push(label));
+    }
+
+    /// The labels of the samplers bound since the last call, in order.
+    pub(crate) fn take() -> Vec<&'static str> {
+        BOUND.with_borrow_mut(std::mem::take)
+    }
+}
+
 /// Every descriptor above, by name, for the test that holds each one's
 /// anisotropy.
 #[cfg(all(test, feature = "testing"))]

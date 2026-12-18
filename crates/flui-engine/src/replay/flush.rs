@@ -551,7 +551,7 @@ impl GpuReplay {
                 self.image_bindings.ensure_entry(
                     &draw.key,
                     cached.atlas_page(),
-                    (&self.image_sampler, view),
+                    (self.image_sampler.bind(), view),
                     cached.range.as_ref().unwrap_or(&sdr),
                     device,
                     &pipelines.texture_bind_group_layout,
@@ -711,14 +711,14 @@ impl GpuReplay {
                     )?;
                 }
                 active_texture_id = Some(texture_id.clone());
-                active_texture = ctx
-                    .resources
-                    .texture_cache_mut()
-                    .get(texture_id)
-                    .and_then(|cached| {
-                        let view = cached.tile_view(texture_id.tile())?.clone();
-                        Some((view, cached.range.clone()))
-                    });
+                active_texture =
+                    ctx.resources
+                        .texture_cache_mut()
+                        .get(texture_id)
+                        .and_then(|cached| {
+                            let view = cached.tile_view(texture_id.tile())?.clone();
+                            Some((view, cached.range.clone()))
+                        });
             }
 
             active_scissor = *scissor;
@@ -811,7 +811,7 @@ impl GpuReplay {
                 })?;
                 let sampler = match sampling {
                     crate::resources::external_textures::ExternalSampling::Nearest => {
-                        &self.nearest_sampler
+                        self.nearest_sampler.bind()
                     }
                     crate::resources::external_textures::ExternalSampling::Linear => {
                         &self.external_linear_sampler
@@ -1096,7 +1096,7 @@ impl GpuReplay {
                 device,
                 &pipelines.texture_bind_group_layout,
                 "Texture Instance Bind Group",
-                (&self.default_sampler, texture_view),
+                (self.default_sampler.bind(), texture_view),
                 resources.texture_cache().sdr_range(),
             )
         });
@@ -1237,9 +1237,9 @@ impl GpuReplay {
         }
 
         let sampler = match sampling {
-            BatchSampling::Nearest => &self.nearest_sampler,
-            BatchSampling::Linear => &self.default_sampler,
-            BatchSampling::Image => &self.image_sampler,
+            BatchSampling::Nearest => self.nearest_sampler.bind(),
+            BatchSampling::Linear => self.default_sampler.bind(),
+            BatchSampling::Image => self.image_sampler.bind(),
         };
         // Both of these are now `&pipelines` (shared) borrows — no conflict.
         let texture_bind_group = texture_bind_group(

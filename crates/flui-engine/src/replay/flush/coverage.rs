@@ -269,10 +269,13 @@ impl GpuReplay {
                 ) else {
                     continue;
                 };
-                let Some((texture, range)) = resources
-                    .texture_cache_mut()
-                    .get(key)
-                    .map(|cached| (cached.view.clone(), cached.range.clone()))
+                // The draw's own tile: a tiled image's entry holds one view per
+                // tile, and its `view` is the first tile's.
+                let Some((texture, range)) =
+                    resources.texture_cache_mut().get(key).and_then(|cached| {
+                        let view = cached.tile_view(key.tile())?.clone();
+                        Some((view, cached.range.clone()))
+                    })
                 else {
                     continue;
                 };
@@ -300,7 +303,7 @@ impl GpuReplay {
                     device,
                     &pipelines.texture_bind_group_layout,
                     "Isolated image source",
-                    (&self.default_sampler, &texture),
+                    (self.image_sampler.bind(), &texture),
                     range
                         .as_ref()
                         .unwrap_or_else(|| resources.texture_cache().sdr_range()),

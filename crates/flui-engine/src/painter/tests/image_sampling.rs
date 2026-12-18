@@ -1,16 +1,16 @@
-//! What `FilterQuality::High` reads where an image draw magnifies, and an image larger than
-//! the texture side drawn in tiles (ADR-0457 §1, §3). Each pixel claim is checked against
-//! an oracle computed here in `f64`, under a rotation and a scale that differs per axis.
+//! What `FilterQuality::High` reads where an image draw or an image shader magnifies
+//! (ADR-0457 §1). Each pixel claim is checked against an oracle computed here in `f64`,
+//! under a rotation and a scale that differs per axis. The image, placement and frame
+//! helpers are shared with `image_tiles`.
 use super::*;
-use crate::resources::texture_cache::TextureKey;
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     Canvas,
-    paint::{ColorFilter, ColorMatrix, FilterQuality, Image, Paint},
+    paint::{ColorFilter, ColorMatrix, FilterQuality, Image, ImageShader, Paint, Shader, TileMode},
     styling::Color,
 };
 
-const SIZE: u32 = 128;
+pub(super) const SIZE: u32 = 128;
 
 /// The Mitchell-Netravali kernel with `B = C = 1/3`, as Mitchell and Netravali give it.
 fn mitchell(x: f64) -> f64 {
@@ -34,18 +34,23 @@ fn mitchell(x: f64) -> f64 {
 }
 
 /// An image's texels, row by row.
-struct Texels {
+pub(super) struct Texels {
     width: u32,
     height: u32,
     rgba: Vec<[u8; 4]>,
 }
 
 impl Texels {
-    fn new(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> Self {
+    /// An image of this one's size with every texel `texel`.
+    pub(super) fn filled(&self, texel: [u8; 4]) -> Self {
+        Self::new(self.width, self.height, |_, _| texel)
+    }
+
+    pub(super) fn new(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> Self {
         let rgba = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
             .map(|(x, y)| texel(x, y))
-            .collect();
+            .collect::<Vec<[u8; 4]>>();
         Self {
             width,
             height,
@@ -53,7 +58,7 @@ impl Texels {
         }
     }
 
-    fn image(&self) -> Image {
+    pub(super) fn image(&self) -> Image {
         Image::from_rgba8(self.width, self.height, self.rgba.concat())
     }
 
@@ -64,10 +69,48 @@ impl Texels {
         self.rgba[y * self.width as usize + x].map(|c| f64::from(c) / 255.0)
     }
 
+    /// The straight texel at `(x, y)` under the tile modes `modes` (x, then y): a decal
+    /// tap outside the image reads transparent.
+    fn tiled(&self, x: i64, y: i64, modes: [TileMode; 2]) -> [f64; 4] {
+        fn axis(index: i64, size: i64, mode: TileMode) -> Option<i64> {
+            match mode {
+                TileMode::Clamp => Some(index.clamp(0, size - 1)),
+                TileMode::Repeat => Some(index.rem_euclid(size)),
+                TileMode::Mirror => {
+                    let folded = index.rem_euclid(2 * size);
+                    Some(if folded >= size {
+                        2 * size - 1 - folded
+                    } else {
+                        folded
+                    })
+                }
+                TileMode::Decal => (0..size).contains(&index).then_some(index),
+            }
+        }
+        match (
+            axis(x, i64::from(self.width), modes[0]),
+            axis(y, i64::from(self.height), modes[1]),
+        ) {
+            (Some(x), Some(y)) => self.at(x, y),
+            _ => [0.0; 4],
+        }
+    }
+
     /// The Mitchell read at image point `(u, v)`: sixteen taps clamped to the image, each
     /// passed through `tap` (straight in, premultiplied out) before it is weighed, the sum
     /// clamped to a premultiplied colour.
     fn mitchell(&self, u: f64, v: f64, tap: impl Fn([f64; 4]) -> [f64; 4]) -> [f64; 4] {
+        self.mitchell_tiled(u, v, [TileMode::Clamp; 2], tap)
+    }
+
+    /// [`Self::mitchell`] with each tap tiled by `modes`.
+    fn mitchell_tiled(
+        &self,
+        u: f64,
+        v: f64,
+        modes: [TileMode; 2],
+        tap: impl Fn([f64; 4]) -> [f64; 4],
+    ) -> [f64; 4] {
         let (px, py) = (u - 0.5, v - 0.5);
         let (bx, by) = (px.floor(), py.floor());
         let (tx, ty) = (px - bx, py - by);
@@ -75,7 +118,7 @@ impl Texels {
         for j in -1..=2_i64 {
             for i in -1..=2_i64 {
                 let weight = mitchell(tx - i as f64) * mitchell(ty - j as f64);
-                let texel = tap(self.at(bx as i64 + i, by as i64 + j));
+                let texel = tap(self.tiled(bx as i64 + i, by as i64 + j, modes));
                 for (total, channel) in sum.iter_mut().zip(texel) {
                     *total += weight * channel;
                 }
@@ -98,12 +141,12 @@ fn premultiplied(straight: [f64; 4]) -> [f64; 4] {
 
 /// An affine map from image texels to target pixels, rotated and scaled differently along
 /// its two axes.
-struct Placement {
-    matrix: Matrix4,
+pub(super) struct Placement {
+    pub(super) matrix: Matrix4,
 }
 
 impl Placement {
-    fn new(translate: [f64; 2], radians: f64, scale: [f64; 2]) -> Self {
+    pub(super) fn new(translate: [f64; 2], radians: f64, scale: [f64; 2]) -> Self {
         Self {
             matrix: Matrix4::translation(translate[0], translate[1], 0.0)
                 * Matrix4::rotation_z(radians)
@@ -127,12 +170,12 @@ impl Placement {
     }
 }
 
-struct Frame {
-    pixels: Vec<u8>,
-    work: crate::frame::encoder::GpuWork,
+pub(super) struct Frame {
+    pub(super) pixels: Vec<u8>,
+    pub(super) work: crate::frame::encoder::GpuWork,
 }
 
-fn painter(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> FramePainter {
+pub(super) fn painter(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> FramePainter {
     FramePainter::with_shared_device(
         Arc::clone(device),
         Arc::clone(queue),
@@ -141,15 +184,16 @@ fn painter(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> FramePainter
     )
 }
 
-/// Renders what `draw` records on a canvas, over `clear`.
-fn render(
+/// Renders what `draw` records on a canvas, over `clear`, to a texture a blend mode that
+/// reads its destination can copy.
+pub(super) fn render(
     painter: &mut FramePainter,
     device: &Arc<wgpu::Device>,
     queue: &Arc<wgpu::Queue>,
     clear: wgpu::Color,
     draw: impl FnOnce(&mut Canvas),
 ) -> Frame {
-    let (target, view) = crate::tests::support::create_target(
+    let (target, _view) = crate::tests::support::create_target(
         device,
         "image sampling",
         SIZE,
@@ -167,7 +211,7 @@ fn render(
     }
     let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
     painter
-        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(clear), &mut encoder)
+        .render_to_texture_with_load(&target, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("image frame renders");
     let work = encoder.work();
     painter
@@ -181,7 +225,7 @@ fn render(
 }
 
 /// Draws `image` at its own size under `placement` at `quality`, through `filter` if any.
-fn draw_placed(
+pub(super) fn draw_placed(
     canvas: &mut Canvas,
     image: Image,
     placement: &Placement,
@@ -204,8 +248,18 @@ fn draw_placed(
     canvas.restore();
 }
 
-/// A pixel that misses its oracle: its position, what it read and what was expected.
-type Miss = (u32, u32, [u8; 4], [u8; 4]);
+/// A pixel that misses its oracle.
+#[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the fields are read through `Debug` in the failure message"
+)]
+struct Miss {
+    x: u32,
+    y: u32,
+    read: [u8; 4],
+    expected: [u8; 4],
+}
 
 /// Compares each pixel whose centre lies half a texel or more inside the image with
 /// `expected` (premultiplied) composited over `clear` (premultiplied). Answers how many
@@ -217,14 +271,30 @@ fn compare(
     clear: [f64; 4],
     expected: impl Fn(f64, f64) -> [f64; 4],
 ) -> (usize, Vec<Miss>) {
+    let inside = [
+        0.5,
+        0.5,
+        f64::from(texels.width) - 0.5,
+        f64::from(texels.height) - 0.5,
+    ];
+    compare_in(pixels, placement, inside, clear, expected)
+}
+
+/// [`compare`] over the pixels whose centres lie in `region`, `[u0, v0, u1, v1]` in image
+/// texels.
+fn compare_in(
+    pixels: &[u8],
+    placement: &Placement,
+    region: [f64; 4],
+    clear: [f64; 4],
+    expected: impl Fn(f64, f64) -> [f64; 4],
+) -> (usize, Vec<Miss>) {
     let mut compared = 0;
     let mut differing = Vec::new();
     for y in 0..SIZE {
         for x in 0..SIZE {
             let (u, v) = placement.image_point(f64::from(x) + 0.5, f64::from(y) + 0.5);
-            if !(0.5..=f64::from(texels.width) - 0.5).contains(&u)
-                || !(0.5..=f64::from(texels.height) - 0.5).contains(&v)
-            {
+            if !(region[0]..=region[2]).contains(&u) || !(region[1]..=region[3]).contains(&v) {
                 continue;
             }
             compared += 1;
@@ -234,9 +304,14 @@ fn compare(
                     .round()
                     .clamp(0.0, 255.0) as u8
             });
-            let got = pixel_at(pixels, SIZE, x, y);
-            if got.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 1) {
-                differing.push((x, y, got, want));
+            let read = pixel_at(pixels, SIZE, x, y);
+            if read.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 1) {
+                differing.push(Miss {
+                    x,
+                    y,
+                    read,
+                    expected: want,
+                });
             }
         }
     }
@@ -410,8 +485,6 @@ fn bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds(
 /// the comparison fails.
 #[test]
 fn image_shader_high_quality_matches_mitchell_weights() {
-    use flui_painting::paint::{ImageShader, Shader, TileMode};
-
     let (device, queue) = test_device_and_queue();
     let texels = steps();
     let placement = magnified();
@@ -540,146 +613,381 @@ fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
     }
 }
 
-/// A 36x36 image with every texel distinct, a transparent column across the seam between
-/// tiles and a checker in blue.
-fn tiled_source() -> Texels {
-    Texels::new(36, 36, |x, y| {
-        let alpha = if x == 17 || x == 18 { 0 } else { 255 };
-        [
-            (x * 7) as u8,
-            (y * 7) as u8,
-            if (x + y) % 2 == 0 { 255 } else { 0 },
-            alpha,
-        ]
-    })
+/// Fills `region` (in image texels) under `placement` with `image` through an image shader
+/// tiled by `modes` at `quality`.
+fn draw_shader(
+    canvas: &mut Canvas,
+    image: Image,
+    placement: &Placement,
+    region: Rect<f64>,
+    modes: [TileMode; 2],
+    quality: FilterQuality,
+) {
+    let paint = Paint::fill(Color::WHITE).with_shader(Shader::image(
+        ImageShader::from_image(image, modes[0], modes[1]).with_filter_quality(quality),
+    ));
+    canvas.save();
+    canvas.transform(placement.matrix);
+    canvas.draw_rect(region, &paint);
+    canvas.restore();
 }
 
-/// A texture side of 22 leaves tiles of 18 texels with their two-texel apron: the 36x36
-/// image is a 2x2 grid.
-const TILED_SIDE: u32 = 22;
-
-/// Rotated by 0.3 radians and magnified 1.6 times along x, 2.2 times along y. The offset
-/// keeps the image's edges off the target's sample points: at `[40, 4]` the right edge passes
-/// through a sample of pixel `(86, 47)`, which the whole quad and the tile's part then cover
-/// or leave by their last bit.
-fn tiled_placement() -> Placement {
-    Placement::new([40.3, 4.6], 0.3, [1.6, 2.2])
-}
-
-/// An image past the texture side is drawn in tiles, each with an apron of its neighbours'
-/// texels, and reads back as the same image drawn as one texture: no pixel along the two
-/// seams, or anywhere else, differs by more than two codes, at `Low` (bilinear) and at `High`
-/// (the cubic), under a rotation and a scale that differs per axis. The rasterizer snaps each
-/// part's corners to its subpixel grid apart from the whole quad's, which moves the texel
-/// read by up to about `1/256` of a pixel: two codes beside the image's transparent columns.
+/// An image shader's cubic taps follow its tile modes: past the image's edge a repeat
+/// wraps to the far edge, a mirror folds back, and a decal tap reads transparent while the
+/// pixels outside the image draw nothing. Each mode, and a repeat along x with a mirror
+/// along y, matches the `f64` kernel over the same tiling, the seams included.
 ///
-/// Red-check: set `TILE_APRON` to `0`, or fill the apron by repeating each tile's own edge
-/// texel in `upload_tiles`, and pixels along the seams differ.
+/// Red-check: drop `+ size` from the repeat branch of `tileTexel` in `image_shader.wgsl`,
+/// fold the mirror at `size` instead of `period - 1 - m`, return `index` for a decal tap,
+/// or tile the taps along x by `flags.y`, and the comparison fails.
 #[test]
-fn oversized_image_tiles_without_seams() {
+fn image_shader_cubic_taps_follow_the_tile_modes() {
     let (device, queue) = test_device_and_queue();
-    let texels = tiled_source();
-    let placement = tiled_placement();
-    for quality in [FilterQuality::Low, FilterQuality::High] {
-        let mut tiled_painter = painter(&device, &queue);
-        tiled_painter.texture_cache_mut().set_max_side(TILED_SIDE);
-        let image = texels.image();
-        let tiled = render(
-            &mut tiled_painter,
-            &device,
-            &queue,
-            wgpu::Color::WHITE,
-            |canvas| draw_placed(canvas, image.clone(), &placement, quality, None),
-        );
-        let cache = tiled_painter.texture_cache_mut();
-        let entry = cache
-            .get(&TextureKey::with_options(&image, false))
-            .expect("the tiled image is cached");
-        let layout = entry
-            .tiles
-            .as_ref()
-            .expect("the image is drawn in tiles")
-            .layout();
-        assert_eq!((layout.columns, layout.rows, layout.side), (2, 2, 18));
-
-        // A second image of the same texels is another texture, drawn whole.
-        let whole = render(
+    let texels = steps();
+    // Magnified three and four times, rotated: the image and a margin of four texels on
+    // every side fit the target.
+    let placement = Placement::new([60.0, 20.0], std::f64::consts::FRAC_PI_6, [3.0, 4.0]);
+    let margin = Rect::from_ltrb(-4.0, -4.0, 12.0, 12.0);
+    for modes in [
+        [TileMode::Repeat, TileMode::Repeat],
+        [TileMode::Mirror, TileMode::Mirror],
+        [TileMode::Decal, TileMode::Decal],
+        [TileMode::Repeat, TileMode::Mirror],
+    ] {
+        let frame = render(
             &mut painter(&device, &queue),
             &device,
             &queue,
-            wgpu::Color::WHITE,
-            |canvas| draw_placed(canvas, texels.image(), &placement, quality, None),
+            wgpu::Color::TRANSPARENT,
+            |canvas| {
+                draw_shader(
+                    canvas,
+                    texels.image(),
+                    &placement,
+                    margin,
+                    modes,
+                    FilterQuality::High,
+                );
+            },
         );
-        let seams: Vec<(usize, [u8; 4], [u8; 4])> = tiled
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(whole.pixels.as_chunks::<4>().0)
-            .enumerate()
-            .filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
-            .map(|(index, (a, b))| (index, *a, *b))
-            .collect();
+        // A decal draws only inside the image, 24 by 32 pixels; the others fill the
+        // margin, whose edge the rectangle's coverage softens.
+        let decal = modes[0] == TileMode::Decal;
+        let (region, least) = if decal {
+            ([0.05, 0.05, 7.95, 7.95], 600)
+        } else {
+            ([-3.5, -3.5, 11.5, 11.5], 2000)
+        };
+        let (compared, differing) =
+            compare_in(&frame.pixels, &placement, region, [0.0; 4], |u, v| {
+                texels.mitchell_tiled(u, v, modes, premultiplied)
+            });
         assert!(
-            seams.is_empty(),
-            "{quality:?}: {} pixels differ from the image drawn whole: {:?}",
-            seams.len(),
-            &seams[..seams.len().min(8)]
+            compared > least,
+            "{modes:?}: the shader covers the target: {compared}"
         );
-        let drawn = whole
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|pixel| **pixel != [255, 255, 255, 255])
-            .count();
+        if decal {
+            // Beside the image the taps still reach its edge texels, and the decal mask
+            // leaves the pixel clear.
+            for beside in [[-3.5, -3.5, -0.3, 11.5], [8.3, -3.5, 11.5, 11.5]] {
+                let (outside, drawn) =
+                    compare_in(&frame.pixels, &placement, beside, [0.0; 4], |_, _| [0.0; 4]);
+                assert!(outside > 200, "{modes:?}: the margin is read: {outside}");
+                assert!(
+                    drawn.is_empty(),
+                    "{modes:?}: a decal draws outside the image: {:?}",
+                    &drawn[..drawn.len().min(8)]
+                );
+            }
+        }
         assert!(
-            drawn > 4000,
-            "{quality:?}: the image covers the target: {drawn}"
+            differing.is_empty(),
+            "{modes:?}: {} of {compared} pixels miss the tiled Mitchell oracle: {:?}",
+            differing.len(),
+            &differing[..differing.len().min(8)]
         );
     }
 }
 
-/// The tiles of an image are one entry of the cache: charged together, as many bytes as
-/// the four tiles with their aprons hold, and evicted together through the key of any one.
+/// `FilterQuality::High` at one texel per pixel keeps the bilinear read, which reads each
+/// texel centre as that texel: the cubic would weigh its neighbours by `1/18` there and
+/// soften the image's steps. An image draw and an image shader both read the texels
+/// exactly.
+///
+/// Red-check: compare the larger singular value in `magnifies_for_cubic` of `cubic.wgsl`
+/// with `1.01` instead of `0.999`, and the steps soften.
 #[test]
-fn oversized_image_tiles_are_charged_and_evicted_as_one_entry() {
+fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
     let (device, queue) = test_device_and_queue();
-    let texels = tiled_source();
-    let image = texels.image();
-    let mut painter = painter(&device, &queue);
-    painter.texture_cache_mut().set_max_side(TILED_SIDE);
-    let _frame = render(
-        &mut painter,
+    let texels = steps();
+    let placement = Placement::new([10.0, 10.0], 0.0, [1.0, 1.0]);
+    let exact = |u: f64, v: f64| premultiplied(texels.at(u.floor() as i64, v.floor() as i64));
+    let image_draw = render(
+        &mut painter(&device, &queue),
         &device,
         &queue,
-        wgpu::Color::WHITE,
+        wgpu::Color::TRANSPARENT,
         |canvas| {
             draw_placed(
                 canvas,
-                image.clone(),
-                &tiled_placement(),
-                FilterQuality::Low,
+                texels.image(),
+                &placement,
+                FilterQuality::High,
                 None,
             );
         },
     );
-    let key = TextureKey::with_options(&image, false);
-    let cache = painter.texture_cache_mut();
-    assert_eq!(cache.entries(), 1, "four tiles, one entry");
-    let tile_bytes = (18 + 4) * (18 + 4) * 4;
-    assert_eq!(
-        cache
-            .get(&key)
-            .expect("the tiled image is cached")
-            .size_bytes,
-        4 * tile_bytes
+    let shader = render(
+        &mut painter(&device, &queue),
+        &device,
+        &queue,
+        wgpu::Color::TRANSPARENT,
+        |canvas| {
+            draw_shader(
+                canvas,
+                texels.image(),
+                &placement,
+                Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                [TileMode::Clamp; 2],
+                FilterQuality::High,
+            );
+        },
     );
+    for (route, frame) in [("image draw", image_draw), ("image shader", shader)] {
+        let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], exact);
+        assert_eq!(compared, 64, "{route}: every texel is a pixel");
+        assert!(
+            differing.is_empty(),
+            "{route}: {:?}",
+            &differing[..differing.len().min(8)]
+        );
+    }
+}
+
+/// A `FilterQuality::High` draw magnified along one axis and minified along the other
+/// reads the trilinear chain, as `Medium` does, not the cubic of level zero: the gate takes
+/// the larger singular value of the pixel-to-texel map. One-texel stripes squeezed two and
+/// a half to a pixel average to grey through the chain, where level zero's taps would alias.
+///
+/// Red-check: take the smaller singular value in `magnifies_for_cubic` of `cubic.wgsl`, and
+/// `High` differs from `Medium` on both routes.
+#[test]
+fn high_quality_minified_along_one_axis_reads_as_medium() {
+    let (device, queue) = test_device_and_queue();
+    let texels = Texels::new(8, 64, |x, y| {
+        if y % 2 == 0 {
+            [255, (x * 30) as u8, 255, 255]
+        } else {
+            [0, (x * 30) as u8, 0, 255]
+        }
+    });
+    let placement = Placement::new([30.0, 20.0], 0.2, [6.0, 0.4]);
+    let draw_image = |quality| {
+        render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::TRANSPARENT,
+            |canvas| draw_placed(canvas, texels.image(), &placement, quality, None),
+        )
+    };
+    let draw_shader_at = |quality| {
+        render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::TRANSPARENT,
+            |canvas| {
+                draw_shader(
+                    canvas,
+                    texels.image(),
+                    &placement,
+                    Rect::from_xywh(0.0, 0.0, 8.0, 64.0),
+                    [TileMode::Clamp; 2],
+                    quality,
+                );
+            },
+        )
+    };
+    for (route, high, medium) in [
+        (
+            "image draw",
+            draw_image(FilterQuality::High),
+            draw_image(FilterQuality::Medium),
+        ),
+        (
+            "image shader",
+            draw_shader_at(FilterQuality::High),
+            draw_shader_at(FilterQuality::Medium),
+        ),
+    ] {
+        let drawn = medium
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count();
+        assert!(drawn > 800, "{route}: the image covers the target: {drawn}");
+        let differing = high
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(medium.pixels.as_chunks::<4>().0)
+            .filter(|(high, medium)| high.iter().zip(*medium).any(|(h, m)| h.abs_diff(*m) > 1))
+            .count();
+        assert_eq!(differing, 0, "{route}: High reads apart from Medium");
+    }
+}
+
+/// A decoded image's draws at `Medium` bind the anisotropic trilinear sampler, never the
+/// replay's linear one: an image draw through the cached batch, one under a blend whose
+/// coverage is composited apart, and an image shader. `None` binds the nearest sampler.
+///
+/// Red-check: bind `default_sampler` in place of `image_sampler` in
+/// `prepare_segment_cached_images`, `flush_coverage_run` or the batch's `BatchSampling::Image`,
+/// or `nearest_sampler` in place of the image shader's `image_sampler`, and a case fails.
+#[test]
+fn decoded_image_draws_bind_the_anisotropic_sampler() {
+    use crate::pipelines::samplers::{LINEAR, NEAREST, TRILINEAR_IMAGE, bound};
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::{BlendMode, Clip, ClipOp};
+
+    let (device, queue) = test_device_and_queue();
+    let texels = steps();
+    let placement = magnified();
+    let label = |descriptor: &wgpu::SamplerDescriptor<'static>| {
+        descriptor.label.expect("every replay sampler is labelled")
+    };
+    /// A case's name, its quality and the drawing it records.
+    type Case<'a> = (&'static str, FilterQuality, Box<dyn Fn(&mut Canvas) + 'a>);
+    let cases: [Case<'_>; 4] = [
+        (
+            "image draw",
+            FilterQuality::Medium,
+            Box::new(|canvas: &mut Canvas| {
+                draw_placed(
+                    canvas,
+                    texels.image(),
+                    &placement,
+                    FilterQuality::Medium,
+                    None,
+                );
+            }),
+        ),
+        (
+            "image draw composited apart",
+            FilterQuality::Medium,
+            Box::new(|canvas: &mut Canvas| {
+                canvas.save();
+                canvas.transform(placement.matrix);
+                canvas.clip_rrect_with(
+                    RRect::from_rect_xy(Rect::from_ltrb(0.5, 0.5, 7.5, 7.5), 2.0, 1.5),
+                    ClipOp::Intersect,
+                    Clip::AntiAlias,
+                );
+                canvas.draw_image(
+                    texels.image(),
+                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                    Some(
+                        &Paint::fill(Color::WHITE)
+                            .with_filter_quality(FilterQuality::Medium)
+                            .with_blend_mode(BlendMode::Src),
+                    ),
+                );
+                canvas.restore();
+            }),
+        ),
+        (
+            "image shader",
+            FilterQuality::Medium,
+            Box::new(|canvas: &mut Canvas| {
+                draw_shader(
+                    canvas,
+                    texels.image(),
+                    &placement,
+                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                    [TileMode::Clamp; 2],
+                    FilterQuality::Medium,
+                );
+            }),
+        ),
+        (
+            "image shader at None",
+            FilterQuality::None,
+            Box::new(|canvas: &mut Canvas| {
+                draw_shader(
+                    canvas,
+                    texels.image(),
+                    &placement,
+                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                    [TileMode::Clamp; 2],
+                    FilterQuality::None,
+                );
+            }),
+        ),
+    ];
+    for (case, quality, draw) in cases {
+        let _earlier = bound::take();
+        let frame = render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::TRANSPARENT,
+            |canvas| draw(canvas),
+        );
+        let bound = bound::take();
+        assert!(
+            frame.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
+            "{case}: the image is drawn"
+        );
+        let expected = if quality == FilterQuality::None {
+            label(&NEAREST)
+        } else {
+            label(&TRILINEAR_IMAGE)
+        };
+        assert!(bound.contains(&expected), "{case}: bound {bound:?}");
+        assert!(!bound.contains(&label(&LINEAR)), "{case}: bound {bound:?}");
+    }
+}
+
+/// `FilterQuality::High` over a `KTX2` image the sampler reads through its own levels takes
+/// the cubic of level zero where the draw magnifies, as over a decoded image.
+///
+/// Red-check: drop `with_bicubic_magnification` for the hardware-sampled read in
+/// `LoadedImage`'s sampling and the comparison fails.
+#[test]
+fn high_quality_reads_the_cubic_over_a_ktx2_image() {
+    use flui_painting::paint::{Ktx2Format, Ktx2Image};
+
+    let (device, queue) = test_device_and_queue();
+    let texels = steps();
+    let level_one = [0, 0, 255, 255].repeat(16);
+    let encoded = Ktx2Image::encode(
+        Ktx2Format::Rgba8Unorm,
+        8,
+        8,
+        &[texels.rgba.concat(), level_one],
+    )
+    .expect("a two-level RGBA8 KTX2 encodes");
+    let image = Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses");
+    let placement = magnified();
+    let frame = render(
+        &mut painter(&device, &queue),
+        &device,
+        &queue,
+        wgpu::Color::TRANSPARENT,
+        |canvas| draw_placed(canvas, image, &placement, FilterQuality::High, None),
+    );
+    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], |u, v| {
+        texels.mitchell(u, v, premultiplied)
+    });
+    assert!(compared > 2000, "the image covers the target: {compared}");
     assert!(
-        cache.get(&key.with_tile(3)).is_some(),
-        "a tile's key reaches its image's entry"
+        differing.is_empty(),
+        "{} of {compared} pixels miss the Mitchell oracle: {:?}",
+        differing.len(),
+        &differing[..differing.len().min(8)]
     );
-    assert!(cache.evict_entry(&key.with_tile(3)));
-    assert_eq!(cache.entries(), 0, "evicting one tile evicts the image");
-    assert!(cache.get(&key).is_none());
 }

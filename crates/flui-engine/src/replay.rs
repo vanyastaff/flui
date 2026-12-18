@@ -133,10 +133,10 @@ pub(super) struct GpuReplay {
 
     /// Linear sampler of composited layers, offscreen reads and 3D cards
     /// (`samplers::LINEAR`, no anisotropy).
-    pub(super) default_sampler: wgpu::Sampler,
+    pub(super) default_sampler: crate::pipelines::samplers::ReplaySampler,
     /// A decoded image's trilinear sampler, anisotropic (`samplers::TRILINEAR_IMAGE`).
-    pub(super) image_sampler: wgpu::Sampler,
-    nearest_sampler: wgpu::Sampler,
+    pub(super) image_sampler: crate::pipelines::samplers::ReplaySampler,
+    nearest_sampler: crate::pipelines::samplers::ReplaySampler,
     external_linear_sampler: wgpu::Sampler,
     // Frame-local strong leases prevent pointer reuse while bindings are cached.
     external_bindings: rustc_hash::FxHashMap<
@@ -216,7 +216,10 @@ impl GpuReplay {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let default_sampler = device.create_sampler(&crate::pipelines::samplers::LINEAR);
+        let default_sampler = crate::pipelines::samplers::ReplaySampler::new(
+            device,
+            &crate::pipelines::samplers::LINEAR,
+        );
 
         let identity_clip_entries = [crate::record::clip_table::GpuClipEntry::NONE;
             crate::record::clip_table::MAX_SEGMENT_CLIPS];
@@ -249,8 +252,14 @@ impl GpuReplay {
             unit_quad_buffer,
             unit_quad_index_buffer,
             default_sampler,
-            image_sampler: device.create_sampler(&crate::pipelines::samplers::TRILINEAR_IMAGE),
-            nearest_sampler: device.create_sampler(&crate::pipelines::samplers::NEAREST),
+            image_sampler: crate::pipelines::samplers::ReplaySampler::new(
+                device,
+                &crate::pipelines::samplers::TRILINEAR_IMAGE,
+            ),
+            nearest_sampler: crate::pipelines::samplers::ReplaySampler::new(
+                device,
+                &crate::pipelines::samplers::NEAREST,
+            ),
             external_linear_sampler: device
                 .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
             external_bindings: rustc_hash::FxHashMap::default(),
@@ -549,12 +558,12 @@ impl GpuReplay {
                         return Ok(());
                     }
                     // An image larger than the texture side is tiled only by an
-                    // image draw; the shader samples one texture.
+                    // image draw; the shader samples one texture. Reported when the
+                    // frame is finished.
                     Err(error) => {
-                        tracing::error!(
-                            target: "flui.gpu",
-                            event = "image_shader_image_not_loaded",
-                            "an image shader's image is not drawn: {error}"
+                        resources.texture_cache_mut().note_unsampled(
+                            crate::resources::texture_cache::WholeImageReader::ImageShader,
+                            error,
                         );
                         return Ok(());
                     }
@@ -698,15 +707,15 @@ impl GpuReplay {
                         img_shader.filter_quality,
                         Some(FilterQuality::Medium | FilterQuality::High)
                     ) && mip_count > 1;
-                    let bicubic = img_shader.filter_quality == Some(FilterQuality::High);
-                    let flag_bits = u32::from(use_mip_lod)
-                        | (u32::from(is_standalone) << 1)
-                        | (u32::from(is_mesh) << 2)
-                        | (u32::from(vertex_blend.is_some()) << 3)
-                        | (u32::from(bicubic) << 4)
-                        | (vertex_blend.map_or(0, |blend| {
-                            crate::shaders::blend_mode_number(blend.blend_mode())
-                        }) << 8);
+                    let flag_bits = crate::pipelines::fragment_program::ImageShaderFlags {
+                        mip_lod: use_mip_lod,
+                        standalone: is_standalone,
+                        mesh: is_mesh,
+                        bicubic: img_shader.filter_quality == Some(FilterQuality::High),
+                        vertex_blend: vertex_blend
+                            .map(|blend| crate::shaders::blend_mode_number(blend.blend_mode())),
+                    }
+                    .bits();
                     let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
                     let u = crate::pipelines::fragment_program::ImageShaderUniforms {
                         bounds: op.bounds,
@@ -727,9 +736,9 @@ impl GpuReplay {
                     };
                     let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
                     let sampler = if use_nearest {
-                        &frag_pipes.nearest_sampler
+                        frag_pipes.nearest_sampler.bind()
                     } else {
-                        &frag_pipes.linear_sampler
+                        frag_pipes.image_sampler.bind()
                     };
                     let [range_map, range_uniform] = range.entries();
                     let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -819,11 +828,18 @@ impl GpuReplay {
                             resource: u_slice.as_binding_resource(),
                         }],
                     });
+                    // Recording makes a textured mesh for an image shader only.
+                    let Some(program_geometry) = geometry.program() else {
+                        return Err(crate::error::Error::InvalidFragmentShader {
+                            label: frag.program().label().to_owned(),
+                            reason: "a fragment program draws no textured mesh".to_owned(),
+                        });
+                    };
                     let render_pipe = frag_pipes.ensure_fragment_program(
                         gpu_dev,
                         frag.program(),
                         draw_mode,
-                        geometry,
+                        program_geometry,
                     )?;
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("FLUI FragmentProgram Pass"),

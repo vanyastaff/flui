@@ -1084,18 +1084,26 @@ Six limits of `flui-engine`, each stated where the code holds it:
   level zero there (bilinear, the cubic where the draw magnifies) and alias where the draw
   minifies. A chain per tile, each level with its own apron, is not built.
 - A `KTX2` image past the texture side is refused (`image_load_failed`), not tiled: a tile of a
-  block-compressed image would need block-aligned edges and an apron of whole blocks.
+  block-compressed image would need block-aligned edges and an apron of whole blocks
+  (`a_ktx2_image_past_the_texture_side_is_refused_not_tiled`).
+- An image with a range (HDR, or a gain map) past the texture side is refused, not tiled: its
+  map is sampled at the whole image's coordinates, which a tile's do not give
+  (`a_ranged_image_past_the_texture_side_is_refused_not_tiled`). Tiling it needs the map cut
+  with each tile and the tile's offset in its uniform.
 - An image shader, a textured vertex mesh and a 3D material whose image is past the texture side
-  are refused at each draw with the `flui.gpu` events `image_shader_image_not_loaded` and
-  `material_image_not_loaded`: they sample one texture at any point, and tiling them would choose
-  a tile per fragment.
+  draw nothing, and the frame writes the `flui.gpu` event `image_shader_image_not_loaded` or
+  `material_image_not_loaded` once it is finished: they sample one texture at any point, and
+  tiling them would choose a tile per fragment.
+- A decoded image packed into an atlas page has no mip chain: `Medium` and `High` read a chain
+  only from a standalone texture, so an image drawn first at `Low` and then minified at `Medium`
+  loads a second, chained texture beside the atlas entry.
 - A vertex mesh painted with a gradient or a fragment program draws its vertex colours, or the
   paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter
   samples any shader.
 - The anisotropy of `samplers::TRILINEAR_IMAGE` is held by its descriptor
-  (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`); no readback holds
-  its pixels, since an anisotropic footprint is the adapter's to choose and has no oracle per
-  pixel.
+  (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`) and its binding by
+  `decoded_image_draws_bind_the_anisotropic_sampler`; no readback holds its pixels, since an
+  anisotropic footprint is the adapter's to choose and has no oracle per pixel.
 
 ### A glyph page keeps the size it grew to
 

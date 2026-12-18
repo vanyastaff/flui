@@ -29,6 +29,47 @@ pub(crate) struct ImageShaderUniforms {
 
 const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 160);
 
+/// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`, packed by
+/// [`Self::bits`] into the `FLAG_*` bits and the `VERTEX_BLEND_SHIFT` field the
+/// shader declares (`image_shader_flags_are_the_shaders`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImageShaderFlags {
+    /// The mip chain is read (`FLAG_MIP_LOD`).
+    pub(crate) mip_lod: bool,
+    /// The image has a texture of its own, not an atlas rectangle
+    /// (`FLAG_STANDALONE`).
+    pub(crate) standalone: bool,
+    /// A mesh's triangles are the coverage (`FLAG_MESH`).
+    pub(crate) mesh: bool,
+    /// `FilterQuality::High`: the cubic where the draw magnifies
+    /// (`FLAG_BICUBIC`).
+    pub(crate) bicubic: bool,
+    /// The `blend_mode_number` vertex colours combine with the sample by
+    /// (`FLAG_VERTEX_COLORS`, the number in bits 8 to 15).
+    pub(crate) vertex_blend: Option<u32>,
+}
+
+impl ImageShaderFlags {
+    const MIP_LOD: u32 = 1;
+    const STANDALONE: u32 = 2;
+    const MESH: u32 = 4;
+    const VERTEX_COLORS: u32 = 8;
+    const BICUBIC: u32 = 16;
+    const VERTEX_BLEND_SHIFT: u32 = 8;
+
+    /// The packed bits.
+    pub(crate) fn bits(self) -> u32 {
+        let flag = |set: bool, bit: u32| if set { bit } else { 0 };
+        flag(self.mip_lod, Self::MIP_LOD)
+            | flag(self.standalone, Self::STANDALONE)
+            | flag(self.mesh, Self::MESH)
+            | flag(self.bicubic, Self::BICUBIC)
+            | self.vertex_blend.map_or(0, |number| {
+                Self::VERTEX_COLORS | (number << Self::VERTEX_BLEND_SHIFT)
+            })
+    }
+}
+
 const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
 
 /// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4208 bytes).
@@ -73,7 +114,36 @@ pub(crate) enum ShaderGeometryKind {
     TexturedMesh,
 }
 
+/// What a fragment program's pipeline draws: a program has no textured-mesh
+/// entry, so a textured mesh samples an image shader only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ProgramGeometry {
+    /// Six vertices of the bounds (`vs_main`).
+    Quad,
+    /// Positions in the bounds (`vs_mesh`).
+    Mesh,
+}
+
+impl ProgramGeometry {
+    const fn kind(self) -> ShaderGeometryKind {
+        match self {
+            Self::Quad => ShaderGeometryKind::Quad,
+            Self::Mesh => ShaderGeometryKind::Mesh,
+        }
+    }
+}
+
 impl ShaderGeometryKind {
+    /// The geometry a fragment program draws this as: `None` for a textured
+    /// mesh, which no program reads.
+    pub(crate) const fn program(self) -> Option<ProgramGeometry> {
+        match self {
+            Self::Quad => Some(ProgramGeometry::Quad),
+            Self::Mesh => Some(ProgramGeometry::Mesh),
+            Self::TexturedMesh => None,
+        }
+    }
+
     const fn entry_point(self) -> &'static str {
         match self {
             Self::Quad => "vs_main",
@@ -114,12 +184,14 @@ pub(crate) struct FragmentProgramPipelines {
     image_shader_pipe_layout: wgpu::PipelineLayout,
     image_shader_module: wgpu::ShaderModule,
     image_shader_pipelines: FxHashMap<(BlendMode, ShaderGeometryKind), wgpu::RenderPipeline>,
-    pub(crate) linear_sampler: wgpu::Sampler,
-    pub(crate) nearest_sampler: wgpu::Sampler,
+    /// The sampler of a filtered image shader: [`super::samplers::TRILINEAR_IMAGE`],
+    /// trilinear with anisotropy, as an image draw's.
+    pub(crate) image_sampler: super::samplers::ReplaySampler,
+    pub(crate) nearest_sampler: super::samplers::ReplaySampler,
 
     pub(crate) host_layout: wgpu::BindGroupLayout,
     host_pipe_layout: wgpu::PipelineLayout,
-    fragment_pipelines: FxHashMap<(u64, BlendMode, ShaderGeometryKind), CachedFragmentPipeline>,
+    fragment_pipelines: FxHashMap<(u64, BlendMode, ProgramGeometry), CachedFragmentPipeline>,
     access_serial: u64,
 }
 
@@ -203,8 +275,10 @@ impl FragmentProgramPipelines {
             image_shader_pipelines.insert((mode, ShaderGeometryKind::Quad), pipe);
         }
 
-        let linear_sampler = device.create_sampler(&super::samplers::TRILINEAR_IMAGE);
-        let nearest_sampler = device.create_sampler(&super::samplers::NEAREST);
+        let image_sampler =
+            super::samplers::ReplaySampler::new(device, &super::samplers::TRILINEAR_IMAGE);
+        let nearest_sampler =
+            super::samplers::ReplaySampler::new(device, &super::samplers::NEAREST);
 
         let host_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI FragmentProgram Bind Group Layout"),
@@ -238,7 +312,7 @@ impl FragmentProgramPipelines {
             image_shader_pipe_layout,
             image_shader_module,
             image_shader_pipelines,
-            linear_sampler,
+            image_sampler,
             nearest_sampler,
             host_layout,
             host_pipe_layout,
@@ -316,8 +390,7 @@ impl FragmentProgramPipelines {
     }
 
     /// Validate `program` with `naga` and ensure its `RenderPipeline` for
-    /// `(mode, geometry)`. A program has no textured-mesh entry: a textured mesh
-    /// samples an image shader only.
+    /// `(mode, geometry)`.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -331,13 +404,8 @@ impl FragmentProgramPipelines {
         gpu: PipelineDevice<'_>,
         program: &FragmentProgram,
         mode: BlendMode,
-        geometry: ShaderGeometryKind,
+        geometry: ProgramGeometry,
     ) -> Result<&wgpu::RenderPipeline> {
-        debug_assert_ne!(
-            geometry,
-            ShaderGeometryKind::TexturedMesh,
-            "BUG: a textured mesh samples an image shader only"
-        );
         self.access_serial = self.access_serial.saturating_add(1);
         let serial = self.access_serial;
         let key = (program.id().get(), mode, geometry);
@@ -373,7 +441,7 @@ impl FragmentProgramPipelines {
                 &shader,
                 self.surface_format,
                 mode,
-                geometry,
+                geometry.kind(),
             );
             self.fragment_pipelines.insert(
                 key,
@@ -417,7 +485,7 @@ impl FragmentProgramPipelines {
             image_shader_layout: _,
             image_shader_pipe_layout: _,
             image_shader_module: _,
-            linear_sampler: _,
+            image_sampler: _,
             nearest_sampler: _,
             host_layout: _,
             host_pipe_layout: _,
@@ -530,8 +598,61 @@ mod tests {
 
     use flui_painting::paint::{BlendMode, FragmentProgram};
 
-    use super::{FragmentProgramPipelines, MAX_FRAGMENT_PIPELINES, ShaderGeometryKind};
+    use super::{
+        FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES, ProgramGeometry,
+    };
     use crate::pipelines::{PipelineDevice, set::PipelineSet};
+
+    /// The value of `const name: u32 = <value>u;` in `source`.
+    fn wgsl_u32_const(source: &str, name: &str) -> u32 {
+        let declaration = format!("const {name}: u32 = ");
+        source
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(declaration.as_str()))
+            .and_then(|value| {
+                value
+                    .trim_end_matches(';')
+                    .trim_end_matches('u')
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("the shader declares {name}"))
+    }
+
+    /// Each bit [`ImageShaderFlags::bits`] packs is the one `image_shader.wgsl`
+    /// reads under its name.
+    #[test]
+    fn image_shader_flags_are_the_shaders() {
+        let shader = include_str!("../shaders/image_shader.wgsl");
+        for (name, value) in [
+            ("FLAG_MIP_LOD", ImageShaderFlags::MIP_LOD),
+            ("FLAG_STANDALONE", ImageShaderFlags::STANDALONE),
+            ("FLAG_MESH", ImageShaderFlags::MESH),
+            ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
+            ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
+            ("VERTEX_BLEND_SHIFT", ImageShaderFlags::VERTEX_BLEND_SHIFT),
+        ] {
+            assert_eq!(wgsl_u32_const(shader, name), value, "{name}");
+        }
+        let every = ImageShaderFlags {
+            mip_lod: true,
+            standalone: true,
+            mesh: true,
+            bicubic: true,
+            vertex_blend: Some(13),
+        };
+        assert_eq!(every.bits(), 1 | 2 | 4 | 8 | 16 | (13 << 8));
+        assert_eq!(ImageShaderFlags::default().bits(), 0);
+        assert_eq!(
+            ImageShaderFlags {
+                vertex_blend: Some(0),
+                ..ImageShaderFlags::default()
+            }
+            .bits(),
+            8,
+            "a vertex blend numbered 0 still sets the colours bit"
+        );
+    }
 
     #[test]
     fn fragment_program_cache_evicts_least_recently_used_and_counts_builds() {
@@ -565,19 +686,14 @@ mod tests {
 
         for p in &programs[..MAX_FRAGMENT_PIPELINES] {
             cache
-                .ensure_fragment_program(gpu, p, BlendMode::SrcOver, ShaderGeometryKind::Quad)
+                .ensure_fragment_program(gpu, p, BlendMode::SrcOver, ProgramGeometry::Quad)
                 .unwrap();
         }
         assert_eq!(builds.replace(0) as usize, MAX_FRAGMENT_PIPELINES);
 
         // Touch program 0 so program 1 becomes LRU.
         cache
-            .ensure_fragment_program(
-                gpu,
-                &programs[0],
-                BlendMode::SrcOver,
-                ShaderGeometryKind::Quad,
-            )
+            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, ProgramGeometry::Quad)
             .unwrap();
         assert_eq!(builds.replace(0), 0);
 
@@ -587,7 +703,7 @@ mod tests {
                 gpu,
                 &programs[MAX_FRAGMENT_PIPELINES],
                 BlendMode::SrcOver,
-                ShaderGeometryKind::Quad,
+                ProgramGeometry::Quad,
             )
             .unwrap();
         assert_eq!(builds.replace(0), 1);
@@ -595,20 +711,10 @@ mod tests {
 
         // Program 0 and program 2..128 must still hit without rebuilding!
         cache
-            .ensure_fragment_program(
-                gpu,
-                &programs[0],
-                BlendMode::SrcOver,
-                ShaderGeometryKind::Quad,
-            )
+            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, ProgramGeometry::Quad)
             .unwrap();
         cache
-            .ensure_fragment_program(
-                gpu,
-                &programs[2],
-                BlendMode::SrcOver,
-                ShaderGeometryKind::Quad,
-            )
+            .ensure_fragment_program(gpu, &programs[2], BlendMode::SrcOver, ProgramGeometry::Quad)
             .unwrap();
         assert_eq!(builds.replace(0), 0);
         let _ = Arc::strong_count(&device);

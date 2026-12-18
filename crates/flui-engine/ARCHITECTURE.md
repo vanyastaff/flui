@@ -754,20 +754,26 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   same rule over its tile modes. Straight-alpha linear sampling premultiplies four texel loads
   before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
   sources use the hardware sampler; composited layers, offscreen reads and 3D cards bind
-  `samplers::LINEAR`, without anisotropy.
-- **Images past the texture side tile.** A decoded image wider or taller than the device's texture
-  side is one cache entry of tiles with a two-texel apron of their neighbours' texels
-  (`TileGrid`); an image draw cuts each quad at the fractions of its source a tile holds and binds
-  each tile by its `TextureKey` (`oversized_image_tiles_without_seams`). The tiles have one level.
-  An image shader, a textured mesh or a 3D material of such an image is refused with an event at
-  each draw (`image_shader_image_not_loaded`, `material_image_not_loaded`). The colour contract is extended-range sRGB encoding blended in
-  encoded space: an image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8
-  atlas (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a
-  downsample pipeline of its own, built by the first wide image that takes one, so an adapter that
-  cannot render `Rgba16Float` never builds it (`a_wide_image_with_a_mip_chain_keeps_its_range`).
-  sRGB views, linear-light and HDR inputs are refused. A CPU frame of an external texture is
-  RGBA8: an `Rgba16Float` frame is refused with `UnsupportedFormat`
+  `samplers::LINEAR`, without anisotropy (`decoded_image_draws_bind_the_anisotropic_sampler`).
+  The colour contract is extended-range sRGB encoding blended in encoded space: an image wider
+  than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8 atlas (ADR-0470 §3,
+  `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a downsample pipeline of
+  its own, built by the first wide image that takes one, so an adapter that cannot render
+  `Rgba16Float` never builds it (`a_wide_image_with_a_mip_chain_keeps_its_range`). sRGB views,
+  linear-light and HDR inputs are refused. A CPU frame of an external texture is RGBA8: an
+  `Rgba16Float` frame is refused with `UnsupportedFormat`
   (`a_float_frame_is_refused_and_keeps_the_previous_image`).
+- **Images past the texture side tile** (`resources/texture_cache/tiles.rs`). A decoded SDR image
+  wider or taller than the device's texture side is one cache entry of tiles with a two-texel
+  apron of their neighbours' texels (`TileGrid`); every image draw route cuts each quad at the
+  fractions of its source a tile holds and binds each tile by its `TextureKey`, the isolated
+  coverage path included (`oversized_image_tiles_without_seams`,
+  `every_image_route_draws_a_tiled_image_as_the_whole`). The tiles have one level. An image with
+  a range and a `KTX2` image are not tiled and are refused past the side. An image shader, a
+  textured mesh or a 3D material of an image past the side draws nothing, and the frame writes an
+  event for it once it is finished (`image_shader_image_not_loaded`,
+  `material_image_not_loaded`): a subscriber is user code, and none runs while a pass is
+  recorded.
 - **An image's range** (ADR-0477 §2). Every 2D shader that samples an `Image` (the texture draws,
   their image-filter and isolation variants, and the image shader) reads it through
   `image_sample` in `shaders/include/image_sample.wgsl`, on every sampling path: nearest,

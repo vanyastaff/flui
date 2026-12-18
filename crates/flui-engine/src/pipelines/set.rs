@@ -223,7 +223,7 @@ impl PipelineSet {
             gpu,
             program,
             BlendMode::SrcOver,
-            crate::pipelines::fragment_program::ShaderGeometryKind::Quad,
+            crate::pipelines::fragment_program::ProgramGeometry::Quad,
         )?;
         Ok(())
     }

@@ -1349,10 +1349,7 @@ impl DrawBatcher {
             flui_painting::paint::VertexMode::Triangles => indices.len() - indices.len() % 3,
             flui_painting::paint::VertexMode::TriangleStrip
             | flui_painting::paint::VertexMode::TriangleFan => {
-                match (indices.len() - 2).checked_mul(3) {
-                    Some(len) => len,
-                    None => usize::MAX,
-                }
+                (indices.len() - 2).saturating_mul(3)
             }
         };
         if list_len == 0
@@ -1383,17 +1380,14 @@ impl DrawBatcher {
             .map(|shader| shader.unwrap_color_space().0)
             && image_shader.image.is_some()
         {
-            Self::draw_textured_vertices(
-                target,
-                state,
+            let mesh = TexturedMesh {
                 vertices,
                 colors,
-                tex_coords.unwrap_or(vertices),
-                &self.scratch_indices,
+                shader_points: tex_coords.unwrap_or(vertices),
+                indices: &self.scratch_indices,
                 blend_mode,
-                paint,
-                image_shader,
-            );
+            };
+            Self::draw_textured_vertices(target, state, mesh, paint, image_shader);
             return;
         }
 
@@ -1434,22 +1428,20 @@ impl DrawBatcher {
     /// mesh's bounds: each vertex carries its unit position in the bounds, the point
     /// `shader_points` names for it relative to the bounds' origin, and its colour
     /// premultiplied, which `blend_mode` combines with the sample.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the record target, its state, the validated mesh streams and the paint each \
-                  feed the one shader fill"
-    )]
     fn draw_textured_vertices(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        vertices: &[Point<f64>],
-        colors: Option<&[Color]>,
-        shader_points: &[Point<f64>],
-        indices: &[u32],
-        blend_mode: flui_painting::paint::VertexBlendMode,
+        mesh: TexturedMesh<'_>,
         paint: &Paint,
         image_shader: &flui_painting::paint::ImageShader,
     ) {
+        let TexturedMesh {
+            vertices,
+            colors,
+            shader_points,
+            indices,
+            blend_mode,
+        } = mesh;
         let [mut left, mut top, mut right, mut bottom] = [
             f64::INFINITY,
             f64::INFINITY,
@@ -1461,6 +1453,15 @@ impl DrawBatcher {
             top = top.min(point.y);
             right = right.max(point.x);
             bottom = bottom.max(point.y);
+        }
+        // Each sample point is published as an `f32` offset from the bounds' origin:
+        // a finite `f64` past `f32::MAX` there is dropped as a non-finite one is.
+        let narrows = |offset: f64| (offset as f32).is_finite();
+        if !shader_points
+            .iter()
+            .all(|point| narrows(point.x - left) && narrows(point.y - top))
+        {
+            return;
         }
         let bounds = Rect::from_ltrb(left, top, right, bottom);
         let payload = crate::record::command_ir::ShaderFillPayload::Image(image_shader.clone());
@@ -1502,7 +1503,7 @@ impl DrawBatcher {
                         color,
                     }
                 })
-                .collect();
+                .collect::<Vec<TexturedMeshVertex>>();
             Some((
                 [0.0; 4],
                 [0.0; 4],
@@ -1517,6 +1518,18 @@ impl DrawBatcher {
 }
 
 // ─── Module-level helpers ─────────────────────────────────────────────────────
+
+/// The validated streams of a mesh an image shader paints: its positions, its
+/// colours if any, the point each vertex samples, its triangle list and how a
+/// colour combines with the sample.
+#[derive(Clone, Copy)]
+struct TexturedMesh<'a> {
+    vertices: &'a [Point<f64>],
+    colors: Option<&'a [Color]>,
+    shader_points: &'a [Point<f64>],
+    indices: &'a [u32],
+    blend_mode: flui_painting::paint::VertexBlendMode,
+}
 
 /// Appends to `list` the triangle list `indices` stand for under `mode`: a list
 /// keeps its whole triangles, a strip's `k`-th triangle is `(i[k], i[k+1], i[k+2])`

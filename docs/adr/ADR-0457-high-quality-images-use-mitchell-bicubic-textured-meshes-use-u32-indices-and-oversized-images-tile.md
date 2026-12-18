@@ -104,7 +104,10 @@ Targets, each held by a test in Confirmation:
   Mitchell-Netravali filter (`B = C = 1/3`) of level zero where it magnifies along both.
 - The cubic is a bit of the instance's source mode (`SOURCE_BICUBIC` in `texture_instanced.wgsl`,
   `TextureInstance::with_bicubic_magnification`) and a flag of the image shader's uniforms
-  (`FLAG_BICUBIC` in `image_shader.wgsl`): no pipeline and no pass is added. Its sixteen taps go
+  (`FLAG_BICUBIC` in `image_shader.wgsl`, packed by `ImageShaderFlags`): no pipeline and no pass
+  is added. Both shaders gate it by `magnifies_for_cubic` of `cubic.wgsl`, the larger singular
+  value of the pixel-to-texel map below `0.999`, so a draw at one texel per pixel keeps the
+  bilinear read. Its sixteen taps go
   through `load_filtered_premultiplied_texel`, which clamps each to the image's texels in its atlas
   page or tile and runs the image's colour filter on it; the sum is clamped alpha first, then rgb to
   `0..=alpha` (`clamp_premultiplied`). The image shader's taps follow its tile modes, a decal tap
@@ -139,19 +142,27 @@ Targets, each held by a test in Confirmation:
 
 ### §3. Apron-padded tiles for oversized images
 
-- A decoded image wider or taller than the cache's texture side (`max_texture_dimension_2d`, or a
-  lower side a test sets) is uploaded by `TextureCache::load_tiled_image` as a grid of tiles of
-  `side - 4` texels, each with a two-texel apron (`TILE_APRON`): an inner edge's apron holds the
-  neighbouring tile's texels, an image edge's repeats the edge texel. The tiles carry one level.
+- A decoded SDR image wider or taller than the cache's texture side (`max_texture_dimension_2d`,
+  or a lower side a test sets) is uploaded by `TextureCache::load_tiled_image` as a grid of tiles
+  of `side - 4` texels, each with a two-texel apron (`TILE_APRON`, `resources/texture_cache/tiles.rs`):
+  an inner edge's apron holds the neighbouring tile's texels, an image edge's repeats the edge
+  texel. The tiles carry one level.
 - The tiles are one cache entry, charged as the sum of their bytes and evicted together; a draw's
-  `TextureKey` names its tile, so each tile binds and batches as a texture of its own.
+  `TextureKey` names its tile, so each tile binds and batches as a texture of its own on every
+  replay path, the isolated coverage of a blend that must not fold included.
 - An image draw (`draw_image`, a region, a repeat, a nine-slice, an atlas) cuts each quad at the
   fractions of its source a tile holds, and maps each part's UV into its tile's inner region, so
   the bilinear and cubic taps near a seam read the apron.
-- `load_image_with_options` answers `TextureLoadError::Oversized` for such an image, before any
-  lookup: an image shader and a textured mesh report it with the `flui.gpu` event
-  `image_shader_image_not_loaded`, a 3D material with `material_image_not_loaded`, at each draw. A
-  `KTX2` image past the side is refused as before.
+- An image with a range other than SDR (ADR-0477) is not tiled: its gain map and parameters are
+  sampled at the whole image's coordinates, which a tile's UV does not give. Past the side its
+  upload is refused as too large, as a `KTX2` image's is
+  ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
+- `load_image_with_options` answers `TextureLoadError::Oversized` for a tiled image, before any
+  lookup: an image shader, a textured mesh and a 3D material draw nothing and note it in the
+  cache, and the painter writes the `flui.gpu` event `image_shader_image_not_loaded` or
+  `material_image_not_loaded` last in `finish_frame`, once the frame's state is committed: a
+  subscriber is user code, and a panic of it mid-recording would drop the encoder that holds the
+  frame's mip chains.
 
 ## Consequences
 
@@ -171,21 +182,37 @@ Targets, each held by a test in Confirmation:
 - `flui-engine`:
   - `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
     `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
-    `bicubic_weights_premultiplied_taps_at_a_transparent_edge` and
-    `image_shader_high_quality_matches_mitchell_weights` (`painter/tests/image_sampling.rs`):
+    `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
+    `image_shader_high_quality_matches_mitchell_weights`,
+    `image_shader_cubic_taps_follow_the_tile_modes`,
+    `high_quality_at_one_texel_per_pixel_reads_the_texels`,
+    `high_quality_minified_along_one_axis_reads_as_medium` and
+    `high_quality_reads_the_cubic_over_a_ktx2_image` (`painter/tests/image_sampling.rs`):
     readbacks under a rotation and a scale that differs per axis against the Mitchell kernel
     computed in `f64`.
   - `trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`
-    (`pipelines/samplers.rs`).
+    (`pipelines/samplers.rs`), `decoded_image_draws_bind_the_anisotropic_sampler`
+    (`painter/tests/image_sampling.rs`) and `image_shader_flags_are_the_shaders`
+    (`pipelines/fragment_program.rs`).
   - `textured_vertex_mesh_above_65536_vertices_samples_image`,
-    `vertex_modes_draw_as_their_triangle_lists`, `vertex_blend_mode_combines_colours_with_the_shader`
-    and `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`
-    (`painter/tests/textured_vertices.rs`).
+    `vertex_modes_draw_as_their_triangle_lists`,
+    `vertex_blend_mode_combines_colours_with_the_shader` (every `VertexBlendMode`),
+    `a_mesh_without_colours_draws_the_sample`,
+    `a_mesh_without_texture_coordinates_samples_at_its_positions`,
+    `a_textured_mesh_under_a_transform_samples_its_own_coordinates`,
+    `a_texture_coordinate_past_f32_drops_the_mesh`,
+    `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`,
+    `a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working` and
+    `a_material_image_past_the_texture_side_is_reported` (`painter/tests/textured_vertices.rs`).
   - `a_vertex_index_past_the_vertex_count_is_refused_at_recording`,
     `a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built` and
     `vertex_modes_expand_to_their_triangle_lists` (`record/batches/paths.rs`).
-  - `oversized_image_tiles_without_seams` and
-    `oversized_image_tiles_are_charged_and_evicted_as_one_entry`
-    (`painter/tests/image_sampling.rs`).
+  - `oversized_image_tiles_without_seams`,
+    `a_region_of_a_tiled_image_reads_as_the_region_of_the_whole`,
+    `every_image_route_draws_a_tiled_image_as_the_whole`,
+    `a_tiled_image_under_an_isolated_coverage_blend_draws_each_tile`,
+    `oversized_image_tiles_are_charged_and_evicted_as_one_entry`,
+    `a_ktx2_image_past_the_texture_side_is_refused_not_tiled` and
+    `a_ranged_image_past_the_texture_side_is_refused_not_tiled` (`painter/tests/image_tiles.rs`).
 - `flui-painting`: `two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints`;
   `FilterQuality`'s documents state the engine's behaviour.
