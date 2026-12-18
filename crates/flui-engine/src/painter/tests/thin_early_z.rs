@@ -54,7 +54,7 @@ fn a_thin_circle_beside_a_square_takes_the_compact_circle_shader() {
         painter.restore();
         square(painter, 2.0);
     });
-    assert!(circle, "the circle is drawn by circle_compact_z.wgsl");
+    assert!(circle, "the circle is drawn by the compact circle shader");
 }
 
 /// A box off the grid is an instance whose translate is its device origin,
@@ -85,10 +85,10 @@ fn a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader() 
     });
     assert!(
         rounded,
-        "the box beside three squares is drawn by rect_rounded_z.wgsl"
+        "the box beside three squares is drawn by the compact rounded shader"
     );
     let (alone, (rounded, _)) = render(thin_box);
-    assert!(!rounded, "the box alone is drawn by rect_instanced.wgsl");
+    assert!(!rounded, "the box alone is drawn by the rect instance shader");
     for y in 0..26 {
         for x in 0..2 {
             let at = (y * 64 + x) * 4;
