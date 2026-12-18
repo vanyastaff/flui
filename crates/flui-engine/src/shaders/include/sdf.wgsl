@@ -93,9 +93,8 @@ fn ellipseQuadrantField(q: vec2<f32>, r: vec2<f32>) -> vec3<f32> {
 /// or outside it. The point `r * t` is found by three steps of Chatfield's
 /// trig-free iteration ("A Simple Method for Distance to Ellipse", 2017), each
 /// of which moves `t` along the ellipse's circle of curvature at the current
-/// point. Against the exact distance in `f64`, the point is within 0.03 units
-/// of it for semi-axes up to 50:1 and within 0.18 units at 200:1, at every `q`
-/// within 12 units of the curve.
+/// point. `elliptical_stroke_readback.rs` holds the edges drawn from it
+/// against the exact ellipse, for semi-axes up to 31:1.
 fn ellipseNearestPoint(q: vec2<f32>, r: vec2<f32>) -> vec2<f32> {
     // The centre of curvature at `r * t` is `evolute * t^3`.
     let evolute = (r.x * r.x - r.y * r.y) * vec2<f32>(1.0 / r.x, -1.0 / r.y);
@@ -132,8 +131,8 @@ fn ellipseNormal(on: vec2<f32>, r: vec2<f32>) -> vec2<f32> {
 /// tangent at the better of two points: the nearest point of the ellipse to
 /// `p` clamped into the radius box, and the arc's point level with `p`. A
 /// tangent away from the nearest one moves the distance by the square of its
-/// angle: within 0.03 units against the least over every tangent in `f64`,
-/// for semi-axes up to 30:1.
+/// angle; the stroke readback of `elliptical_stroke_readback.rs` holds the
+/// inner edge this draws past a corner 5 by 24.
 fn ellipticalCorner(
     field: vec3<f32>,
     p: vec2<f32>,
@@ -143,8 +142,9 @@ fn ellipticalCorner(
 ) -> vec3<f32> {
     let q = csgn * p - b + r;
     var corner = field;
-    // A branch on the point's corner: no derivative is taken here, and a
-    // point level with no radius box pays nothing.
+    // A branch on the point's corner, so a point level with no radius box
+    // pays nothing. It is per fragment: every shader that evaluates this
+    // field takes its derivatives before it (`ScreenDerivatives`).
     if (all(r > vec2<f32>(0.0)) && any(q > vec2<f32>(0.0))) {
         let nearest = ellipseNearestPoint(max(q, vec2<f32>(1e-20)), r);
         let nearest_normal = ellipseNormal(nearest, r);
@@ -215,10 +215,27 @@ fn concentricBand(d: f32, width: f32) -> f32 {
     return select(d, abs(d + half_width) - half_width, width > 0.0);
 }
 
-/// Local units per device pixel along `normal` at `p`: the length of the
-/// screen gradient of a distance whose gradient is `normal`.
-fn normalPixel(p: vec2<f32>, normal: vec2<f32>) -> f32 {
-    return length(vec2<f32>(dot(normal, dpdx(p)), dot(normal, dpdy(p))));
+/// The screen derivatives `dpdx(p)` and `dpdy(p)` of a local position `p`.
+/// WebGPU's uniformity analysis (Tint, in every browser) admits a derivative
+/// only in uniform control flow, and a field that branches per fragment
+/// (`ellipticalCorner`, `sdRoundedSuperellipse`) or a clip that may discard
+/// (`clipAlpha`) can precede the coverage that reads it. A shader takes these
+/// first, before its first branch on a per-fragment value, and every coverage
+/// below reads them instead of taking a derivative of its own.
+struct ScreenDerivatives {
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+}
+
+fn screenDerivatives(p: vec2<f32>) -> ScreenDerivatives {
+    return ScreenDerivatives(dpdx(p), dpdy(p));
+}
+
+/// Local units per device pixel along `normal`: the length of the screen
+/// gradient of a distance whose gradient is `normal`, at the position whose
+/// screen derivatives are `derivatives`.
+fn normalPixel(derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
+    return length(vec2<f32>(dot(normal, derivatives.dx), dot(normal, derivatives.dy)));
 }
 
 /// The smoothstep edge one device pixel (`pixel` local units) wide, centred
@@ -228,8 +245,8 @@ fn edgeCoverage(dist: f32, pixel: f32) -> f32 {
     return 1.0 - smoothstep(-edge_width, edge_width, dist);
 }
 
-fn sdfToAlpha(dist: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
-    return edgeCoverage(dist, normalPixel(p, normal));
+fn sdfToAlpha(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
+    return edgeCoverage(dist, normalPixel(derivatives, normal));
 }
 
 /// The length of the span `|x| <= width / 2` inside the pixel whose centre is
@@ -284,10 +301,17 @@ struct SubpixelShape {
 /// under a rotation. The edges `p.x = ±half.x` lie `2 * half.x / |grad p.x|`
 /// device pixels apart under any affine map, so the shape's own axes measure
 /// it whatever the rotation, skew or scale. A circle is the unit box of its
-/// unit coordinates; its grown axes make an ellipse.
-fn subpixelShape(p: vec2<f32>, half: vec2<f32>, area: f32, round: bool) -> SubpixelShape {
-    let jx = dpdx(p);
-    let jy = dpdy(p);
+/// unit coordinates; its grown axes make an ellipse. `derivatives` are
+/// `p`'s (`screenDerivatives`).
+fn subpixelShape(
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+    half: vec2<f32>,
+    area: f32,
+    round: bool,
+) -> SubpixelShape {
+    let jx = derivatives.dx;
+    let jy = derivatives.dy;
     let pixel = vec2<f32>(length(vec2<f32>(jx.x, jy.x)), length(vec2<f32>(jx.y, jy.y)));
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
@@ -350,8 +374,9 @@ fn roundedBoxArea(half: vec2<f32>, r: vec4<f32>, superellipse: bool) -> f32 {
 /// `2 + width` device pixels across: the recorder sends a smaller one to the
 /// tessellated route (`band_sides_stay_apart`, `record/batches/bands.rs`). A
 /// band at least one device pixel wide is the `concentricBand` of `d`.
-fn bandCoverage(d: f32, width: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
-    let pixel = normalPixel(p, normal);
+/// `derivatives` are those of the position `d` is measured at.
+fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
+    let pixel = normalPixel(derivatives, normal);
     let band = width > 0.0;
     let drawn = max(width, pixel);
     let ink = select(d, abs(d + width * 0.5) - drawn * 0.5, band);
@@ -364,7 +389,7 @@ fn bandCoverage(d: f32, width: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
 /// oval is thinner than a device pixel it is drawn as `subpixelShape`
 /// describes; its grown axes make an ellipse in unit space.
 fn ovalCoverage(unit: vec2<f32>) -> f32 {
-    let shape = subpixelShape(unit, vec2<f32>(1.0), UNIT_DISC_AREA, true);
+    let shape = subpixelShape(unit, screenDerivatives(unit), vec2<f32>(1.0), UNIT_DISC_AREA, true);
     let d = length(unit / shape.grown) - 1.0;
     let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
     return subpixelCoverage(shape, 1.0 - smoothstep(-aa, aa, d));
@@ -372,15 +397,18 @@ fn ovalCoverage(unit: vec2<f32>) -> f32 {
 
 /// Coverage at `p` of the box of half size `half` whose corners are the
 /// ellipses `(rx[i], ry[i])` (`ellipticalRoundedBoxField`), drawn as
-/// `subpixelShape` describes where it is thinner than a device pixel.
+/// `subpixelShape` describes where it is thinner than a device pixel. It
+/// takes no derivative, `p`'s are `derivatives`, so a shader may evaluate it
+/// after its clip.
 fn ellipticalRoundedBoxCoverage(
     p: vec2<f32>,
+    derivatives: ScreenDerivatives,
     half: vec2<f32>,
     rx: vec4<f32>,
     ry: vec4<f32>,
 ) -> f32 {
     let area = 4.0 * half.x * half.y - CIRCLE_CORNER_CUT * dot(rx, ry);
-    let shape = subpixelShape(p, half, area, false);
+    let shape = subpixelShape(p, derivatives, half, area, false);
     let field = ellipticalRoundedBoxField(p, shape.grown, rx, ry);
-    return subpixelCoverage(shape, sdfToAlpha(field.x, p, field.yz));
+    return subpixelCoverage(shape, sdfToAlpha(field.x, derivatives, field.yz));
 }

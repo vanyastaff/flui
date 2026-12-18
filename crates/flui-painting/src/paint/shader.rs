@@ -724,6 +724,8 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "RECT_FLAG_ALIASED"
             | "RECT_FLAG_SUPERELLIPSE"
             | "sdfToAlpha"
+            | "ScreenDerivatives"
+            | "screenDerivatives"
             | "normalPixel"
             | "edgeCoverage"
             | "spanInPixel"

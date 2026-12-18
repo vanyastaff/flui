@@ -52,8 +52,10 @@ impl DrawBatcher {
     /// the stroke is recorded only when the four fitted insets are one width.
     /// Off the grid, a stroke thinner than a pixel in a box too small for its
     /// two sides to stay apart is not recorded ([`band_sides_stay_apart`]).
-    /// `false` for those, or when the corners are circular, so the caller
-    /// keeps its route.
+    /// `false` for those, when the corners are circular, when the box has no
+    /// area, and when the width the instance would carry is zero in `f32`, so
+    /// the caller keeps its route. A box with a coordinate that is not finite
+    /// draws nothing, as its fill draws nothing, and records no error: `true`.
     pub(super) fn try_record_elliptical_stroke(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -62,6 +64,16 @@ impl DrawBatcher {
         paint: &Paint,
     ) -> bool {
         let rrect = rrect.normalized();
+        // A coordinate that is not finite places no contour, and the
+        // tessellator asserts on the path it would make of it.
+        if !rrect.rect.is_finite() {
+            return true;
+        }
+        // An inverted box has no contour to centre the stroke on; the
+        // tessellated route strokes the path it makes of it.
+        if !(rrect.rect.width() > 0.0 && rrect.rect.height() > 0.0) {
+            return false;
+        }
         let corners = [
             rrect.top_left,
             rrect.top_right,
@@ -118,8 +130,10 @@ impl DrawBatcher {
                 (placed, 1.0, width)
             }
         };
+        // A width that fitting or the cast took to zero is the shader's fill
+        // (`stroke_width` 0 fills the box), not a stroke.
         let stroke_units = stroke_units as f32;
-        if !stroke_units.is_finite() {
+        if !(stroke_units.is_finite() && stroke_units > 0.0) {
             return false;
         }
         let placed = if paint.anti_alias {
@@ -137,7 +151,8 @@ impl DrawBatcher {
     /// whose bounds went through the grid as `placed`, as one instance whose
     /// hole is `inner`. Its corners are read as the tessellated ring reads
     /// them: each shape normalized on its placed rectangle. `false` when
-    /// either shape has no area or `inner` does not provably nest in `outer`
+    /// either shape has no area or a coordinate that is not finite, or `inner`
+    /// does not provably nest in `outer`
     /// (`rrect_strictly_nests`), whose difference the tessellated route cuts.
     pub(super) fn try_record_elliptical_ring(
         target: &mut RecordTarget<'_>,
@@ -158,7 +173,8 @@ impl DrawBatcher {
             rect: inner_rect,
             ..inner
         });
-        let has_area = |shape: &RRect| shape.width() > 0.0 && shape.height() > 0.0;
+        let has_area =
+            |shape: &RRect| shape.rect.is_finite() && shape.width() > 0.0 && shape.height() > 0.0;
         if !(has_area(&outer) && has_area(&inner) && rrect_strictly_nests(&outer, &inner)) {
             return false;
         }

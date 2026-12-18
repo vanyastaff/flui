@@ -106,8 +106,10 @@ A stroke is the band half its width out of the contour, drawn as a band is (`ban
 off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart keeps
 the tessellated route (`band_sides_stay_apart`). A ring is its box's coverage less its hole's,
 each box drawn as `subpixelShape` describes where it is thinner than a pixel. The instance grows to
-148 bytes for the hole's insets and radii and the stroke's width. Every other ring and stroke
-keeps its route. Shadows keep their own pipeline
+148 bytes for the hole's insets and radii and the stroke's width. The stroke of an inverted box,
+and a stroke whose width grid fitting or the cast to `f32` takes to zero, keep the tessellated
+route, as does every other ring and stroke; the stroke of a box with a coordinate that is not
+finite draws nothing, as its fill does. Shadows keep their own pipeline
 ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)).
 A circle or oval is a rounded box whose radius is half its side and draws through the same
 instance; it is listed in [`docs/gaps.md`](../gaps.md) until built.
@@ -181,8 +183,17 @@ fails the stroke.
   (`an_elliptical_border_is_the_outer_box_less_the_inner_one`) and a ring with unequal sides and
   corners (`a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`) of a box
   with four independent corners, one square, at four pixel phases, upright, under a non-uniform
-  grid scale, turned and turned under a non-uniform scale, against the exact contour in `f64`;
-  `elliptical_strokes_and_nested_rings_draw_as_one_instance` holds which strokes and rings leave
+  grid scale, turned and turned under a non-uniform scale, against the exact contour in `f64`,
+  and the same hard-edged (`a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink`),
+  under a scissor and a rounded clip (`a_clipped_elliptical_stroke_covers_the_clip_less_the_rest`,
+  `a_clipped_elliptical_ring_covers_the_clip_less_the_rest`), and one, two and 0.4 device pixels
+  wide on the grid (`thin_elliptical_borders_land_where_the_grid_fits_their_edges`);
+  `an_elliptical_fill_covers_its_box`, `an_elliptical_clip_cuts_at_its_box`,
+  `an_elliptical_gradient_fill_covers_its_box` and
+  `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` read the corner
+  field back through the fill, the clip, a gradient and a stroke, on corners up to 31:1;
+  `elliptical_strokes_and_nested_rings_draw_as_one_instance` and
+  `draws_an_elliptical_instance_cannot_draw_keep_their_routes` hold which strokes and rings leave
   the tessellated route.
 - `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
   (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back three clipped cards a frame

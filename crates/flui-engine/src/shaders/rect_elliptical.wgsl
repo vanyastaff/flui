@@ -39,8 +39,9 @@ struct InstanceInput {
     @location(7) transform_translate: vec2<f32>, // [tx, ty]
     // [clip_id, shape_flags]: the index into @group(2) clip_table (0 =
     // unclipped), and RECT_FLAG_ALIASED | ELLIPTICAL_FLAG_RING. One location
-    // for both keeps every location under 13, the floor the engine's
-    // pipelines hold to.
+    // for both keeps every location under 13, so the pipeline builds on a
+    // device whose `max_vertex_attributes` is 13 (the painter's test
+    // `limited_fragment_uniforms_clip_refusal_recovers`).
     @location(8) clip_and_flags: vec2<u32>,
     @location(9) inner_insets: vec4<f32>,        // a ring's hole: [left, top, right, bottom] from bounds
     @location(10) inner_radii_x: vec4<f32>,      // the hole's horizontal semi-axes
@@ -127,11 +128,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the width inside them.
     let half_stroke = in.stroke_width * 0.5;
     let half = in.rect_size * 0.5 - half_stroke;
+    // Every derivative is taken here, before the first branch on a
+    // per-fragment value: the fields below branch per fragment
+    // (`ellipticalCorner`) and on the instance's form, and the clip may
+    // discard. The hole's position differs from `p` by a flat offset, so it
+    // has `p`'s derivatives.
+    let derivatives = screenDerivatives(p);
     // A box thinner than a device pixel covers its area (`subpixelShape`), a
     // ring's hole too; an aliased box keeps its size, and a stroke reads its
     // contour where it lies (`bandCoverage` draws a thin stroke).
     let shape = subpixelShape(
         p,
+        derivatives,
         half,
         4.0 * half.x * half.y - CIRCLE_CORNER_CUT * dot(in.radii_x, in.radii_y),
         false,
@@ -140,11 +148,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let hole_half = in.inner_box.zw;
     let hole_shape = subpixelShape(
         hole_p,
+        derivatives,
         hole_half,
         4.0 * hole_half.x * hole_half.y
             - CIRCLE_CORNER_CUT * dot(in.inner_radii_x, in.inner_radii_y),
         false,
     );
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     let field = ellipticalRoundedBoxField(
         p,
         select(shape.grown, half, aliased || stroked),
@@ -152,7 +162,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         in.radii_y,
     );
     var hole = vec3<f32>(NO_EDGE, field.yz);
-    // A branch on the instance's form; no derivative is taken inside it.
     if (ring) {
         hole = ellipticalRoundedBoxField(
             hole_p,
@@ -161,13 +170,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             in.inner_radii_y,
         );
     }
-    // Every coverage is evaluated outside the branch, so the derivatives
-    // `sdfToAlpha`, `subpixelShape` and `bandCoverage` take stay in uniform
-    // control flow. A ring is its box's coverage less its hole's; a stroke is
-    // the band `|d| <= w / 2`, the band of `bandCoverage` half the width out.
-    let fill = subpixelCoverage(shape, sdfToAlpha(field.x, p, field.yz));
-    let hole_coverage = subpixelCoverage(hole_shape, sdfToAlpha(hole.x, hole_p, hole.yz));
-    let stroke = bandCoverage(field.x - half_stroke, in.stroke_width, p, field.yz);
+    // A ring is its box's coverage less its hole's; a stroke is the band
+    // `|d| <= w / 2`, the band of `bandCoverage` half the width out.
+    let fill = subpixelCoverage(shape, sdfToAlpha(field.x, derivatives, field.yz));
+    let hole_coverage = subpixelCoverage(hole_shape, sdfToAlpha(hole.x, derivatives, hole.yz));
+    let stroke = bandCoverage(field.x - half_stroke, in.stroke_width, derivatives, field.yz);
     let antialiased = select(select(fill, stroke, stroked), max(fill - hole_coverage, 0.0), ring);
     let hard_edged = select(
         select(step(field.x, 0.0), step(abs(field.x) - half_stroke, 0.0), stroked),
@@ -175,6 +182,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         ring,
     );
     let alpha = select(antialiased, hard_edged, aliased);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

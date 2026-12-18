@@ -1078,7 +1078,9 @@ impl DrawBatcher {
     /// `SrcOver` fill is one instance: a `RectInstance` band when the inner
     /// shape is the outer one deflated by one width with circular corners,
     /// else an `EllipticalRectInstance` ring when the inner shape nests in the
-    /// outer one. A gradient and any other ring paint the tessellated ring.
+    /// outer one. A concentric band the `RectInstance` refuses (fitted sides
+    /// of unequal width, sides too thin to stay apart), a gradient and any
+    /// other ring paint the tessellated ring.
     /// The two shapes' bounds go through the grid as a ring (ADR-0425 §4); the
     /// corner curves stay as recorded.
     pub(crate) fn draw_drrect(

@@ -192,9 +192,11 @@ impl super::FramePainter {
     ///
     /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
     /// is the outer one's concentric band on circular corners is a
-    /// `RectInstance`; one whose inner shape provably nests in the outer one
-    /// is an `EllipticalRectInstance`; any other ring tessellates the
-    /// difference (ADR-0427 §1).
+    /// `RectInstance`, and such a band the `RectInstance` refuses (fitted
+    /// sides of unequal width, or sides too thin to stay apart) tessellates;
+    /// any other ring whose inner shape provably nests in the outer one is an
+    /// `EllipticalRectInstance`; the rest tessellate the difference
+    /// (ADR-0427 §1).
     pub(crate) fn draw_drrect(
         &mut self,
         outer: flui_foundation::geometry::RRect,

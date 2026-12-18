@@ -1885,9 +1885,10 @@
 ### T49. Аналитический штрих с эллиптическими углами
 
 - **Что:** штрих скругления с эллиптическими углами и `draw_drrect` с эллиптическим внешним
-  контуром рисуются аналитическим экземпляром, а не тесселяцией (`shapes.rs:1087`, `bands.rs`), как
-  обещает ADR-0427. Суперэллипс с эллиптическими углами берёт тот же путь или остаётся контуром с
-  записью в `docs/gaps.md`. Запись `docs/gaps.md:811` закрывается.
+  контуром рисуются аналитическим экземпляром, а не тесселяцией (`record/batches/shapes.rs`,
+  `bands.rs`), как обещает ADR-0427. Суперэллипс с эллиптическими углами берёт тот же путь или
+  остаётся контуром с записью в `docs/gaps.md`. Запись ADR-0427 §1 в `docs/gaps.md` перестаёт
+  называть эти случаи.
 - **Проверка:** readback штриха и рамки с четырьмя независимыми эллиптическими углами под
   поворотом и неравным масштабом против эталона контура (AGENTS.md, «Review guidelines»).
 - **Сделано:** `EllipticalRectInstance` (148 байт) рисует заливку, штрих по центру контура и
@@ -1898,8 +1899,15 @@
     четырёх фазах, прямо, под неравным масштабом сетки, под поворотом и под поворотом с неравным
     масштабом: `an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`,
     `an_elliptical_border_is_the_outer_box_less_the_inner_one`,
-    `a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`. Допуски и их
-    вывод названы в тесте.
+    `a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`,
+    `a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink`,
+    `an_elliptical_fill_covers_its_box`, `an_elliptical_clip_cuts_at_its_box` (`clip.wgsl`),
+    `an_elliptical_gradient_fill_covers_its_box`,
+    `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` (углы до 31:1),
+    `a_clipped_elliptical_stroke_covers_the_clip_less_the_rest` и
+    `a_clipped_elliptical_ring_covers_the_clip_less_the_rest` (ножницы и скруглённый клип);
+    `thin_elliptical_borders_land_where_the_grid_fits_their_edges` держит рамки шириной 1, 2 и 0,4
+    пикселя на сетке с правилом пикселя внутрь из `fit_ring`. Допуски и их вывод названы в тесте.
   - `elliptical_strokes_and_nested_rings_draw_as_one_instance` держит, что уходит с тесселяции:
     штрих со всеми скруглёнными углами или с круглым стыком, вложенное кольцо; квадратный угол
     под митрой и невложенное кольцо остаются контуром.
@@ -1911,3 +1919,10 @@
     `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
   - Ловушка: `rrect_strictly_nests` консервативна, и кольцо, которое она не признаёт
     вложенным, уходит в тесселяцию → `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
+  - Ловушка: вывернутый или нечисловой бокс записал бы ошибку геометрии, а ширина, которую сетка
+    или приведение к `f32` обнулили, рисовалась бы заливкой → проверки в
+    `try_record_elliptical_stroke`, тесты `draws_an_elliptical_instance_cannot_draw_keep_their_routes`
+    и `a_stroke_too_thin_for_the_instance_does_not_fill_its_box`.
+  - Ловушка: поле угла ветвится по фрагменту, а Tint допускает производную только в однородном
+    потоке → `ScreenDerivatives` в `include/sdf.wgsl`: каждый шейдер берёт производные до первой
+    такой ветви и до клипа.

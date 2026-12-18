@@ -425,7 +425,9 @@ impl EllipticalRectInstance {
             6 => Float32x4,
             7 => Float32x2,
             // `clip_id` and `shape_flags` in one location, so that every
-            // location stays under the 13 the engine's pipelines hold to.
+            // location stays under 13: the pipeline builds on a device whose
+            // `max_vertex_attributes` is 13, which the painter's test
+            // `limited_fragment_uniforms_clip_refusal_recovers` requests.
             8 => Uint32x2,
             9 => Float32x4,
             10 => Float32x4,

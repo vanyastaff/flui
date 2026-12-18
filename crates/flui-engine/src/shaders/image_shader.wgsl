@@ -85,23 +85,25 @@ fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
-    let raw_box_alpha = ellipticalRoundedBoxCoverage(
-        centered_pos,
-        img_u.bounds.zw * 0.5,
-        img_u.corner_radii,
-        img_u.corner_radii_y,
-    );
-    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & 4u) != 0u);
-
     let canvas_pt = in.local_pos + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
     );
-    // Hoist derivatives above `clipAlphaFromTable` (which branches and may `discard`).
+    // Hoist derivatives above `clipAlphaFromTable` (which branches and may
+    // `discard`) and the box's field, which branches per fragment.
+    let box_derivatives = screenDerivatives(centered_pos);
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
     let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
+    let raw_box_alpha = ellipticalRoundedBoxCoverage(
+        centered_pos,
+        box_derivatives,
+        img_u.bounds.zw * 0.5,
+        img_u.corner_radii,
+        img_u.corner_radii_y,
+    );
+    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & 4u) != 0u);
 
     let max_footprint_sq = max(dot(dpx_dx, dpx_dx), dot(dpx_dy, dpx_dy));
     let use_mip_lod = (img_u.flags.w & 1u) != 0u;

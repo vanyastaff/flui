@@ -72,19 +72,23 @@ fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
+    // The box's derivatives come before user code, which may branch, and `flui_fragment` runs
+    // in uniform control flow, before `clipAlphaFromTable`'s discard and the box's field,
+    // which branches per fragment, so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint
+    // uniform.
+    let box_derivatives = screenDerivatives(centered_pos);
+    var user_color = clamp(flui_fragment(in.world_pos, in.uv), vec4<f32>(0.0), vec4<f32>(1.0));
+    user_color.a = user_color.a * flui_host.paint_meta.x;
+
+    let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, flui_host.flags.x);
     let raw_box_alpha = ellipticalRoundedBoxCoverage(
         centered_pos,
+        box_derivatives,
         flui_host.bounds.zw * 0.5,
         flui_host.corner_radii,
         flui_host.corner_radii_y,
     );
     let box_alpha = select(raw_box_alpha, 1.0, flui_host.flags.z != 0u);
-    // Evaluate `flui_fragment` in uniform control flow before `clipAlphaFromTable`'s discard
-    // so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint uniform.
-    var user_color = clamp(flui_fragment(in.world_pos, in.uv), vec4<f32>(0.0), vec4<f32>(1.0));
-    user_color.a = user_color.a * flui_host.paint_meta.x;
-
-    let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, flui_host.flags.x);
 
     var shaded: ShadedFragment;
     shaded.color = user_color;
