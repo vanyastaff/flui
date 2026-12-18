@@ -118,9 +118,10 @@ outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
   its chunk is recorded again each frame. No frame time has been measured on any device.
 - Bad, because the mask is rasterized without anti-aliasing: below a sigma of about half a pixel
   its edge shows the pixel grid.
-- Neutral, because within three sigma of a convex corner the analytic instance, which blurs by the
-  distance to the shape, is darker than this separable Gaussian by up to six levels of 255; the
-  separable result is the exact convolution.
+- Neutral, because the analytic instance blurs a shape by its convolution too
+  ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)):
+  a rectangle is the exact separable product on both routes, and a rounded corner differs by
+  the bound that record measures.
 
 ### Confirmation
 
@@ -128,7 +129,7 @@ outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
   a ten-point star's shadow, read back, is within 3 levels of a convolution computed in the test in
   each quadrant, with a penumbra in each; the shifted copies fail it above and left of the star.
 - `tests::path_shadow_readback::a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`:
-  beside each side, the blurred rectangle matches the analytic one within 3 levels.
+  at every pixel, corners included, the blurred rectangle matches the analytic one within 3 levels.
 - `replay::path_shadow::tests`: the tile's padding, cut, refusal of non-finite input and coarser
   texel.
 - `warm_frame_allocations` records a path shadow and asserts no allocation and no pipeline build;
