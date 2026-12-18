@@ -269,10 +269,10 @@ impl GpuReplay {
                 ) else {
                     continue;
                 };
-                let Some(texture) = resources
+                let Some((texture, range)) = resources
                     .texture_cache_mut()
                     .get(key)
-                    .map(|cached| cached.view.clone())
+                    .map(|cached| (cached.view.clone(), cached.range.clone()))
                 else {
                     continue;
                 };
@@ -296,20 +296,15 @@ impl GpuReplay {
                         bytes,
                     )
                     .clone();
-                let texture_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Isolated image source"),
-                    layout: &pipelines.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Sampler(&self.default_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&texture),
-                        },
-                    ],
-                });
+                let texture_binding = crate::pipelines::textures::texture_bind_group(
+                    device,
+                    &pipelines.texture_bind_group_layout,
+                    "Isolated image source",
+                    (&self.default_sampler, &texture),
+                    range
+                        .as_ref()
+                        .unwrap_or_else(|| resources.texture_cache().sdr_range()),
+                );
                 let filter_binding = match filter
                     .map(|filter| {
                         filter.prepare_bind_group(device, &pipelines.image_filter_layout, resources)

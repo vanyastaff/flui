@@ -153,8 +153,8 @@ layer asks for extended range.
 - Good: P3 and extended-range displays can be driven; nothing changes for an app that does not ask.
 - Good: the conversion is a pure function with a CPU reference, tested on a software adapter.
 - Bad: a non-`Srgb8` frame costs an `Rgba16Float` target and a full-screen pass.
-- Bad: wide-gamut and HDR sources (P3 images, video, HDR images) still enter as sRGB values; the
-  working format has room for them, the sources are future work.
+- Bad: video still enters as sRGB values; wide-gamut images enter through ADR-0470 and HDR images
+  through ADR-0477.
 - Neutral: [No HDR, wide gamut or colour management](../gaps.md#no-hdr-wide-gamut-or-colour-management) narrows to the platform-layer headroom read, change events,
   Apple hardware runs and wide-gamut sources.
 

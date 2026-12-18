@@ -1497,14 +1497,26 @@ filter where both axes keep half or less and a triangle filter where either keep
 box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
 the source's size, which layout reads, so a reduced decode lays out as the full one.
 
-A decode reads the image's ICC profile through `image` and converts it with `moxcms` into the
+A PNG decodes through `png` (`paint/image_png.rs`), which hands over its `cICP` code points; its
+`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. JPEG and GIF decode through
+`image`, which reads a JPEG's APP2 profile. The `cICP` chunk names the colour first, then the
+profile's own `cicp` tag, read with the matrix and range it states, then the profile's curves. PQ
+and HLG over full-range RGB decode scene-referred (`paint/image_hdr.rs`, ADR-0477 §1): linear
+light over 203-nit white, the HLG OOTF applied on the scene luminance for a 1000-nit peak, stored
+as `Rgba16Float` with `ImageRange::Hdr`. A JPEG's gain map, the second image of its Multi-Picture
+Format index with ISO 21496-1 or Ultra HDR XMP metadata, is checked offset by offset, decoded into
+what its base leaves of `MAX_DECODED_IMAGE_BYTES`, reduced by the base's factor and kept as
+`ImageRange::GainMapped` (`paint/image_gain_map.rs`); a map refused for any reason, a panic in its
+decode included, keeps the base SDR and logs `image_gain_map_refused`. `Image::range` carries the
+range, `Image::held_bytes` counts the map with the base, and the display list's fingerprint reads
+both. Another profile converts with `moxcms` into the
 working encoding, extended-range sRGB (`paint/image_profile.rs`, ADR-0470 §3): into linear sRGB
 with extended range, then through the mirrored sRGB transfer, since `moxcms`' own extended curve
 continues the linear segment below zero. A profile that takes sRGB ramps and secondaries to
 themselves within half a code step converts nothing. The result stays RGBA8 where every channel
 lands within `1/510` of `0.0..=1.0`, and is otherwise written again as `Rgba16Float`, which
 `MAX_DECODED_IMAGE_BYTES` bounds at eight bytes a pixel before it is allocated. A 16-bit source
-converts from its own depth when it keeps its size, and a reduced one from its RGBA8 reduction. A
+converts from its own depth, reduced at that depth when it is reduced. A
 grey profile converts the grey, which `moxcms` reads only as grey channels. A profile over 1 MiB, or one `moxcms`
 refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.painting`
 (`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,

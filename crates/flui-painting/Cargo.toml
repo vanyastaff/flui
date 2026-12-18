@@ -40,6 +40,12 @@ fast_image_resize = { workspace = true, optional = true }
 # An image's ICC profile converted into the working encoding at decode
 # (`Image::decode_at`, feature `decode`, ADR-0470 §3).
 moxcms = { workspace = true, optional = true }
+# A PNG's `cICP` and `iCCP`, and a JPEG's gain map (`Image::decode_at`, feature
+# `decode`, ADR-0477 §1); `bytemuck` fills a 16-bit PNG's samples in one block.
+png = { workspace = true, optional = true }
+zune-jpeg = { workspace = true, optional = true }
+fdeflate = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 # BC7, ETC2 and ASTC 4x4 blocks decoded to RGBA8 on the CPU (feature
 # `ktx2-software-decode`).
 texture2ddecoder = { workspace = true, optional = true }
@@ -131,9 +137,18 @@ cupertino-icons = []
 # as pixels, at the source's size or reduced to a smaller one, with the decoded
 # size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is decoded, and an
 # ICC profile converted into the working encoding (RGBA8, or `Rgba16Float` for
-# an image wider than sRGB). The one image decoder: flui-assets and flui-widgets
-# decode through it.
-decode = ["dep:image", "dep:fast_image_resize", "dep:moxcms"]
+# an image wider than sRGB), a PQ or HLG PNG decoded scene-referred and a JPEG's
+# gain map kept beside its base (ADR-0477). The one image decoder: flui-assets
+# and flui-widgets decode through it.
+decode = [
+    "dep:image",
+    "dep:fast_image_resize",
+    "dep:moxcms",
+    "dep:png",
+    "dep:zune-jpeg",
+    "dep:fdeflate",
+    "dep:bytemuck",
+]
 
 # ktx2-software-decode: `Ktx2Image::decode_level_rgba8` decodes BC7, ETC2 and
 # ASTC 4x4 too, so every `Ktx2Format` shows on an adapter without the

@@ -101,7 +101,9 @@ run per pixel, or at record for a target the recording does not know.
 
 ### §3. An image converts its profile at decode
 
-A decode reads the image's ICC profile through `ImageDecoder::icc_profile`:
+A decode reads the image's ICC profile (a PNG's `iCCP` inflated by FLUI within 1 MiB, a JPEG's
+APP2 profile through `ImageDecoder::icc_profile`); a PNG's `cICP` and a profile's `cicp` tag come
+first, and PQ or HLG decodes under ADR-0477 §1:
 - no profile, or an sRGB profile: the image decodes as today, RGBA8, no conversion;
 - another profile: `moxcms`, made a direct dependency of `flui-painting` at the version already in
   `Cargo.lock`, converts the pixels into extended-range sRGB encoding. The image stays RGBA8 when
