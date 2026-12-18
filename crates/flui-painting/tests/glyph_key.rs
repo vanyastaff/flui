@@ -166,8 +166,11 @@ pub(crate) fn the_face_names_its_colour_glyphs_and_the_box_their_image_inks() {
         blob_id: 3,
         index: 0,
     };
-    // (row, face, glyph, the ink box the answer holds)
-    let rows: [(&str, FaceKey, u16, Option<Option<[f32; 4]>>); 4] = [
+    /// A colour glyph's answer: the ink box it holds, `None` where the face
+    /// states none.
+    type Colour = Option<[f32; 4]>;
+    // (row, face, glyph, the colour glyph the registry names)
+    let rows: [(&str, FaceKey, u16, Option<Colour>); 4] = [
         ("a COLR glyph", colr, 1, Some(Some([0.0, -0.8, 0.9, 0.0]))),
         ("a COLR face's outline glyph", colr, 2, None),
         (
