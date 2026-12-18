@@ -91,16 +91,18 @@ pub(super) fn inflate_profile(chunk: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The primaries and transfer an ICC profile's `cicp` tag names. The profile
-/// describes full-range RGB samples whatever its tag's matrix and range say (`moxcms`
-/// writes a BT.709 matrix and a narrow range into its own PQ and HLG profiles), so
-/// they read as RGB's.
+/// The code points an ICC profile's `cicp` tag names, its matrix and range as the
+/// tag states them. ICC's `cicp` tag holds an RGB profile's matrix at zero and lets
+/// its range be narrow, which a decode does not expand, so a tag with another matrix
+/// or a narrow range is not read as HDR (`moxcms` writes a BT.709 matrix and a
+/// narrow range into its own PQ and HLG profiles, which then decode through their
+/// curves).
 pub(super) fn profile_cicp(profile: &ColorProfile) -> Option<Cicp> {
     profile.cicp.map(|cicp| Cicp {
         primaries: cicp.color_primaries as u8,
         transfer: cicp.transfer_characteristics as u8,
-        matrix: 0,
-        full_range: true,
+        matrix: cicp.matrix_coefficients as u8,
+        full_range: cicp.full_range,
     })
 }
 

@@ -1440,6 +1440,10 @@ fn image_hdr_contract() {
                 "a_cicp_tagged_png_converts_at_decode",
                 image_hdr::a_cicp_tagged_png_converts_at_decode,
             ),
+            (
+                "pq_and_hlg_convert_from_each_primaries",
+                image_hdr::pq_and_hlg_convert_from_each_primaries,
+            ),
         ],
     );
 }

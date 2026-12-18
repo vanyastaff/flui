@@ -100,9 +100,35 @@ pub(crate) fn a_pq_image_decodes_relative_to_203_nits() {
     let red = sample(pq_encode(203.0));
     pixels.push([red, 0, 0]);
 
-    let pq_profile = moxcms::ColorProfile::new_bt2020_pq()
+    // ICC's `cicp` tag holds an RGB profile's matrix at zero, and a decode does not
+    // expand a narrow range; `moxcms` writes a BT.709 matrix and a narrow range into
+    // its own PQ profile.
+    let narrow_pq_profile = moxcms::ColorProfile::new_bt2020_pq();
+    let mut pq_profile = narrow_pq_profile.clone();
+    pq_profile.cicp = pq_profile.cicp.map(|mut cicp| {
+        cicp.matrix_coefficients = moxcms::MatrixCoefficients::Identity;
+        cicp.full_range = true;
+        cicp
+    });
+    let pq_profile = pq_profile
+        .encode()
+        .expect("moxcms encodes a BT.2020 PQ profile");
+    let narrow_pq_profile = narrow_pq_profile
         .encode()
         .expect("moxcms encodes its BT.2020 PQ profile");
+    let (warnings, narrow) = warnings_during(|| {
+        Image::decode(&png_chunks::rgb16_png(
+            &pixels,
+            None,
+            Some(&narrow_pq_profile),
+        ))
+    });
+    assert_eq!(
+        narrow.expect("its curves decide").range(),
+        &ImageRange::Sdr,
+        "a tag of a narrow range and a BT.709 matrix is not read as HDR"
+    );
+    assert_eq!(warnings, ["image_profile_refused"]);
     let srgb_profile = moxcms::ColorProfile::new_srgb()
         .encode()
         .expect("moxcms encodes its sRGB profile");
@@ -146,16 +172,127 @@ pub(crate) fn a_pq_image_decodes_relative_to_203_nits() {
         );
     }
 
+    // A reduced decode filters the 16-bit codes, not an 8-bit copy of them: 1000
+    // nits lies between two 8-bit codes, the nearer of which is over 1% away in light.
+    let bright = sample(pq_encode(1000.0));
     let reduced = Image::decode_at(
-        &png_chunks::rgb16_png(&pixels, Some(BT2020_PQ), None),
+        &png_chunks::rgb16_png(&[[bright; 3]; 4], Some(BT2020_PQ), None),
         |(width, height)| (width / 2, height),
     )
     .expect("a reduced PQ PNG decodes");
     assert_eq!(reduced.pixels.range(), &ImageRange::Hdr);
-    assert_eq!(
-        reduced.pixels.width(),
-        u32::try_from(pixels.len() / 2).expect("short")
-    );
+    assert_eq!(reduced.pixels.width(), 2);
+    let expected = nits_of(code(bright)) / 203.0;
+    for index in 0..2 {
+        for channel in linear_pixel(&reduced.pixels, index) {
+            assert!(
+                within_half_a_percent(channel, expected),
+                "a reduced 1000 nits reads {channel}, not {expected}"
+            );
+        }
+    }
+}
+
+/// Linear RGB in BT.709's, Display P3's or BT.2020's primaries, each as BT.2020's
+/// and as BT.709's (ITU-R BT.2087 and SMPTE EG 432-1 with D65, to four places or
+/// more, which the tolerance covers).
+struct Primaries {
+    cicp: u8,
+    to_bt2020: [[f64; 3]; 3],
+    to_bt709: [[f64; 3]; 3],
+}
+
+const PRIMARIES: [(&str, Primaries); 3] = [
+    (
+        "BT.709",
+        Primaries {
+            cicp: 1,
+            to_bt2020: [
+                [0.627_404, 0.329_283, 0.043_313],
+                [0.069_097, 0.919_540, 0.011_362],
+                [0.016_391, 0.088_013, 0.895_595],
+            ],
+            to_bt709: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+    ),
+    (
+        "Display P3",
+        Primaries {
+            cicp: 12,
+            to_bt2020: [
+                [0.753_833, 0.198_597, 0.047_570],
+                [0.045_744, 0.941_777, 0.012_479],
+                [-0.001_210, 0.017_601, 0.983_609],
+            ],
+            to_bt709: [
+                [1.224_9, -0.224_9, 0.0],
+                [-0.042_1, 1.042_1, 0.0],
+                [-0.019_6, -0.078_6, 1.098_3],
+            ],
+        },
+    ),
+    (
+        "BT.2020",
+        Primaries {
+            cicp: 9,
+            to_bt2020: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            to_bt709: BT2020_TO_BT709,
+        },
+    ),
+];
+
+/// `matrix` applied to `rgb`.
+fn times(matrix: [[f64; 3]; 3], rgb: [f64; 3]) -> [f64; 3] {
+    matrix.map(|row| row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2])
+}
+
+/// A saturated PQ and HLG colour in each primaries `HdrConversion` takes reads in
+/// sRGB's primaries within 0.5%. HLG's OOTF lights the colour by its luminance as
+/// BT.2100 defines it on BT.2020 RGB, so a BT.709 or Display P3 colour is lit as
+/// the same colour expressed in BT.2020: weighting the source's own channels by
+/// BT.2020's coefficients lights this colour about 2% to 3% apart.
+pub(crate) fn pq_and_hlg_convert_from_each_primaries() {
+    let pq_colour = [400.0, 60.0, 15.0].map(|nits| sample(pq_encode(nits)));
+    let hlg_colour = [sample(0.8), sample(0.35), sample(0.25)];
+    for (name, primaries) in PRIMARIES {
+        let pixels = [pq_colour, hlg_colour];
+        let pq = Image::decode(&png_chunks::rgb16_png(
+            &pixels,
+            Some([primaries.cicp, 16, 0, 1]),
+            None,
+        ))
+        .expect("a PQ PNG decodes");
+        let hlg = Image::decode(&png_chunks::rgb16_png(
+            &pixels,
+            Some([primaries.cicp, 18, 0, 1]),
+            None,
+        ))
+        .expect("an HLG PNG decodes");
+
+        let pq_expected = times(
+            primaries.to_bt709,
+            pq_colour.map(|sample| nits_of(code(sample)) / 203.0),
+        );
+        let scene = times(
+            primaries.to_bt2020,
+            hlg_colour.map(|sample| hlg_scene(code(sample))),
+        );
+        let luminance = 0.2627 * scene[0] + 0.6780 * scene[1] + 0.0593 * scene[2];
+        let gain = 1000.0 * luminance.powf(0.2) / 203.0;
+        let hlg_expected = times(BT2020_TO_BT709, scene.map(|channel| gain * channel));
+
+        for (what, actual, expected) in [
+            ("PQ", linear_pixel(&pq, 0), pq_expected),
+            ("HLG", linear_pixel(&hlg, 1), hlg_expected),
+        ] {
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() <= 0.005 * expected.abs().max(0.2),
+                    "{name} {what}: {actual} against {expected}"
+                );
+            }
+        }
+    }
 }
 
 /// SMPTE ST 2084's EOTF: a code as nits.
@@ -234,8 +371,17 @@ pub(crate) fn a_cicp_tagged_png_converts_at_decode() {
         .expect("a Display P3 PNG decodes");
     assert_eq!(p3.range(), &ImageRange::Sdr);
     assert_eq!(p3.pixels(), ImagePixels::Rgba16Float);
-    let red = half_to_f32(u16::from_le_bytes([p3.data()[0], p3.data()[1]]));
-    assert!(red > 1.05, "Display P3 red leaves sRGB: {red}");
+    let red: [f64; 3] = std::array::from_fn(|channel| {
+        let bits = u16::from_le_bytes([p3.data()[channel * 2], p3.data()[channel * 2 + 1]]);
+        f64::from(srgb_to_linear(half_to_f32(bits)))
+    });
+    let expected = PRIMARIES[1].1.to_bt709.map(|row| row[0]);
+    for (actual, expected) in red.iter().zip(expected) {
+        assert!(
+            (actual - expected).abs() <= 0.005,
+            "Display P3 red reads {red:?} in sRGB's primaries, not {expected}"
+        );
+    }
 
     let narrow = png_chunks::rgb16_png(&pixels, Some([9, 16, 0, 0]), None);
     let (warnings, decoded) = warnings_during(|| Image::decode(&narrow));

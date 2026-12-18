@@ -3265,6 +3265,15 @@ fn a_change_of_headroom_drops_the_slots_copies() {
         2,
         "two configures, and no other refusal"
     );
+
+    // The next frame that takes the painter outside a window (an offscreen slot,
+    // a headless frame) samples for no headroom, not the window's 4.
+    let painter = context.take_painter(
+        wgpu::TextureFormat::Rgba8Unorm,
+        (16, 16),
+        crate::pipelines::WarmupScope::FirstFrame,
+    );
+    assert_eq!(painter.sampled_image_headroom(), 1.0);
 }
 
 /// Attach one RGBA offscreen slot of 32×16 to `sender`'s executor.

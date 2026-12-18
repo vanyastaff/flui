@@ -28,7 +28,8 @@ Before this record:
 | An image is sampled by `texture_instanced.wgsl` (with its image-filter, isolation and YUV variants), `image_shader.wgsl` and the 3D materials | `crates/flui-engine/src/shaders.rs` |
 | `png` 0.18.1 exposes `cICP`, `mDCv` and `cLLi` | `png` `src/common.rs` |
 | `zune-jpeg` 0.5.15 exposes the ISO 21496-1 APP2 payloads, the MPF segment and its offset, and the XMP packet | `zune-jpeg` `src/decoder.rs`, `src/headers.rs` |
-| `moxcms` 0.8.1 reads an ICC `cicp` tag; its PQ and HLG curves are 4096-entry tables, and its HLG raises each channel to the system gamma | `moxcms` `src/cicp.rs`, `src/profile.rs` |
+| `moxcms` 0.8.1 reads an ICC `cicp` tag; the PQ and HLG curves it builds from code points are 1024-entry tables, its HLG raises each channel to the system gamma, and its own PQ and HLG profiles state a BT.709 matrix and a narrow range | `moxcms` `src/cicp.rs`, `src/gamma.rs`, `src/defaults.rs` |
+| ICC's `cicp` tag holds an RGB profile's matrix at zero; its range is often full and may be narrow | ICC, "ICC.1 CICP tag" |
 
 Two kinds of HDR image reach an application:
 - **Scene-referred images:** PQ or HLG, as a PNG with `cICP` or a profile with a `cicp` tag.
@@ -121,9 +122,18 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
     (`fdeflate::decompress_to_vec_bounded`); `png`'s own inflation of the chunk is turned off.
   - A `cICP` chunk wins over the profile. One, or a profile's `cicp` tag, naming PQ or HLG over
     BT.709, Display P3 or BT.2020 primaries, full range and an RGB matrix, makes the image `Hdr`.
-  - PQ converts to linear light over 203 nits. HLG takes the BT.2100 inverse OETF, then the OOTF on
-    the BT.2020 luminance for a 1000-nit nominal peak (system gamma 1.2), over 203 nits. The curves
-    are written from the standards, not taken from `moxcms`'s tables.
+    The tag is read with the matrix and range it states: one that names PQ or HLG with another
+    matrix or a narrow range (as `moxcms`'s own profiles do) is logged as `image_profile_refused`,
+    and the profile's curves decide.
+  - PQ converts to linear light over 203 nits. HLG takes the BT.2100 inverse OETF, then the OOTF of
+    ITU-R BT.2100 Table 5 (`F_D = α · Y_S^(γ−1) · E`) for a 1000-nit nominal peak (system gamma
+    1.2), over 203 nits. `Y_S` is the scene luminance, which BT.2100 writes with BT.2020's
+    coefficients over BT.2020 RGB; for BT.709 or Display P3 primaries it is taken with those
+    primaries' own coefficients, the same luminance as the colour's BT.2020 RGB would give, and the
+    scaled colour then converts to sRGB's primaries. The curves are written from the standards, not
+    taken from `moxcms`'s tables.
+  - A reduced decode of a 16-bit source filters its 16-bit codes, so a PQ or HLG curve keeps its
+    depth through the reduction.
   - The result is encoded into extended sRGB as `Rgba16Float`, negative channels kept, and its
     size is checked against `MAX_DECODED_IMAGE_BYTES` before the copy is allocated.
   - Another `cICP` (an SDR transfer with wide primaries) converts as a profile does under ADR-0470
@@ -135,6 +145,8 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
     checked before it is followed, and the entry must lie inside the file.
   - Its ISO 21496-1 payload, else its XMP `hdrgm` attributes, gives the metadata. Each payload is
     one segment's body, so a JPEG's 16-bit segment length bounds it under 64 KiB.
+  - An XMP field the packet states in a form or with a value that does not read refuses the map;
+    only a field left out takes its default.
   - A value out of range, a map in the alternate's colour space, an Ultra HDR base marked as the
     HDR rendition, a map larger than its base, a map whose bytes with the base's pass
     `MAX_DECODED_IMAGE_BYTES` (checked before the map's decode), or a failed or panicking decode of
@@ -144,7 +156,9 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
 - **KTX2** carries no gain map. AVIF, HEIF and JPEG XL wait on a decoder in the build, and
   `docs/gaps.md` names them.
 - **Pixel access.** `Image::data()` gives the base's pixels; `range()` gives the rest. An image's
-  identity covers both.
+  identity covers both: `try_with_range` allocates the new image before it frees the old, so the
+  two never share a `data_ptr`, and the display list's fingerprint reads the range, the map's
+  samples and its metadata. An image cache charges an image for its base's and its map's bytes.
 
 ### §2. Sampling
 

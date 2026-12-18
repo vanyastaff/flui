@@ -3,8 +3,9 @@
 //! primaries, encoded as extended-range sRGB and stored as `Rgba16Float`.
 //!
 //! The curves are written here from their standards rather than taken from
-//! `moxcms`, whose PQ and HLG curves are 4096-entry tables and whose HLG raises each
-//! channel to the system gamma instead of applying the OOTF to the luminance.
+//! `moxcms`, whose PQ and HLG curves from code points are 1024-entry tables and whose
+//! HLG raises each channel to the system gamma instead of applying the OOTF to the
+//! luminance.
 
 use super::ImageDecodeError;
 use super::half_float;
@@ -113,6 +114,11 @@ impl HdrConversion {
             transfer,
             primaries,
         })
+    }
+
+    /// Whether `cicp` names PQ or HLG, whatever its primaries, matrix and range.
+    pub(super) const fn names_hdr(cicp: Cicp) -> bool {
+        matches!(cicp.transfer, 16 | 18)
     }
 
     /// `source` converted into the working encoding as an [`ImageRange::Hdr`] image

@@ -70,8 +70,8 @@ fn image_srgb_encode(v: vec3<f32>) -> vec3<f32> {
 // The texel at `uv` of an image whose range is `image_range`, for a window whose
 // headroom over SDR white is `headroom` (`1` with no presentation blit).
 //
-// - An HDR texel on a window with no headroom takes the blit's curve at `h = 1`:
-//   all three channels scale so the brightest is 1, which keeps the hue that a
+// - An HDR texel on a window with no headroom, which has no presentation blit, has
+//   all three channels scaled so the brightest is 1, which keeps the hue that a
 //   per-channel clamp of the 8-bit target would shift. With headroom it is
 //   returned as it is, and the blit maps it.
 // - A gain map is weighted by `W = clamp((log2 h - Hb) / (Ha - Hb), 0, 1)`

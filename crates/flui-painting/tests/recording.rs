@@ -1424,7 +1424,9 @@ pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
 /// reads alike wherever the list keeps its payloads, and a change of any value
 /// a command draws with, a payload's content included, reads apart.
 pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
-    use flui_painting::paint::Image;
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    };
 
     let (card, curve) = sample_paths();
     let pixel = |red: u8| Image::from_rgba8(1, 1, vec![red, 0, 0, 255]);
@@ -1479,6 +1481,58 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
             "a change of {what} reads apart"
         );
     }
+
+    // Images of the same pixels read apart by what those pixels mean above SDR
+    // white: the range, the gain map's samples and its metadata.
+    let ranged = |range: Option<ImageRange>| {
+        let image = pixel(10);
+        let image = match range {
+            Some(range) => image
+                .try_with_range(range)
+                .expect("a one-sample map fits a one-pixel image"),
+            None => image,
+        };
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_image(image, Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), None);
+        })
+        .fingerprint()
+    };
+    let gain_map = |sample: u8, metadata: GainMapMetadata| {
+        let pixels = GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![sample])
+            .expect("one sample");
+        Some(ImageRange::GainMapped(
+            GainMap::try_new(pixels, metadata).expect("metadata in range"),
+        ))
+    };
+    let metadata = GainMapMetadata::new(0.0, 2.0);
+    let ranges = [
+        ("SDR", ranged(None)),
+        ("HDR", ranged(Some(ImageRange::Hdr))),
+        ("gain-mapped", ranged(gain_map(128, metadata))),
+        ("another map sample", ranged(gain_map(129, metadata))),
+        (
+            "another alternate headroom",
+            ranged(gain_map(128, GainMapMetadata::new(0.0, 3.0))),
+        ),
+        (
+            "another offset",
+            ranged(gain_map(128, metadata.offsets([0.0; 3], [1.0 / 64.0; 3]))),
+        ),
+        (
+            "another gamma",
+            ranged(gain_map(128, metadata.gamma([1.0, 1.0, 2.0]))),
+        ),
+    ];
+    for (index, (what, fingerprint)) in ranges.iter().enumerate() {
+        for (other, other_fingerprint) in &ranges[index + 1..] {
+            assert_ne!(fingerprint, other_fingerprint, "{what} reads apart from {other}");
+        }
+    }
+    assert_eq!(
+        ranges[2].1,
+        ranged(gain_map(128, metadata)),
+        "the same gain map reads alike"
+    );
 
     // A paragraph reads apart by what its glyphs rasterize with, though its
     // text, glyphs and placement stay the same.

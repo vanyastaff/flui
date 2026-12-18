@@ -24,7 +24,7 @@ use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, ShapedParagraph};
 use crate::paint::ColorFilter;
-use crate::paint::{DashPattern, Image, ImageShader, Paint, Shader};
+use crate::paint::{DashPattern, Image, ImageRange, ImageShader, Paint, Shader};
 use crate::styling::Color;
 
 impl DisplayList {
@@ -448,14 +448,15 @@ impl<S: Sink> Fingerprint<S> {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
         if S::COMPARES {
-            // The allocation holds the pixels and the KTX2 payload, neither of
-            // which changes once the image is built.
+            // The allocation holds the pixels, the KTX2 payload and the range,
+            // none of which changes once the image is built.
             self.0.write_usize(image.data_ptr());
             return;
         }
         // The size and the byte count `bytes` writes fix the depth: an `Rgba16Float`
         // image takes twice the bytes of an RGBA8 one of its size.
         self.bytes(image.data());
+        self.image_range(image.range());
         self.tag(&image.ktx2());
         if let Some(ktx2) = image.ktx2() {
             ktx2.format().hash(&mut self.0);
@@ -465,6 +466,33 @@ impl<S: Sink> Fingerprint<S> {
                 self.0.write_u32(level.height());
                 self.bytes(level.bytes());
             }
+        }
+    }
+
+    /// What an image's pixels mean above SDR white: its range, and a gain map's
+    /// samples and metadata.
+    fn image_range(&mut self, range: &ImageRange) {
+        self.tag(range);
+        if let ImageRange::GainMapped(gain_map) = range {
+            let pixels = gain_map.pixels();
+            self.0.write_u32(pixels.width());
+            self.0.write_u32(pixels.height());
+            self.tag(&pixels.channels());
+            self.bytes(pixels.data());
+            let metadata = gain_map.metadata();
+            for values in [
+                metadata.gain_min,
+                metadata.gain_max,
+                metadata.gamma,
+                metadata.offset_base,
+                metadata.offset_alternate,
+            ] {
+                for value in values {
+                    self.f32(value);
+                }
+            }
+            self.f32(metadata.headroom_base);
+            self.f32(metadata.headroom_alternate);
         }
     }
 

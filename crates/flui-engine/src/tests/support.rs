@@ -11,8 +11,9 @@
 //! - [`try_test_device_and_queue`] returns `None` instead — for suites whose
 //!   tests self-skip on hosts without a usable adapter.
 //!
-//! Not served here: a test that needs limits or features the shared device lacks
-//! (a device with fewer uniform buffers, say) requests its own from wgpu.
+//! A test that needs tighter limits (a device with fewer uniform buffers, say)
+//! takes [`try_test_device_with_limits`]; one that needs features the shared
+//! device lacks requests its own from wgpu.
 
 #[cfg(feature = "testing")]
 use std::sync::Arc;
@@ -88,11 +89,22 @@ pub(crate) fn test_device_and_queue(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu
 pub(crate) fn try_test_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_test_device_with_limits(label, wgpu::Limits::default())
+}
+
+/// [`try_test_device_and_queue`] for a device held to `limits`, such as one that
+/// binds two uniform buffers a shader stage.
+#[cfg(feature = "testing")]
+pub(crate) fn try_test_device_with_limits(
+    label: &str,
+    limits: wgpu::Limits,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let device_and_queue = request_test_adapter()
         .map_err(|error| error.to_string())
         .and_then(|adapter| {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some(label),
+                required_limits: limits,
                 ..Default::default()
             }))
             .map_err(|error| error.to_string())

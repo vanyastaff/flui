@@ -4196,6 +4196,44 @@ fn trim_evicts_image_textures_by_level() {
     }
 }
 
+/// An image with a range is charged its map's samples and its range's
+/// parameters beside its pixels, so the cache's budget sees the map.
+#[test]
+fn an_image_range_is_charged_to_its_texture_entry() {
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    };
+    use flui_painting::styling::Color;
+
+    let (device, queue) = crate::tests::support::noop_device_and_queue();
+    let mut painter =
+        FramePainter::with_shared_device(device, queue, wgpu::TextureFormat::Rgba8Unorm, (64, 64));
+    let cache = painter.resources.texture_cache_mut();
+    let map = GainMapPixels::try_new(4, 4, GainMapChannels::Three, vec![200; 4 * 4 * 4])
+        .expect("a sample a pixel");
+    let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 2.0)).expect("in range");
+    // The range's parameters are six `Rgba32Float` texels.
+    let params = 6 * 16;
+    for (what, range, charged) in [
+        (
+            "a gain map",
+            ImageRange::GainMapped(gain_map),
+            4 * 4 * 4 + params,
+        ),
+        ("an HDR range", ImageRange::Hdr, params),
+    ] {
+        let image = Image::solid_color(8, 8, Color::WHITE)
+            .try_with_range(range)
+            .expect("the map fits its base");
+        let before = cache.memory_bytes();
+        let entry = cache
+            .load_image_with_options(&image, false)
+            .expect("the image uploads");
+        assert_eq!(entry.size_bytes, 8 * 8 * 4 + charged, "{what}");
+        assert_eq!(cache.memory_bytes() - before, 8 * 8 * 4 + charged, "{what}");
+    }
+}
+
 #[test]
 fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
     use flui_foundation::memory::MemoryPressureLevel;

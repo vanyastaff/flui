@@ -82,24 +82,22 @@ impl ImageBindGroupCache {
         }
     }
 
-    /// Binds `view` under `key` with its image's `range`: an atlas entry shares
-    /// its page's bind group, and no image with a range other than SDR is
-    /// packed, so a page binds the `range` of its first entry, an SDR one.
-    #[expect(clippy::too_many_arguments, reason = "internal flush plumbing")]
+    /// Binds `source`, a sampler and the texture's view, under `key` with its
+    /// image's `range`: an atlas entry shares its page's bind group, and no image
+    /// with a range other than SDR is packed, so a page binds the `range` of its
+    /// first entry, an SDR one.
     fn ensure_entry(
         &mut self,
         key: &crate::resources::texture_cache::TextureKey,
         atlas_page: Option<usize>,
-        view: &wgpu::TextureView,
+        source: (&wgpu::Sampler, &wgpu::TextureView),
         range: &ImageRangeBinding,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
     ) {
         if self.entries.contains_key(key) {
             return;
         }
-        let source = (sampler, view);
         if let Some(page_idx) = atlas_page {
             if self.atlas_pages.len() <= page_idx {
                 self.atlas_pages.resize_with(page_idx + 1, || None);
@@ -529,11 +527,10 @@ impl GpuReplay {
                 self.image_bindings.ensure_entry(
                     &draw.key,
                     cached.atlas_page(),
-                    &cached.view,
+                    (&self.default_sampler, &cached.view),
                     cached.range.as_ref().unwrap_or(&sdr),
                     device,
                     &pipelines.texture_bind_group_layout,
-                    &self.default_sampler,
                 );
             }
             let _ = self.texture_batch.add(draw.instance);
@@ -1366,17 +1363,10 @@ mod image_cache_tests {
 
         let mut cache = ImageBindGroupCache::new();
         cache.sync_epoch(1);
-        cache.ensure_entry(&key_a, Some(0), &view, &sdr, &device, &layout, &sampler);
-        cache.ensure_entry(&key_b, Some(0), &view, &sdr, &device, &layout, &sampler);
-        cache.ensure_entry(
-            &key_standalone,
-            None,
-            &view,
-            &sdr,
-            &device,
-            &layout,
-            &sampler,
-        );
+        let source = (&sampler, &view);
+        cache.ensure_entry(&key_a, Some(0), source, &sdr, &device, &layout);
+        cache.ensure_entry(&key_b, Some(0), source, &sdr, &device, &layout);
+        cache.ensure_entry(&key_standalone, None, source, &sdr, &device, &layout);
 
         assert_eq!(cache.entry_count(), 3);
         assert_eq!(cache.atlas_pages.len(), 1);
@@ -1402,22 +1392,14 @@ mod image_cache_tests {
             "moderate reclaim retains shared atlas page bind groups"
         );
 
-        cache.ensure_entry(&key_a, Some(0), &view, &sdr, &device, &layout, &sampler);
+        cache.ensure_entry(&key_a, Some(0), source, &sdr, &device, &layout);
         assert_eq!(cache.entry_count(), 1);
 
         cache.sync_epoch(2);
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.atlas_pages.len(), 0);
 
-        cache.ensure_entry(
-            &key_standalone,
-            None,
-            &view,
-            &sdr,
-            &device,
-            &layout,
-            &sampler,
-        );
+        cache.ensure_entry(&key_standalone, None, source, &sdr, &device, &layout);
         cache.reclaim(MemoryPressureLevel::Critical);
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.entries.capacity(), 0);

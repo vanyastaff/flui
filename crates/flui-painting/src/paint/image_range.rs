@@ -31,9 +31,11 @@ pub enum ImageRange {
     #[default]
     Sdr,
     /// PQ or HLG pixels decoded scene-referred into the working encoding, `1.0` at
-    /// the 203-nit reference white of ITU-R BT.2408. A window without headroom shows
-    /// them through the presentation's tone curve at a headroom of one, which keeps
-    /// the hue of a highlight instead of clipping each channel.
+    /// the 203-nit reference white of ITU-R BT.2408. A window with headroom shows
+    /// them through its presentation's tone curve. A window without headroom, which
+    /// has no such curve, divides a texel brighter than SDR white by its brightest
+    /// channel where the image is sampled, so a highlight keeps its hue instead of
+    /// clipping each channel.
     Hdr,
     /// A base and the gain map (ISO 21496-1) that takes it to its alternate
     /// rendition, weighted by the headroom of the window that samples it.

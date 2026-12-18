@@ -1997,9 +1997,9 @@ impl Future for ImageLoad {
     }
 }
 
-/// The bytes a kept entry holds against the budget: its pixels, the encoded
-/// bytes it keeps, and for a source in memory the encoded bytes its key
-/// keeps alive as long as the entry is kept.
+/// The bytes a kept entry holds against the budget: its pixels with a gain
+/// map's samples, the encoded bytes it keeps, and for a source in memory the
+/// encoded bytes its key keeps alive as long as the entry is kept.
 fn charged(key: &SourceKey, entry: &Entry) -> usize {
     let held = match key {
         SourceKey::Memory(encoded) => encoded.bytes().len(),
@@ -2012,8 +2012,7 @@ fn charged(key: &SourceKey, entry: &Entry) -> usize {
     entry
         .decoded
         .pixels
-        .data()
-        .len()
+        .held_bytes()
         .saturating_add(kept)
         .saturating_add(held)
 }

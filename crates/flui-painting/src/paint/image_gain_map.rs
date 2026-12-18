@@ -59,13 +59,15 @@ pub(super) fn attach_with(
     let found =
         flui_foundation::panic::catch(|| find_gain_map(&base, jpeg, source_size, limit, decode));
     let refusal = match found {
-        Ok(Ok(Some(gain_map))) => match base
-            .clone()
-            .try_with_range(ImageRange::GainMapped(gain_map))
-        {
-            Ok(image) => return image,
-            Err(error) => error.to_string(),
-        },
+        Ok(Ok(Some(gain_map))) => {
+            // Checked before the base moves, so the refusal keeps it and the success
+            // takes its pixels without a copy.
+            let range = ImageRange::GainMapped(gain_map);
+            match base.fits_range(&range) {
+                Ok(()) => return base.with_fitting_range(range),
+                Err(error) => error.to_string(),
+            }
+        }
         Ok(Ok(None)) => return base,
         Ok(Err(reason)) => reason,
         Err(panic) => format!(
@@ -314,14 +316,15 @@ impl Fields<'_> {
 /// `hdrgm` attributes or elements, one value or an `rdf:Seq` of three per field.
 /// `GainMapMin`, `GainMapMax`, `HDRCapacityMin` and `HDRCapacityMax` are log2.
 fn xmp_metadata(xmp: &[u8]) -> Result<GainMapMetadata, String> {
-    if xmp_values(xmp, "BaseRenditionIsHDR")
-        .and_then(|values| values.first().copied())
-        .is_some_and(|value| value == XmpValue::True)
-    {
-        return Err("an Ultra HDR base that is the HDR rendition".to_owned());
+    match xmp_values(xmp, "BaseRenditionIsHDR")?.as_deref() {
+        None | Some([XmpValue::False]) => {}
+        Some([XmpValue::True]) => {
+            return Err("an Ultra HDR base that is the HDR rendition".to_owned());
+        }
+        Some(_) => return Err("hdrgm:BaseRenditionIsHDR is not one boolean".to_owned()),
     }
     let triple = |name: &str, default: Option<f32>| -> Result<[f32; 3], String> {
-        match xmp_values(xmp, name) {
+        match xmp_values(xmp, name)? {
             None => default
                 .map(|value| [value; 3])
                 .ok_or_else(|| format!("the XMP packet has no hdrgm:{name}")),
@@ -372,21 +375,54 @@ impl XmpValue {
     }
 }
 
-/// The values of `hdrgm:<name>`: an attribute's, an element's, or each `rdf:li` of an
-/// element's sequence. `None` where the packet has no such field or a value does not
-/// parse.
-fn xmp_values(xmp: &[u8], name: &str) -> Option<Vec<XmpValue>> {
-    let attribute = format!("hdrgm:{name}=\"");
-    if let Some(at) = find(xmp, attribute.as_bytes()) {
-        let value = &xmp[at + attribute.len()..];
-        let end = value.iter().position(|&byte| byte == b'"')?;
-        return XmpValue::parse(&value[..end]).map(|value| vec![value]);
+/// The values of `hdrgm:<name>`: an attribute's (either quote, space around its
+/// `=`), an element's, or each `rdf:li` of an element's sequence. `Ok(None)` where
+/// the packet does not name the field, and an error where it names it in a form or
+/// with a value that does not read, so a field the file states never takes its
+/// default.
+fn xmp_values(xmp: &[u8], name: &str) -> Result<Option<Vec<XmpValue>>, String> {
+    let qualified = format!("hdrgm:{name}");
+    let close = format!("</{qualified}>");
+    let mut from = 0;
+    while let Some(found) = find(&xmp[from..], qualified.as_bytes()) {
+        let at = from + found;
+        from = at + qualified.len();
+        let rest = &xmp[from..];
+        let longer_name = rest
+            .first()
+            .is_some_and(|&byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        let closing_tag = xmp[..at].ends_with(b"</");
+        if longer_name || closing_tag {
+            continue;
+        }
+        let values = if xmp[..at].ends_with(b"<") {
+            element_values(rest, close.as_bytes())
+        } else {
+            attribute_value(rest)
+        };
+        return values
+            .map(Some)
+            .ok_or_else(|| format!("hdrgm:{name} does not read as a value"));
     }
-    let open = format!("<hdrgm:{name}>");
-    let close = format!("</hdrgm:{name}>");
-    let start = find(xmp, open.as_bytes())? + open.len();
-    let body = &xmp[start..];
-    let body = &body[..find(body, close.as_bytes())?];
+    Ok(None)
+}
+
+/// The value of an attribute whose name `rest` follows: `="…"` or `='…'`.
+fn attribute_value(rest: &[u8]) -> Option<Vec<XmpValue>> {
+    let rest = rest.trim_ascii_start().strip_prefix(b"=")?.trim_ascii_start();
+    let (&quote, value) = rest.split_first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let end = value.iter().position(|&byte| byte == quote)?;
+    XmpValue::parse(&value[..end]).map(|value| vec![value])
+}
+
+/// The values of an element whose name `rest` follows, up to its `close` tag: one
+/// value, or each `rdf:li` of a sequence, at most three.
+fn element_values(rest: &[u8], close: &[u8]) -> Option<Vec<XmpValue>> {
+    let body = &rest[rest.iter().position(|&byte| byte == b'>')? + 1..];
+    let body = &body[..find(body, close)?];
     if find(body, b"<rdf:li").is_none() {
         return XmpValue::parse(body).map(|value| vec![value]);
     }
@@ -446,7 +482,7 @@ fn reduce_like_base(
         .ok_or_else(|| "a gain map whose samples do not fill it".to_owned())?;
     let reduced = super::image_downscale::downscale(rgba, false, target)
         .map_err(|error| error.to_string())?;
-    let data = match map.channels {
+    let data: Vec<u8> = match map.channels {
         GainMapChannels::One => reduced
             .as_raw()
             .as_chunks::<4>()
@@ -558,6 +594,179 @@ mod tests {
             decoded.get(),
             Some(64),
             "the decode takes what the base leaves"
+        );
+    }
+
+    /// An accepted map takes its base's pixels where they lie: no second copy of
+    /// the base lives beside the first.
+    #[test]
+    fn an_accepted_gain_map_moves_its_base_without_a_copy() {
+        let (base, jpeg) = gain_mapped();
+        let pixels = base.data().as_ptr();
+        let mapped = attach(base, &jpeg, (8, 8), u64::MAX);
+        assert!(matches!(mapped.range(), ImageRange::GainMapped(_)));
+        assert_eq!(
+            mapped.data().as_ptr(),
+            pixels,
+            "the mapped image holds the base's own pixels"
+        );
+    }
+
+    /// An ISO 21496-1 payload of `flags` (after the two versions) and `fields`.
+    fn iso(minimum_version: u16, flags: u8, fields: &[u32]) -> Vec<u8> {
+        let mut payload = minimum_version.to_be_bytes().to_vec();
+        payload.extend_from_slice(&[0, 0, flags]);
+        for field in fields {
+            payload.extend_from_slice(&field.to_be_bytes());
+        }
+        payload
+    }
+
+    /// `numerator / denominator` as ISO 21496-1 writes a signed fraction.
+    fn signed(numerator: i32, denominator: u32) -> [u32; 2] {
+        [u32::from_be_bytes(numerator.to_be_bytes()), denominator]
+    }
+
+    /// A payload whose every fraction carries its own denominator reads each over
+    /// its own, a channel per colour included.
+    #[test]
+    fn an_iso_payload_reads_a_denominator_per_fraction() {
+        let mut fields = vec![1, 2, 9, 4];
+        for channel in 0..3_i32 {
+            fields.extend_from_slice(&signed(-1 - channel, 4));
+            fields.extend_from_slice(&signed(5 + channel, 2));
+            fields.extend_from_slice(&[3 + u32::try_from(channel).expect("small"), 2]);
+            fields.extend_from_slice(&signed(1, 64 << channel));
+            fields.extend_from_slice(&signed(1, 8));
+        }
+        let metadata = iso_metadata(&iso(
+            0,
+            ISO_BASE_COLOUR_SPACE | ISO_MULTICHANNEL,
+            &fields,
+        ))
+        .expect("a payload of per-fraction denominators reads");
+        assert_eq!(metadata.headroom_base, 0.5);
+        assert_eq!(metadata.headroom_alternate, 2.25);
+        assert_eq!(metadata.gain_min, [-0.25, -0.5, -0.75]);
+        assert_eq!(metadata.gain_max, [2.5, 3.0, 3.5]);
+        assert_eq!(metadata.gamma, [1.5, 2.0, 2.5]);
+        assert_eq!(metadata.offset_base, [1.0 / 64.0, 1.0 / 128.0, 1.0 / 256.0]);
+        assert_eq!(metadata.offset_alternate, [0.125; 3]);
+    }
+
+    /// A payload this reader is not meant for, or one with a fraction over zero, is
+    /// refused rather than read as numbers.
+    #[test]
+    fn an_iso_payload_past_its_version_or_over_zero_is_refused() {
+        let one_channel = [1, 1, 2, 1, 0, 1, 1, 1, 1, 1, 1, 64, 1, 64];
+        assert!(iso_metadata(&iso(0, ISO_BASE_COLOUR_SPACE, &one_channel)).is_ok());
+        assert!(iso_metadata(&iso(1, ISO_BASE_COLOUR_SPACE, &one_channel)).is_err());
+        let mut over_zero = one_channel;
+        over_zero[3] = 0;
+        assert!(iso_metadata(&iso(0, ISO_BASE_COLOUR_SPACE, &over_zero)).is_err());
+        assert!(
+            iso_metadata(&iso(0, ISO_BASE_COLOUR_SPACE, &one_channel[..13])).is_err(),
+            "a payload one field short"
+        );
+    }
+
+    /// A little-endian MPF index whose entries say `entries_bytes` and name a second
+    /// image of `size` bytes at `offset`.
+    fn little_endian_index(entries_bytes: u32, size: u32, offset: u32) -> Vec<u8> {
+        let mut index = b"II*\0".to_vec();
+        index.extend_from_slice(&8_u32.to_le_bytes());
+        index.extend_from_slice(&1_u16.to_le_bytes());
+        index.extend_from_slice(&MP_ENTRY_TAG.to_le_bytes());
+        index.extend_from_slice(&7_u16.to_le_bytes());
+        index.extend_from_slice(&entries_bytes.to_le_bytes());
+        // The entries follow the one field and the next-IFD offset: 8 + 2 + 12 + 4.
+        index.extend_from_slice(&26_u32.to_le_bytes());
+        index.extend_from_slice(&0_u32.to_le_bytes());
+        for (entry_size, entry_offset) in [(0, 0), (size, offset)] {
+            index.extend_from_slice(&0_u32.to_le_bytes());
+            index.extend_from_slice(&u32::to_le_bytes(entry_size));
+            index.extend_from_slice(&u32::to_le_bytes(entry_offset));
+            index.extend_from_slice(&[0; 4]);
+        }
+        index
+    }
+
+    /// A little-endian index names its second image as a big-endian one does, and an
+    /// index of fewer than two entries names none.
+    #[test]
+    fn a_little_endian_mpf_index_names_its_second_image() {
+        let second = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        let mut file = vec![0; 40];
+        file.extend_from_slice(&second);
+        let size = u32::try_from(second.len()).expect("small");
+        let index = little_endian_index(32, size, 30);
+        assert_eq!(second_image(&index, 10, &file), Some(&second[..]));
+        assert_eq!(
+            second_image(&little_endian_index(31, size, 30), 10, &file),
+            None,
+            "entries too short for two images"
+        );
+        assert_eq!(
+            second_image(&little_endian_index(32, size, 31), 10, &file),
+            None,
+            "an entry that does not point at a JPEG"
+        );
+        assert_eq!(
+            second_image(&little_endian_index(32, size + 1, 30), 10, &file),
+            None,
+            "an entry past the file's end"
+        );
+    }
+
+    /// The forms of Ultra HDR's XMP a writer may use, and fields left out, which
+    /// take their defaults.
+    #[test]
+    fn ultra_hdr_xmp_reads_each_form_of_a_field() {
+        let metadata = xmp_metadata(
+            b"<rdf:Description hdrgm:Version=\"1.0\" hdrgm:HDRCapacityMax = '2.5' \
+              hdrgm:GainMapMax='3'><hdrgm:Gamma>2</hdrgm:Gamma>\
+              <hdrgm:OffsetSDR><rdf:Seq><rdf:li>0.25</rdf:li><rdf:li>0.5</rdf:li>\
+              <rdf:li>0.75</rdf:li></rdf:Seq></hdrgm:OffsetSDR></rdf:Description>",
+        )
+        .expect("each form reads");
+        assert_eq!(metadata.headroom_alternate, 2.5);
+        assert_eq!(metadata.gain_max, [3.0; 3]);
+        assert_eq!(metadata.gamma, [2.0; 3]);
+        assert_eq!(metadata.offset_base, [0.25, 0.5, 0.75]);
+        assert_eq!(metadata.headroom_base, 0.0, "HDRCapacityMin's default");
+        assert_eq!(metadata.gain_min, [0.0; 3], "GainMapMin's default");
+        assert_eq!(metadata.offset_alternate, [1.0 / 64.0; 3], "OffsetHDR's default");
+    }
+
+    /// A field the packet states but that does not read refuses the map, where a
+    /// field left out takes its default.
+    #[test]
+    fn an_ultra_hdr_field_that_does_not_read_refuses_the_map() {
+        let packet = |extra: &str| {
+            format!(
+                "<rdf:Description hdrgm:Version=\"1.0\" hdrgm:HDRCapacityMax=\"2\" \
+                 hdrgm:GainMapMax=\"2\" {extra}/>"
+            )
+        };
+        assert!(xmp_metadata(packet("").as_bytes()).is_ok());
+        for refused in [
+            "hdrgm:Gamma=\"2,2\"",
+            "hdrgm:Gamma=2.2",
+            "hdrgm:OffsetSDR=\"\"",
+            "hdrgm:BaseRenditionIsHDR='True'",
+            "hdrgm:BaseRenditionIsHDR = \"yes\"",
+        ] {
+            assert!(
+                xmp_metadata(packet(refused).as_bytes()).is_err(),
+                "{refused} refuses the map"
+            );
+        }
+        let sequence = "<rdf:Description hdrgm:HDRCapacityMax=\"2\" hdrgm:GainMapMax=\"2\">\
+             <hdrgm:Gamma><rdf:Seq><rdf:li>1</rdf:li><rdf:li>x</rdf:li><rdf:li>1</rdf:li>\
+             </rdf:Seq></hdrgm:Gamma></rdf:Description>";
+        assert!(
+            xmp_metadata(sequence.as_bytes()).is_err(),
+            "one item of a sequence that does not read"
         );
     }
 }
