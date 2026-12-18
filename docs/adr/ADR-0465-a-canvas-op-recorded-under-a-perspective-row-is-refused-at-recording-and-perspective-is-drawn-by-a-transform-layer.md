@@ -80,6 +80,7 @@ pub struct RefusedOps {
     pub transform: usize,     // under a transform with a non-finite element
     pub geometry: usize,      // holding a non-finite value
     pub perspective: usize,   // under a finite transform with a perspective row
+    pub dropped_mask_filters: usize, // kept whole, drawn without their mask filter (ADR-0455 §2)
 }
 impl RefusedOps { pub const fn is_empty(&self) -> bool; pub const fn non_finite(&self) -> usize; }
 impl DisplayList { pub fn refused(&self) -> RefusedOps; }
@@ -109,7 +110,9 @@ Every replacement and marker is recorded under the identity, so no command of a 
 perspective row and no consumer reads the camera. `RefusedOps::non_finite` counts only the first
 two reasons: a 3D surface whose picture refused an op under a perspective row stays finite
 (`PbrMaterial::is_finite`, `Card3d::is_finite`), while `is_empty`, `append`, `append_isolated` and
-`Canvas::record_into` count every refusal. `Canvas::finish` warns once with the three counts.
+`Canvas::record_into` count every refusal. `dropped_mask_filters` counts no refusal: a draw an
+engine route cannot blur is recorded whole and draws sharp (ADR-0455 §2), and `is_empty` is false
+while it is non-zero. `Canvas::finish` warns once with the four counts.
 
 ### §3. The engine
 

@@ -201,7 +201,7 @@ pub struct RefusedOps {
     pub transform: usize,                   // ops recorded under a CTM with a non-finite element
     pub geometry: usize,                    // ops holding a non-finite value
     pub perspective: usize,                 // ops under a CTM with a perspective row (ADR-0465)
-    pub mask_filter: usize,                 // draws kept without their paint's mask filter (ADR-0455 §2)
+    pub dropped_mask_filters: usize,        // draws kept whole, drawn without their mask filter (ADR-0455 §2)
 }
 impl DisplayList { pub fn refused(&self) -> RefusedOps; }
 impl DrawOp { fn is_finite(&self) -> bool; }    // exhaustive, no wildcard
@@ -223,9 +223,11 @@ interns it. A refused op is handled by its kind, in a match with no wildcard:
 | `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
-A kept draw of an image, an atlas or a vertex mesh whose paint holds a mask filter, which no
-engine route blurs (ADR-0455 §2), draws sharp and counts in `mask_filter`
-(`DrawOp::drops_mask_filter`, exhaustive like `is_finite`). Each refusal counts in `RefusedOps` (saturating), `append` sums the counts, `Canvas::finish` emits
+Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an
+arc or a double rounded rectangle whose paint holds a mask filter, which no engine route blurs
+(ADR-0455 §2), is no refusal: the list records it whole, it draws sharp, and it counts in
+`dropped_mask_filters` (`DrawOp::drops_mask_filter`, exhaustive like `is_finite`). `append` sums
+the counts, `Canvas::finish` emits
 one `tracing::warn!` when a count is not zero, and `Inspect` prints them. The canvas's finiteness
 `debug_assert!`s (`crates/flui-painting/src/canvas/transform.rs:12-13`, `:21-22`, `:30`, `:42-43`,
 and the NaN half of `drawing.rs:60-64`) are removed, so a release build and the dev profile CI runs

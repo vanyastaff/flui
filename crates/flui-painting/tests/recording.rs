@@ -2195,85 +2195,159 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
     );
 }
 
-/// An image, an atlas and a vertex mesh drawn with a mask filter are kept and
-/// each counted once under `RefusedOps::mask_filter`; a shape with one, an
-/// image without one, a paragraph (which holds no paint) and an image refused
-/// for its transform add nothing there, and `append` sums the count.
+/// Each draw whose paint's mask filter no engine route draws (an image of
+/// every kind, an atlas, a vertex mesh, an arc, a double rounded rectangle)
+/// is kept whole and counted once under `RefusedOps::dropped_mask_filters`,
+/// refused nowhere; the same draw without a mask filter, and a shape that
+/// blurs, add nothing there. A draw refused for its transform counts under
+/// the transform only, and `append` sums the count.
 ///
-/// Red-check: return `false` from the image arm of
-/// `DrawOp::drops_mask_filter`, or drop its call from `record_parts`, and the
-/// count stays below three.
+/// Red-check: move any variant of `DrawOp::drops_mask_filter`'s first two
+/// arms to its `false` arm, or drop its call from `record_parts`, and that
+/// row's count is zero.
 #[test]
 fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
     use flui_painting::VertexMesh;
     use flui_painting::paint::{
-        BlendMode, BlurStyle, Image, MaskFilter, VertexBlendMode, VertexMode,
+        BlendMode, BlurStyle, ColorFilter, Image, ImageRepeat, MaskFilter, VertexBlendMode,
+        VertexMode,
     };
 
+    type Draw = Box<dyn Fn(&mut Canvas, &Paint)>;
     let blurred = Paint::fill(Color::WHITE)
         .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, 3.0).expect("positive finite sigma"));
-    let image = || Image::from_rgba8(1, 1, vec![255; 4]);
+    let image = || Image::from_rgba8(2, 2, vec![255; 16]);
     let dst = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
-
-    let mut canvas = Canvas::new();
-    canvas.draw_image(image(), dst, Some(&blurred));
-    canvas.draw_atlas(
-        image(),
-        vec![Rect::from_xywh(0.0, 0.0, 1.0, 1.0)],
-        vec![Matrix4::IDENTITY],
-        None,
-        BlendMode::SrcOver,
-        Some(&blurred),
-    );
-    canvas.draw_vertices(
-        VertexMesh::new(
-            VertexMode::Triangles,
-            vec![
-                Point::new(0.0, 0.0),
-                Point::new(10.0, 0.0),
-                Point::new(0.0, 10.0),
-            ],
-            None,
-            None,
-            vec![0, 1, 2],
+    let part = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+    let rows: [(&str, Draw, usize); 10] = [
+        (
+            "image",
+            Box::new(move |c, paint| c.draw_image(image(), dst, Some(paint))),
+            1,
         ),
-        VertexBlendMode::Modulate,
-        &blurred,
-    );
-    canvas.draw_rect(dst, &blurred);
-    canvas.draw_image(image(), dst, None);
-    canvas.save();
-    canvas.translate(f64::NAN, 0.0);
-    canvas.draw_image(image(), dst, Some(&blurred));
-    canvas.restore();
-    let list = canvas.finish();
+        (
+            "image region",
+            Box::new(move |c, paint| c.draw_image_region(image(), part, dst, Some(paint))),
+            1,
+        ),
+        (
+            "image repeat",
+            Box::new(move |c, paint| {
+                c.draw_image_repeat(image(), dst, ImageRepeat::Repeat, Some(paint));
+            }),
+            1,
+        ),
+        (
+            "image nine slice",
+            Box::new(move |c, paint| c.draw_image_nine_slice(image(), part, dst, Some(paint))),
+            1,
+        ),
+        (
+            "image filtered",
+            Box::new(move |c, paint| {
+                c.draw_image_filtered(
+                    image(),
+                    dst,
+                    ColorFilter::mode(Color::RED, BlendMode::Modulate),
+                    Some(paint),
+                );
+            }),
+            1,
+        ),
+        (
+            "atlas",
+            Box::new(move |c, paint| {
+                c.draw_atlas(
+                    image(),
+                    vec![part],
+                    vec![Matrix4::IDENTITY],
+                    None,
+                    BlendMode::SrcOver,
+                    Some(paint),
+                );
+            }),
+            1,
+        ),
+        (
+            "vertex mesh",
+            Box::new(|c, paint| {
+                c.draw_vertices(
+                    VertexMesh::new(
+                        VertexMode::Triangles,
+                        vec![
+                            Point::new(0.0, 0.0),
+                            Point::new(10.0, 0.0),
+                            Point::new(0.0, 10.0),
+                        ],
+                        None,
+                        None,
+                        vec![0, 1, 2],
+                    ),
+                    VertexBlendMode::Modulate,
+                    paint,
+                );
+            }),
+            1,
+        ),
+        (
+            "arc",
+            Box::new(move |c, paint| c.draw_arc(dst, 0.0, 1.0, true, paint)),
+            1,
+        ),
+        (
+            "double rounded rectangle",
+            Box::new(move |c, paint| {
+                c.draw_drrect(
+                    RRect::from_rect_circular(dst, 2.0),
+                    RRect::from_rect_circular(dst.inset(2.0), 1.0),
+                    paint,
+                );
+            }),
+            1,
+        ),
+        (
+            "rectangle, which blurs",
+            Box::new(move |c, paint| c.draw_rect(dst, paint)),
+            0,
+        ),
+    ];
+    for (name, draw, dropped) in &rows {
+        let mut canvas = Canvas::new();
+        draw(&mut canvas, &blurred);
+        draw(&mut canvas, &Paint::fill(Color::WHITE));
+        canvas.save();
+        canvas.translate(f64::NAN, 0.0);
+        draw(&mut canvas, &blurred);
+        canvas.restore();
+        let list = canvas.finish();
 
-    let refused = list.refused();
-    assert_eq!(refused.mask_filter, 3, "{refused:?}");
-    assert_eq!(refused.transform, 1, "{refused:?}");
-    assert_eq!(refused.geometry, 0, "{refused:?}");
-    assert!(!refused.is_empty());
-    assert_eq!(
-        refused.non_finite(),
-        1,
-        "a sharp draw is not a non-finite one"
-    );
-    let kept = list
-        .iter()
-        .filter(|command| {
-            matches!(
-                command.op,
-                DrawOp::Image { .. } | DrawOp::Atlas { .. } | DrawOp::Vertices { .. }
-            )
-        })
-        .count();
-    assert_eq!(
-        kept, 4,
-        "every finite draw is kept, its mask filter with it"
-    );
+        let refused = list.refused();
+        assert_eq!(
+            refused.dropped_mask_filters, *dropped,
+            "{name}: {refused:?}"
+        );
+        assert_eq!(refused.transform, 1, "{name}: {refused:?}");
+        assert_eq!(refused.geometry, 0, "{name}: {refused:?}");
+        assert_eq!(
+            refused.non_finite(),
+            1,
+            "{name}: a sharp draw is not refused"
+        );
+        assert_eq!(
+            list.iter()
+                .filter(|command| !matches!(command.op, DrawOp::Save | DrawOp::Restore))
+                .count(),
+            2,
+            "{name}: both finite draws are kept, the mask filter with its own"
+        );
 
-    let mut combined = DisplayList::new();
-    combined.append_isolated(list.clone());
-    combined.append(list);
-    assert_eq!(combined.refused().mask_filter, 6);
+        let mut combined = DisplayList::new();
+        combined.append_isolated(list.clone());
+        combined.append(list);
+        assert_eq!(
+            combined.refused().dropped_mask_filters,
+            2 * dropped,
+            "{name}"
+        );
+    }
 }

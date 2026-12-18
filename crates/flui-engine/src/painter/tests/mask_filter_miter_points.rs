@@ -164,13 +164,14 @@ fn mask_filter_readback_arbitrary_path() {
     assert_eq!(sample(&inner, 64, 105), 0);
 }
 
-/// An image and a vertex mesh drawn with a mask filter, which no route
-/// blurs, are counted once each under `RefusedOps::mask_filter`, and the
-/// frame renders them sharp: a pixel just inside each holds its colour and a
-/// pixel just outside the background.
+/// An image, a vertex mesh, an arc and a double rounded rectangle drawn with
+/// a mask filter, which no route blurs, are counted once each under
+/// `RefusedOps::dropped_mask_filters`, and the frame renders them sharp: a
+/// pixel just inside each holds its colour and a pixel just outside the
+/// background.
 ///
 /// Red-check: return `false` from the image arm of
-/// `DrawOp::drops_mask_filter` and the count is one.
+/// `DrawOp::drops_mask_filter` and the count is three.
 #[test]
 fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
     use flui_painting::{
@@ -203,8 +204,25 @@ fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
         VertexBlendMode::Modulate,
         &blurred,
     );
+    recording.draw_arc(
+        Rect::from_xywh(16.0, 72.0, 32.0, 32.0),
+        0.0,
+        std::f64::consts::TAU,
+        true,
+        &blurred,
+    );
+    recording.draw_drrect(
+        RRect::from_rect_circular(Rect::from_xywh(72.0, 72.0, 40.0, 40.0), 2.0),
+        RRect::from_rect_circular(Rect::from_xywh(80.0, 80.0, 24.0, 24.0), 2.0),
+        &blurred,
+    );
     let list = recording.finish();
-    assert_eq!(list.refused().mask_filter, 2, "{:?}", list.refused());
+    assert_eq!(
+        list.refused().dropped_mask_filters,
+        4,
+        "{:?}",
+        list.refused()
+    );
 
     let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
@@ -215,6 +233,10 @@ fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
     assert_eq!(pixel(14, 32), [0, 0, 0, 255], "beside the image, unblurred");
     assert_eq!(pixel(74, 18), [255, 0, 0, 255], "inside the mesh");
     assert_eq!(pixel(74, 13), [0, 0, 0, 255], "above the mesh, unblurred");
+    assert_eq!(pixel(32, 88), [255, 0, 0, 255], "inside the arc");
+    assert_eq!(pixel(32, 69), [0, 0, 0, 255], "above the arc, unblurred");
+    assert_eq!(pixel(74, 92), [255, 0, 0, 255], "inside the ring");
+    assert_eq!(pixel(69, 92), [0, 0, 0, 255], "beside the ring, unblurred");
 }
 
 /// `Paint::stroke_miter_limit` controls the miter-to-bevel threshold on acute
