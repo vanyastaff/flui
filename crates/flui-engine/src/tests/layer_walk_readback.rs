@@ -238,9 +238,12 @@ fn an_effect_whose_input_is_refused_is_not_entered() {
             LayerFault::Geometry,
         ),
         (
-            "backdrop the adapter cannot draw",
+            "backdrop chain past its step bound",
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::Dilate { radius: 2.0 },
+                ImageFilter::Compose(vec![
+                    ImageFilter::blur(1.0);
+                    crate::record::filter_chain::MAX_STEPS + 1
+                ]),
                 BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             )),
