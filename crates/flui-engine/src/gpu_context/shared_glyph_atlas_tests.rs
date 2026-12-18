@@ -23,7 +23,7 @@ use flui_painting::{
 
 use super::tests::drawn_frame;
 use super::{DeviceRecipe, GpuContext};
-use crate::executor::{PresentOutcome, SlotId, SlotMint};
+use crate::executor::{PresentOutcome, RasterBackend, SlotId, SlotMint};
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 use crate::resources::glyph_atlas::GlyphChurn;
 use crate::testing::{AcquireScript, FakeWindow, RefusedCalls, ScriptedAcquire};
@@ -134,29 +134,9 @@ impl SharedAtlas {
         }
     }
 
-    /// A scene that draws each glyph of `text` at the origin, one over the
-    /// other, so all of them stand inside the window.
+    /// A scene of [`glyphs`] over the fixture's fonts.
     fn glyphs(&self, text: &str) -> Scene {
-        let mut text_context = TextContext::new(&self.fonts);
-        let mut canvas = Canvas::new();
-        for glyph in text.chars() {
-            let mut painter = TextPainter::new()
-                .with_text(
-                    TextSpan::new(glyph.to_string()).with_style(
-                        TextStyle::new()
-                            .with_font_size(FIELD_SIZE)
-                            .with_color(Color::BLACK),
-                    ),
-                )
-                .with_text_direction(TextDirection::Ltr);
-            painter
-                .layout(&mut text_context, 0.0, f64::from(SIDE))
-                .expect("the fixture's layout inputs are valid");
-            painter.paint(&mut canvas, Offset::ZERO);
-        }
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        builder.build()
+        glyphs(&self.fonts, text)
     }
 
     /// Draws the next frame of `window` and answers what the atlas did
@@ -216,6 +196,31 @@ impl SharedAtlas {
     fn churn(&self) -> GlyphChurn {
         self.context.glyph_churn().unwrap_or_default()
     }
+}
+
+/// A scene that draws each glyph of `text`, shaped over `fonts`, at the
+/// origin, one over the other, so all of them stand inside the window.
+fn glyphs(fonts: &FontCollection, text: &str) -> Scene {
+    let mut text_context = TextContext::new(fonts);
+    let mut canvas = Canvas::new();
+    for glyph in text.chars() {
+        let mut painter = TextPainter::new()
+            .with_text(
+                TextSpan::new(glyph.to_string()).with_style(
+                    TextStyle::new()
+                        .with_font_size(FIELD_SIZE)
+                        .with_color(Color::BLACK),
+                ),
+            )
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut text_context, 0.0, f64::from(SIDE))
+            .expect("the fixture's layout inputs are valid");
+        painter.paint(&mut canvas, Offset::ZERO);
+    }
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
 }
 
 fn full() -> DamageRegion {
@@ -420,5 +425,107 @@ fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
         (twice.frames, twice.misses),
         (2, 20),
         "each pass closes an atlas frame, and the second rasterizes nothing"
+    );
+}
+
+/// A context on the machine's adapter whose glyph pages cannot pass
+/// `max_texture_dimension_2d` texels, or `None` where no adapter answers and
+/// none is required.
+fn adapter_context_or_skip(max_texture_dimension_2d: u32) -> Option<GpuContext> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let recipe = DeviceRecipe::Offscreen(wgpu::Features::DUAL_SOURCE_BLENDING);
+    let adapter = match pollster::block_on(recipe.adapter(&instance, None)) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            crate::tests::support::resolve_unavailable_gpu(
+                &error.to_string(),
+                crate::tests::support::is_gpu_required(),
+            );
+            return None;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Shared Glyph Atlas Readback Device"),
+        required_features: adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING,
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d,
+            ..wgpu::Limits::default()
+        },
+        ..Default::default()
+    }))
+    .expect("the adapter gives a device under a lower texture limit");
+    Some(GpuContext::from_device(
+        instance, adapter, device, queue, recipe,
+    ))
+}
+
+/// Draws `scene` into offscreen `slot` of `context`, submitting the frame and
+/// reading nothing back.
+fn draw_offscreen(context: &mut GpuContext, slot: SlotId, scene: &Scene) {
+    let answered = context.render(
+        slot,
+        drawn_frame(),
+        scene,
+        full(),
+        flui_layer::TrackTime::REST,
+    );
+    assert!(
+        matches!(answered, Ok(PresentOutcome::Presented)),
+        "{answered:?}"
+    );
+}
+
+/// At the page limit B's frame evicts the glyphs A's frame drew and writes
+/// its own into their texels, before the GPU is known to have run A's
+/// frame. wgpu runs that write at the next submit, after every earlier
+/// submission, so A's frame samples the texels it was recorded against:
+/// read back after B's frame, A's pixels equal A's frame drawn on a context
+/// of its own.
+///
+/// Red-check: write an evicted slot's new glyph into the page before the
+/// submission that read its old glyph has run, and A's pixels show B's
+/// glyphs. No change to the engine can make wgpu do that: the test holds the
+/// adapter it runs on to wgpu's queue order.
+#[test]
+fn at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evicted() {
+    let Some(mut alone) = adapter_context_or_skip(COLOUR_PAGE_AT_ITS_LIMIT) else {
+        return;
+    };
+    let Some(mut shared) = adapter_context_or_skip(COLOUR_PAGE_AT_ITS_LIMIT) else {
+        return;
+    };
+    let fonts = FontCollection::new();
+    let upper = glyphs(&fonts, UPPER);
+    let lower = glyphs(&fonts, LOWER);
+    let mut mint = SlotMint::default();
+    let a = mint.mint().expect("a slot id");
+    let b = mint.mint().expect("a slot id");
+    for (context, slots) in [(&mut alone, &[a][..]), (&mut shared, &[a, b][..])] {
+        for &slot in slots {
+            context
+                .attach_offscreen(slot, (SIDE, SIDE), wgpu::TextureFormat::Rgba8Unorm)
+                .expect("the slot attaches");
+        }
+    }
+
+    draw_offscreen(&mut alone, a, &upper);
+    let reference = alone.read_slot(a).expect("A reads back");
+    assert!(
+        reference.chunks_exact(4).any(|pixel| pixel[3] > 0),
+        "precondition: A's frame draws its glyphs"
+    );
+
+    draw_offscreen(&mut shared, a, &upper);
+    let before = shared.glyph_churn().unwrap_or_default();
+    draw_offscreen(&mut shared, b, &lower);
+    let after = shared.glyph_churn().unwrap_or_default();
+    assert!(
+        after.evictions > before.evictions,
+        "precondition: B's frame evicts A's glyphs at the limit: {after:?}"
+    );
+    assert!(
+        shared.read_slot(a).expect("A reads back") == reference,
+        "A's frame sampled the glyphs it was recorded against"
     );
 }
