@@ -326,10 +326,13 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
             .with_font_size(size)
             .with_font_family("ColrTest")
     };
-    // (row, font, style, scale, position): above the 64 px masks stop at,
-    // and at 320 px the 256 px image magnified, placed so that its right and
-    // top edges lie inside the target.
-    let rows: [(&str, Vec<u8>, TextStyle, f64, Point<f64>); 5] = [
+    /// A row's name, and one glyph in its font and style at its position
+    /// under a resting scale.
+    type Row<'a> = (&'a str, Vec<u8>, TextStyle, f64, Point<f64>);
+    // Above the 64 px masks stop at, and at 320 px the 256 px image
+    // magnified, placed so that its right and top edges lie inside the
+    // target.
+    let rows: [Row<'_>; 5] = [
         (
             "COLR",
             colrv1_gradient_font(),
