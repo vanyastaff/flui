@@ -14,7 +14,7 @@
 //! | gamma.wgsl          | gamma_generated.rs            | 16 bytes     | color_filter   |
 //! | blur.wgsl           | blur_generated.rs             | 48 bytes     | none           |
 //! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | none           |
-//! | resample.wgsl       | resample_generated.rs         | 80 bytes     | none           |
+//! | resample.wgsl       | resample_generated.rs         | 80 bytes     | cubic          |
 //! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
 //! | effects/mode.wgsl   | mode_generated.rs             | 32 bytes     | color_filter   |
 //! | image_source_filter_layout.wgsl | image_source_filter_generated.rs | 112 bytes | color_filter |
@@ -22,7 +22,7 @@
 //!
 //! ## Import resolution for the composed shaders
 //!
-//! Composed shaders import `color_filter` or `blend_math` with WESL
+//! Composed shaders import `color_filter`, `blend_math` or `cubic` with WESL
 //! (`import package::color_filter::filter_mode;`, a module per file under
 //! `src/shaders/`). `compose_wesl_shaders` resolves them with the `wesl`
 //! compiler into plain WGSL at `OUT_DIR/shaders/<same path>.wgsl`, before any
@@ -141,18 +141,6 @@ const SHADER_CONFIGS: &[ShaderConfig] = &[
         out_file: "morphology_generated.rs",
         overrides: NEAREST_SRC,
     },
-    ShaderConfig {
-        shader_name: "resample.wgsl",
-        out_file: "resample_generated.rs",
-        // The resample reads between texels through a nearest or bilinear
-        // sampler the caller picks, so its texture is filterable.
-        overrides: BindingOverrides {
-            texture_regex: "src_texture",
-            texture_filterable: true,
-            sampler_regex: "src_sampler",
-            sampler_type: SamplerType::Filtering,
-        },
-    },
 ];
 
 // ── WESL-composed shaders (`import package::…`) ───────────────────────────────
@@ -168,6 +156,7 @@ const WESL_ENTRIES: &[&str] = &[
     "effects/color_matrix",
     "effects/gamma",
     "effects/mode",
+    "effects/resample",
     // A fragment of the decoded-image assemblies in `shaders.rs`: it has
     // no entry point, so the compiler keeps every declaration it makes.
     "image_source_filter",
@@ -222,6 +211,20 @@ const COMPOSED_SHADER_CONFIGS: &[ComposedShaderConfig] = &[
         out_file: "color_matrix_generated.rs",
         workspace_rel: "effects",
         overrides: NEAREST_SRC,
+        field_type_overrides: &[],
+    },
+    ComposedShaderConfig {
+        entry_rel: "effects/resample.wgsl",
+        out_file: "resample_generated.rs",
+        workspace_rel: "effects",
+        // The resample reads between texels through a nearest or bilinear
+        // sampler the caller picks, so its texture is filterable.
+        overrides: BindingOverrides {
+            texture_regex: "src_texture",
+            texture_filterable: true,
+            sampler_regex: "src_sampler",
+            sampler_type: SamplerType::Filtering,
+        },
         field_type_overrides: &[],
     },
     ComposedShaderConfig {
