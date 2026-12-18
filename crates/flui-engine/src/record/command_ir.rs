@@ -11,9 +11,9 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use crate::{
-    filters::resample::ResampleFilter,
     pipelines::variants::PipelineKey,
     record::effects::GradientStop,
     record::instancing::{
@@ -1184,22 +1184,6 @@ const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
 // reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
-/// What a backdrop read does to the pixels under it, in device pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum BackdropEffect {
-    /// A Gaussian or Dual Kawase blur with device sigmas and boundary tiling.
-    Blur {
-        sigma: [f32; 2],
-        tile_mode: flui_painting::paint::TileMode,
-    },
-    /// The backdrop resampled through an affine map: the output pixel
-    /// centred at `p` shows the backdrop at `map · p`, read through `filter`.
-    Resample {
-        map: glam::DAffine2,
-        filter: ResampleFilter,
-    },
-}
-
 /// Backdrop input is independent of the output clip and damage write region.
 pub(crate) struct BackdropOp {
     pub(crate) attachment_to_root: [f64; 6],
@@ -1210,7 +1194,9 @@ pub(crate) struct BackdropOp {
     /// target (`LayerCompositor::composite_clip_bounds`): the filter neither
     /// reads nor writes past it, as the scene's cull skips what lies there.
     pub(crate) layer_clip_bounds: Option<Rect<f64>>,
-    pub(crate) effect: BackdropEffect,
+    /// The filter's device passes, in the order they run over the one copy
+    /// of the backdrop (ADR-0468); inline for the usual single step.
+    pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
     pub(crate) blend: BlendMode,
     /// Grouped filters read one backdrop snapshot per item list and pass.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,

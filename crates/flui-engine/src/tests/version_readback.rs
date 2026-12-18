@@ -1650,62 +1650,13 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
 /// without an index buffer.
 #[test]
 fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
-    use crate::frame::encoder::GpuWork;
-    use flui_layer::{BackdropFilterLayer, Effect};
-    use flui_painting::paint::{BlendMode, ImageFilter};
+    use flui_painting::paint::ImageFilter;
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let frame_work = |filtered: bool| -> GpuWork {
-        let mut owner = SceneOwner::new();
-        {
-            let mut writer = owner.writer();
-            let root = writer.current().root();
-            let version = writer.next_content_version().expect("a content version");
-            let mut canvas = Canvas::new();
-            canvas.draw_rect(
-                Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
-                &Paint::fill(Color::GREEN),
-            );
-            let mut content = BoundaryContent::builder();
-            content.chunk(Arc::new(Chunk::new(
-                RenderId::new(2),
-                0,
-                version,
-                canvas.finish(),
-            )));
-            if filtered {
-                content.push_effect(
-                    Effect::from(BackdropFilterLayer::new(
-                        ImageFilter::blur(3.0),
-                        BlendMode::SrcOver,
-                        Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-                    )),
-                    RenderId::new(3),
-                    0,
-                );
-                content.pop_effect();
-            }
-            writer.push(SceneOp::Publish {
-                node: root,
-                content: Arc::new(content.finish()),
-            });
-        }
-        owner.apply(SURFACE).expect("the scene applies");
-        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
-        apply(
-            &mut capture,
-            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-        );
-        capture
-            .render_scene(&Scene::from_version(owner.current().clone()))
-            .expect("the frame renders");
-        assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
-        capture.counters().gpu
-    };
-    let plain = frame_work(false);
-    let filtered = frame_work(true);
+    let plain = backdrop_frame_work(&renderer, None);
+    let filtered = backdrop_frame_work(&renderer, Some(ImageFilter::blur(3.0)));
     let passes = filtered.render_passes - plain.render_passes;
     assert!(
         passes > 0,
@@ -1719,6 +1670,97 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
         filtered.draws - plain.draws >= passes,
         "each pass of the filter draws: {plain:?} then {filtered:?}"
     );
+}
+
+/// A backdrop chain reads its backdrop once: a colour step, a blur and a
+/// dilation over one copy take the texture copies of a lone blur, and each
+/// of their passes draws (ADR-0468 §2).
+#[test]
+fn a_backdrop_chain_records_one_copy() {
+    use flui_painting::paint::{ColorMatrix, ImageFilter};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let blur = backdrop_frame_work(&renderer, Some(ImageFilter::blur(3.0)));
+    let chain = backdrop_frame_work(
+        &renderer,
+        Some(ImageFilter::Compose(vec![
+            ImageFilter::Matrix(ColorMatrix::new([
+                0.0, 1.0, 0.0, 0.0, 0.0, //
+                1.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0, 0.0,
+            ])),
+            ImageFilter::blur(3.0),
+            ImageFilter::Dilate { radius: 1.0 },
+        ])),
+    );
+    assert_eq!(
+        chain.texture_copies, blur.texture_copies,
+        "one copy feeds every step: {blur:?} then {chain:?}"
+    );
+    // The colour step and the dilation's two passes draw beside the blur's.
+    assert!(
+        chain.render_passes >= blur.render_passes + 3,
+        "each step draws over the copy: {blur:?} then {chain:?}"
+    );
+}
+
+/// The GPU work of one frame of a green surface under `filter` as a backdrop
+/// filter over 20..60 on both axes, or of the surface alone.
+fn backdrop_frame_work(
+    renderer: &crate::headless::HeadlessRenderer,
+    filter: Option<flui_painting::paint::ImageFilter>,
+) -> crate::frame::encoder::GpuWork {
+    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_painting::paint::BlendMode;
+
+    let mut owner = SceneOwner::new();
+    {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a content version");
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+            &Paint::fill(Color::GREEN),
+        );
+        let mut content = BoundaryContent::builder();
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(2),
+            0,
+            version,
+            canvas.finish(),
+        )));
+        if let Some(filter) = filter {
+            content.push_effect(
+                Effect::from(BackdropFilterLayer::new(
+                    filter,
+                    BlendMode::SrcOver,
+                    Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
+                )),
+                RenderId::new(3),
+                0,
+            );
+            content.pop_effect();
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(content.finish()),
+        });
+    }
+    owner.apply(SURFACE).expect("the scene applies");
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    capture
+        .render_scene(&Scene::from_version(owner.current().clone()))
+        .expect("the frame renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    capture.counters().gpu
 }
 
 /// A rounded clip whose interior holds every pixel its draws can write

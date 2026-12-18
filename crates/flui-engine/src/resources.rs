@@ -235,9 +235,9 @@ impl GpuResources {
         passes: &[crate::record::command_ir::ImageFilterPass],
         pass_frames: &[crate::record::command_ir::FilterFrame],
     ) -> crate::error::Result<()> {
-        use crate::record::command_ir::ImageFilterPass;
+        use crate::record::command_ir::FilterFrame;
         let limit = self.domain.device().limits().max_texture_dimension_2d;
-        let check_dim = |dim: (u32, u32)| -> crate::error::Result<usize> {
+        let check_dim = |dim: (u32, u32)| -> crate::error::Result<()> {
             if dim.0 == 0 || dim.1 == 0 || dim.0.max(dim.1) > limit {
                 return Err(crate::error::Error::PreparedResourceLimit {
                     resource: "foreground filter dimension",
@@ -245,55 +245,45 @@ impl GpuResources {
                     limit: limit as usize,
                 });
             }
-            (dim.0 as usize)
-                .checked_mul(dim.1 as usize)
-                .ok_or(crate::error::Error::PreparedResourceOverflow)
+            Ok(())
         };
-        let overflow = || crate::error::Error::PreparedResourceOverflow;
         check_dim(input_dim)?;
-        let mut work = 0usize;
-        let mut subpasses = 0usize;
+        let mut input = FilterFrame {
+            origin: crate::pixel_space::AttachmentOrigin::new(0, 0),
+            dim: input_dim,
+        };
+        let mut steps = smallvec::SmallVec::<[_; 4]>::with_capacity(passes.len());
         for (idx, pass) in passes.iter().enumerate() {
-            let pass_dim = pass_frames.get(idx).map_or(input_dim, |frame| frame.dim);
-            let pass_pixels = check_dim(pass_dim)?;
-            let (rx, ry) = pass.support_radius()?;
-            let (pass_work, count) = match pass {
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => crate::filters::blur::blur_sampling_work(
-                    *sigma_x, *sigma_y, *tile_mode, pass_dim,
-                )
-                .ok_or_else(overflow)?,
-                ImageFilterPass::Morph { .. } => {
-                    let taps = (rx as usize)
-                        .checked_add(ry as usize)
-                        .and_then(|r| r.checked_mul(2))
-                        .and_then(|r| r.checked_add(2))
-                        .ok_or_else(overflow)?;
-                    (pass_pixels.checked_mul(taps).ok_or_else(overflow)?, 2)
-                }
-                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pass_pixels, 1),
-                ImageFilterPass::Projective(pass) => (
-                    pass_pixels
-                        .checked_mul(pass.filter.taps())
-                        .ok_or_else(overflow)?,
-                    1,
-                ),
-                ImageFilterPass::Resample { filter, .. } => (
-                    pass_pixels
-                        .checked_mul(filter.taps())
-                        .ok_or_else(overflow)?,
-                    1,
-                ),
-                ImageFilterPass::Identity => (0, 0),
-            };
-            work = work.checked_add(pass_work).ok_or_else(overflow)?;
-            subpasses = subpasses.checked_add(count).ok_or_else(overflow)?;
+            let output = pass_frames.get(idx).copied().unwrap_or(input);
+            check_dim(output.dim)?;
+            steps.push((
+                pass,
+                input,
+                output,
+                crate::filters::blur::BlurTerminal::FullRes,
+            ));
+            input = output;
         }
-        self.admit_effect_work(work)?;
-        let objects = subpasses.checked_mul(6).ok_or_else(overflow)?;
+        let cost = crate::graph::frame::chain_cost(steps)?;
+        self.admit_filter_chain(cost, 0)
+    }
+
+    /// Admits a filter chain of `cost`, and `held_objects` the chain's caller
+    /// keeps beside its passes (a backdrop's copy): the work, and each pass's
+    /// objects. Its targets are loans of the layer pool, which the memory
+    /// ledger counts.
+    pub(crate) fn admit_filter_chain(
+        &mut self,
+        cost: crate::graph::frame::ChainCost,
+        held_objects: usize,
+    ) -> crate::error::Result<()> {
+        let overflow = || crate::error::Error::PreparedResourceOverflow;
+        self.admit_effect_work(cost.work)?;
+        let objects = cost
+            .subpasses
+            .checked_mul(6)
+            .and_then(|objects| objects.checked_add(held_objects))
+            .ok_or_else(overflow)?;
         self.reserve_prepared(crate::device::domain::PreparedCost::objects(objects))
     }
 

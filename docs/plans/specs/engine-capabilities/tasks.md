@@ -45,7 +45,7 @@
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), принят | сделана: книга, такт, бюджет, один порядок и давление (`memory::tests`, `memory_tests.rs`, `tests/memory_ledger.rs`); поколения §3 ушли в T41, счёт созданий тёплого кадра в T35, поле `AppConfig` в запись ADR-0461 в `docs/gaps.md` | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
-| T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
+| T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `filter_chain::lower`, `backdrop::Geometry::plan` по цепочке, `chain::apply`, `pass_target_sizes`, `chain_cost`; проверка в разделе задачи | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
@@ -112,7 +112,7 @@
 | 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
-| 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
+| 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
 | 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T30 и T41 не начаты | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
 | 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
@@ -754,7 +754,7 @@
 
 ### T16. Цепочка фильтров фона
 
-- **Что:** код ADR-0468: фон принимает любой `ImageFilter` слоя; `BackdropGeometry::plan` при
+- **Что:** код ADR-0468: фон принимает любой `ImageFilter` слоя; `backdrop::Geometry::plan` при
   понижении и воспроизведении идёт по цепочке назад через `required_input` каждого шага и режет
   по `min(viewport, backing)`, копия одна; каждый шаг есть стадия `Filter`; шаг `Transform` меняет
   отображение следующих шагов на фоне и в `flatten_compose`; `BackdropEffect`, `blur_effect` и
@@ -798,6 +798,38 @@
     → `a_backdrop_chain_records_one_copy` (счёт копий `GpuWork`).
 - **Проверка:** раздел Confirmation ADR-0468; фильтр с отрицательными лепестками держит альфу в
   0..=1; золотой кадр каждого нового варианта (тест T15).
+- **Сделано:** `record::filter_chain::lower` понижает цепочку для слоя и фона
+  (`flatten_compose`, `BackdropEffect`, `blur_effect`, `resample_effect` удалены), длину шага
+  проверяет `filter_chain::stated_length`, правило одиночного фильтра слоя; у морфологии
+  радиус по осям (`ImageFilterPass::Morph { radius: [f32; 2] }`); `painter/backdrop/plan.rs`
+  планирует копию и кадры шагов; `filters::chain::apply`, `graph::frame::pass_target_sizes` и
+  `graph::frame::chain_cost` общие у слоя и фона; замыкание повреждения `flui-layer`
+  (`backdrop_reach`, `footprint`, `device_spread`) берёт длины после шагов `Transform`, у
+  размытия и у морфологии.
+  Тесты: `a_backdrop_chain_equals_the_layer_chain`, `a_backdrop_chain_records_one_copy`,
+  `a_backdrop_chain_matches_its_f64_oracle` (тождество, `scale(2, 0.5)`, поворот с равным
+  масштабом, морфология с неравными радиусами под `scale(2, 0.5)` и под четвертью оборота
+  `scale(3, 1)`; матрица с отрицательными лепестками, альфа зажата в 0..=1 с обеих сторон),
+  `moving_steps_draw_on_the_backdrop_as_on_the_layer`,
+  `a_flooding_step_after_an_empty_transform_still_draws`,
+  `a_backdrop_chain_reduces_only_its_last_blur`, `only_the_last_step_of_a_chain_ends_reduced`,
+  `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
+  `a_blur_after_a_magnifier_blurs_by_the_magnified_sigma` (оба пути),
+  `compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path`,
+  `transform_steps_compose_lengths_in_their_order`,
+  `a_kernel_takes_each_axis_of_its_lengths_map`,
+  `a_kernel_after_a_magnifier_spreads_by_the_magnified_lengths` (`flui-layer`),
+  `a_blur_after_a_rotating_transform_step_is_refused_not_axis_snapped`,
+  `a_morphology_under_a_turn_is_refused_like_a_blur`, `a_kernel_under_a_shear_is_refused`,
+  `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
+  `a_chain_past_its_bounds_or_with_a_nonfinite_length_is_refused`,
+  `a_composed_length_is_held_to_the_lone_filters_rule`,
+  `a_device_length_packing_loses_is_refused`,
+  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`,
+  `backdrop_resize_attachment_coordinates` (лишняя цепочка `Compose(Matrix, Blur)`),
+  `competing_effect_errors_and_limits_recover` (неконечная сигма),
+  `quarter_turn_backdrops_match_baked_axes`. Нового варианта `DrawOp` или слоя нет, золотой
+  кадр не добавлен; `backdrop_blur.png` не сдвинут (одношаговый фон рисуется как прежде).
 
 ### T17. Перспектива в командах холста: отказ при записи
 

@@ -53,7 +53,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 | Each effect layer opens a saved layer of its own. A saved layer takes an alpha, a blend mode and a chain of colour filters together, or one image filter at alpha 1 and source-over | `enter_layer`, `LayerFilters` and `save_layer_with_image_filter` (`crates/flui-engine/src/painter/layer.rs`) |
 | A colour filter layer with the identity matrix opens no group. An image filter layer always opens one, whatever its value | `enter_layer`: the `ColorFilter` arm tests `is_identity`, the `ImageFilter` arm does not |
 | A group whose layer states no bounds is drawn into a target the size of the clip in force: the viewport, cut by the ancestor scissors and a partial frame's damage | `composite_region` and `restore_layer` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
-| A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform that does not keep the axes is a typed error | `push_image_filter` (`state_stack.rs`), `blur_effect` (`crates/flui-engine/src/painter/backdrop.rs`), `quarter_turn_backdrops_match_baked_axes` |
+| A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform under which the device axes do not hold the kernel is a typed error | `push_image_filter` (`state_stack.rs`), `record::filter_chain::lower` (`crates/flui-engine/src/record/filter_chain.rs`), `quarter_turn_backdrops_match_baked_axes` |
 | The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
 | A colour or image filter that colours transparent pixels has an unbounded read closure, and one such entry makes every partial frame a full one | `read_closure` and `close_over` (`closure.rs`), `direct_closures` (`crates/flui-layer/src/scene/footprint.rs`) |
 | The paint walk opens its cull and widens a node's reach for the node's own transform alone | `paint_subtree_impl` (`crates/flui-rendering/src/pipeline/owner/paint.rs`), `ScopeReach::of` (`paint/reach.rs`) |
@@ -496,7 +496,7 @@ impl ImageFilter {
   device. The blur's covariance on the device is `Σ = M · diag(σx², σy²) · Mᵀ`, and the device
   sigmas are the roots of its diagonal: `√(a²·σx² + b²·σy²)` along x and `√(c²·σx² + d²·σy²)`
   along y. Under a map that keeps the axes that is `(σx·|a|, σy·|d|)`, and under a quarter turn
-  `(σy·|b|, σx·|c|)`: the two formulas `blur_effect` holds for a backdrop on `main`, which move
+  `(σy·|b|, σx·|c|)`: what `filter_chain::lower` gives a backdrop's blur on `main`, which moves
   here. A sigma of 4 under `scale(3, 1)` is 12 device pixels across and 4 down. Nothing takes
   the larger scale for both. A morphology's square of radius `r` maps to a parallelogram, and
   its device radii are the half sides of the box around it, `r·(|a| + |b|)` and
@@ -504,7 +504,7 @@ impl ImageFilter {
 - **The kernel is exact where the device axes hold it.** For a blur that is where the
   off-diagonal term of `Σ`, `a·c·σx² + b·d·σy²`, is zero within roundoff: under a map that
   keeps the axes or quarter-turns them, and for a blur with one sigma under any turn of an even
-  scale, which `main`'s backdrop blur refuses. For a morphology it is a map that keeps the
+  scale, which `main`'s backdrop blur draws (ADR-0468). For a morphology it is a map that keeps the
   axes or quarter-turns them.
 - **Elsewhere the same formulas give the kernel whose box bounds the stated one, and the frame
   is drawn** (option 11). That is a blur with two sigmas under a turn, any blur under a shear
@@ -517,10 +517,12 @@ impl ImageFilter {
   stated blur's narrowest direction and never wider than its widest. A blur of `(σ, 0)` under
   an eighth of a turn is drawn as an even blur of `σ/√2`. `DeviceKernel::is_exact` answers
   false for it.
-- **No frame is refused for a kernel under a transform.** `main`'s foreground blur draws under
-  every transform, since `push_image_filter` reads no map. `main`'s backdrop blur refuses the
-  frame under a turn that is not a quarter turn (`blur_effect`,
-  `Error::UnsupportedBackdropFilter`), and that refusal is deleted when the formulas move.
+- **No frame is refused for a kernel under a transform.** On `main` a lone foreground blur draws
+  under every transform, since `push_image_filter` reads no map, but a `Compose` chain on either
+  path refuses the frame for a kernel a `Transform` step or the backdrop's transform moves off
+  the device axes (`record::filter_chain::lower`, a recording error on a layer and
+  `Error::UnsupportedBackdropFilter` on a backdrop, ADR-0468 §1). Those refusals are deleted
+  when the formulas move.
 - **The bound covers the drawn kernel with no rule for a turn.** `√(p² + q²) ≤ |p| + |q|`, so
   the device sigma along x is at most `|a|·σx + |b|·σy`, the half side of the box around the
   mapped rectangle of the local sigmas, and the same holds along y. §6's stored bound grows a
@@ -542,7 +544,7 @@ impl ImageFilter {
   flat and projected with its content. A map with a cell that is not finite fails the frame's
   recording for every draw under it, as on `main` (ADR-0437 §1), and is no rule of this record.
 - **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
-  `blur_effect` take their device kernel from it, with the map the painter holds. The scene's
+  `filter_chain::lower` take their device kernel from it, with the map the painter holds. The scene's
   `device_reach`, `backdrop_reach` and `footprint` (`closure.rs`) take the reach of a filter
   under a chain as `blur_renderer_reach` of it. The candidates `transform_renderer_growth` tries
   today, which cover both readings of a sigma, reduce to this one.
@@ -1196,7 +1198,7 @@ The changes that build each section rewrite these, by path:
   `Scope::through` ("A filter moves what it takes and adds its spread to the kernel
   (`device_spread`)…").
 - `crates/flui-layer/src/damage/closure.rs`: the documentation of `read_closure`,
-  `device_reach`, `device_spread`, `renderer_growth` and `transform_renderer_growth`, each of
+  `device_reach`, `device_spread` and `transform_renderer_growth`, each of
   which states the renderer's kernel as physical pixels or covers two readings of a sigma, and
   `read_closure`'s sentence that "the renderer composites its whole output unscissored".
 - `crates/flui-layer/src/damage/differ.rs`: the comment of the colour-filter arm of
@@ -1209,9 +1211,10 @@ The changes that build each section rewrite these, by path:
   "with the filter's sigma in physical pixels whatever the transform", and it expects a halo of
   the renderer's kernel of that sigma under a transform that shrinks to a quarter. The expectation
   changes because the rule does: the halo shrinks with the content.
-- `crates/flui-engine/ARCHITECTURE.md`: "A backdrop blur takes axis-preserving transforms",
-  which becomes §5's rule for both filters: every affine transform, with the kernel that
-  bounds the stated one where the axes do not hold it. Beside it, "a non-finite matrix omits
+- `crates/flui-engine/ARCHITECTURE.md`: its sentence that on both paths a kernel the device
+  axes do not hold under the lengths map is refused, which becomes §5's rule for both filters:
+  every affine transform, with the kernel that bounds the stated one where the axes do not hold
+  it. Beside it, "a non-finite matrix omits
   the draw" for a decoded image's filter, which no `ColorMatrix` reaches once its cells are
   finite by construction (§8).
 - `crates/flui-painting/ARCHITECTURE.md`: the "Paint values" row, whose filters take the
@@ -1309,8 +1312,8 @@ identity, and `Layer::effect_reach` reads the layer's blend mode where §3 gives
 - Bad, because a blur with two sigmas under a turn, any blur under a shear or under a turned
   uneven scale, and a morphology under a turn are not the stated kernel until the oblique pass
   of §5 is built: the drawn one is wider across its long axis and narrower along it. Flutter
-  and CSS draw the stated kernel. Every frame is presented, where `main`'s backdrop blur
-  refuses one under a turn.
+  and CSS draw the stated kernel. Every frame is presented, where `main`'s backdrop
+  refuses one whose kernel a turn moves off the device axes.
 - Bad, because a node with an alpha and an image filter is two groups, and a fade over a blur
   rasters the blur again on every frame of the fade (§7's blur row). Option 9 would avoid it.
 - Bad, because a stored bound over-reports a small blur by the linear bound of §6, and the
@@ -1420,8 +1423,8 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   over the scene at twice the size at ratio 1), `a_blur_under_an_uneven_scale_scales_each_axis`
   (sigma 4 under `scale(3, 1)` against a blur of `(12, 4)` over the scaled scene) and
   `an_even_blur_under_a_turn_keeps_its_sigma`, for a subtree blur and a backdrop blur. The
-  backdrop's rows of the first two pass on `main` and pin that the shared function keeps them,
-  and its row of the third is a refused frame on `main`.
+  backdrop's rows of all three pass on `main` (ADR-0468) and pin that the shared function keeps
+  them.
   `a_blur_under_a_shear_is_drawn_by_the_kernel_that_bounds_it` presents a frame for a blur
   with two sigmas under a turn and for a blur under a shear, for both filters, and reads the
   pixels of a blur of the device sigmas §5 gives over the mapped scene.
