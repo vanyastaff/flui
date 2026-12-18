@@ -180,7 +180,7 @@ pub(crate) fn blur_ends_reduced(
         }
 }
 
-/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur`] over `fb_dim`,
+/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur_with_terminal`] over `fb_dim`,
 /// or `None` on arithmetic overflow.
 ///
 /// Dual Kawase executes `levels` 5-tap downsamples and `levels` 8-tap upsamples
@@ -255,23 +255,12 @@ pub(crate) fn blur_sampling_work_with_terminal(
     }
 }
 
-/// The size of each texture [`apply_blur`] writes over a source of `fb_dim`,
-/// in pass order: the H and V outputs of the separable Gaussian; the
-/// `levels` downsampled mips, the `levels - 1` upsampled ones and the
-/// full-size output of the Dual Kawase pyramid; or the halvings, the H and
-/// V outputs at the halved size and the full-size upsampling.
-#[must_use]
-pub(crate) fn blur_target_sizes(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-) -> SmallVec<[(u32, u32); 10]> {
-    blur_target_sizes_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, BlurTerminal::FullRes)
-}
-
 /// The size of each texture [`apply_blur_with_terminal`] writes over a source
-/// of `fb_dim`, in pass order.
+/// of `fb_dim`, in pass order: the H and V outputs of the separable
+/// Gaussian; the `levels` downsampled mips, the `levels - 1` upsampled ones
+/// and the full-size output of the Dual Kawase pyramid; or the halvings, the
+/// H and V outputs at the halved size and the upsampling. A
+/// [`BlurTerminal::Reduced`] blur leaves out the last upsampling where it can.
 #[must_use]
 pub(crate) fn blur_target_sizes_with_terminal(
     sigma_x: f32,
@@ -338,37 +327,6 @@ pub(crate) struct BlurEncoder<'a> {
     pub(crate) encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
-/// Blur `source` with `tile_mode` boundary semantics into `targets`, one per
-/// pass, sized as [`blur_target_sizes`] gives; the last holds the result.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the blur's sigma, tile mode and geometry are independent inputs beside its targets and GPU borrows"
-)]
-pub(crate) fn apply_blur(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    source: &wgpu::TextureView,
-    content_bounds: Rect<f64>,
-    fb_origin: AttachmentOrigin,
-    fb_dim: (u32, u32),
-    targets: &[PassTarget],
-    gpu: BlurEncoder<'_>,
-) {
-    apply_blur_with_terminal(
-        sigma_x,
-        sigma_y,
-        tile_mode,
-        source,
-        content_bounds,
-        fb_origin,
-        fb_dim,
-        targets,
-        BlurTerminal::FullRes,
-        gpu,
-    );
-}
-
 /// One pass of a blur: the `fs_main` Gaussian (a zero sigma resamples) or a
 /// Kawase step, what it reads and the rect its tile mode addresses, in UV.
 struct BlurStep<'a> {
@@ -380,7 +338,9 @@ struct BlurStep<'a> {
     uv_clamp: [f32; 4],
 }
 
-/// Blur `source` into `targets` sized by [`blur_target_sizes_with_terminal`].
+/// Blur `source` with `tile_mode` boundary semantics into `targets`, one per
+/// pass, sized by [`blur_target_sizes_with_terminal`]; the last holds the
+/// result.
 ///
 /// `content_bounds` is the input's support in root pixels: where a `Decal`
 /// edge turns transparent, a `Clamp` edge repeats its texel, and the period
@@ -628,7 +588,14 @@ mod tests {
         };
         assert_eq!(levels, [4, 0], "only the wide axis is halved");
         assert_eq!(
-            blur_target_sizes(100.0, 10.0, TileMode::Repeat, (1280, 720)).as_slice(),
+            blur_target_sizes_with_terminal(
+                100.0,
+                10.0,
+                TileMode::Repeat,
+                (1280, 720),
+                BlurTerminal::FullRes
+            )
+            .as_slice(),
             [
                 (640, 720),
                 (320, 720),

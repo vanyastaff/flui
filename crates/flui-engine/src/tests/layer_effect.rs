@@ -15,6 +15,7 @@ use flui_painting::{
     styling::Color,
 };
 
+mod backdrop_chain;
 mod backdrop_rotation;
 mod backdrop_transform;
 mod radial_circles;
@@ -561,7 +562,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
         )
     };
     let cases = [
-        ("unsupported backdrop", None),
+        ("non-finite backdrop sigma", None),
         (
             "image mask",
             Some(Shader::Image(flui_painting::paint::ImageShader::new(
@@ -639,8 +640,10 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
             } else {
+                // Every image filter runs as a backdrop (ADR-0468); one whose
+                // length is not finite stays refused.
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::Dilate { radius: 2.0 },
+                    ImageFilter::blur(f64::NAN),
                     BlendMode::SrcOver,
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
@@ -1439,14 +1442,32 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
     use std::sync::Arc;
     let (device, queue) =
         crate::tests::support::test_device_and_queue("backdrop resize attachment");
-    for (extent, mode) in [
-        (32_u32, BlendMode::Src),
-        (96, BlendMode::Src),
-        (32, BlendMode::Multiply),
-        (96, BlendMode::Multiply),
-        (32, BlendMode::Plus),
-        (96, BlendMode::Plus),
-    ] {
+    // One blur, and a two-step chain whose second step reads what the first
+    // wrote: neither copies a texel past the backing (ADR-0468 §2).
+    let swap_red_and_blue = flui_painting::paint::ColorMatrix::new([
+        0.0, 0.0, 1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, 0.0, //
+        1.0, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]);
+    let chains = [
+        ImageFilter::blur_directional(2.0, 0.0),
+        ImageFilter::Compose(vec![
+            ImageFilter::Matrix(swap_red_and_blue),
+            ImageFilter::blur_directional(2.0, 0.0),
+        ]),
+    ];
+    for (filter, (extent, mode)) in chains.iter().flat_map(|filter| {
+        [
+            (32_u32, BlendMode::Src),
+            (96, BlendMode::Src),
+            (32, BlendMode::Multiply),
+            (96, BlendMode::Multiply),
+            (32, BlendMode::Plus),
+            (96, BlendMode::Plus),
+        ]
+        .map(|case| (filter, case))
+    }) {
         let target = || {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("backdrop resize target"),
@@ -1506,12 +1527,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             );
             painter.begin_frame().expect("begin resized backdrop");
             painter
-                .record_backdrop_filter(
-                    bounds,
-                    &ImageFilter::blur_directional(2.0, 0.0),
-                    mode,
-                    None,
-                )
+                .record_backdrop_filter(bounds, filter, mode, None)
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
@@ -1538,7 +1554,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
         assert!(
             mismatch.is_none(),
-            "attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
+            "{filter:?} over attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
         );
         assert_ne!(actual, seed, "blur fixture must change stripe pixels");
         if extent == 32 {
@@ -1572,7 +1588,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         }
         painter.begin_frame().expect("begin view-only refusal");
         painter
-            .record_backdrop_filter(output, &ImageFilter::blur_directional(2.0, 0.0), mode, None)
+            .record_backdrop_filter(output, filter, mode, None)
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1727,6 +1743,22 @@ fn layer_effects_capture_as_specified() {
         (
             "quarter-turn backdrop axes",
             backdrop_rotation::quarter_turn_backdrops_match_baked_axes,
+        ),
+        (
+            "backdrop chain equals layer chain",
+            backdrop_chain::a_backdrop_chain_equals_the_layer_chain,
+        ),
+        (
+            "blur after a magnifier",
+            backdrop_chain::a_blur_after_a_magnifier_blurs_by_the_magnified_sigma,
+        ),
+        (
+            "backdrop morphology under a turn",
+            backdrop_chain::a_backdrop_morphology_under_a_turn_is_refused_like_a_blur,
+        ),
+        (
+            "backdrop chain past its limits",
+            backdrop_chain::a_backdrop_compose_past_the_step_limit_is_refused_before_planning,
         ),
         (
             "magnified backdrop",

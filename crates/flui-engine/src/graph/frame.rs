@@ -23,6 +23,7 @@ use super::{
     compile::CompileError,
 };
 use crate::{
+    filters::blur::BlurTerminal,
     painter::{BackdropGeometry, BackdropPlan},
     pixel_space::AttachmentOrigin,
     record::command_ir::{
@@ -136,7 +137,7 @@ enum StagePlan {
     },
 }
 
-/// The copy of a backdrop read and the targets its blur or resample writes.
+/// The copy of a backdrop read and the targets the steps of its chain write.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BackdropSteps {
     /// The copy of the rect the read samples, from the attachment or the
@@ -455,8 +456,8 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// A backdrop read copies the rect it samples from its attachment, or
-    /// from its group's snapshot of it, into a transient, runs its blur or
-    /// resample into the targets its plan sizes and composites the last into
+    /// from its group's snapshot of it, into one transient, runs each step of
+    /// its chain into the targets its plan sizes and composites the last into
     /// the attachment. The first read of a group in an attachment captures
     /// the snapshot by a copy pass the later reads depend on. A read that
     /// replay refuses or skips before its capture point declares nothing.
@@ -495,7 +496,7 @@ impl FrameGraphBuilder<'_> {
         });
         let steps = geometry.draw.map(|draw| {
             let source = snapshot.map_or(context.attachment, |(step, _)| step.texture);
-            let texture = self.transient("Backdrop Copy", draw.texture_size, format);
+            let texture = self.transient("Backdrop Copy", draw.copy.dim, format);
             let pass = self
                 .frame
                 .graph
@@ -504,7 +505,7 @@ impl FrameGraphBuilder<'_> {
                 });
             let first = self.frame.steps.len() as u32;
             let mut current = texture;
-            for size in draw.target_sizes(op.effect) {
+            for size in draw.target_sizes(&op.chain) {
                 current = self.filter_step("Backdrop Effect", current, size).texture;
             }
             self.frame
@@ -675,32 +676,16 @@ impl FrameGraphBuilder<'_> {
         for (index, pass) in passes.iter().enumerate() {
             let first = self.frame.steps.len() as u32;
             let next_dim = pass_frames.get(index).map_or(dim, |frame| frame.dim);
-            match pass {
-                ImageFilterPass::Identity => {}
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => {
-                    for size in
-                        crate::filters::blur::blur_target_sizes(*sigma_x, *sigma_y, *tile_mode, dim)
-                    {
-                        current = self.filter_step("Blur", current, size).texture;
-                    }
-                }
-                ImageFilterPass::Morph { .. } => {
-                    current = self.filter_step("Morphology H", current, dim).texture;
-                    current = self.filter_step("Morphology V", current, dim).texture;
-                }
-                ImageFilterPass::Lut(_) => {
-                    current = self.filter_step("Color LUT", current, dim).texture;
-                }
-                ImageFilterPass::ColorMatrix(_) => {
-                    current = self.filter_step("Color Matrix", current, dim).texture;
-                }
-                ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
-                    current = self.filter_step("Resample", current, next_dim).texture;
-                }
+            let label = match pass {
+                ImageFilterPass::Identity => "Identity",
+                ImageFilterPass::Blur { .. } => "Blur",
+                ImageFilterPass::Morph { .. } => "Morphology",
+                ImageFilterPass::Lut(_) => "Color LUT",
+                ImageFilterPass::ColorMatrix(_) => "Color Matrix",
+                ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => "Resample",
+            };
+            for size in pass_target_sizes(pass, dim, next_dim, BlurTerminal::FullRes) {
+                current = self.filter_step(label, current, size).texture;
             }
             self.frame.chain.push(first..self.frame.steps.len() as u32);
             dim = next_dim;
@@ -793,6 +778,35 @@ impl FrameGraphBuilder<'_> {
         let id = StageId(self.frame.plans.len() as u32);
         self.frame.plans.push(plan);
         id
+    }
+}
+
+/// The size of each texture `pass` writes, in order, reading a frame of
+/// `dim` and writing one of `next_dim` when it moves its content: the passes
+/// a blur takes over `dim` and its `terminal`, a morphology's two, a colour
+/// step's one, a resample's one over `next_dim`, none for an identity. The
+/// lowering declares these and replay binds them in the same order; the
+/// match has no `_` arm, so a new pass kind declares its targets here.
+pub(crate) fn pass_target_sizes(
+    pass: &ImageFilterPass,
+    dim: (u32, u32),
+    next_dim: (u32, u32),
+    terminal: BlurTerminal,
+) -> smallvec::SmallVec<[(u32, u32); 10]> {
+    match pass {
+        ImageFilterPass::Identity => smallvec::SmallVec::new(),
+        ImageFilterPass::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode,
+        } => crate::filters::blur::blur_target_sizes_with_terminal(
+            *sigma_x, *sigma_y, *tile_mode, dim, terminal,
+        ),
+        ImageFilterPass::Morph { .. } => smallvec::smallvec![dim, dim],
+        ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) => smallvec::smallvec![dim],
+        ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
+            smallvec::smallvec![next_dim]
+        }
     }
 }
 

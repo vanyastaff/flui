@@ -928,9 +928,22 @@ and a glyph run is a primitive family of the segment.
   whose composite a clip cuts, the read is bounded by the whole pixels those clips show
   (`LayerCompositor::composite_clip_bounds`), widened by an image filter between them
   (`a_backdrop_filter_under_an_image_filter_draws_what_the_filter_spreads_into_the_clip`,
-  `a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part`). A backdrop blur takes
-  axis-preserving transforms and encoded SDR UNorm targets
-  (`quarter_turn_backdrops_match_baked_axes`).
+  `a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part`). A backdrop runs any image
+  filter chain a layer runs, over one copy of what it reads
+  ([ADR-0468](../../docs/adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md);
+  `a_backdrop_chain_equals_the_layer_chain`, `a_backdrop_chain_records_one_copy`,
+  `a_backdrop_chain_matches_its_f64_oracle`). `record::filter_chain::lower_filter_chain` lowers
+  the chain for both paths: a backdrop's lengths map to the device through its transform, a
+  layer's are device pixels, and a transform step maps the lengths of the steps after it
+  (`a_blur_after_a_magnifier_blurs_by_the_magnified_sigma`). A kernel the device axes do not
+  hold under that map, a chain past 16 steps or 8 nested compositions, and a target outside
+  RGBA8, BGRA8 and Rgba16Float are typed refusals
+  (`quarter_turn_backdrops_match_baked_axes`,
+  `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
+  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`).
+  `BackdropGeometry::plan` (`painter/backdrop/plan.rs`) walks the chain backwards from the
+  output, cuts the read to the viewport and the live backing, and sizes each step's frame, at
+  lowering and at replay (`backdrop_resize_attachment_coordinates`).
 - **`ImageFilter::Transform`** lowers on image-filter and backdrop-filter layers through
   `apply_resample` (nearest, bilinear or Mitchell-Netravali bicubic over an invertible affine
   map); a singular or overflowing map is a typed geometry error
