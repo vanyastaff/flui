@@ -27,29 +27,35 @@ use super::{GlyphContent, GlyphImage};
 
 /// Maximum colour glyph dimension per axis admitted by the software compositor.
 const MAX_COLR_AXIS: u32 = 512;
-const MAX_COLR_LAYERS: usize = 8;
-const MAX_COLR_CLIPS: usize = 16;
-const MAX_COLR_LAYER_PIXELS: usize = 512 * 512 * 4;
+/// The layers the canvas composites at once, its root included.
+pub(super) const MAX_COLR_LAYERS: usize = 8;
+/// The clips the canvas holds at once.
+pub(super) const MAX_COLR_CLIPS: usize = 16;
+/// The pixels the canvas's layers hold at once, together.
+pub(super) const MAX_COLR_LAYER_PIXELS: usize = 512 * 512 * 4;
 
 /// OpenType `CPAL` special index meaning "use caller foreground colour".
 const FOREGROUND_PALETTE_INDEX: u16 = 0xFFFF;
 pub(super) const DEFAULT_FOREGROUND_RGBA: [u8; 4] = [128, 128, 128, 255];
 
-/// 2D affine matrix `[xx, yx, xy, yy, dx, dy]` mapping Y-up font coordinates
-/// into Y-up pixel coordinates:
+/// 2D affine matrix `[xx, yx, xy, yy, dx, dy]`, mapping Y-up font coordinates
+/// into Y-up pixel coordinates for a `COLR` paint, and an SVG glyph's spaces
+/// into one another:
 /// `x' = xx * x + xy * y + dx`, `y' = yx * x + yy * y + dy`.
-#[derive(Clone, Copy, Debug)]
-struct Affine2d {
-    xx: f32,
-    yx: f32,
-    xy: f32,
-    yy: f32,
-    dx: f32,
-    dy: f32,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Affine2d {
+    pub(super) xx: f32,
+    pub(super) yx: f32,
+    pub(super) xy: f32,
+    pub(super) yy: f32,
+    pub(super) dx: f32,
+    pub(super) dy: f32,
 }
 
 impl Affine2d {
-    const fn scale_translate(sx: f32, sy: f32, dx: f32, dy: f32) -> Self {
+    pub(super) const IDENTITY: Self = Self::scale_translate(1.0, 1.0, 0.0, 0.0);
+
+    pub(super) const fn scale_translate(sx: f32, sy: f32, dx: f32, dy: f32) -> Self {
         Self {
             xx: sx,
             yx: 0.0,
@@ -61,6 +67,18 @@ impl Affine2d {
     }
 
     fn then_colr(self, m: ColrTransform) -> Self {
+        self.then(Self {
+            xx: m.xx,
+            yx: m.yx,
+            xy: m.xy,
+            yy: m.yy,
+            dx: m.dx,
+            dy: m.dy,
+        })
+    }
+
+    /// `m` applied first, then `self`.
+    pub(super) fn then(self, m: Self) -> Self {
         Self {
             xx: self.xx * m.xx + self.xy * m.yx,
             yx: self.yx * m.xx + self.yy * m.yx,
@@ -71,14 +89,26 @@ impl Affine2d {
         }
     }
 
-    fn apply(self, x: f32, y: f32) -> Point {
+    pub(super) fn apply(self, x: f32, y: f32) -> Point {
         Point::new(
             self.xx * x + self.xy * y + self.dx,
             self.yx * x + self.yy * y + self.dy,
         )
     }
 
-    fn inverse(self) -> Option<Self> {
+    /// The same map as `zeno` writes it.
+    const fn to_zeno(self) -> ZenoTransform {
+        ZenoTransform {
+            xx: self.xx,
+            xy: self.yx,
+            yx: self.xy,
+            yy: self.yy,
+            x: self.dx,
+            y: self.dy,
+        }
+    }
+
+    pub(super) fn inverse(self) -> Option<Self> {
         let det = self.xx * self.yy - self.xy * self.yx;
         if !det.is_finite() || det.abs() < 1e-12 {
             return None;
@@ -194,6 +224,18 @@ fn colr_paint<'a>(
     skew: Option<ZenoTransform>,
 ) -> Option<(skrifa::color::ColorGlyph<'a>, Affine2d)> {
     let color_glyph = font.color_glyphs().get(glyph_id)?;
+    Some((color_glyph, font_to_pixels(font, size, offset, skew)?))
+}
+
+/// The map from `font`'s units, y up, to pixels at `size`, through `skew`
+/// and moved by `offset`; `None` for a face without a positive
+/// `unitsPerEm`.
+pub(super) fn font_to_pixels(
+    font: &FontRef<'_>,
+    size: f32,
+    offset: Vector,
+    skew: Option<ZenoTransform>,
+) -> Option<Affine2d> {
     let upem = f32::from(font.head().ok()?.units_per_em());
     if upem <= 0.0 {
         return None;
@@ -212,7 +254,7 @@ fn colr_paint<'a>(
             dy: offset.y,
         };
     }
-    Some((color_glyph, root_ctm))
+    Some(root_ctm)
 }
 
 /// The tight pixel box of `color_glyph`'s paint at `location` under
@@ -235,6 +277,19 @@ fn colr_bounds<'a>(
     };
     color_glyph.paint(location, &mut bounds_painter).ok()?;
     let aabb = bounds_painter.accumulated;
+    pixel_box([aabb.min_x, aabb.min_y, aabb.max_x, aabb.max_y])
+}
+
+/// The whole pixels covering `[min_x, min_y, max_x, max_y]`, y up: `0 × 0`
+/// for a box without area or not finite, `None` where it does not fit
+/// `i32`.
+pub(super) fn pixel_box([min_x, min_y, max_x, max_y]: [f32; 4]) -> Option<ColrBox> {
+    let aabb = Aabb {
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+    };
     if !aabb.is_valid() {
         return Some(ColrBox {
             left: 0,
@@ -305,70 +360,36 @@ pub(super) fn rasterize_color_glyph(
 
     // 1. Determine tight pixel bounding box via clip-box or dry-run traversal.
     let bounds = colr_bounds(&color_glyph, &outlines, location, root_ctm, outline)?;
-    let ColrBox {
-        left,
-        top,
-        width,
-        height,
-    } = bounds;
-    if width == 0 || height == 0 {
-        return GlyphImage::try_new(left, top, 0, 0, GlyphContent::Color, Vec::new()).ok();
+    if bounds.width == 0 || bounds.height == 0 {
+        return GlyphImage::try_new(
+            bounds.left,
+            bounds.top,
+            0,
+            0,
+            GlyphContent::Color,
+            Vec::new(),
+        )
+        .ok();
     }
     if !bounds.fits() {
         return None;
     }
 
-    let pixel_count = (width as usize).checked_mul(height as usize)?;
-    let mut canvas = ColrCanvas {
-        outlines: &outlines,
+    let mut canvas = ColrCanvas::new(
+        &outlines,
         location,
-        palette: palette.as_ref(),
-        foreground,
-        outline,
-        scratch,
-        mask_buf,
-        left,
-        top,
-        width,
-        height,
-        ctm_stack: vec![root_ctm],
-        clip_stack: Vec::new(),
-        layer_stack: vec![LayerBuffer {
-            mode: CompositeMode::SrcOver,
-            pixels: vec![[0.0; 4]; pixel_count],
-        }],
-        overflow_layers: 0,
-        overflow_clips: 0,
-    };
+        palette.as_ref(),
+        ColrScratch {
+            foreground,
+            outline,
+            scratch,
+            mask_buf,
+        },
+        bounds,
+        root_ctm,
+    )?;
     color_glyph.paint(location, &mut canvas).ok()?;
-
-    let root_pixels = &canvas.layer_stack.first()?.pixels;
-    let mut out = Vec::with_capacity(pixel_count * 4);
-    for &[pr, pg, pb, pa] in root_pixels {
-        let a = pa.clamp(0.0, 1.0);
-        let (r, g, b) = if a > 1e-5 {
-            (
-                (pr / a).clamp(0.0, 1.0),
-                (pg / a).clamp(0.0, 1.0),
-                (pb / a).clamp(0.0, 1.0),
-            )
-        } else {
-            (0.0, 0.0, 0.0)
-        };
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped [0, 255]"
-        )]
-        {
-            out.push((r * 255.0).round() as u8);
-            out.push((g * 255.0).round() as u8);
-            out.push((b * 255.0).round() as u8);
-            out.push((a * 255.0).round() as u8);
-        }
-    }
-
-    GlyphImage::try_new(left, top, width, height, GlyphContent::Color, out).ok()
+    canvas.into_image()
 }
 
 struct BoundsPainter<'a, 'b> {
@@ -468,6 +489,12 @@ impl ColorPainter for BoundsPainter<'_, '_> {
     fn pop_layer(&mut self) {}
 }
 
+/// Whether `glyph_id` has a `COLR` paint in `font`, which the rasterizer
+/// draws ahead of any other colour form.
+pub(super) fn has_paint(font: &FontRef<'_>, glyph_id: u16) -> bool {
+    font.color_glyphs().get(GlyphId::from(glyph_id)).is_some()
+}
+
 /// Whether `glyph_id`'s colour paint in `font` reads the foreground: a solid
 /// fill or a gradient stop of `CPAL` index `0xFFFF`. `false` for a glyph
 /// without a `COLR` entry and for a paint graph that fails to walk, which
@@ -515,7 +542,95 @@ struct LayerBuffer {
     pixels: Vec<[f32; 4]>,
 }
 
-struct ColrCanvas<'a, 'b> {
+/// The paint [`ColrCanvas::draw_path`] covers a path with, its colours
+/// resolved.
+#[derive(Clone, Debug)]
+pub(super) enum PathBrush {
+    /// One premultiplied colour.
+    Solid([f32; 4]),
+    /// A gradient whose straight-alpha stops interpolate unpremultiplied,
+    /// as SVG specifies, then premultiply; `opacity` scales the result.
+    Gradient {
+        geometry: PathGradient,
+        /// Offsets ascending, colours straight alpha.
+        stops: Vec<(f32, [f32; 4])>,
+        extend: Extend,
+        /// Pixels, y up, to gradient space; `None` for a gradient space
+        /// that collapses, which paints nothing.
+        from_pixels: Option<Affine2d>,
+        opacity: f32,
+    },
+}
+
+/// Where a [`PathBrush::Gradient`]'s offsets run, in gradient space.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PathGradient {
+    /// From `p0` at offset 0 to `p1` at offset 1.
+    Linear { p0: Point, p1: Point },
+    /// From the circle `(c0, r0)` at offset 0 to `(c1, r1)` at offset 1.
+    Radial {
+        c0: Point,
+        r0: f32,
+        c1: Point,
+        r1: f32,
+    },
+}
+
+impl PathBrush {
+    /// The premultiplied colour at the pixel centre `(px, py)`, y up.
+    fn sample(&self, px: f32, py: f32) -> [f32; 4] {
+        match self {
+            Self::Solid(color) => *color,
+            Self::Gradient {
+                geometry,
+                stops,
+                extend,
+                from_pixels,
+                opacity,
+            } => {
+                let Some(from_pixels) = from_pixels else {
+                    return [0.0; 4];
+                };
+                let at = from_pixels.apply(px, py);
+                let offset = match *geometry {
+                    PathGradient::Linear { p0, p1 } => {
+                        let (dx, dy) = (p1.x - p0.x, p1.y - p0.y);
+                        let length_sq = dx * dx + dy * dy;
+                        if length_sq <= 1e-12 {
+                            1.0
+                        } else {
+                            let along = (at.x - p0.x) * dx + (at.y - p0.y) * dy;
+                            apply_extend(along / length_sq, *extend)
+                        }
+                    }
+                    PathGradient::Radial { c0, r0, c1, r1 } => {
+                        let font_point = |point: Point| FontPoint::new(point.x, point.y);
+                        let solved = solve_two_circle_radial(
+                            at,
+                            font_point(c0),
+                            r0,
+                            font_point(c1),
+                            r1,
+                            *extend,
+                        );
+                        match solved {
+                            Some(offset) => offset,
+                            None => return [0.0; 4],
+                        }
+                    }
+                };
+                if stops.is_empty() {
+                    return [0.0; 4];
+                }
+                let color = eval_stops(offset, stops);
+                let alpha = (color[3] * opacity).clamp(0.0, 1.0);
+                [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha]
+            }
+        }
+    }
+}
+
+pub(super) struct ColrCanvas<'a, 'b> {
     outlines: &'b OutlineGlyphCollection<'a>,
     location: LocationRef<'a>,
     palette: Option<&'b ColorPalette<'a>>,
@@ -609,6 +724,198 @@ impl ColrCanvas<'_, '_> {
             }
         }
         mask
+    }
+}
+
+/// A path the canvas covers: its points and verbs, how it covers, and the
+/// map from its space to pixels, y up.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CanvasPath<'p> {
+    pub(super) points: &'p [Point],
+    pub(super) verbs: &'p [zeno::Verb],
+    pub(super) style: Style<'static>,
+    pub(super) to_pixels: Affine2d,
+}
+
+impl<'a, 'b> ColrCanvas<'a, 'b> {
+    /// A transparent canvas over the pixels of `bounds`, a box with area
+    /// that [`ColrBox::fits`], whose `COLR` paint maps font units to pixels
+    /// by `root_ctm`.
+    pub(super) fn new(
+        outlines: &'b OutlineGlyphCollection<'a>,
+        location: LocationRef<'a>,
+        palette: Option<&'b ColorPalette<'a>>,
+        work: ColrScratch<'b>,
+        bounds: ColrBox,
+        root_ctm: Affine2d,
+    ) -> Option<Self> {
+        let pixel_count = (bounds.width as usize).checked_mul(bounds.height as usize)?;
+        Some(Self {
+            outlines,
+            location,
+            palette,
+            foreground: work.foreground,
+            outline: work.outline,
+            scratch: work.scratch,
+            mask_buf: work.mask_buf,
+            left: bounds.left,
+            top: bounds.top,
+            width: bounds.width,
+            height: bounds.height,
+            ctm_stack: vec![root_ctm],
+            clip_stack: Vec::new(),
+            layer_stack: vec![LayerBuffer {
+                mode: CompositeMode::SrcOver,
+                pixels: vec![[0.0; 4]; pixel_count],
+            }],
+            overflow_layers: 0,
+            overflow_clips: 0,
+        })
+    }
+
+    /// The root layer as a straight-alpha RGBA8 [`GlyphImage`].
+    pub(super) fn into_image(self) -> Option<GlyphImage> {
+        let root_pixels = &self.layer_stack.first()?.pixels;
+        let mut out = Vec::with_capacity(root_pixels.len() * 4);
+        for &[pr, pg, pb, pa] in root_pixels {
+            let a = pa.clamp(0.0, 1.0);
+            let (r, g, b) = if a > 1e-5 {
+                (
+                    (pr / a).clamp(0.0, 1.0),
+                    (pg / a).clamp(0.0, 1.0),
+                    (pb / a).clamp(0.0, 1.0),
+                )
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped [0, 255]"
+            )]
+            {
+                out.push((r * 255.0).round() as u8);
+                out.push((g * 255.0).round() as u8);
+                out.push((b * 255.0).round() as u8);
+                out.push((a * 255.0).round() as u8);
+            }
+        }
+        GlyphImage::try_new(
+            self.left,
+            self.top,
+            self.width,
+            self.height,
+            GlyphContent::Color,
+            out,
+        )
+        .ok()
+    }
+
+    /// `path`'s coverage of the canvas's pixels, row 0 at the top, into
+    /// `mask_buf`: rasterized into the canvas's window alone, so a path
+    /// that reaches far past it costs no more than the window.
+    fn path_coverage(&mut self, path: CanvasPath<'_>) {
+        let pixel_count = (self.width * self.height) as usize;
+        self.mask_buf.clear();
+        self.mask_buf.resize(pixel_count, 0);
+        if path.verbs.is_empty() {
+            return;
+        }
+        // Shifts the window's bottom-left pixel to the origin.
+        let shift = Vector::new(-(self.left as f32), self.height as f32 - self.top as f32);
+        Mask::with_scratch((path.points, path.verbs), self.scratch)
+            .format(Format::Alpha)
+            .origin(Origin::BottomLeft)
+            .style(path.style)
+            .transform(Some(path.to_pixels.to_zeno()))
+            .size(self.width, self.height)
+            .offset(shift)
+            .render_into(&mut self.mask_buf[..], None);
+    }
+
+    /// Clips what follows to the union of `paths`, inside the clip before;
+    /// `false`, with nothing pushed, past [`MAX_COLR_CLIPS`].
+    pub(super) fn push_clip_paths<'p>(
+        &mut self,
+        paths: impl IntoIterator<Item = CanvasPath<'p>>,
+    ) -> bool {
+        if self.clip_stack.len() >= MAX_COLR_CLIPS {
+            return false;
+        }
+        let mut union = vec![0u8; (self.width * self.height) as usize];
+        for path in paths {
+            self.path_coverage(path);
+            for (u, &m) in union.iter_mut().zip(self.mask_buf.iter()) {
+                *u = (*u).max(m);
+            }
+        }
+        let combined = self.intersect_with_parent_clip(union);
+        self.clip_stack.push(combined);
+        true
+    }
+
+    /// Ends the clip [`Self::push_clip_paths`] began.
+    pub(super) fn pop_clip_paths(&mut self) {
+        self.clip_stack.pop();
+    }
+
+    /// Starts a group composited by [`Self::pop_group`]; `false`, with
+    /// nothing pushed, past [`MAX_COLR_LAYERS`] or the canvas's pixels.
+    pub(super) fn push_group(&mut self) -> bool {
+        let pixel_count = (self.width * self.height) as usize;
+        let current_pixels = self.layer_stack.len().saturating_mul(pixel_count);
+        if self.layer_stack.len() >= MAX_COLR_LAYERS
+            || current_pixels.saturating_add(pixel_count) > MAX_COLR_LAYER_PIXELS
+        {
+            return false;
+        }
+        self.layer_stack.push(LayerBuffer {
+            mode: CompositeMode::SrcOver,
+            pixels: vec![[0.0; 4]; pixel_count],
+        });
+        true
+    }
+
+    /// Composites the group [`Self::push_group`] began over the layer below
+    /// at `opacity`. Its content was clipped as it was drawn, so the clip is
+    /// not applied again.
+    pub(super) fn pop_group(&mut self, opacity: f32) {
+        if self.layer_stack.len() <= 1 {
+            return;
+        }
+        let Some(group) = self.layer_stack.pop() else {
+            return;
+        };
+        let Some(below) = self.layer_stack.last_mut() else {
+            return;
+        };
+        let opacity = opacity.clamp(0.0, 1.0);
+        for (dst, src) in below.pixels.iter_mut().zip(group.pixels) {
+            let src = src.map(|channel| channel * opacity);
+            *dst = composite_premul(src, *dst, CompositeMode::SrcOver);
+        }
+    }
+
+    /// Covers `path` with `brush` over the current layer, inside the clip.
+    pub(super) fn draw_path(&mut self, path: CanvasPath<'_>, brush: &PathBrush) {
+        self.path_coverage(path);
+        let (width, left, top) = (self.width, self.left, self.top);
+        let clip = self.clip_stack.last();
+        let Some(target) = self.layer_stack.last_mut() else {
+            return;
+        };
+        for (idx, &coverage) in self.mask_buf.iter().enumerate() {
+            let clip = clip.map_or(255, |mask| mask[idx]);
+            if coverage == 0 || clip == 0 {
+                continue;
+            }
+            let cov = f32::from(coverage) / 255.0 * f32::from(clip) / 255.0;
+            let (row, col) = (idx as u32 / width, idx as u32 % width);
+            let px = left as f32 + col as f32 + 0.5;
+            let py = top as f32 - (row as f32 + 0.5);
+            let src = brush.sample(px, py).map(|channel| channel * cov);
+            target.pixels[idx] = composite_premul(src, target.pixels[idx], CompositeMode::SrcOver);
+        }
     }
 }
 

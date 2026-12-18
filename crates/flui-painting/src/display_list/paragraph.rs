@@ -465,9 +465,10 @@ impl GridPlacement {
         let (column, raw_bin) = SubpixelBin::split(horizontal);
         // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
         // offsets during rasterization, so collapsing them to `Zero` avoids
-        // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
-        // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
-        let bin = if !self.key.has_colr && self.key.has_bitmaps {
+        // 4x duplicate entries on the RGBA8 color atlas page. COLR and SVG
+        // vector glyphs apply `x_bin` in their root CTM and keep subpixel
+        // binning.
+        let bin = if !self.key.has_vector_color() && self.key.has_bitmaps {
             SubpixelBin::Zero
         } else {
             raw_bin

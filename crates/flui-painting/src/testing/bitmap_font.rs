@@ -48,6 +48,11 @@ pub struct SbixStrike<'a> {
 /// When an entry's `rgba` is not `width × height × 4` bytes.
 #[must_use]
 pub fn sbix_strikes_font(strikes: &[SbixStrike<'_>]) -> Vec<u8> {
+    square_glyph_font("SbixTest", vec![(*b"sbix", sbix_table(strikes))])
+}
+
+/// The `sbix` table giving glyph 1 one strike per entry of `strikes`.
+pub(super) fn sbix_table(strikes: &[SbixStrike<'_>]) -> Vec<u8> {
     #[expect(
         clippy::expect_used,
         reason = "a test font that cannot be built fails its test where it is built"
@@ -86,8 +91,7 @@ pub fn sbix_strikes_font(strikes: &[SbixStrike<'_>]) -> Vec<u8> {
         sbix.extend_from_slice(b"png ");
         sbix.extend_from_slice(png);
     }
-
-    square_glyph_font("SbixTest", vec![(*b"sbix", sbix)])
+    sbix
 }
 
 /// `rgba` as an 8-bit RGBA PNG with unfiltered rows. No chunk carries its

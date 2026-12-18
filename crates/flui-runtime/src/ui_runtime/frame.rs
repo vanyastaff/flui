@@ -1660,6 +1660,8 @@ impl UiRuntime {
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
             chunks_left_out = raster.map(|raster| raster.chunks_left_out),
             color_glyphs_unplaced = raster.map(|raster| raster.color_glyphs_unplaced),
+            svg_glyphs_drawn_as_fallback =
+                raster.map(|raster| raster.svg_glyphs_drawn_as_fallback),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =

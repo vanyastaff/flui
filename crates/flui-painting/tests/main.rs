@@ -199,6 +199,60 @@ fn glyph_raster_contract() {
         ],
     );
 }
+#[path = "svg_glyph.rs"]
+mod svg_glyph;
+
+/// An `SVG ` glyph is read by the bounded subset interpreter into the
+/// colour-glyph canvas, its colour resolved at the raster, and draws its
+/// outline where it uses more (ADR-0476).
+#[test]
+fn svg_glyph_contract() {
+    use svg_glyph as sg;
+    run_cases(
+        "svg_glyph",
+        &[
+            (
+                "an_svg_glyph_matches_its_reference",
+                sg::an_svg_glyph_matches_its_reference,
+            ),
+            (
+                "current_color_follows_the_run",
+                sg::current_color_follows_the_run,
+            ),
+            (
+                "a_palette_variable_takes_its_entry_or_fallback",
+                sg::a_palette_variable_takes_its_entry_or_fallback,
+            ),
+            (
+                "svg_bounds_refuse_before_their_work",
+                sg::svg_bounds_refuse_before_their_work,
+            ),
+            (
+                "a_glyph_at_its_bounds_draws_in_colour",
+                sg::a_glyph_at_its_bounds_draws_in_colour,
+            ),
+            (
+                "one_glyphs_refusal_leaves_its_neighbours",
+                sg::one_glyphs_refusal_leaves_its_neighbours,
+            ),
+            (
+                "a_refused_svg_glyph_is_read_once",
+                sg::a_refused_svg_glyph_is_read_once,
+            ),
+            (
+                "a_vector_colour_glyph_keeps_its_subpixel_offset",
+                sg::a_vector_colour_glyph_keeps_its_subpixel_offset,
+            ),
+        ],
+    );
+}
+
+/// A glyph of 1 000 paths converts within its budget (ADR-0476): its own
+/// test, so the timing runs alone in its process under nextest.
+#[test]
+fn an_svg_glyph_converts_within_its_budget() {
+    svg_glyph::an_svg_glyph_converts_within_its_budget();
+}
 #[path = "support/cases.rs"]
 mod cases;
 #[path = "color_blend.rs"]

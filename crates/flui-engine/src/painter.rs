@@ -98,6 +98,9 @@ pub struct FramePainter {
     /// The namespace of font blob ids the atlas's rasterizer serves
     /// ([`Self::select_font_source`]).
     font_source: crate::frame::protocol::FontSource,
+    /// `SVG ` glyphs a replaced atlas's rasterizer drew as their outline and
+    /// no report has read yet ([`Self::take_svg_glyphs_drawn_as_fallback`]).
+    svg_glyphs_drawn_as_fallback: u64,
 
     // ===== GPU Draw-State Stack =====
     /// Owns the four parallel transform/scissor/SDF-clip stacks and their
@@ -490,6 +493,7 @@ impl FramePainter {
             batcher: crate::record::batches::DrawBatcher::new(),
             glyph_atlas,
             font_source,
+            svg_glyphs_drawn_as_fallback: 0,
             state: GpuStateStack::new(),
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
@@ -534,6 +538,11 @@ impl FramePainter {
         // The count is the painter's work since its last report, which the
         // replaced atlas must not take with it.
         let unplaced = self.glyph_atlas.take_color_glyphs_unplaced();
+        self.svg_glyphs_drawn_as_fallback = self.svg_glyphs_drawn_as_fallback.saturating_add(
+            self.glyph_atlas
+                .rasterizer_mut()
+                .take_svg_glyphs_drawn_as_fallback(),
+        );
         self.glyph_atlas = GlyphAtlas::new(
             Arc::clone(&self.device),
             Arc::clone(&self.queue),
@@ -1347,6 +1356,17 @@ impl FramePainter {
     /// atlas could not place since the last call (ADR-0471 §2).
     pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
         self.glyph_atlas.take_color_glyphs_unplaced()
+    }
+
+    /// The `SVG ` glyphs drawn as their outline since the last call, each
+    /// counted once per entry of the conversion cache (ADR-0476 §4), those
+    /// of a replaced atlas's rasterizer included.
+    pub(crate) fn take_svg_glyphs_drawn_as_fallback(&mut self) -> u64 {
+        std::mem::take(&mut self.svg_glyphs_drawn_as_fallback).saturating_add(
+            self.glyph_atlas
+                .rasterizer_mut()
+                .take_svg_glyphs_drawn_as_fallback(),
+        )
     }
 
     /// The IR recorded so far this frame, as bytes a test compares.

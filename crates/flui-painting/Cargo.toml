@@ -69,6 +69,10 @@ icu_segmenter = { workspace = true }
 skrifa = { workspace = true }
 zeno = { workspace = true }
 yazi = { workspace = true }
+# A font's `SVG ` glyph documents: the XML with a node limit, and the paint,
+# transforms and path data of the subset `glyphs::svg` reads (ADR-0476).
+roxmltree = { workspace = true }
+svgtypes = { workspace = true }
 parley = { workspace = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).

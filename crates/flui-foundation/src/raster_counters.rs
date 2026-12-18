@@ -190,6 +190,11 @@ pub struct RasterCounters {
     /// drawn nowhere and not counted. Context-wide work since the previous
     /// report, counted as [`Self::pipeline_builds`] is.
     pub color_glyphs_unplaced: u64,
+    /// `SVG ` glyphs the subset interpreter refused, each of which draws its
+    /// outline (ADR-0476 §4), each counted once while the conversion cache
+    /// keeps its refusal: context-wide work since the previous report,
+    /// counted as [`Self::pipeline_builds`] is.
+    pub svg_glyphs_drawn_as_fallback: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
     pub glyph_atlas_occupancy_permille: u16,
@@ -242,6 +247,9 @@ impl core::ops::AddAssign for RasterCounters {
         self.color_glyphs_unplaced = self
             .color_glyphs_unplaced
             .saturating_add(rhs.color_glyphs_unplaced);
+        self.svg_glyphs_drawn_as_fallback = self
+            .svg_glyphs_drawn_as_fallback
+            .saturating_add(rhs.svg_glyphs_drawn_as_fallback);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
             .max(rhs.glyph_atlas_occupancy_permille);

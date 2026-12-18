@@ -13,7 +13,10 @@
 //! - `color_glyph` - [`ColorImage`]: what a key of a colour glyph rasterizes
 //!   to and where its image lies, found without rasterizing it.
 //! - `rasterizer` - [`FontRasterizer`], unified `skrifa` scaler for outlines,
-//!   `COLRv0`/`COLRv1` paint graphs, embedded bitmap strikes, and `MSDF` fields.
+//!   `COLRv0`/`COLRv1` paint graphs, `SVG ` glyphs, embedded bitmap strikes,
+//!   and `MSDF` fields.
+//! - `svg` - the bounded subset interpreter that reads an `SVG ` glyph into
+//!   the colour-glyph canvas (ADR-0476).
 //!
 //! Everything here is owned and used through `&mut`: no `static`, no lock.
 
@@ -24,6 +27,7 @@ mod key;
 mod msdf;
 mod rasterizer;
 mod registry;
+mod svg;
 
 pub use crate::error::RegisterFaceError;
 pub use color_glyph::ColorImage;

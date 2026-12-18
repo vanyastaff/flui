@@ -943,7 +943,12 @@ and a glyph run is a primitive family of the segment.
   `an_oversized_colour_glyph_draws_the_largest_image_that_fits`,
   `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`,
   `an_unplaced_colour_glyph_draws_its_field_image`,
-  `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`).
+  `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`). An `SVG ` glyph the subset
+  interpreter refuses draws its outline, and the refusal its rasterizer counted is reported once
+  in `RasterCounters::svg_glyphs_drawn_as_fallback`, the count of an atlas a font source replaces
+  carried by the painter (ADR-0476 §4,
+  `a_refused_svg_glyph_draws_its_outline_and_is_reported_once`,
+  `an_svg_refusal_count_outlives_the_atlas_a_font_source_replaces`).
 - **Coverage is corrected for the blend in sRGB encoding** (ADR-0471 §1). The atlas uploads
   Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
   8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)

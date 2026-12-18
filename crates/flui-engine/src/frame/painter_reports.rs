@@ -1,8 +1,9 @@
 //! What a committed frame reports of the painter's context-wide work: the
 //! pipelines compiled on the frame path, the recordings the cache evicted,
 //! the `KTX2` levels the texture cache decoded and the images it refused,
-//! and the colour glyphs at rest drawn from their field image because the
-//! glyph atlas could not place their device-size image.
+//! the colour glyphs at rest drawn from their field image because the
+//! glyph atlas could not place their device-size image, and the `SVG `
+//! glyphs drawn as their outline.
 //!
 //! That work belongs to the painter every slot of a context shares, not to the
 //! frame that happened to run when it was done, so one record per context
@@ -78,6 +79,7 @@ struct PainterCounts {
     ktx2_levels_decoded: u64,
     ktx2_images_refused: u64,
     color_glyphs_unplaced: u64,
+    svg_glyphs_drawn_as_fallback: u64,
 }
 
 impl PainterCounts {
@@ -97,6 +99,9 @@ impl PainterCounts {
             color_glyphs_unplaced: self
                 .color_glyphs_unplaced
                 .saturating_sub(earlier.color_glyphs_unplaced),
+            svg_glyphs_drawn_as_fallback: self
+                .svg_glyphs_drawn_as_fallback
+                .saturating_sub(earlier.svg_glyphs_drawn_as_fallback),
         }
     }
 }
@@ -144,6 +149,10 @@ impl PainterReports {
             .totals
             .color_glyphs_unplaced
             .saturating_add(painter.take_color_glyphs_unplaced());
+        self.totals.svg_glyphs_drawn_as_fallback = self
+            .totals
+            .svg_glyphs_drawn_as_fallback
+            .saturating_add(painter.take_svg_glyphs_drawn_as_fallback());
     }
 
     /// Adds `builds` pipelines a frame built outside the painter (the
@@ -172,6 +181,7 @@ impl PainterReports {
         recorded.ktx2_levels_decoded = since.ktx2_levels_decoded;
         recorded.ktx2_images_refused = since.ktx2_images_refused;
         recorded.color_glyphs_unplaced = since.color_glyphs_unplaced;
+        recorded.svg_glyphs_drawn_as_fallback = since.svg_glyphs_drawn_as_fallback;
         recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;

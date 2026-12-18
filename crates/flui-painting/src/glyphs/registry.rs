@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Arc;
 
 use super::key::{FaceKey, GlyphKey, VariationId};
+use super::svg::{SvgGlyphEntry, SvgGlyphs};
 use crate::display_list::ShapedRun;
 use crate::error::RegisterFaceError;
 use crate::styling::Color;
@@ -20,10 +21,17 @@ pub struct RunKey {
     pub(crate) face: FaceKey,
     pub(crate) variation: Option<VariationId>,
     pub(crate) has_colr: bool,
+    pub(crate) has_svg: bool,
     pub(crate) has_bitmaps: bool,
 }
 
 impl RunKey {
+    /// Whether the face draws colour glyphs from vectors, which place their
+    /// paint at the key's subpixel offset: a bitmap strike does not.
+    pub(crate) const fn has_vector_color(self) -> bool {
+        self.has_colr || self.has_svg
+    }
+
     /// The registered face key for this run.
     #[must_use]
     pub const fn face(self) -> FaceKey {
@@ -56,6 +64,8 @@ pub struct FontRegistry {
     /// Interned coordinate sets; a [`VariationId`] is an index into this.
     variations: Vec<Box<[i16]>>,
     variation_ids: std::collections::HashMap<Box<[i16]>, VariationId>,
+    /// The faces' SVG glyphs, converted once per glyph (ADR-0476 §4).
+    svg_glyphs: SvgGlyphs,
 }
 
 enum FaceBytes {
@@ -83,10 +93,13 @@ pub(super) struct Face {
     cache_id: [u64; 2],
     /// Whether this face contains a `COLR` table (checked once at registration).
     has_colr: bool,
+    /// Whether this face contains an `SVG ` table (checked once at registration).
+    has_svg: bool,
     /// Whether this face contains embedded colour bitmap strikes (`CBDT`/`sbix`/`EBDT`).
     has_bitmaps: bool,
-    /// Whether a glyph's `COLR` paint reads the foreground, per glyph asked
-    /// about: at most one entry per glyph id of the face.
+    /// Whether a glyph's colour paint (`COLR`, else `SVG `) reads the
+    /// foreground, per glyph asked about: at most one entry per glyph id of
+    /// the face.
     paints_foreground: FxHashMap<u16, bool>,
     /// Whether a glyph draws as a colour image, per glyph asked about: at
     /// most one entry per glyph id of the face.
@@ -110,10 +123,22 @@ impl Face {
         self.has_colr
     }
 
+    /// Whether this face carries an `SVG ` glyph table.
+    #[inline]
+    pub(super) const fn has_svg(&self) -> bool {
+        self.has_svg
+    }
+
     /// Whether this face carries embedded bitmap strikes.
     #[inline]
     pub(super) const fn has_bitmaps(&self) -> bool {
         self.has_bitmaps
+    }
+
+    /// Whether this face draws any glyph in colour: from `COLR`, `SVG ` or a
+    /// bitmap strike.
+    const fn has_color(&self) -> bool {
+        self.has_colr || self.has_svg || self.has_bitmaps
     }
 }
 
@@ -131,6 +156,7 @@ impl Default for FontRegistry {
             owned_sources: false,
             variations: Vec::new(),
             variation_ids: std::collections::HashMap::new(),
+            svg_glyphs: SvgGlyphs::default(),
         }
     }
 }
@@ -192,6 +218,7 @@ impl FontRegistry {
             return Err(RegisterFaceError::NotAFace);
         };
         let has_colr = skrifa::raw::TableProvider::colr(&font).is_ok();
+        let has_svg = skrifa::raw::TableProvider::svg(&font).is_ok();
         let has_bitmaps = !skrifa::MetadataProvider::bitmap_strikes(&font).is_empty();
         let cache_id = [self.identity, self.faces.len() as u64 + 1];
         self.faces.insert(
@@ -201,6 +228,7 @@ impl FontRegistry {
                 index: face.index,
                 cache_id,
                 has_colr,
+                has_svg,
                 has_bitmaps,
                 paints_foreground: FxHashMap::default(),
                 color_glyphs: FxHashMap::default(),
@@ -223,14 +251,15 @@ impl FontRegistry {
         if !self.faces.contains_key(&key) {
             self.register_face(key, face.blob().bytes().clone())?;
         }
-        let (has_colr, has_bitmaps) = self
-            .faces
-            .get(&key)
-            .map_or((false, false), |f| (f.has_colr(), f.has_bitmaps()));
+        let (has_colr, has_svg, has_bitmaps) =
+            self.faces.get(&key).map_or((false, false, false), |f| {
+                (f.has_colr(), f.has_svg(), f.has_bitmaps())
+            });
         Ok(RunKey {
             face: key,
             variation: self.intern_variation(run.coords()),
             has_colr,
+            has_svg,
             has_bitmaps,
         })
     }
@@ -238,14 +267,17 @@ impl FontRegistry {
     /// `key` for a glyph drawn as text in `color`, the run's resolved fill
     /// (its span colour, or the paragraph's where it has none).
     ///
-    /// A glyph whose `COLR` paint reads `CPAL` index `0xFFFF` takes `color`
-    /// as its foreground; every other key is returned unchanged: a face
-    /// without `COLR`, a glyph of a `COLR` face that has no colour paint or
-    /// whose paint uses only palette colours, a face this registry does not
-    /// hold. Only a key whose bitmap depends on the colour changes with it,
-    /// so a colour animation rasterizes nothing again for any other glyph.
-    /// Whether a glyph reads the foreground is found once per glyph, by a
-    /// walk of its paint graph, and kept with the face.
+    /// A glyph whose colour paint reads the foreground takes `color` as its
+    /// foreground: a `COLR` paint that reads `CPAL` index `0xFFFF`, or,
+    /// for a glyph without one, an `SVG ` glyph that paints `currentColor`.
+    /// Every other key is returned unchanged: a face without either table, a
+    /// glyph that has no colour paint or whose paint uses only fixed and
+    /// palette colours, an `SVG ` glyph drawn as its outline, a face this
+    /// registry does not hold. Only a key whose bitmap depends on the colour
+    /// changes with it, so a colour animation rasterizes nothing again for
+    /// any other glyph. Whether a glyph reads the foreground is found once
+    /// per glyph, by a walk of its paint graph or its conversion, and kept
+    /// with the face.
     ///
     /// The foreground is `color` made opaque. A renderer multiplies a colour
     /// glyph's image by its fill's alpha, as FLUI's does, so an alpha kept in
@@ -255,19 +287,32 @@ impl FontRegistry {
     /// opaque too, so its alpha is the same.
     #[must_use]
     pub fn colr_foreground(&mut self, key: GlyphKey, color: Color) -> GlyphKey {
-        let Some(face) = self.faces.get_mut(&key.face()) else {
+        let Self {
+            faces, svg_glyphs, ..
+        } = self;
+        let Some(face) = faces.get_mut(&key.face()) else {
             return key;
         };
-        if !face.has_colr {
+        if !face.has_colr && !face.has_svg {
             return key;
         }
         let glyph = key.glyph_id();
         let paints_foreground = if let Some(paints) = face.paints_foreground.get(&glyph) {
             *paints
         } else {
-            let paints = face
-                .font_ref()
-                .is_some_and(|font| super::colr::paints_foreground(&font, glyph));
+            let paints = face.font_ref().is_some_and(|font| {
+                // The order the rasterizer tries: a `COLR` paint, then an
+                // `SVG ` glyph.
+                if face.has_colr && super::colr::has_paint(&font, glyph) {
+                    super::colr::paints_foreground(&font, glyph)
+                } else if face.has_svg {
+                    svg_glyphs
+                        .glyph(key.face(), &font, glyph)
+                        .is_some_and(|entry| entry.is_ok_and(|svg| svg.reads_current_color))
+                } else {
+                    false
+                }
+            });
             face.paints_foreground.insert(glyph, paints);
             paints
         };
@@ -280,18 +325,22 @@ impl FontRegistry {
     }
 
     /// Whether `face` draws glyph `glyph_id` as a colour image: it has a
-    /// `COLR` paint, or an embedded colour bitmap. `false` for a glyph drawn
-    /// from its outline and for a face this registry does not hold. Read from
-    /// the face's tables once per glyph and kept with the face, so a renderer
-    /// routes a colour glyph before it asks for any key of it; where the
-    /// image of one key lies is
+    /// `COLR` paint, an `SVG ` glyph the subset reads, or an embedded colour
+    /// bitmap. `false` for a glyph drawn from its outline and for a face this
+    /// registry does not hold. Read from the face's tables once per glyph
+    /// and kept with the face, so a renderer routes a colour glyph before it
+    /// asks for any key of it; where the image of one key lies is
     /// [`FontRasterizer::color_image`](super::FontRasterizer::color_image).
     #[must_use]
     pub fn is_color_glyph(&mut self, face: FaceKey, glyph_id: u16) -> bool {
-        let Some(face) = self.faces.get_mut(&face) else {
+        let face_key = face;
+        let Self {
+            faces, svg_glyphs, ..
+        } = self;
+        let Some(face) = faces.get_mut(&face_key) else {
             return false;
         };
-        if !face.has_colr && !face.has_bitmaps {
+        if !face.has_color() {
             return false;
         }
         if let Some(known) = face.color_glyphs.get(&glyph_id) {
@@ -299,9 +348,31 @@ impl FontRegistry {
         }
         let found = face.font_ref().is_some_and(|font| {
             super::color_glyph::is_color_glyph(&font, glyph_id, face.has_colr, face.has_bitmaps)
+                || (face.has_svg
+                    && svg_glyphs
+                        .glyph(face_key, &font, glyph_id)
+                        .is_some_and(|entry| entry.is_ok()))
         });
         face.color_glyphs.insert(glyph_id, found);
         found
+    }
+
+    /// Glyph `glyph_id` of `face` as an SVG glyph, converted or refused;
+    /// `None` for a face without the table, a face this registry does not
+    /// hold, or a glyph no document of it covers.
+    pub(super) fn svg_glyph(&mut self, face: FaceKey, glyph_id: u16) -> Option<SvgGlyphEntry> {
+        let held = self.faces.get(&face)?;
+        if !held.has_svg {
+            return None;
+        }
+        let font = held.font_ref()?;
+        self.svg_glyphs.glyph(face, &font, glyph_id)
+    }
+
+    /// The `SVG ` glyphs refused since the last call, each drawn as its
+    /// outline: counted once per entry of the conversion cache.
+    pub(super) fn take_svg_glyphs_drawn_as_fallback(&mut self) -> u64 {
+        self.svg_glyphs.take_drawn_as_fallback()
     }
 
     /// Whether `face` is registered.
