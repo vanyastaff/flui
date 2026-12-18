@@ -37,8 +37,8 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
-use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use super::image_range::ImageRangeBinding;
+use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use super::mipmap::GpuMipmapGenerator;
 use super::small_lru::SmallLru;
 

@@ -339,10 +339,10 @@ impl WindowSlot {
         self.frame.release_spare();
     }
 
-    /// While `held_back`, the window keeps one retained image between
-    /// frames: critical pressure sets it, a moderate notice clears it.
-    pub(crate) fn hold_back_spare(&mut self, held_back: bool) {
-        self.frame.hold_back_spare(held_back);
+    /// The retained image the window shows, when one is allocated.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn retained_texture(&self) -> Option<&wgpu::Texture> {
+        self.frame.retained_texture()
     }
 
     /// Drops both retained images, the one the window shows included, and

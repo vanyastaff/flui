@@ -654,7 +654,8 @@
     → `a_skipped_frame_leaves_the_painters_work_to_the_next_report`.
 - **Проверка:** раздел Confirmation ADR-0461; кроме тестов ловушек:
   `the_slots_one_turn_draws_share_one_draw_tick`,
-  `critical_keeps_a_shown_windows_image_and_no_spare_until_a_moderate_notice`,
+  `critical_drops_a_shown_windows_spare_until_a_moderate_notice_or_a_quiet_horizon`,
+  `a_window_drawing_under_critical_pressure_makes_one_candidate_not_one_a_frame`,
   `a_detached_window_takes_its_retained_images_out_of_the_ledger`,
   `moderate_leaves_the_cache_at_most_half_the_budget`,
   `a_float_image_is_charged_at_eight_bytes_a_pixel`,

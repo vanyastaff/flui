@@ -32,9 +32,6 @@ pub(crate) struct RetainedTarget {
     /// commit moves it onto the committed slot, and a settle with no commit
     /// since retires it, the candidate being gone with its frame.
     lent: Option<(Arc<DeviceDomain>, Charge)>,
-    /// Whether a commit drops the image it replaces rather than keeping it
-    /// as the spare: set by critical memory pressure until a lower notice.
-    spare_held_back: bool,
 }
 
 struct Slot {
@@ -108,13 +105,6 @@ impl RetainedTarget {
     pub(crate) fn release_spare(&mut self) {
         let spare = self.spare.take();
         self.retire(spare);
-    }
-
-    /// While `held_back`, a commit drops the image it replaces instead of
-    /// keeping it as the spare, so between frames the window keeps one
-    /// image; each frame's candidate is made anew.
-    pub(crate) fn hold_back_spare(&mut self, held_back: bool) {
-        self.spare_held_back = held_back;
     }
 
     /// Hands the charges of the slots that went to `ledger`, each released
@@ -331,8 +321,7 @@ impl RetainedTarget {
         let current = self.slot.as_ref().expect("BUG: slot just inserted");
         let (spare, gone) = match replaced {
             Some(old)
-                if !self.spare_held_back
-                    && old.size == current.size
+                if old.size == current.size
                     && old.format == current.format
                     && Arc::ptr_eq(&old.domain, &current.domain) =>
             {
@@ -506,39 +495,6 @@ mod tests {
                 "{row}: only the committed image is counted"
             );
         }
-    }
-
-    /// While critical pressure holds the spare back, a commit drops the
-    /// image it replaces: between frames the window keeps one image.
-    ///
-    /// Red-check: ignore `spare_held_back` in `commit`, and two images stay.
-    #[test]
-    fn a_held_back_spare_is_not_kept_after_a_commit() {
-        let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let domain = Arc::new(DeviceDomain::new(device, queue));
-        let ledger = &mut MemoryLedger::default();
-        let mut target = RetainedTarget::default();
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let image = 64 * 32 * 4;
-        let frame = |target: &mut RetainedTarget, ledger: &mut MemoryLedger| {
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-            let candidate = target
-                .begin_encoded(&domain, (64, 32), format, false, &mut encoder, ledger)
-                .expect("a candidate");
-            target.commit(candidate);
-            target.settle(ledger);
-            domain.poll().expect("the queue answers");
-            ledger.sweep(domain.completed_submission(), domain.last_submission());
-            ledger.class_bytes(MemoryClass::Retained)
-        };
-        assert_eq!(frame(&mut target, ledger), image);
-        assert_eq!(frame(&mut target, ledger), 2 * image, "a spare is kept");
-        target.release_spare();
-        target.hold_back_spare(true);
-        assert_eq!(frame(&mut target, ledger), image, "no spare under pressure");
-        assert_eq!(frame(&mut target, ledger), image);
-        target.hold_back_spare(false);
-        assert_eq!(frame(&mut target, ledger), 2 * image, "a lower notice");
     }
 
     /// Red-check: put back a byte cap on `PreparedCost` at 256 MiB and the

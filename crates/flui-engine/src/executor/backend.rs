@@ -137,6 +137,7 @@ pub trait RasterBackend {
     /// The next frame refills the pools and re-records nothing. The executor
     /// asks it once no slot has drawn for a while, so a window that stays shown
     /// and draws nothing does not hold the pools until a memory-pressure notice.
+    /// While a `Critical` notice holds, it drops the windows' spare images too.
     fn reclaim_transient(&mut self);
 
     /// Whether the device is lost: every frame fails

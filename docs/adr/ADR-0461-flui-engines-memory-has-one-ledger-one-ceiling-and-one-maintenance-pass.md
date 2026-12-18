@@ -264,17 +264,20 @@ and `ReclaimMode`. A reclaim is the same order with a target:
 
 | Request | Frees |
 |---|---|
-| idle release, no window shown (`RasterBackend::reclaim_transient`) | the transient class (`memory::evict_class`), the replay's held textures, batch and segment scratch |
-| `Moderate` | the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept; the windows keep a spare again |
-| `Critical` | the transient and cache classes whole, the glyph atlas reset, fragment programs, scratch; each shown window's spare, and no spare kept between frames until a `Moderate` notice |
-| a frame out of GPU memory (ADR-0460) | what `Critical` frees through the same order, each window's spare once, the blitter's pipelines; the windows go on keeping a spare |
+| idle release, no window drew for a while (`RasterBackend::reclaim_transient`) | the transient class (`memory::evict_class`), the replay's held textures, batch and segment scratch; while a `Critical` notice holds, each window's spare |
+| `Moderate` | the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept; ends a `Critical` notice's hold |
+| `Critical` | the transient and cache classes whole, the glyph atlas reset, fragment programs, scratch; each shown window's spare once, and a hold on the spares until a `Moderate` notice or until 120 draws (`IDLE_EVICTION_DRAWS`, the transient class's age) pass with no new `Critical` |
+| a frame out of GPU memory (ADR-0460) | what `Critical` frees through the same order, each window's spare once, the blitter's pipelines; no hold |
 
 A shown window keeps its committed target under `Critical`: it is what the screen shows, and
 dropping it would make the next frame allocate the largest object the window holds while the
-system is shortest of memory. Its spare goes, and while the pressure lasts each frame's candidate
-is made anew and the replaced image dropped at the commit, so the window holds one image between
-frames rather than two. A hidden window holds neither: hiding releases both. A detached window
-hands its images' charges to the ledger before its target drops.
+system is shortest of memory. Its spare goes once. A window that draws on makes one candidate and
+keeps it as the spare again at the commit, since a candidate is never the committed image
+(ADR-0100) and one made anew each frame would trade the spare's bytes for an allocation a frame.
+While the notice holds, the idle release, which runs once no window has drawn for a while, drops
+the spares again, so a window that stopped drawing holds one image. A hidden window holds neither:
+hiding releases both. A detached window hands its images' charges to the ledger before its target
+drops.
 
 Each host turns its system's notice into a level:
 
@@ -293,7 +296,8 @@ Android's `BACKGROUND` is `Critical`: `ComponentCallbacks2` says the process is 
 the system kills from and should release what it can rebuild quickly, from API level 34 it is the
 only pressure level an application is sent, and AOSP's HWUI frees every GPU resource at that level
 (`libs/hwui/renderthread/CacheManager.cpp`, `trimMemory`). The hosts that send only `Critical`
-send no `Moderate` to end it ([gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).
+send no `Moderate` to end its hold, so the hold also ends once 120 draws pass with no new
+`Critical`.
 
 The multisample attachment of today's 2D pass is a texture the layer pool lends the frame, pinned
 while lent and transient when idle. ADR-0454 §3's attachment cache is not built; when it is, it
@@ -323,8 +327,8 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   recording, shapes' and text's included.
 - Bad, because the hard limit refuses only a frame's foreground attachments: a mask, a layer
   texture or a filter's scratch past it is still made, and the frame runs over and reports it.
-- Bad, because a host that sends only `Critical` sends no notice that ends it, so a window there
-  keeps no spare from the first `Critical` on.
+- Bad, because a window that draws under `Critical` holds its spare again from the frame after
+  the notice: the notice frees the spare's bytes only while the window is idle.
 - Neutral, because a count is an add where an entry is made and a subtract where it goes, and the
   ledger reads the holders' counts at each chunk boundary and pass.
 
@@ -360,8 +364,8 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   `an_offscreen_slots_target_is_charged_until_it_detaches`.
 - Pressure: `critical_is_read_from_the_ledger_not_from_the_next_frames_counters`,
   `moderate_leaves_the_cache_at_most_half_the_budget`,
-  `critical_keeps_a_shown_windows_image_and_no_spare_until_a_moderate_notice`,
-  `a_held_back_spare_is_not_kept_after_a_commit`,
+  `critical_drops_a_shown_windows_spare_until_a_moderate_notice_or_a_quiet_horizon`,
+  `a_window_drawing_under_critical_pressure_makes_one_candidate_not_one_a_frame`,
   `a_detached_window_takes_its_retained_images_out_of_the_ledger`,
   `pressure_releases_every_free_buffer_at_either_level`, `trim_evicts_image_textures_by_level`,
   the Android levels (`flui-native`'s `lifecycle::android` rule tests), and the idle release

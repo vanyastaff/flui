@@ -22,8 +22,10 @@
   pixel. A frame's foreground attachments past four budgets are refused with
   `PreparedResourceLimit`.
 - **`flui-engine`**: memory pressure frees by class: `Moderate` the reuse pools and the caches
-  down to half the budget, `Critical` every pool and cache and each window's spare image, and no
-  spare is kept again until a `Moderate` notice; a shown window keeps the image it presents. A
+  down to half the budget, `Critical` every pool and cache and each window's spare image once;
+  a shown window keeps the image it presents. Until a `Moderate` notice, or 120 draws with no new
+  `Critical`, the idle release drops the spares again; a window that draws on reuses one
+  candidate rather than making one a frame. A
   frame out of GPU memory frees the same through the ledger's order once.
 - **`flui-native`**: Android's `TRIM_MEMORY_BACKGROUND` and `TRIM_MEMORY_MODERATE` are `Critical`
   pressure, as AOSP's renderer treats them.

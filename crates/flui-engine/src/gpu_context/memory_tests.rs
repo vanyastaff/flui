@@ -4,7 +4,7 @@
 //! of the windows' retained images.
 
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_foundation::{EngineMemory, MemoryHolderKind};
+use flui_foundation::{EngineMemory, FrameStamp, MemoryHolderKind};
 use flui_layer::DamageRegion;
 
 use super::GpuContext;
@@ -12,7 +12,7 @@ use super::tests::{
     drawn_frame, frame_after, noop_context, noop_context_with_a_scripted_window, square_and_glyph,
     window_frame,
 };
-use crate::executor::{PresentOutcome, RasterBackend, SlotMint, SlotVisibility};
+use crate::executor::{PresentOutcome, RasterBackend, SlotId, SlotMint, SlotVisibility};
 use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
 use crate::testing::ScriptedAcquire;
 
@@ -200,67 +200,128 @@ fn retained(memory: &EngineMemory) -> u64 {
     memory.holder(MemoryHolderKind::RetainedImages)
 }
 
-/// Under critical pressure a shown window keeps the image it shows and drops
-/// its spare, and keeps no spare over the frames that follow until a
-/// moderate notice; a hidden window keeps neither. Each charge leaves the
-/// ledger once the submissions that read its image complete.
-///
-/// Red-check: release every window's target in `GpuContext::hold_back_spares`
-/// and the shown window's image goes; drop `hold_back_spare` from it and the
-/// next frames keep a spare again.
-#[test]
-fn critical_keeps_a_shown_windows_image_and_no_spare_until_a_moderate_notice() {
-    let (mut context, slot, _window, _refused) =
-        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+/// Draws `count` frames of `scene` into the window at `slot`, each presented,
+/// and returns the retained images' bytes once the device is polled.
+fn draw_frames(context: &mut GpuContext, slot: SlotId, frame: &mut FrameStamp, count: u64) -> u64 {
     let scene = square_and_glyph();
-    let mut frame = drawn_frame();
-    for _ in 0..2 {
-        let (answered, _) = window_frame(&mut context, slot, frame, &scene, FULL);
+    for _ in 0..count {
+        let (answered, _) = window_frame(context, slot, *frame, &scene, FULL);
         assert!(
             matches!(answered, Ok(PresentOutcome::Presented)),
             "{answered:?}"
         );
-        frame = frame_after(frame);
+        *frame = frame_after(*frame);
     }
-    let image = 32 * 16 * 4;
+    let _ = context.domain.poll();
+    retained(&context.memory())
+}
+
+/// The bytes of one 32 × 16 retained image of four bytes a pixel.
+const IMAGE: u64 = 32 * 16 * 4;
+
+/// A critical notice drops a shown window's spare once and keeps the image
+/// it shows; a hidden window keeps neither. While the pressure holds, an
+/// idle release drops the spare again, until a moderate notice or until the
+/// ledger's aging horizon passes with no new critical one. Each charge
+/// leaves the ledger once the submissions that read its image complete.
+///
+/// Red-check: release every window's target in `GpuContext::release_spares`
+/// and the shown window's image goes; drop the `critical_holds` release from
+/// `reclaim_transient` and an idle release keeps the spare under pressure;
+/// leave `critical_since` set at a moderate notice, or compare the horizon
+/// with `<=`, and the spare goes after the pressure ended.
+#[test]
+fn critical_drops_a_shown_windows_spare_until_a_moderate_notice_or_a_quiet_horizon() {
+    let (mut context, slot, _window, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    let mut frame = drawn_frame();
     assert_eq!(
-        retained(&context.memory()),
-        2 * image,
+        draw_frames(&mut context, slot, &mut frame, 2),
+        2 * IMAGE,
         "the shown image and the spare"
     );
 
     RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
     let memory = context.memory();
-    assert_eq!(retained(&memory), image, "the shown image stays");
+    assert_eq!(retained(&memory), IMAGE, "the shown image stays");
     assert_eq!((memory.cache, memory.transient), (0, 0));
-
-    let mut draw_twice = |context: &mut GpuContext| {
-        for _ in 0..2 {
-            let (answered, _) = window_frame(context, slot, frame, &scene, FULL);
-            assert!(
-                matches!(answered, Ok(PresentOutcome::Presented)),
-                "{answered:?}"
-            );
-            frame = frame_after(frame);
-        }
-        let _ = context.domain.poll();
+    let idle_release = |context: &mut GpuContext| {
+        RasterBackend::reclaim_transient(context);
         retained(&context.memory())
     };
+
     assert_eq!(
-        draw_twice(&mut context),
-        image,
-        "no spare is kept while the pressure is critical"
+        draw_frames(&mut context, slot, &mut frame, 2),
+        2 * IMAGE,
+        "a drawing window keeps its candidate as the spare"
+    );
+    assert_eq!(
+        idle_release(&mut context),
+        IMAGE,
+        "an idle release drops the spare while the pressure holds"
     );
     RasterBackend::reclaim(&mut context, MemoryPressureLevel::Moderate);
+    draw_frames(&mut context, slot, &mut frame, 2);
     assert_eq!(
-        draw_twice(&mut context),
-        2 * image,
-        "a moderate notice lets the window keep a spare again"
+        idle_release(&mut context),
+        2 * IMAGE,
+        "after a moderate notice an idle release keeps the spare"
+    );
+
+    RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
+    draw_frames(&mut context, slot, &mut frame, IDLE_EVICTION_DRAWS - 1);
+    assert_eq!(
+        idle_release(&mut context),
+        IMAGE,
+        "the pressure holds one draw short of the horizon"
+    );
+    draw_frames(&mut context, slot, &mut frame, 1);
+    assert_eq!(
+        idle_release(&mut context),
+        2 * IMAGE,
+        "a horizon with no new critical notice ends it"
     );
 
     context.set_visibility(slot, SlotVisibility::Hidden);
     RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
     assert_eq!(retained(&context.memory()), 0, "a hidden window keeps none");
+}
+
+/// Under a critical notice that holds, a window that draws two hundred
+/// frames makes one candidate after the notice and reuses it: its frames
+/// alternate between two images, not one new image a frame.
+///
+/// Red-check: drop the replaced image in `RetainedTarget::commit` instead of
+/// keeping it as the spare, and each frame commits a new image.
+#[test]
+fn a_window_drawing_under_critical_pressure_makes_one_candidate_not_one_a_frame() {
+    let (mut context, slot, _window, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    let mut frame = drawn_frame();
+    draw_frames(&mut context, slot, &mut frame, 2);
+    RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
+
+    // Each committed image is held here, so a dropped one's id is not reused.
+    let mut committed = Vec::<wgpu::Texture>::new();
+    for _ in 0..200 {
+        draw_frames(&mut context, slot, &mut frame, 1);
+        let image = context
+            .slots
+            .get_mut(slot)
+            .and_then(|record| record.target.window_mut())
+            .and_then(|window| window.retained_texture())
+            .expect("a presented frame committed an image")
+            .clone();
+        if !committed.contains(&image) {
+            committed.push(image);
+        }
+    }
+    assert_eq!(
+        committed.len(),
+        2,
+        "the image shown at the notice and the one candidate made after it"
+    );
+    assert_eq!(retained(&context.memory()), 2 * IMAGE);
 }
 
 /// A detached window's retained images leave the ledger with it.
