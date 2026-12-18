@@ -81,6 +81,15 @@ impl ParagraphRoute {
         Self { grid, field }
     }
 
+    /// The grid of a frame at rest and uniformly scaled, whatever a run's
+    /// size: where a colour glyph of a run on the field route draws at its
+    /// device size (ADR-0471 §2). `None` off the grid, so in motion and under
+    /// a rotation, skew or non-uniform scale a colour glyph keeps its field
+    /// image.
+    pub(super) fn resting_grid(&self) -> Option<GlyphRoute> {
+        self.grid
+    }
+
     /// The route of a run set at `font_size` logical pixels: the grid while
     /// its device size is at most [`MASK_MAX_DEVICE_SIZE`], the field
     /// otherwise.

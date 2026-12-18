@@ -182,6 +182,13 @@ impl EarlyZState {
         )
     }
 
+    /// Whether an early-Z pass drew a glyph through the compact glyph shader
+    /// (`glyph_compact_z.wgsl`): the pass keeps its arena's capacity.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compact_glyphs_drawn(&self) -> bool {
+        self.glyphs.capacity() > 0
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.opaque_rects.capacity()
@@ -530,13 +537,15 @@ impl super::GpuReplay {
             return Ok(false);
         };
         // A compact glyph assumes an axis-aligned glyph, and an MSDF glyph with
-        // no edge bias (`atlas[3] == 0.0` when `page == 3`): the compact
-        // instance carries its depth in that lane.
+        // no edge bias (`atlas[3] == 0.0` when the page's kind is 3, a
+        // silhouette's included): the compact instance carries its depth in
+        // that lane.
         if !segment.glyph_batch.instances.iter().all(|g| {
             g.transform == [1.0, 0.0, 0.0, 1.0]
                 && g.origin[0] == 0.0
                 && g.origin[1] == 0.0
-                && (g.atlas[2] != 3.0 || g.atlas[3] == 0.0)
+                && (g.atlas[2] % crate::record::instancing::GLYPH_PAGE_UNCORRECTED != 3.0
+                    || g.atlas[3] == 0.0)
         }) {
             return Ok(false);
         }

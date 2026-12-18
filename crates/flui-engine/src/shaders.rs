@@ -334,11 +334,13 @@ shader_texts! {
     GLYPH_INSTANCED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
     GLYPH_INSTANCED_UNCLIPPED = concat!(
         clip_unclipped_prelude!(),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
@@ -346,6 +348,7 @@ shader_texts! {
     GLYPH_COMPACT_Z = concat!(
         clip_unclipped_prelude!(),
         wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// [`GLYPH_COMPACT_Z`] reading the segment's clip table (ADR-0427 §3).
@@ -353,6 +356,7 @@ shader_texts! {
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// Unclipped folded linear gradient shader for Early-Z pass.
@@ -424,6 +428,19 @@ shader_texts! {
 /// read by the test that holds its numbers to [`blend_mode_number`].
 #[cfg(test)]
 const BLEND_MATH: &str = wgsl_source!("blend_math.wgsl");
+
+/// `glyph_coverage` of both glyph shaders under a compute entry point that
+/// evaluates it for each `(coverage, r, g, b)` of `inputs`, so a test reads
+/// what the shader does with an instance's colour (`resources::glyph_coverage`).
+#[cfg(all(test, feature = "testing"))]
+pub(crate) const GLYPH_COVERAGE_PROBE: &str = concat!(
+    wgsl_source!("include/glyph_coverage.wgsl"),
+    "@group(0) @binding(0) var<storage, read> inputs: array<vec4<f32>>;\n",
+    "@group(0) @binding(1) var<storage, read_write> outputs: array<f32>;\n",
+    "@compute @workgroup_size(64) fn probe(@builtin(global_invocation_id) id: vec3<u32>) {\n",
+    "if (id.x < arrayLength(&inputs)) { let p = inputs[id.x]; outputs[id.x] = glyph_coverage(p.x, p.yzw); }\n",
+    "}\n",
+);
 
 /// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(

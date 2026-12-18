@@ -10,12 +10,15 @@
 //!
 //! - `key` - [`GlyphKey`] and its parts.
 //! - `registry` - [`FontRegistry`]: faces and interned variation instances.
+//! - `colour_glyph` - [`ColourGlyph`]: whether a glyph draws as a colour
+//!   image, and its ink box, read without rasterizing it.
 //! - `rasterizer` - [`FontRasterizer`], unified `skrifa` scaler for outlines,
 //!   `COLRv0`/`COLRv1` paint graphs, embedded bitmap strikes, and `MSDF` fields.
 //!
 //! Everything here is owned and used through `&mut`: no `static`, no lock.
 
 mod bitmap;
+mod colour_glyph;
 mod colr;
 mod key;
 mod msdf;
@@ -23,6 +26,7 @@ mod rasterizer;
 mod registry;
 
 pub use crate::error::RegisterFaceError;
+pub use colour_glyph::ColourGlyph;
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
 pub use rasterizer::FontRasterizer;
 pub use registry::{FontBytes, FontRegistry, RunKey};

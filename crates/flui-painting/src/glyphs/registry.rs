@@ -4,6 +4,7 @@ use rustc_hash::FxHashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Arc;
 
+use super::colour_glyph::ColourGlyph;
 use super::key::{FaceKey, GlyphKey, VariationId};
 use crate::display_list::ShapedRun;
 use crate::error::RegisterFaceError;
@@ -88,6 +89,9 @@ pub(super) struct Face {
     /// Whether a glyph's `COLR` paint reads the foreground, per glyph asked
     /// about: at most one entry per glyph id of the face.
     paints_foreground: FxHashMap<u16, bool>,
+    /// Whether a glyph draws as a colour image, and its ink box, per glyph
+    /// asked about: at most one entry per glyph id of the face.
+    colour_glyphs: FxHashMap<u16, Option<ColourGlyph>>,
 }
 
 impl Face {
@@ -200,6 +204,7 @@ impl FontRegistry {
                 has_colr,
                 has_bitmaps,
                 paints_foreground: FxHashMap::default(),
+                colour_glyphs: FxHashMap::default(),
             },
         );
         Ok(())
@@ -273,6 +278,28 @@ impl FontRegistry {
         } else {
             key
         }
+    }
+
+    /// Glyph `glyph_id` of `face` when the face draws it as a colour image
+    /// (a `COLR` paint, or an embedded colour bitmap where it has none), with
+    /// the box that image can ink; `None` for a glyph drawn from its outline
+    /// and for a face this registry does not hold. Read from the face's
+    /// tables once per glyph and kept with the face, so a renderer can route
+    /// and cull a colour glyph before it rasterizes one.
+    #[must_use]
+    pub fn colour_glyph(&mut self, face: FaceKey, glyph_id: u16) -> Option<ColourGlyph> {
+        let face = self.faces.get_mut(&face)?;
+        if !face.has_colr && !face.has_bitmaps {
+            return None;
+        }
+        if let Some(known) = face.colour_glyphs.get(&glyph_id) {
+            return *known;
+        }
+        let found = face.font_ref().and_then(|font| {
+            super::colour_glyph::colour_glyph(&font, glyph_id, face.has_colr, face.has_bitmaps)
+        });
+        face.colour_glyphs.insert(glyph_id, found);
+        found
     }
 
     /// Whether `face` is registered.

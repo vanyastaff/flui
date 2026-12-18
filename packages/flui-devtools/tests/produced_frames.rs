@@ -495,6 +495,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         .clip_masks(18);
     counters.ktx2_levels_decoded = 19;
     counters.ktx2_images_refused = 20;
+    counters.colour_glyphs_unplaced = 21;
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -540,6 +541,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "clip_masks",
         "ktx2_levels_decoded",
         "ktx2_images_refused",
+        "colour_glyphs_unplaced",
     ];
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");

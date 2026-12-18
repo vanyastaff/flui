@@ -804,6 +804,11 @@ impl TextureInstance {
 /// `rect` is the device rectangle; under a rotated or anisotropic CTM `rect`
 /// is in the paragraph's raster space and `transform` is the CTM's linear
 /// part divided by the raster scale.
+/// Added to a mask or MSDF glyph's page mode: its coverage is drawn as the
+/// atlas holds it, without the correction for the blend of text
+/// (`include/glyph_coverage.wgsl`), bit 2 of the page the glyph shaders read.
+pub(crate) const GLYPH_PAGE_UNCORRECTED: f32 = 4.0;
+
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct GlyphInstance {
@@ -811,7 +816,8 @@ pub(crate) struct GlyphInstance {
     /// from.
     pub dst_rect: [f32; 4],
     /// Atlas texel origin `[u, v]`, page mode in lane 2 (`0` mask, `1` colour,
-    /// `2` colour silhouette, `3` MSDF), and in lane 3 an MSDF glyph's edge
+    /// `2` colour silhouette, `3` MSDF, a mask or MSDF plus
+    /// [`GLYPH_PAGE_UNCORRECTED`] for a silhouette), and in lane 3 an MSDF glyph's edge
     /// bias: the texels its outline grows by on each side in the field's
     /// canonical size, `0.0` for every other page.
     pub atlas: [f32; 4],
@@ -878,11 +884,15 @@ impl GlyphInstance {
     /// The quad drawn as a silhouette (ADR-0309 §3): a colour-page glyph's
     /// coverage, its alpha, tinted by the instance colour (page kind `2`),
     /// as a text shadow inks an emoji. Mask (`0`) and MSDF (`3`) glyphs already
-    /// tint by `color`.
+    /// tint by `color`, and take [`GLYPH_PAGE_UNCORRECTED`]: a shadow's blur
+    /// and colour come after its silhouette is drawn, so the coverage
+    /// correction for the blend of text (ADR-0471 §1) does not apply to it.
     #[must_use]
     pub(crate) fn silhouette(mut self, is_color_bitmap: bool) -> Self {
         if is_color_bitmap {
             self.atlas[2] = 2.0;
+        } else {
+            self.atlas[2] += GLYPH_PAGE_UNCORRECTED;
         }
         self
     }

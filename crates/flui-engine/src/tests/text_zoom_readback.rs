@@ -22,8 +22,38 @@ const SIZE: (u32, u32) = (360, 120);
 /// later frame reuses.
 const FRAMES: u32 = 60;
 
+/// "Zoom" at 16 px and a `COLRv1` glyph at 24 px, which the settled frame
+/// draws at its 96 px device size on the grid (ADR-0471 §2) and every moving
+/// frame as its field image.
 fn paragraph() -> Arc<ShapedParagraph> {
-    paragraph_of(&FontCollection::new(), "Zoom", 16.0)
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(flui_painting::testing::colrv1_gradient_font())
+        .expect("a generated COLR font registers");
+    let colour = TextStyle::new()
+        .with_font_size(24.0)
+        .with_font_family("ColrTest");
+    let mut text = TextPainter::new()
+        .with_text(
+            TextSpan::with_children(vec![
+                TextSpan::styled("Zoom", TextStyle::new().with_font_size(16.0)),
+                TextSpan::styled("A", colour),
+            ])
+            .with_style(TextStyle::new().with_font_size(16.0)),
+        )
+        .with_text_direction(TextDirection::Ltr);
+    text.layout(&mut TextContext::new(&fonts), 0.0, f64::INFINITY)
+        .expect("the fixture has valid text geometry");
+    let mut canvas = Canvas::new();
+    text.paint(&mut canvas, Offset::ZERO);
+    canvas
+        .finish()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("public paint records the paragraph")
 }
 
 /// `text` shaped over `fonts` at `size` logical pixels.

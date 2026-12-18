@@ -38,6 +38,7 @@ mod atlas;
 pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
+pub(crate) mod glyph_coverage;
 pub(crate) mod image_range;
 pub(crate) mod mipmap;
 pub(crate) mod small_lru;
