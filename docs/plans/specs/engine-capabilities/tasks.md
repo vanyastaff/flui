@@ -1186,32 +1186,48 @@
   устройству и неприкреплённому слоту до работы, цель слота, отказ книги до записи текстур,
   загрузки и пейнтер под своим окном ошибок (`prepare_frame`), `FrameProtocol::run` слота с
   `FrameCleanup`, вердикт окна ошибок, отчёт `SlotReport::of`, выход контекста (пейнтер назад или
-  отпущен, сброс записей текстур, отказ для исполнителя). Каждый выход оставляет окно и
-  внеэкранный слот в одном состоянии.
+  отпущен, сброс записей текстур, отказ для исполнителя). Каждый выход каждого вида рисования
+  (кадр окна и внеэкранного слота, одолженная сцена, захват) оставляет контекст в одном
+  состоянии; одолженная сцена только не даёт отчёта.
 - **Ловушки:**
-  - внеэкранный кадр после одолженной сцены рисовал шрифтами сцены плагина: путь не выбирал
+  - внеэкранный кадр после одолженной окну сцены рисовал шрифтами сцены плагина: путь не выбирал
     источник шрифтов → `OffscreenSlot::render` (`select_font_source`),
     `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`
-  - паника внеэкранного кадра пропускала `finish_frame` и сохраняла записи кадра → `FrameCleanup`
-    в `FrameProtocol::run`, `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
+  - кадр, раскрученный паникой, отпускает пейнтер, и его записи уходят вместе с ним; шаг
+    `unwound` его очистки выселяет их раньше, и следующий отчёт их считает → `FrameSteps::unwound`
+    обоих видов слота, поле `next_evictions` строк паники в
+    `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
   - загрузки внеэкранного слота шли под окном кадра, а не своим → `GpuContext::prepare_frame`,
     `an_upload_the_device_refuses_fails_its_frame_on_each_path`
-  - внедрённая ошибка кадра доходила только до внеэкранного пути → `FramePainter::fault_at_submit`
-    в последней отправке кадра, строки окна в
-    `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path` и
-    `a_fault_read_before_a_panic_in_its_cleanup_is_kept`.
+  - внедрённая ошибка кадра доходила только до внеэкранного пути, а кадр без отправки тратил её →
+    контекст одалживает взведённые `SubmitFaults` пейнтеру на кадр и забирает невстреченные
+    (`GpuContext::draw_slot`), `an_armed_submission_fault_waits_for_a_frame_that_submits`
+  - захват читает удержанные записи, сэмплирует треки в покое и не измеряется на GPU → ветка
+    `SlotDraw::Capture` в `GpuContext::draw_slot`,
+    `a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed`
+  - внеэкранный слот теперь носит долг повреждения между кадрами: неудачный кадр с
+    `Full(DamageOff)` оставляет выключатель до кадра, который зафиксирован →
+    `OffscreenSlot::render` (`apply_damage`, `owed.paid()`),
+    `an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits`.
 - **Сделано:** `GpuContext::render_slot_at` и `draw_window` заменены одним `GpuContext::draw_slot`
   (виды `SlotDraw::Frame`, `Capture`, `Lent`); внеэкранный слот (`gpu_context/offscreen.rs`)
   держит свой `FrameProtocol` и рисует план `FramePlan::Direct` шагами `OffscreenFrame`;
   `prepare_window_frame` стал `prepare_frame` для обоих видов слота; `WindowReport` и
   `WindowFrame` стали `SlotReport` и `SlotFrame`; `InjectedFault` заменён
-  `painter::SubmitFault`. Записи `ARCHITECTURE.md` движка, ADR-0063, ADR-0068, ADR-0459 и
-  ADR-0460 переписаны. Тесты: `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
-  (успех, ошибка отправки, отказ GPU, паника отправки, паника отправки и очистки, отказ и паника
-  очистки, паника после загрузок, потерянное устройство, снятый слот на обоих путях),
-  `a_slot_with_nothing_to_draw_into_answers_before_any_work`,
-  `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`; строка окна с паникой
-  кадра в `a_fault_read_before_a_panic_in_its_cleanup_is_kept`.
+  `painter::SubmitFaults`, которые контекст одалживает пейнтеру на кадр; `render_window` удалён,
+  тесты рисуют через `RasterBackend::render`. Записи `ARCHITECTURE.md` движка, ADR-0063,
+  ADR-0068, ADR-0459 и ADR-0460 переписаны. Тесты:
+  `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path` (успех, ошибка отправки, отказ
+  GPU, паника отправки, паника отправки и очистки, отказ и паника очистки, паника после загрузок,
+  потерянное устройство, снятый слот; для кадра окна, кадра внеэкранного слота, одолженной сцены
+  и захвата), `a_slot_with_nothing_to_draw_into_answers_before_any_work`,
+  `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`,
+  `an_armed_submission_fault_waits_for_a_frame_that_submits`,
+  `a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed`,
+  `an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits`; строка окна с
+  паникой кадра в `a_fault_read_before_a_panic_in_its_cleanup_is_kept`. Кадр, который устройство
+  отвергло, отпускает пейнтер без шага `unwound`, и его записи следующий отчёт не считает:
+  строки отказа в той же таблице держат `next_evictions: Some(0)`.
 
 ### T26. Одна таблица режимов смешивания
 

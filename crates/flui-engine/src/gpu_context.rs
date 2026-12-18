@@ -627,7 +627,8 @@ impl GpuContext {
                 }
                 (ContextSlot::Offscreen(entry), SlotDraw::Capture) => (
                     SlotFrame::Managed,
-                    // A capture draws over nothing it keeps.
+                    // A capture owes its whole target, untimed, and may
+                    // replay what the painter keeps.
                     entry.render(
                         domain,
                         &mut painter,

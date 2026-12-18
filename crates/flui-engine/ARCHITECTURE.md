@@ -223,11 +223,17 @@ worker records 3D scenes (ADR-0432).
   are refused before any work; the ledger refuses before any texture write; the uploads and the
   setup of the painter and the blitter run under an error window of their own (`prepare_frame`);
   the slot draws through its `FrameProtocol::run`, whose cleanup finishes the painter's frame on
-  every exit; and each exit leaves the context alike on either kind of slot
+  every exit; and each exit leaves the context alike for every kind of draw: a frame that unwound
+  drops its kept recordings in that cleanup, and the next report counts them
   (`every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`,
   `a_slot_with_nothing_to_draw_into_answers_before_any_work`). An offscreen slot's plan is always
-  `FramePlan::Direct`, and its frame serves the ordinary fonts as a window's does
-  (`an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`).
+  `FramePlan::Direct`; its damage owed across frames, a failed frame's `Full(DamageOff)`
+  included, is paid only by a frame that commits
+  (`an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits`); its frame serves
+  the ordinary fonts as a window's does
+  (`an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`). A capture owes its
+  whole target, samples tracks at rest, is not timed and may replay kept recordings
+  (`a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed`).
 - **The raster side owes what its tracker holds.** A slot's `DamageTracker` holds the
   rectangles and the full repaint (`Option<FullReason>`) its next frame must draw; planning a
   frame reads it. A frame takes the debt out as an `OwedDamage` and pays it only once the frame

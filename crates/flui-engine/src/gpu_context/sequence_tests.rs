@@ -579,9 +579,8 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
 /// and the frame after that one replays again.
 ///
 /// Red-check: drop `apply_damage` from `OffscreenSlot::render` and the
-/// frames after the failure replay; pay the debt before
-/// `FrameProtocol::run` returns there and the frame after the failure
-/// replays; never pay it and the frame after the commit records.
+/// frame after the failures replays; drop the debt there instead of paying
+/// it and the frame after the commit records.
 #[test]
 fn an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits() {
     use flui_layer::FullReason;
