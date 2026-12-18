@@ -192,6 +192,19 @@ impl EarlyZState {
         self.opaque_rects.reserve(64);
     }
 
+    /// Whether an early-Z pass since this state was made, or since a critical
+    /// reclaim, drew a box through the compact rounded shader
+    /// (`rect_rounded_z.wgsl`) and a circle through the compact circle shader
+    /// (`circle_compact_z.wgsl`): each pass clears its arenas and keeps their
+    /// capacity.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compact_shapes_drawn(&self) -> (bool, bool) {
+        (
+            self.rounded_rects.capacity() > 0,
+            self.circles.capacity() > 0,
+        )
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.opaque_rects.capacity()

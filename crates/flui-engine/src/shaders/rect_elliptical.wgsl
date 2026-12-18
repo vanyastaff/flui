@@ -85,13 +85,28 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = (in.uv - 0.5) * in.rect_size;
-    let field = ellipticalRoundedBoxField(p, in.rect_size * 0.5, in.radii_x, in.radii_y);
+    let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
+    let half = in.rect_size * 0.5;
+    // A box thinner than a device pixel covers its area (`subpixelShape`); an
+    // aliased box keeps its size.
+    let shape = subpixelShape(
+        p,
+        half,
+        4.0 * half.x * half.y - CIRCLE_CORNER_CUT * dot(in.radii_x, in.radii_y),
+        false,
+    );
+    let field = ellipticalRoundedBoxField(
+        p,
+        select(shape.grown, half, aliased),
+        in.radii_x,
+        in.radii_y,
+    );
     // Both coverages are evaluated, so the derivatives `sdfToAlpha` takes
     // stay in uniform control flow.
     let alpha = select(
-        sdfToAlpha(field.x, p, field.yz),
+        subpixelCoverage(shape, sdfToAlpha(field.x, p, field.yz)),
         step(field.x, 0.0),
-        (in.shape_flags & RECT_FLAG_ALIASED) != 0u,
+        aliased,
     );
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
