@@ -1081,7 +1081,7 @@
     (`executor/draw.rs:105-118`), включая варианты, попавшие в `Retry` и `Failed` через
     `recoverability()`; таблица пишется из вывода старой функции до её удаления, расхождение
     `SurfaceValidation` (`Unrecoverable` против `SurfaceStale`) решено в её пользу осознанно →
-    `status_of_keeps_every_variants_classify_status`; пользователи `recoverability` в
+    `status_of_answers_each_variants_status`; пользователи `recoverability` в
     `painter/tests.rs:2534,3011` и ссылки в доках `executor/backend.rs:39`, `error.rs:316` и
     `ARCHITECTURE.md` уходят вместе
   - `DeviceLost` из `GpuProgress` и `GpuUnavailable` не помечает домен потерянным, если ошибка
@@ -1093,8 +1093,8 @@
     обработчике на потоке рабочего, будет залогирована и дойдёт до отправки как `Validation`;
     тест на реальном wgpu идёт с рабочим потоком, а не со встроенным запасным путём (один
     процессор, переполненная очередь, wasm32), иначе проходит по числу ядер →
-    `a_worker_encoding_refused_by_wgpu_settles_retry_with_validation` и комментарий у
-    `frame/encode_worker.rs:40`
+    `a_copy_encoded_on_another_thread_fails_the_frame_with_validation` и комментарий у
+    `SideRecording`
   - `RefusedCalls::of` заменяет обработчик через `device.on_uncaptured_error`, а не цепляет:
     существующие тесты набора читают отказы через журнал окна, иначе тест с `RefusedCalls` снимает
     запись `FrameErrors` и кадр остаётся `Presented` →
@@ -1107,9 +1107,21 @@
     время кадра (`gpu_context.rs:94`, `Option<Box<FramePainter>>`), а `GpuContext::reclaim`
     достаёт его через `if let Some(painter) = self.painter.as_mut()` (`gpu_context.rs:964-967`):
     вызванный до возврата пейнтера, он молча освобождает только цели слотов; на пути раскрутки с
-    пойманной ошибкой пейнтер не возвращается вовсе, поэтому освобождение идёт после возврата
-    пейнтера на каждом выходе кадра
-    → `an_out_of_memory_frame_reclaims_the_painters_caches_once_it_is_back_on_every_exit`.
+    пойманной ошибкой пейнтер не возвращается вовсе, поэтому освобождение после отказа отдаёт то,
+    что держит контекст (конвейеры блиттера, завершённая работа устройства), на каждом выходе
+    кадра → `an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`
+  - успешная перестройка сбрасывает счёт ADR-0267, и отказ в каждом кадре перестраивал бы
+    устройство вечно → `FaultRebuilds` и `FAULT_REBUILDS` (`executor/verdict.rs`),
+    `a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`
+  - второй `DeviceDomain` на том же устройстве молча забирает обработчик ошибок у первого →
+    `Error::GpuErrorHandlerReplaced`, `a_second_record_on_a_device_displaces_the_first`
+  - пейнтер, атлас и конвейеры окна строятся до окна протокола кадра →
+    `GpuContext::prepare_window_frame`,
+    `a_painter_setup_the_device_refuses_fails_the_window_frame`
+  - уже прочитанный отказ теряется, если очистка пейнтера паникует, а паника загрузки после
+    отказа пропускает `after_fault` → `GpuContext::resume_refused`,
+    `a_fault_read_before_a_panic_in_its_cleanup_is_kept`,
+    `an_upload_that_panics_after_its_refusal_lets_the_textures_go`.
 - **Проверка:** раздел Confirmation ADR-0460. Ошибки исполнения буфера команд на Metal (wgpu
   9545) становятся строкой `platform-parity.toml`.
 - **Сделано (native):** ADR-0460 принят и переписан по коду (`FrameSubmissionScope::fault`,
@@ -1121,24 +1133,39 @@
   `gpu_fault`. Тесты Confirmation: `a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`,
   `an_uncommitted_frame_gives_its_debt_back_in_full`,
   `a_faulted_damage_off_frame_gives_damage_off_back`,
-  `a_gpu_fault_streak_retries_then_fails_then_loses_the_device` (исполнитель и `FaultStreak`),
+  `a_gpu_fault_streak_retries_then_fails_then_loses_the_device` (исполнитель),
+  `a_fault_streak_escalates_to_a_lost_device_while_rebuilds_remain` (`FaultStreak`),
+  `a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`,
+  `an_unshown_frame_neither_breaks_nor_extends_a_fault_run`,
+  `a_lent_scene_the_device_refused_counts_in_the_slots_run`,
+  `a_tick_that_cannot_draw_ends_the_ticks` (строка `GpuFault`),
+  `a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own`,
+  `a_panic_losing_the_device_after_a_refused_tick_is_held`,
   `status_of_device_lost_variants_mark_the_domain_lost`,
   `a_faulted_window_frame_is_neither_presented_nor_committed`,
   `a_faulted_frame_drops_its_retained_candidate_and_spare`,
-  `an_out_of_memory_frame_reclaims_the_painters_caches_once_it_is_back_on_every_exit`,
+  `an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
   `an_upload_that_runs_out_of_memory_settles_as_out_of_memory`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`,
+  `a_fault_read_before_a_panic_in_its_cleanup_is_kept`,
+  `an_upload_that_panics_after_its_refusal_lets_the_textures_go`,
   `the_first_fault_of_a_frame_names_its_cause`,
+  `the_handler_keeps_the_first_error_by_its_kind_and_counts_the_rest`,
+  `a_second_record_on_a_device_displaces_the_first`,
+  `metal_and_browser_webgpu_leave_a_frames_errors_unobserved`,
   `a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic`,
   `a_frame_that_unwinds_after_a_fault_keeps_the_fault_for_its_owner`,
   `a_refused_call_fails_the_frame_only_on_the_frames_thread`,
-  `a_worker_encoding_refused_by_wgpu_settles_retry_with_validation`,
+  `a_copy_encoded_on_another_thread_fails_the_frame_with_validation`,
   `refused_calls_read_the_window_log_and_keep_the_frame_errors_writer`,
   `a_headless_capture_returns_the_frames_gpu_fault`,
   `warm_rect_gradient_text_record_allocates_nothing` (окно без выделений),
-  `status_of_keeps_every_variants_classify_status`,
+  `status_of_answers_each_variants_status`,
+  `each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count`,
   `a_settlement_carrying_a_gpu_fault_delivers_gpu_fault`,
-  `an_inline_frame_the_gpu_refused_reports_its_fault`,
   `a_refused_frame_without_a_fault_reports_no_gpu_fault`,
+  `an_unshown_frame_is_recovered_as_its_reason_says` (строка `GpuFault`, `flui-testing`),
   `an_inline_frame_the_gpu_refused_reports_its_fault_to_the_runtime`,
   `a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime` (хост `flui-app`).
   Ожидание `every_render_outcome_settles_its_frame` изменено: кадр `DeviceLost` теперь помечает

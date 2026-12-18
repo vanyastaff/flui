@@ -156,8 +156,10 @@ pub trait RasterBackend {
     /// executor asks after a render that panicked, and the fault, not the
     /// panic, decides the frame's status (ADR-0460 §1). `None` for a frame
     /// that raised none, and for a backend that keeps no record of the
-    /// device's errors.
-    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault>;
+    /// device's errors, which the default answers.
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        None
+    }
 
     /// The device the backend draws on now, which the executor publishes
     /// for the host ([`DeviceReportReader`](super::DeviceReportReader)) each

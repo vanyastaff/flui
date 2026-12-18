@@ -491,9 +491,12 @@ pub enum FrameFailureKind {
     /// The GPU refused the work of the presentation's frame: an allocation
     /// out of memory, a call that failed validation, an internal error
     /// (ADR-0460). The frame was not shown. The raster side resets what it
-    /// holds and the frame is retried; a run of refused frames is retried
-    /// after the dropped-frame backoff and then ends in a device rebuild, each
-    /// step reported by this kind beside the verdict's own report.
+    /// holds; the first refused frame of a run is retried at once, the second
+    /// after the dropped-frame backoff, and the third ends in a device rebuild,
+    /// each step reported by this kind beside the verdict's own report. A run
+    /// that two rebuilds did not end fails each frame after the backoff. The
+    /// report counts its frame into `consecutive_failures` once, with the
+    /// verdict's report where the verdict has one.
     #[non_exhaustive]
     GpuFault {
         /// What the GPU refused, the first error of the frame's work.
@@ -606,7 +609,10 @@ pub struct FrameFailureReport {
     pub disposition: FailureDisposition,
     /// Consecutive dropped frames for this presentation: each
     /// [`FailureDisposition::FrameDropped`] report, and each submit that settles
-    /// `SubmitVerdict::Failed` and is retried, without a report (ADR-0334).
+    /// `SubmitVerdict::Failed` and is retried, without a report (ADR-0334). A
+    /// frame reported twice, by its verdict and as a
+    /// [`FrameFailureKind::GpuFault`], counts once, and both reports carry the
+    /// same count.
     /// A [`FailureDisposition::Contained`] report exposes the
     /// current count but neither increments nor resets it. A clean attempt that
     /// paints nothing, or whose scene reaches no sink, resets the streak after

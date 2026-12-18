@@ -509,15 +509,23 @@ impl UiRuntime {
         }
     }
 
-    /// The report of a frame whose work the GPU refused. The verdict the frame
-    /// settled with already counted what it drops into the streak, so the
-    /// report carries the streak as it stands.
+    /// The report of a frame whose work the GPU refused. A frame its verdict
+    /// already counted into the streak (a failed frame, a lost device) is
+    /// reported with the streak as it stands; an `uncounted` one, a dropped
+    /// frame its verdict retries at once, is counted here, so the report
+    /// carries every frame of the run.
     pub(super) fn gpu_fault_report(
         &self,
         presentation: &PresentationState,
         fault: flui_foundation::GpuFault,
+        uncounted: bool,
     ) -> FrameFailureReport {
         let kind = FrameFailureKind::GpuFault { fault };
+        let consecutive_failures = if uncounted {
+            presentation.note_frame_failure()
+        } else {
+            presentation.frame_failure_streak()
+        };
         FrameFailureReport {
             address: flui_foundation::PresentationAddress {
                 ui_runtime_id: self.id,
@@ -525,7 +533,7 @@ impl UiRuntime {
             },
             disposition: kind.disposition(),
             kind,
-            consecutive_failures: presentation.frame_failure_streak(),
+            consecutive_failures,
         }
     }
 

@@ -466,7 +466,7 @@ impl FrameProtocol {
         if let Some(captured) = scope.fault() {
             drop(drawn);
             self.retained.release();
-            return Err(captured.into());
+            return Err(crate::error::Error::from(captured));
         }
         let (mut recorded, candidate, gpu) = drawn?;
         if let Some(candidate) = candidate {

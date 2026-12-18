@@ -2133,10 +2133,6 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
 
     fn lose_device(&mut self) {}
 
-    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
-        None
-    }
-
     fn request_device(
         &mut self,
         _: flui_engine::device::DeviceRequestId,

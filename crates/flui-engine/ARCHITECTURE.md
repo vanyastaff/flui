@@ -37,7 +37,10 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
 5. **An error says what happened, and one place decides what follows.**
    `executor::verdict::status_of` names every variant of `Error` with no wildcard arm and turns
    it into a frame status and a surface loss; a slot's `FaultStreak` raises the status of a
-   frame the GPU refused (`Error::Gpu`) by its place in the run of such frames (ADR-0460 §2). A
+   draw the GPU refused (`Error::Gpu`) by its place in the run of such draws, which only a
+   presented draw or a rebuilt device restarts, and the executor's `FaultRebuilds` stops the run
+   asking for a device rebuild past `FAULT_REBUILDS` without a presented draw, holding
+   `Error::GpuFaultPersists` once (ADR-0460 §2). A
    variant's text (`reason`, `resource`, `message`) is for the reader; no production code
    matches on it.
 6. **Threads follow [ADR-0323].** Owner-thread state is `Rc`, `Cell` and `RefCell` (the owner's
@@ -224,14 +227,18 @@ worker records 3D scenes (ADR-0432).
 - **A frame learns of the GPU errors its own work raised.** `DeviceDomain` installs the device's
   uncaptured-error handler, `device::frame_errors::FrameErrors`, and every frame's submission
   scope opens its window: the first error wgpu raises on the frame's thread while it is open is
-  kept, and the frame reads it after its last submit and before it commits. A frame with a fault
+  kept, and the frame reads it after its last submit and before it commits
+  (`a_refused_call_fails_the_frame_only_on_the_frames_thread`). A frame with a fault
   commits nothing, drops its retained target and spare, presents nothing, lets the painter and
   the slot's external textures go (and, out of memory, reclaims as under `Critical` pressure),
-  and returns `Error::Gpu`; an unwound frame's fault is kept for the executor
-  (`RasterBackend::take_unwound_fault`). A window slot's uploads run under a window of their own
-  (`a_refused_call_fails_the_frame_only_on_the_frames_thread`,
-  `an_upload_that_runs_out_of_memory_settles_as_out_of_memory`; ADR-0460 §1). Metal's
-  command-buffer execution errors reach no frame (`FaultReach::Unobserved`).
+  and returns `Error::Gpu`; an unwound frame's fault, and one read before its cleanup panicked,
+  is kept for the executor (`RasterBackend::take_unwound_fault`). A window slot's uploads and
+  painter setup run under a window of their own (`GpuContext::prepare_window_frame`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`; ADR-0460 §1). A device has one
+  domain: a second one made on it takes the handler, and the first refuses its frames with
+  `Error::GpuErrorHandlerReplaced`. Metal's command-buffer execution errors and browser WebGPU's
+  reach no frame (`FaultReach::Unobserved`).
 - **A failed frame leaves no painter state.** The content step (`FrameSteps::content`) returns a
   `Result`; on error the painter's end-of-frame maintenance runs before the error propagates. A
   panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint;

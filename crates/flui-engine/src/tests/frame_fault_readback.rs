@@ -153,15 +153,14 @@ fn a_refused_call_fails_the_frame_only_on_the_frames_thread() {
     );
 }
 
-/// Work the encode worker records is checked by wgpu on the worker's thread,
-/// outside the frame's window, and checked again when the frame's thread
-/// submits it: a copy wgpu refuses there still fails the frame, with
-/// `Validation`, the fault whose first step settles `Retry`.
+/// A command buffer encoded on another thread is checked by wgpu there,
+/// outside the frame's window, and again when the frame's thread submits
+/// it: a copy wgpu refuses there still fails the frame, with `Validation`.
 ///
-/// Red-check: had wgpu reported the error only on the worker's thread, the
-/// frame would be presented.
+/// Red-check: open no window in `DeviceDomain::begin_frame_scope` and the
+/// frame is presented.
 #[test]
-fn a_worker_encoding_refused_by_wgpu_settles_retry_with_validation() {
+fn a_copy_encoded_on_another_thread_fails_the_frame_with_validation() {
     let Some(mut capture) = warm_capture() else {
         return;
     };

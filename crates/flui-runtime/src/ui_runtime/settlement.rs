@@ -451,6 +451,7 @@ impl UiRuntime {
         // The first panic of the work that follows the submit is kept beside a layer read's
         // reply panic (`held`), so neither replaces the other.
         let mut post_submit = FirstPanic::new();
+        let streak_before = producer.frame_failure_streak();
         post_submit.contain(|| {
             // Telemetry: sampled AFTER the submit returns, never before
             // it -- a `Presented` verdict means the backend called
@@ -781,9 +782,12 @@ impl UiRuntime {
         });
         // The GPU refused the frame's work (ADR-0460 §2): reported for every settlement that
         // carries a fault, after the verdict's retry is armed, since the handler is user code.
+        // A dropped frame its verdict did not count (a retry, a frame a later one shows) is
+        // counted by the report, so the report carries it.
         if let Some(fault) = gpu_fault {
+            let uncounted = !shown_on_screen && producer.frame_failure_streak() == streak_before;
             post_submit.contain(|| {
-                self.deliver_failure_report(self.gpu_fault_report(producer, fault));
+                self.deliver_failure_report(self.gpu_fault_report(producer, fault, uncounted));
             });
         }
         // What the log held drops here, after the replies and the commit, with no borrow
