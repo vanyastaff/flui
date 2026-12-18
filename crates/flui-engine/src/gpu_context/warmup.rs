@@ -291,6 +291,10 @@ impl GpuContext {
                 &mut self.pipelines,
                 size,
             ));
+            #[cfg(test)]
+            if self.faults.take_setup_refusal() {
+                super::faults::refused_allocation(self.domain.device());
+            }
         }
         let painter = self
             .painter

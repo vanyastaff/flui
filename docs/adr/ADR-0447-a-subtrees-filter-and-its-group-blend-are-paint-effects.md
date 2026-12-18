@@ -1655,8 +1655,9 @@ The device sigmas are the roots of the mapped covariance's diagonal, for every m
 `main`'s backdrop blur: a typed error for a transform that does not keep the axes.
 
 - Good, because no approximate pixel is presented.
-- Bad, because the error is `Recoverability::Unrecoverable`, "the frame is dropped and logged"
-  (`crates/flui-engine/src/error.rs`). The window keeps its last picture while input is still
+- Bad, because the error (`UnsupportedBackdropFilter`) settles the frame `FrameStatus::Failed`:
+  the frame is dropped and tried again only after the dropped-frame backoff
+  (`crates/flui-engine/src/executor/verdict.rs`). The window keeps its last picture while input is still
   processed, for every frame of a transition that turns a blurred subtree, and for good under
   a skew that stays. One blurred avatar in a skewed card freezes the window.
 - Bad, because `main`'s foreground blur draws there.

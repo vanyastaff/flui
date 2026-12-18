@@ -41,6 +41,9 @@ vocabulary! {
         PipelineError => "pipeline_error",
         /// The GPU device was lost; the frame was dropped while the device is rebuilt.
         DeviceLost => "device_lost",
+        /// The GPU refused the frame's work; the frame was dropped and is tried again. `site`
+        /// is what it refused: `out_of_memory`, `validation` or `internal`.
+        GpuFault => "gpu_fault",
         /// A render object's paint panicked; the frame went on with its box filled and without
         /// its subtree, until the render object is marked again. `site` is `paint` or
         /// `layer_update`, `path` the render object and its ancestors.
@@ -73,7 +76,8 @@ pub struct LogEntry {
     )]
     pub message: Option<String>,
     /// Where it happened: the lifecycle hook (`build`), the frame step (`pipeline`), the paint
-    /// site (`layer_update`) or the sampling stage (`animation`).
+    /// site (`layer_update`), the sampling stage (`animation`) or what the GPU refused
+    /// (`out_of_memory`).
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

@@ -389,6 +389,10 @@ impl RasterBackend for StandInBackend {
         self.shared.lock().device.report()
     }
 
+    fn lose_device(&mut self) {
+        self.shared.lock().device.lost = true;
+    }
+
     fn request_device(
         &mut self,
         request_id: flui_engine::device::DeviceRequestId,

@@ -40,6 +40,7 @@ enum ObservedKind {
     Callback,
     Paint,
     DeviceLost(DeviceRecovery),
+    GpuFault(flui_foundation::GpuFault),
 }
 
 fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<ObservedFailure>>> {
@@ -67,6 +68,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<Observed
             FrameFailureKind::CallbackPanic { .. } => ObservedKind::Callback,
             FrameFailureKind::PaintPanic { .. } => ObservedKind::Paint,
             FrameFailureKind::DeviceLost { recovery } => ObservedKind::DeviceLost(*recovery),
+            FrameFailureKind::GpuFault { fault } => ObservedKind::GpuFault(*fault),
         };
         handler_observed.borrow_mut().push(ObservedFailure {
             address: report.address,
