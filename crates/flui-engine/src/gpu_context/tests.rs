@@ -57,7 +57,7 @@ fn texture_scene(texture: flui_painting::paint::TextureId, side: f64) -> Scene {
 
 /// A red square beside a black glyph, so a frame samples both the shape
 /// pipelines and the glyph atlas.
-fn square_and_glyph() -> Scene {
+pub(super) fn square_and_glyph() -> Scene {
     let mut painter = TextPainter::new()
         .with_text(
             TextSpan::new("I").with_style(
@@ -1474,7 +1474,7 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// A context and its factory on wgpu's no-op backend: no GPU, and
 /// surfaces for any window, which no adapter presents to.
 #[cfg(feature = "testing")]
-fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
+pub(super) fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
     use std::sync::Arc;
 
     let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(crate::testing::FakeDisplay);
@@ -2035,7 +2035,7 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
 /// presents announced to it, and the calls wgpu refuses on the context's
 /// device.
 #[cfg(feature = "testing")]
-type WindowUnderTest = (
+pub(super) type WindowUnderTest = (
     GpuContext,
     SlotId,
     std::sync::Arc<crate::testing::FakeWindow>,
@@ -2074,7 +2074,7 @@ fn noop_context_with_a_window(
 /// into the slot's retained target and reach the surface's texture through
 /// the presentation blit.
 #[cfg(feature = "testing")]
-fn noop_context_with_a_scripted_window(
+pub(super) fn noop_context_with_a_scripted_window(
     answers: impl Into<crate::testing::AcquireScript>,
 ) -> WindowUnderTest {
     noop_context_with_a_window(|surface| {
@@ -2110,7 +2110,7 @@ fn configures_refused(refused: &crate::testing::RefusedCalls) -> usize {
 
 /// The frame after `frame` of the same presentation.
 #[cfg(feature = "testing")]
-fn frame_after(mut frame: FrameStamp) -> FrameStamp {
+pub(super) fn frame_after(mut frame: FrameStamp) -> FrameStamp {
     frame.epoch = frame.epoch.next();
     frame
 }
@@ -2119,7 +2119,7 @@ fn frame_after(mut frame: FrameStamp) -> FrameStamp {
 /// it answered, and what its passes that committed did, summed (`None` when
 /// the frame delivers no counters).
 #[cfg(feature = "testing")]
-fn window_frame(
+pub(super) fn window_frame(
     context: &mut GpuContext,
     slot: SlotId,
     frame: FrameStamp,
@@ -3746,9 +3746,9 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
 /// frame would rebuild: the glyph atlas, and the recordings, which the next
 /// frame replays to the same pixels.
 ///
-/// Red-check: drop the painter's `reclaim_transient_pools` from
-/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at a
-/// pressure level in its place and the next frame records its chunk again.
+/// Red-check: drop the painter's `release_transient` from
+/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at
+/// `Critical` in its place and the next frame records its chunk again.
 #[cfg(feature = "testing")]
 #[test]
 fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
@@ -4411,10 +4411,9 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// back to the layer texture pool before it trims the pool, so the pool ends
 /// empty: on a critical reclaim and on the one when every slot is hidden.
 ///
-/// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
-/// `release_replay` in `GpuResources::reclaim` and the critical
-/// (`ReclaimMode::Pressure`) or transient (`ReclaimMode::Transient`) case
-/// keeps idle textures.
+/// Red-check: run the ledger's eviction in `FramePainter::reclaim` or
+/// `release_transient` before `return_frame_textures` and the critical or
+/// transient case keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {

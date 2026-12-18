@@ -18,6 +18,10 @@ use super::{
 use crate::error::{Error, Recoverability};
 
 /// What a draw the backend was asked for came to.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one answer lives on the stack per draw; boxing the counters would allocate on every frame (ADR-0328)"
+)]
 pub(super) enum Drawn {
     /// On the screen (`presented`), or drawn with no damage to show.
     Shown {

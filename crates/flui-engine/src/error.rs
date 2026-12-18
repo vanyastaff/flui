@@ -629,40 +629,11 @@ impl From<crate::device::domain::DomainError> for Error {
                 requested,
                 used,
                 limit,
-            } => {
-                let dimensions = [
-                    (
-                        "GPU payload bytes",
-                        requested.gpu_bytes,
-                        used.gpu_bytes,
-                        limit.gpu_bytes,
-                    ),
-                    (
-                        "CPU preparation bytes",
-                        requested.cpu_bytes,
-                        used.cpu_bytes,
-                        limit.cpu_bytes,
-                    ),
-                    (
-                        "prepared objects",
-                        requested.objects,
-                        used.objects,
-                        limit.objects,
-                    ),
-                ];
-                let (resource, requested, limit) = dimensions
-                    .into_iter()
-                    .find_map(|(name, requested, used, limit)| {
-                        let total = requested.saturating_add(used);
-                        (total > limit).then_some((name, total, limit))
-                    })
-                    .expect("BUG: budget rejection must exceed a resource limit");
-                Self::PreparedResourceLimit {
-                    resource,
-                    requested,
-                    limit,
-                }
-            }
+            } => Self::PreparedResourceLimit {
+                resource: "prepared objects",
+                requested: requested.objects.saturating_add(used.objects),
+                limit: limit.objects,
+            },
             DomainError::ForeignOwner => Self::DeviceDomainMismatch,
             DomainError::FrameSubmissionBudget { limit } => Self::PreparedResourceLimit {
                 resource: "frame submissions",

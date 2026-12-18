@@ -45,6 +45,7 @@ use crate::{
     pipelines::WarmupScope,
     pipelines::library::PipelineLibrary,
     resources::external_textures::KeptTextures,
+    resources::memory::MemoryLedger,
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
 };
@@ -105,9 +106,28 @@ pub struct GpuContext {
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     painter_reports: PainterReports,
     pass_profiling: bool,
+    /// The application's bound on cache and transient bytes; `None` derives
+    /// it from the shown windows (ADR-0461). Every painter this context
+    /// builds, a rebuilt device's included, takes it.
+    memory_budget: Option<u64>,
+    /// The ledger of a painter dropped after a panic: the windows' retained
+    /// images it still counts, handed to the next painter.
+    kept_memory: Option<MemoryLedger>,
+    draw_clock: DrawClock,
     #[cfg(test)]
     faults: ContextFaults,
     _one_mutator: PhantomData<Cell<()>>,
+}
+
+/// When the painter's draw tick advances (ADR-0461).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawClock {
+    /// Each frame is a draw of its own: a context driven frame by frame
+    /// rather than by an executor.
+    PerFrame,
+    /// The executor's turn is the draw, whatever number of slots it draws;
+    /// `advanced` once a frame of the turn began it.
+    PerTurn { advanced: bool },
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -245,6 +265,9 @@ impl GpuContext {
             loss_wake: None,
             painter_reports: PainterReports::default(),
             pass_profiling: false,
+            memory_budget: None,
+            kept_memory: None,
+            draw_clock: DrawClock::PerFrame,
             #[cfg(test)]
             faults: ContextFaults::new(),
             _one_mutator: PhantomData,
@@ -378,11 +401,16 @@ impl GpuContext {
             return false;
         };
         let SlotRecord {
-            target,
+            mut target,
             textures,
             gpu_timer,
             unread_counters,
         } = record;
+        // The retained images' charges leave with them, each counted until
+        // the submissions that may read its image complete.
+        if let (Some(window), Some(ledger)) = (target.window_mut(), self.ledger_mut()) {
+            window.release_images(ledger);
+        }
         // The executor reports the slot detached even when this call panics,
         // and the host may then destroy the slot's window. So the target,
         // whose surface presents to that window, goes first, and each step
@@ -410,6 +438,9 @@ impl GpuContext {
         first.contain(|| self.reclaim_if_all_windows_hidden());
         first.contain(|| {
             let _ = self.domain.poll();
+            if let Some(painter) = self.painter.as_mut() {
+                painter.sweep_memory();
+            }
         });
         first.resume();
         true
@@ -421,7 +452,7 @@ impl GpuContext {
             .iter()
             .any(|(_, record)| record.target.is_shown());
         if !any_shown && let Some(painter) = self.painter.as_mut() {
-            painter.reclaim_transient_pools();
+            painter.release_transient();
         }
     }
 
@@ -492,6 +523,7 @@ impl GpuContext {
         let mut painter = self.after_uploads(wrote, |this| {
             this.take_painter(format, size, WarmupScope::FirstFrame)
         });
+        self.begin_draw(&mut painter);
         painter.sample_tracks_at(at);
         self.note_lineage(slot, scene, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
@@ -515,7 +547,6 @@ impl GpuContext {
                     let mut backend = LayerDispatcher::new(&mut painter);
                     crate::layers::walk::record_scene(scene, None, reads, &mut backend)?
                 };
-                painter.settle_recording_cache();
                 let mut encoder = crate::frame::encoder::FrameEncoder::new(
                     domain.device(),
                     Some("FLUI Slot Render Encoder"),
@@ -636,6 +667,7 @@ impl GpuContext {
             });
             (painter, blit)
         });
+        self.begin_draw(&mut painter);
         painter.sample_tracks_at(match draw {
             WindowDraw::Frame { at, .. } => at,
             WindowDraw::Immediate { .. } => flui_layer::TrackTime::REST,
@@ -682,10 +714,17 @@ impl GpuContext {
                     window.render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset),
                 ),
             };
+            // A frame that ended before its content (no damage, occluded,
+            // refused) never reached `finish_frame`, whose memory pass ages
+            // the entries; it runs here instead, and once more after a frame
+            // that did changes nothing.
+            if !matches!(rendered, Ok(PresentOutcome::Presented)) {
+                painter.memory_pass();
+            }
             rendered.map(|outcome| {
                 painter_reports.count_pipeline_builds(blit.take_pipeline_builds());
-                let decided = WindowReport::of(drawn, outcome, window.counters());
-                (outcome, painter_reports.deliver(&mut painter, decided))
+                let decided = WindowReport::of(drawn, outcome, window.counters().as_ref());
+                (outcome, painter_reports.deliver(&mut painter, &decided))
             })
         });
         self.blit = Some(blit);
@@ -717,6 +756,107 @@ impl GpuContext {
         self.pass_profiling = enabled;
         if let Some(painter) = self.painter.as_mut() {
             painter.set_pass_profiling(enabled);
+        }
+    }
+
+    /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
+    /// `None` derives the bound from the shown windows, at least 256 MiB
+    /// (ADR-0461). The bound holds from the next frame on, across device
+    /// rebuilds. A window's retained image and what the frame in flight
+    /// uses are outside it.
+    pub fn set_memory_budget(&mut self, budget: Option<u64>) {
+        self.memory_budget = budget;
+        if let Some(painter) = self.painter.as_mut() {
+            painter.memory_mut().set_explicit_budget(budget);
+        }
+        if let Some(kept) = self.kept_memory.as_mut() {
+            kept.set_explicit_budget(budget);
+        }
+    }
+
+    /// What the engine's GPU memory holds now, by class and holder, read
+    /// from its ledger rather than from the last frame's report (ADR-0461).
+    #[must_use]
+    pub fn memory(&mut self) -> flui_foundation::EngineMemory {
+        self.settle_windows();
+        match (self.painter.as_mut(), self.kept_memory.as_ref()) {
+            (Some(painter), _) => painter.memory_snapshot(),
+            (None, Some(kept)) => kept.snapshot(),
+            (None, None) => MemoryLedger::new(self.memory_budget).snapshot(),
+        }
+    }
+
+    /// The ledger that counts the windows' retained images: the painter's,
+    /// or the one a panicked painter left; `None` before the first painter
+    /// of a device, when no image is charged.
+    fn ledger_mut(&mut self) -> Option<&mut MemoryLedger> {
+        match (self.painter.as_mut(), self.kept_memory.as_mut()) {
+            (Some(painter), _) => Some(painter.memory_mut()),
+            (None, kept) => kept,
+        }
+    }
+
+    /// Under critical pressure, drops the retained images the windows can do
+    /// without: a shown window's spare, and both of a hidden window's, which
+    /// draws again in full when shown.
+    fn release_retained_images(&mut self) {
+        let Some(ledger) = (match (self.painter.as_mut(), self.kept_memory.as_mut()) {
+            (Some(painter), _) => Some(painter.memory_mut()),
+            (None, kept) => kept,
+        }) else {
+            return;
+        };
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(window) = record.target.window_mut() {
+                if window.is_shown() {
+                    window.release_spare();
+                    window.settle_memory(ledger);
+                } else {
+                    window.release_images(ledger);
+                }
+            }
+        }
+    }
+
+    /// Hands the windows' released retained images to the ledger that
+    /// counts them.
+    fn settle_windows(&mut self) {
+        let Some(ledger) = (match (self.painter.as_mut(), self.kept_memory.as_mut()) {
+            (Some(painter), _) => Some(painter.memory_mut()),
+            (None, kept) => kept,
+        }) else {
+            return;
+        };
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(window) = record.target.window_mut() {
+                window.settle_memory(ledger);
+            }
+        }
+    }
+
+    /// Begins a draw of `painter`, checked out for a frame: the windows'
+    /// released images reach its ledger, the budget follows the shown
+    /// windows, and the draw tick advances once per turn, or per frame for
+    /// a context no executor drives.
+    fn begin_draw(&mut self, painter: &mut FramePainter) {
+        let advance = match &mut self.draw_clock {
+            DrawClock::PerFrame => true,
+            DrawClock::PerTurn { advanced } => !std::mem::replace(advanced, true),
+        };
+        let ledger = painter.memory_mut();
+        ledger.set_window_budget(self.slots.iter().filter_map(
+            |(_, record)| match &record.target {
+                ContextSlot::Window(window) => window.budget_share(),
+                ContextSlot::Offscreen(_) => None,
+            },
+        ));
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(window) = record.target.window_mut() {
+                window.settle_memory(ledger);
+            }
+        }
+        if advance {
+            painter.begin_draw();
         }
     }
 
@@ -982,6 +1122,11 @@ impl RasterBackend for GpuContext {
     }
 
     fn reclaim(&mut self, level: MemoryPressureLevel) {
+        if level != MemoryPressureLevel::Moderate {
+            // The retained class is the windows': a shown window keeps the
+            // image it shows and drops its spare, a hidden one drops both.
+            self.release_retained_images();
+        }
         if let Some(painter) = self.painter.as_mut() {
             painter.reclaim(level);
         }
@@ -989,15 +1134,25 @@ impl RasterBackend for GpuContext {
             blit.reclaim(level);
         }
         let _ = self.domain.poll();
+        if let Some(painter) = self.painter.as_mut() {
+            painter.sweep_memory();
+        }
     }
 
     fn reclaim_transient(&mut self) {
         if let Some(painter) = self.painter.as_mut() {
-            painter.reclaim_transient_pools();
+            painter.release_transient();
         }
         // The pools' buffers and textures are destroyed once the device is
         // polled, not when the pools drop them.
         let _ = self.domain.poll();
+        if let Some(painter) = self.painter.as_mut() {
+            painter.sweep_memory();
+        }
+    }
+
+    fn begin_turn(&mut self) {
+        self.draw_clock = DrawClock::PerTurn { advanced: false };
     }
 
     fn is_device_lost(&self) -> bool {
@@ -1067,6 +1222,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
     }
 }
 
+#[cfg(all(test, feature = "testing"))]
+mod memory_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

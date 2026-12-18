@@ -108,6 +108,11 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
         removed
     }
 
+    /// The cached entries, most recently used first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.slots.iter().flatten().map(|(k, v)| (k, v))
+    }
+
     /// Drops all cached entries.
     pub(crate) fn clear(&mut self) {
         for slot in &mut self.slots {

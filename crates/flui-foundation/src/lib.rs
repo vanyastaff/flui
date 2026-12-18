@@ -258,7 +258,7 @@ pub use notifier::{
     ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
-pub use raster_counters::{GpuWork, RasterCounters};
+pub use raster_counters::{EngineMemory, GpuWork, MemoryHolderKind, RasterCounters};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,

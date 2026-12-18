@@ -31,23 +31,9 @@ pub use flui_foundation::RasterCounters;
 /// capture both record through this, so the partial-frame protocol a
 /// readback test pins is the one the swapchain path runs. Submitting the
 /// painter's batches stays with the caller. `reads` says whether the walk
-/// may replay kept recordings; the cache settles under its budget once the
-/// walk is done. `clear` is what a partial frame's pass clears its rect to,
-/// the colour the caller's full clear writes.
+/// may replay kept recordings. `clear` is what a partial frame's pass clears
+/// its rect to, the colour the caller's full clear writes.
 pub(crate) fn record_frame_content(
-    painter: &mut crate::painter::FramePainter,
-    scene: &flui_layer::Scene,
-    partial: Option<&flui_layer::Region>,
-    reads: crate::record::cache::CachePolicy,
-    clear: crate::frame::clear::ClearColor,
-) -> Result<RasterCounters> {
-    let recorded = record_passes(painter, scene, partial, reads, clear)?;
-    painter.settle_recording_cache();
-    Ok(recorded)
-}
-
-/// [`record_frame_content`]'s walks.
-fn record_passes(
     painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
@@ -139,6 +125,9 @@ pub(crate) trait FrameSteps {
 
     /// Resets frame-local state on success, error and unwind.
     fn finish(&mut self);
+
+    /// The memory ledger the retained images are charged to.
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger;
 }
 
 struct FrameCleanup<'a, S: FrameSteps>(&'a mut S);
@@ -287,9 +276,27 @@ impl FrameProtocol {
     }
 
     /// Drops the retained target's texture (its device is gone, or the
-    /// surface was released and its memory goes with it).
+    /// surface was released and its memory goes with it); the next frame
+    /// owes every pixel.
     pub(crate) fn release_target(&mut self) {
         self.retained.release();
+        self.damage.mark_full_repaint();
+    }
+
+    /// Drops the retained target's spare, keeping the image it shows.
+    pub(crate) fn release_spare(&mut self) {
+        self.retained.release_spare();
+    }
+
+    /// Hands the charges of the retained images that went to `ledger`.
+    pub(crate) fn settle_memory(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
+        self.retained.settle(ledger);
+    }
+
+    /// Forgets the retained images' charges: the ledger that counted them
+    /// went with the device.
+    pub(crate) fn forget_memory(&mut self) {
+        self.retained.forget_charges();
     }
 
     /// The plan for a frame of `scene` on a target that owns `painter` (the
@@ -472,6 +479,7 @@ impl FrameProtocol {
                     target.format,
                     false,
                     &mut encoder,
+                    steps.0.ledger(),
                 )?),
                 None,
             ),
@@ -482,6 +490,7 @@ impl FrameProtocol {
                     target.format,
                     true,
                     &mut encoder,
+                    steps.0.ledger(),
                 )?),
                 Some(region),
             ),

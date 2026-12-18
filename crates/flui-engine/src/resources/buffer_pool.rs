@@ -11,25 +11,30 @@
 //! counts (or sub-range slices), so a buffer larger than its payload renders
 //! identically; the unused tail is never read.
 //!
-//! # Memory budget
+//! # Memory
 //!
-//! [`BufferPool::evict_over_budget`] drops least-recently-used **free** buffers
-//! once total capacity exceeds a byte budget, so a transient spike (one huge
-//! frame) does not pin VRAM forever. Call it once per frame at the end-of-frame
-//! seam (`FramePainter::end_frame_maintenance`), after the final submit: every
-//! buffer is then free, and dropping a `wgpu::Buffer` only schedules the GPU
-//! free once outstanding submissions finish (wgpu ref-counts the resource), so
-//! eviction never frees memory the in-flight frame still reads.
+//! The pool is a transient holder of the memory ledger (ADR-0461): its
+//! buffers' capacity is charged, and the ledger's one order drops
+//! least-recently-used **free** buffers, so a transient spike (one huge
+//! frame) does not pin VRAM forever. Dropping a `wgpu::Buffer` only schedules
+//! the GPU free once outstanding submissions finish (wgpu ref-counts the
+//! resource), so eviction never frees memory the in-flight frame still reads.
 //!
 //! # Reset vs eviction
 //!
 //! [`BufferPool::reset`] runs at `FramePainter::finish_frame`, after submission or
 //! encoder discard. Every encoded flush in that frame keeps separate buffers,
 //! including multiple flushes recorded before one submission. Later frames reuse
-//! buffers through ordered queue writes. Eviction is the separate budget pass.
+//! buffers through ordered queue writes. Eviction is the ledger's pass.
 
 use std::{num::NonZeroU64, sync::Arc};
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device};
+
+use flui_foundation::MemoryHolderKind;
+
+use crate::resources::memory::{
+    DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger,
+};
 
 /// Floor for bucket capacity. Requests below this round up to it, so tiny
 /// uniform-sized payloads don't each spawn their own bucket.
@@ -37,12 +42,6 @@ const MIN_BUCKET_BYTES: usize = 256;
 
 /// Chunk size for [`wgpu::util::StagingBelt`] sub-allocations (64 KiB).
 const STAGING_BELT_CHUNK_BYTES: wgpu::BufferAddress = 64 * 1024;
-
-/// Default capacity budget for [`BufferPool::evict_over_budget`].
-///
-/// Generous enough that steady-state UI frames never evict; eviction reclaims
-/// only the bloat left by a transient large frame. Tunable.
-pub(crate) const DEFAULT_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Round a byte size up to its pooling bucket: `next_power_of_two`, floored at
 /// [`MIN_BUCKET_BYTES`]. For payloads at or above the floor this bounds waste at
@@ -57,8 +56,8 @@ fn bucket_capacity(size: usize) -> usize {
 struct PooledBuffer {
     buffer: Buffer,
     capacity: usize,
-    /// Recency clock value at the last acquire — drives LRU eviction.
-    last_used_frame: u64,
+    /// The draw that last acquired it: drives LRU eviction.
+    last_used: DrawTick,
 }
 
 /// Number of power-of-two capacity buckets: `256 B` (`2^8`) through `4 GiB` (`2^32`).
@@ -94,8 +93,7 @@ impl KindPool {
 /// GPU buffer pool for efficient buffer reuse.
 ///
 /// Maintains separate O(1) power-of-two bucketed pools for vertex and index
-/// buffers; over-budget free buffers are evicted LRU-first by
-/// [`evict_over_budget`](BufferPool::evict_over_budget).
+/// buffers; the ledger's one order evicts free buffers LRU-first.
 pub(crate) struct BufferPool {
     device: Arc<Device>,
     staging_belt: wgpu::util::StagingBelt,
@@ -107,10 +105,10 @@ pub(crate) struct BufferPool {
     allocations: usize,
     reuses: usize,
 
-    /// Monotonic recency clock, advanced once per frame by `evict_over_budget`.
-    /// Each acquire stamps its entry with the current value; eviction drops the
-    /// smallest (oldest) first.
-    current_frame: u64,
+    /// The draw the pool serves: each acquire stamps its entry with it, and
+    /// eviction drops the oldest first.
+    now: DrawTick,
+    charge: HeldBytes,
 }
 
 impl BufferPool {
@@ -126,7 +124,8 @@ impl BufferPool {
             index_buffers: KindPool::default(),
             allocations: 0,
             reuses: 0,
-            current_frame: 0,
+            now: DrawTick::default(),
+            charge: HeldBytes::new(MemoryHolderKind::Buffers, MemoryClass::Transient),
         }
     }
 
@@ -153,7 +152,7 @@ impl BufferPool {
             ),
             &mut self.vertex_buffers,
             (&mut self.allocations, &mut self.reuses),
-            self.current_frame,
+            self.now,
         )
     }
 
@@ -171,7 +170,7 @@ impl BufferPool {
             let _ = device.poll(wgpu::PollType::Poll);
             self.staging_belt.recall();
         }
-        let current_frame = self.current_frame;
+        let now = self.now;
         let vertex_buf = Self::get_buffer_internal_belt(
             device,
             encoder,
@@ -183,7 +182,7 @@ impl BufferPool {
             ),
             &mut self.vertex_buffers,
             (&mut self.allocations, &mut self.reuses),
-            current_frame,
+            now,
         );
         let index_buf = Self::get_buffer_internal_belt(
             device,
@@ -196,7 +195,7 @@ impl BufferPool {
             ),
             &mut self.index_buffers,
             (&mut self.allocations, &mut self.reuses),
-            current_frame,
+            now,
         );
         (vertex_buf, index_buf)
     }
@@ -213,7 +212,7 @@ impl BufferPool {
         payload: (&str, &[u8], BufferUsages),
         pool: &'a mut KindPool,
         counters: (&mut usize, &mut usize),
-        current_frame: u64,
+        now: DrawTick,
     ) -> &'a Buffer {
         let (label, contents, usage) = payload;
         let (allocations, reuses) = counters;
@@ -229,7 +228,7 @@ impl BufferPool {
         let index = if bucket.next_free < bucket.entries.len() {
             let idx = bucket.next_free;
             bucket.next_free += 1;
-            bucket.entries[idx].last_used_frame = current_frame;
+            bucket.entries[idx].last_used = now;
             *reuses += 1;
             idx
         } else {
@@ -244,7 +243,7 @@ impl BufferPool {
             bucket.entries.push(PooledBuffer {
                 buffer,
                 capacity,
-                last_used_frame: current_frame,
+                last_used: now,
             });
             bucket.next_free = bucket.entries.len();
             pool.total_capacity += capacity;
@@ -278,7 +277,7 @@ impl BufferPool {
             ),
             &mut self.vertex_buffers,
             (&mut self.allocations, &mut self.reuses),
-            self.current_frame,
+            self.now,
         )
     }
 
@@ -288,7 +287,7 @@ impl BufferPool {
 
     /// Internal: Get or create a buffer from a specific pool.
     ///
-    /// `current_frame` is the recency-clock value stamped onto the acquired
+    /// `now` is the recency-clock value stamped onto the acquired
     /// entry (taken by value, so the split-borrow accessor can hand it to both
     /// calls without an extra borrow).
     #[cfg(all(test, feature = "testing"))]
@@ -298,7 +297,7 @@ impl BufferPool {
         payload: (&str, &[u8], BufferUsages),
         pool: &'a mut KindPool,
         counters: (&mut usize, &mut usize),
-        current_frame: u64,
+        now: DrawTick,
     ) -> &'a Buffer {
         let (label, contents, usage) = payload;
         let (allocations, reuses) = counters;
@@ -315,7 +314,7 @@ impl BufferPool {
             let index = bucket.next_free;
             bucket.next_free += 1;
             let entry = &mut bucket.entries[index];
-            entry.last_used_frame = current_frame;
+            entry.last_used = now;
             *reuses += 1;
             queue.write_buffer(&entry.buffer, 0, contents);
             return &bucket.entries[index].buffer;
@@ -335,7 +334,7 @@ impl BufferPool {
         bucket.entries.push(PooledBuffer {
             buffer,
             capacity,
-            last_used_frame: current_frame,
+            last_used: now,
         });
         bucket.next_free = bucket.entries.len();
         pool.total_capacity += capacity;
@@ -351,59 +350,58 @@ impl BufferPool {
         self.needs_recall_before_write = true;
     }
 
-    /// Drop least-recently-used free buffers until total capacity <= `budget_bytes`,
-    /// then advance the recency clock for the next frame.
-    pub(crate) fn evict_over_budget(&mut self, budget_bytes: usize) {
-        if budget_bytes == 0 {
+    /// The oldest free buffer's tail position, by kind and bucket.
+    fn oldest_free(&self) -> Option<(BufferKind, usize, DrawTick)> {
+        let mut oldest: Option<(BufferKind, usize, DrawTick)> = None;
+        for (kind, pool) in [
+            (BufferKind::Vertex, &self.vertex_buffers),
+            (BufferKind::Index, &self.index_buffers),
+        ] {
+            for (b_idx, bucket) in pool.buckets.iter().enumerate() {
+                for entry in &bucket.entries[bucket.next_free..] {
+                    if oldest.is_none_or(|(_, _, tick)| entry.last_used < tick) {
+                        oldest = Some((kind, b_idx, entry.last_used));
+                    }
+                }
+            }
+        }
+        oldest
+    }
+
+    /// Drops least-recently-used free buffers last used before `before`
+    /// until `need` bytes are gone; answers the bytes dropped.
+    fn evict(&mut self, before: DrawTick, need: u64) -> u64 {
+        // Sort each bucket's free tail (`entries[next_free..]`) by descending
+        // `last_used` so the oldest free entry sits at `last()` for O(1) pops.
+        for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
+            for bucket in &mut pool.buckets {
+                if bucket.entries.len() > bucket.next_free + 1 {
+                    bucket.entries[bucket.next_free..]
+                        .sort_unstable_by_key(|e| std::cmp::Reverse(e.last_used));
+                }
+            }
+        }
+        let mut freed = 0u64;
+        while freed < need {
+            let pool = match self.oldest_free() {
+                Some((kind, b_idx, tick)) if tick < before => match kind {
+                    BufferKind::Vertex => (&mut self.vertex_buffers, b_idx),
+                    BufferKind::Index => (&mut self.index_buffers, b_idx),
+                },
+                _ => break,
+            };
+            let (pool, b_idx) = pool;
+            if let Some(removed) = pool.buckets[b_idx].entries.pop() {
+                pool.total_capacity -= removed.capacity;
+                freed = freed.saturating_add(removed.capacity as u64);
+            }
+        }
+        if self.total_capacity_bytes() == 0 {
+            // Nothing is left to stage for: a fresh belt holds no chunk.
             self.staging_belt.recall();
             self.staging_belt =
                 wgpu::util::StagingBelt::new((*self.device).clone(), STAGING_BELT_CHUNK_BYTES);
             self.needs_recall_before_write = false;
-        }
-        if self.total_capacity_bytes() > budget_bytes {
-            // Sort each bucket's free tail (`entries[next_free..]`) by descending
-            // `last_used_frame` so the oldest free entry sits at `last()` for O(1) pops.
-            for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
-                for bucket in &mut pool.buckets {
-                    if bucket.entries.len() > bucket.next_free + 1 {
-                        bucket.entries[bucket.next_free..]
-                            .sort_unstable_by_key(|e| std::cmp::Reverse(e.last_used_frame));
-                    }
-                }
-            }
-            while self.total_capacity_bytes() > budget_bytes {
-                let mut oldest: Option<(BufferKind, usize, u64)> = None;
-                for (kind, pool) in [
-                    (BufferKind::Vertex, &self.vertex_buffers),
-                    (BufferKind::Index, &self.index_buffers),
-                ] {
-                    for (b_idx, bucket) in pool.buckets.iter().enumerate() {
-                        if bucket.entries.len() > bucket.next_free
-                            && let Some(entry) = bucket.entries.last()
-                            && oldest.is_none_or(|(_, _, frame)| entry.last_used_frame < frame)
-                        {
-                            oldest = Some((kind, b_idx, entry.last_used_frame));
-                        }
-                    }
-                }
-
-                match oldest {
-                    Some((BufferKind::Vertex, b_idx, _)) => {
-                        if let Some(removed) = self.vertex_buffers.buckets[b_idx].entries.pop() {
-                            self.vertex_buffers.total_capacity -= removed.capacity;
-                        }
-                    }
-                    Some((BufferKind::Index, b_idx, _)) => {
-                        if let Some(removed) = self.index_buffers.buckets[b_idx].entries.pop() {
-                            self.index_buffers.total_capacity -= removed.capacity;
-                        }
-                    }
-                    None => break,
-                }
-            }
-        }
-
-        if budget_bytes == 0 {
             for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
                 for bucket in &mut pool.buckets {
                     if bucket.entries.is_empty() {
@@ -412,18 +410,7 @@ impl BufferPool {
                 }
             }
         }
-
-        self.current_frame += 1;
-    }
-
-    /// Evict pooled vertex/index buffers according to memory pressure `level`.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        let budget = if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
-            DEFAULT_BUDGET_BYTES / 2
-        } else {
-            0
-        };
-        self.evict_over_budget(budget);
+        freed
     }
 
     /// Total byte capacity held across vertex and index pools (live + free).
@@ -452,6 +439,44 @@ impl BufferPool {
     }
 }
 
+impl MemoryHolder for BufferPool {
+    fn settle(&mut self, ledger: &mut MemoryLedger) {
+        let bytes = self.total_capacity_bytes() as u64;
+        self.charge.set(ledger, bytes);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Transient {
+            return None;
+        }
+        self.oldest_free()
+            .map(|(_, _, tick)| tick)
+            .filter(|tick| *tick < now)
+    }
+
+    fn evict_oldest(
+        &mut self,
+        ledger: &mut MemoryLedger,
+        class: MemoryClass,
+        before: DrawTick,
+        need: u64,
+    ) -> Evicted {
+        if class != MemoryClass::Transient {
+            return Evicted::default();
+        }
+        let bytes = self.evict(before, need);
+        self.settle(ledger);
+        Evicted {
+            bytes,
+            invalidates: false,
+        }
+    }
+}
+
 /// Which sub-pool an entry lives in — used by eviction to remove from the right Vec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BufferKind {
@@ -471,17 +496,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn evict_over_budget_zero_resets_recall_flag_and_shrinks_empty_buckets() {
+    fn evicting_every_buffer_resets_recall_flag_and_shrinks_empty_buckets() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut pool = BufferPool::new(Arc::clone(&device));
+        let ledger = &mut MemoryLedger::default();
         let _ = pool.acquire_vertex_buffer(&device, &queue, "v0", &[0u8; 256]);
         let _ = pool.acquire_vertex_buffer(&device, &queue, "v1", &[0u8; 256]);
         pool.reset();
+        pool.settle(ledger);
         assert!(pool.needs_recall_before_write);
         assert!(pool.total_capacity_bytes() >= 512);
+        assert_eq!(
+            ledger.class_bytes(MemoryClass::Transient),
+            pool.total_capacity_bytes() as u64
+        );
 
-        pool.evict_over_budget(0);
+        ledger.advance_tick();
+        let evicted = pool.evict_oldest(ledger, MemoryClass::Transient, ledger.tick(), u64::MAX);
+        assert_eq!(evicted.bytes, 512);
         assert_eq!(pool.total_capacity_bytes(), 0);
+        assert_eq!(ledger.class_bytes(MemoryClass::Transient), 0);
         assert!(
             !pool.needs_recall_before_write,
             "fresh StagingBelt after budget=0 eviction does not need recall before write"

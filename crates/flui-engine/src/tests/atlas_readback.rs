@@ -44,7 +44,8 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
     let mut painter = FramePainter::with_domain(domain, wgpu::TextureFormat::Rgba8Unorm, (96, 64));
 
     // 1. Sub-permille live entry (`< 4194` texels on a `2048x2048` page, so
-    //    `occupancy_permille() == 0`) must NOT reset the page during `maybe_reset_atlas`.
+    //    `occupancy_permille() == 0`) must NOT reset the page during `repack_atlas`.
+    painter.begin_draw();
     let tiny_live = Image::from_rgba8(4, 4, [255u8, 0, 0, 255].repeat(16));
     let tiny_stale = Image::from_rgba8(4, 4, [0u8, 0, 255, 255].repeat(16));
     let tiny_next = Image::from_rgba8(4, 4, [0u8, 255, 0, 255].repeat(16));
@@ -59,16 +60,14 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
         .load_image(&tiny_stale)
         .expect("load tiny stale");
     assert_eq!(painter.texture_cache_mut().atlas_occupancy_permille(), 0);
-    // End frame 1 so `use_count` resets to 0 on both entries.
-    let _ = painter.texture_cache_mut().end_frame_maintenance();
-    // Frame 2 touches ONLY `tiny_live` (`use_count = 1`), leaving `tiny_stale` at `use_count = 0`.
+    // The next draw touches ONLY `tiny_live`, leaving `tiny_stale` at the draw before.
+    painter.begin_draw();
     let _ = painter
         .texture_cache_mut()
         .get(&TextureKey::from_image(&tiny_live))
         .expect("tiny_live hit");
     painter.texture_cache_mut().mark_atlas_full();
-    let maint = painter.texture_cache_mut().end_frame_maintenance();
-    assert!(maint.atlas_reset);
+    assert!(painter.texture_cache_mut().repack_atlas());
     let uv_tiny_next = painter
         .texture_cache_mut()
         .load_image(&tiny_next)
@@ -204,10 +203,11 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         "oversized width > max_texture_dimension_2d must be rejected"
     );
 
-    // 2. First-frame survival (`maybe_reset_atlas`, `evict_over_budget`, and `reclaim(Moderate)`):
-    //    entries uploaded on frame 0 survive frame 0's `end_frame_maintenance` even over budget,
-    //    and unused entries are evicted on frame 1 once `use_count` resets to `0`.
-    painter.texture_cache_mut().set_max_memory_bytes(1024);
+    // 2. Current-draw survival (`repack_atlas`, the budget, and `reclaim(Moderate)`): entries
+    //    uploaded in a draw survive that draw's memory pass even over the budget, and the
+    //    ones the next draw leaves unused are evicted by its pass.
+    painter.begin_draw();
+    painter.memory_mut().set_explicit_budget(Some(1024));
     let fresh_icon = Image::from_rgba8(8, 8, [200u8, 100, 50, 255].repeat(64));
     let fresh_standalone = Image::from_rgba8(300, 300, vec![180u8; 300 * 300 * 4]);
     let _ = painter
@@ -219,37 +219,38 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         .load_image(&fresh_standalone)
         .expect("upload fresh standalone");
     painter.texture_cache_mut().mark_atlas_full();
-    let maint = painter.texture_cache_mut().end_frame_maintenance();
-    assert!(
-        !maint.atlas_reset && maint.evicted == 0,
-        "frame 0 uploads must survive both maybe_reset_atlas and evict_over_budget on frame 0: {maint:?}"
+    let epoch = painter.texture_cache_mut().bind_group_epoch();
+    painter.memory_pass();
+    assert_eq!(
+        painter.texture_cache_mut().bind_group_epoch(),
+        epoch,
+        "uploads of the current draw survive both repack_atlas and the budget"
     );
+    painter.reclaim(MemoryPressureLevel::Moderate);
+    assert!(
+        painter
+            .texture_cache_mut()
+            .textures_contains_test(&TextureKey::from_image(&fresh_standalone)),
+        "a standalone texture the last draw used survives moderate pressure"
+    );
+    // The next draw uses only `fresh_icon`; `fresh_standalone` is older and over the
+    // 1024 B budget, so the draw's pass evicts it.
+    painter.begin_draw();
     assert!(
         painter
             .texture_cache_mut()
             .get(&TextureKey::from_image(&fresh_icon))
             .is_some(),
-        "fresh atlas icon uploaded in frame 0 must survive frame 0 maintenance"
+        "fresh atlas icon survives the draw it was uploaded in"
     );
-    painter
-        .texture_cache_mut()
-        .reclaim(MemoryPressureLevel::Moderate);
-    // Neither entry is touched in frame 1 except `fresh_icon` above; `fresh_standalone` now has
-    // `use_count == 0` and exceeds the 1024 B budget, so frame 1 maintenance evicts it.
+    painter.memory_pass();
     assert!(
-        painter
+        !painter
             .texture_cache_mut()
             .textures_contains_test(&TextureKey::from_image(&fresh_standalone)),
-        "standalone texture uploaded in frame 0 had drawn_last_frame == true and survives Moderate pressure"
+        "an unused over-budget standalone texture is evicted by the next draw's pass"
     );
-    let maint_f1 = painter.texture_cache_mut().end_frame_maintenance();
-    assert_eq!(
-        maint_f1.evicted, 1,
-        "unused over-budget standalone texture must evict on frame 1 maintenance"
-    );
-    painter
-        .texture_cache_mut()
-        .set_max_memory_bytes(100 * 1024 * 1024);
+    painter.memory_mut().set_explicit_budget(None);
 
     // 3. Both `1x1` and `16x16` images packed into the 2D atlas coexist simultaneously with
     //    their `force_mipmaps = true` (`Scene3d` material) standalone counterparts under
@@ -328,9 +329,12 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         px_3d_l[0] > 100 && px_3d_l[1] < 20 && px_3d_r[1] > 100 && px_3d_r[0] < 20,
         "16x16 base_color_image on 3D quad must sample standalone left=red ({px_3d_l:?}), right=green ({px_3d_r:?})"
     );
-    let _ = painter.texture_cache_mut().end_frame_maintenance();
+    // The atlas marked full in part 2 repacks its entries unused since this
+    // draw, which clears the mark before part 4 counts its bindings.
+    painter.begin_draw();
+    painter.memory_pass();
 
-    // 4. `FramePainter::end_frame_maintenance` syncs `GpuReplay`'s cached standalone bind groups
+    // 4. `FramePainter::memory_pass` syncs `GpuReplay`'s cached standalone bind groups
     //    immediately when `TextureCache::bind_group_epoch` advances, even if no later frame draws images.
     let (target, view) = crate::tests::support::create_sampleable_target(
         &device,
@@ -372,11 +376,11 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             .texture_cache_mut()
             .evict_entry(&TextureKey::from_image(&fresh_standalone))
     );
-    painter.end_frame_maintenance();
+    painter.memory_pass();
     assert_eq!(
         painter.cached_standalone_bind_group_count(),
         0,
-        "evicted standalone texture bind group must be dropped during end_frame_maintenance without waiting for another image frame"
+        "evicted standalone texture bind group must be dropped by the memory pass without waiting for another image frame"
     );
 
     // 5. Tessellated batches sharing one clip deduplicate their `ClipUniform` bind group (`2` binds, not `1 + K`).

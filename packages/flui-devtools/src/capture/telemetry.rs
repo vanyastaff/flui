@@ -338,9 +338,25 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.recording_cache_evictions = value;
             }
-            "recording_cache_bytes" => {
+            "memory_pinned_bytes" => {
                 self.has_raster = true;
-                self.raster.recording_cache_bytes = value;
+                self.raster.memory.pinned = value;
+            }
+            "memory_cache_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.cache = value;
+            }
+            "memory_transient_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.transient = value;
+            }
+            "memory_retained_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.retained = value;
+            }
+            "memory_budget_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.budget = value;
             }
             "pipeline_builds" => {
                 self.has_raster = true;

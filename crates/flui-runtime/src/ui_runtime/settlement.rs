@@ -273,16 +273,16 @@ impl UiRuntime {
     /// haptic actuator, a `tracing` subscriber). The first panic of that code resumes after the
     /// settlement's own obligations (the retry, the hover refresh) have run.
     pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled {
-        self.enter(|ui_runtime| ui_runtime.settle_frame_entered(settlement))
+        self.enter(|ui_runtime| ui_runtime.settle_frame_entered(&settlement))
     }
 
-    fn settle_frame_entered(&self, settlement: FrameSettlement) -> Settled {
+    fn settle_frame_entered(&self, settlement: &FrameSettlement) -> Settled {
         let FrameSettlement {
             address,
             epoch,
             verdict,
-            counters,
-        } = settlement;
+            ref counters,
+        } = *settlement;
         let stale = |why: &'static str| {
             tracing::trace!(
                 target: "flui.frame",
@@ -327,7 +327,7 @@ impl UiRuntime {
         for superseded in superseded {
             held.contain(|| Self::abandon_pending_frame(producer, superseded));
         }
-        let tail = self.settle_pending_frame(producer, frame, verdict, counters, held);
+        let tail = self.settle_pending_frame(producer, frame, verdict, counters.as_ref(), held);
         // The settlement discharged the frame in flight, and no owner turn follows it: a wait
         // that reads settledness is answered here on a host that composes no half of its own,
         // behind the settlement's own tail and its failure.
@@ -399,7 +399,7 @@ impl UiRuntime {
         producer: &PresentationState,
         frame: PendingFrame,
         render_verdict: SubmitVerdict,
-        raster_counters: Option<flui_foundation::RasterCounters>,
+        raster_counters: Option<&flui_foundation::RasterCounters>,
         mut held: FirstPanic,
     ) -> VerdictTail {
         let PendingFrame {

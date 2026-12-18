@@ -7,20 +7,21 @@
 //! slot deallocation on eviction; an `Rgba16Float` image never packs and gets a
 //! standalone texture of its format. A decoded image drawn at `FilterQuality::Medium`
 //! or `High` gets a standalone texture whose mip chain [`GpuMipmapGenerator`]
-//! generates once, charged to the cache's budget at four thirds of its level
-//! zero; a cache rebuilt for a new device generates it again on the next such
-//! draw. `KTX 2.0` images upload their own levels, native
-//! `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4` blocks directly to VRAM when the
-//! device advertises the corresponding compression feature, falling back to
-//! decoded `RGBA8` mips otherwise.
+//! generates once, charged at four thirds of its level zero; a cache rebuilt
+//! for a new device generates it again on the next such draw. `KTX 2.0` images
+//! upload their own levels, native `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4`
+//! blocks directly to VRAM when the device advertises the corresponding
+//! compression feature, falling back to decoded `RGBA8` mips otherwise.
 //!
-//! Over its byte budget the cache evicts by size, not by age: at a frame's end it
-//! drops the textures that frame did not draw, the largest first, until the
-//! overshoot is freed (`TextureCache::evict_over_budget`).
+//! The cache is a cache-class holder of the memory ledger (ADR-0461): its
+//! standalone textures at their bytes (eight a pixel for `Rgba16Float`) and
+//! its atlas pages at theirs. The ledger's one order evicts the textures no
+//! draw used longest, and an eviction advances the bind-group epoch, so a
+//! bind group never keeps an evicted texture alive.
 
 use std::sync::Arc;
 
-use flui_foundation::memory::MemoryPressureLevel;
+use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{Image, ImagePixels, Ktx2Format, Ktx2Image};
 use rustc_hash::FxHashMap;
 use wgpu::{
@@ -28,6 +29,7 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
+use super::memory::{DrawTick, Evicted, HeldBytes, MemoryClass, MemoryHolder, MemoryLedger};
 use super::mipmap::GpuMipmapGenerator;
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -89,9 +91,9 @@ pub(crate) struct AtlasSlotRef {
 #[derive(Debug)]
 pub(crate) struct CachedTexture {
     pub view: TextureView,
-    pub use_count: usize,
-    pub drawn_last_frame: bool,
-    pub size_bytes: usize,
+    /// The draw that last uploaded or drew it.
+    pub last_used: DrawTick,
+    pub size_bytes: u64,
     pub uv_rect: Option<[f32; 4]>,
     pub atlas_slot: Option<AtlasSlotRef>,
     pub mip_count: u32,
@@ -112,9 +114,8 @@ impl CachedTexture {
     ) -> Self {
         Self {
             view,
-            use_count: 1,
-            drawn_last_frame: false,
-            size_bytes,
+            last_used: DrawTick::default(),
+            size_bytes: size_bytes as u64,
             uv_rect: None,
             atlas_slot: None,
             mip_count,
@@ -129,11 +130,10 @@ impl CachedTexture {
         uv_rect: [f32; 4],
         slot: AtlasSlotRef,
     ) -> Self {
-        let size_bytes = width as usize * height as usize * 4;
+        let size_bytes = u64::from(width) * u64::from(height) * 4;
         Self {
             view: atlas_view,
-            use_count: 1,
-            drawn_last_frame: false,
+            last_used: DrawTick::default(),
             size_bytes,
             uv_rect: Some(uv_rect),
             atlas_slot: Some(slot),
@@ -152,15 +152,9 @@ impl CachedTexture {
         self.atlas_slot.map(|s| s.page)
     }
 
-    fn record_use(&mut self) {
-        self.use_count += 1;
+    fn record_use(&mut self, now: DrawTick) {
+        self.last_used = now;
     }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct FrameMaintenance {
-    pub evicted: usize,
-    pub atlas_reset: bool,
 }
 
 pub(crate) struct TextureCache {
@@ -169,7 +163,9 @@ pub(crate) struct TextureCache {
     cache_misses: usize,
     device: Arc<Device>,
     queue: Arc<Queue>,
-    max_memory_bytes: usize,
+    /// The draw the cache serves.
+    now: DrawTick,
+    charge: HeldBytes,
     atlas_pages: Vec<crate::resources::atlas::TextureAtlas>,
     atlas_full: bool,
     bind_group_epoch: u64,
@@ -192,7 +188,8 @@ impl TextureCache {
             cache_misses: 0,
             device,
             queue,
-            max_memory_bytes: 100 * 1024 * 1024,
+            now: DrawTick::default(),
+            charge: HeldBytes::new(MemoryHolderKind::Images, MemoryClass::Cache),
             atlas_pages: Vec::new(),
             atlas_full: false,
             bind_group_epoch: 0,
@@ -239,11 +236,6 @@ impl TextureCache {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn set_max_memory_bytes(&mut self, max_bytes: usize) {
-        self.max_memory_bytes = max_bytes;
-    }
-
-    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn textures_contains_test(&self, id: &TextureKey) -> bool {
         self.textures.contains_key(id)
     }
@@ -269,20 +261,22 @@ impl TextureCache {
                 .textures
                 .get_mut(&key)
                 .expect("BUG: TextureCache entry verified by contains_key must exist");
-            entry.record_use();
+            entry.record_use(self.now);
             return Ok(entry);
         }
 
         if let Some(ktx2) = image.ktx2() {
             self.cache_misses += 1;
-            let cached = self.upload_ktx2_texture(ktx2)?;
+            let mut cached = self.upload_ktx2_texture(ktx2)?;
+            cached.record_use(self.now);
             return Ok(self.textures.entry(key).or_insert(cached));
         }
 
         // An image wider than sRGB is never packed into the RGBA8 atlas.
         if wants_mipmaps || image.pixels() != ImagePixels::Rgba8 {
             self.cache_misses += 1;
-            let cached = self.upload_standalone(image, wants_mipmaps)?;
+            let mut cached = self.upload_standalone(image, wants_mipmaps)?;
+            cached.record_use(self.now);
             return Ok(self.textures.entry(key).or_insert(cached));
         }
 
@@ -349,7 +343,7 @@ impl TextureCache {
         match self.textures.entry(id) {
             Entry::Occupied(mut entry) => {
                 self.cache_hits += 1;
-                entry.get_mut().record_use();
+                entry.get_mut().record_use(self.now);
                 Ok(entry.into_mut())
             }
             Entry::Vacant(entry) => {
@@ -389,7 +383,7 @@ impl TextureCache {
                         let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
                         let uv_rect = [min_uv[0], min_uv[1], max_uv[0], max_uv[1]];
                         let atlas_view = atlas.shared_view();
-                        let cached_texture = CachedTexture::new_atlas(
+                        let mut cached_texture = CachedTexture::new_atlas(
                             atlas_view,
                             width,
                             height,
@@ -399,6 +393,7 @@ impl TextureCache {
                                 image_id,
                             },
                         );
+                        cached_texture.record_use(self.now);
                         return Ok(entry.insert(cached_texture));
                     }
 
@@ -442,7 +437,9 @@ impl TextureCache {
                 );
 
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Ok(entry.insert(CachedTexture::new_standalone(view, expected_size, 1, false)))
+                let mut cached = CachedTexture::new_standalone(view, expected_size, 1, false);
+                cached.record_use(self.now);
+                Ok(entry.insert(cached))
             }
         }
     }
@@ -667,7 +664,7 @@ impl TextureCache {
 
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
         if let Some(cached) = self.textures.get_mut(id) {
-            cached.record_use();
+            cached.record_use(self.now);
             self.cache_hits += 1;
             Some(cached)
         } else {
@@ -675,49 +672,72 @@ impl TextureCache {
         }
     }
 
-    pub(crate) fn memory_bytes(&self) -> usize {
-        self.textures.values().map(|t| t.size_bytes).sum()
+    /// The bytes the cache holds: its standalone textures and its atlas pages.
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        let standalone: u64 = self
+            .textures
+            .values()
+            .filter(|t| !t.is_atlas_entry())
+            .map(|t| t.size_bytes)
+            .sum();
+        let pages: u64 = self
+            .atlas_pages
+            .iter()
+            .map(|page| {
+                let (width, height) = page.dimensions();
+                u64::from(width) * u64::from(height) * 4
+            })
+            .sum();
+        standalone.saturating_add(pages)
     }
 
-    /// Evicts unused textures when total memory exceeds the budget, returning
-    /// freed atlas slots individually to `etagere::AtlasAllocator`.
-    pub(crate) fn evict_over_budget(&mut self) -> usize {
-        let current = self.memory_bytes();
-        if current <= self.max_memory_bytes {
-            return 0;
-        }
-
-        let mut unused: Vec<(TextureKey, usize)> = self
+    /// Evicts the textures last used before `before`, oldest first, until
+    /// `need` bytes are gone, returning freed atlas slots individually to
+    /// `etagere::AtlasAllocator`; the atlas pages go with their last entry.
+    fn evict(&mut self, before: DrawTick, need: u64) -> Evicted {
+        let mut stale: Vec<(DrawTick, TextureKey)> = self
             .textures
             .iter()
-            .filter(|(_, t)| t.use_count == 0)
-            .map(|(id, t)| (id.clone(), t.size_bytes))
+            .filter(|(_, t)| t.last_used < before)
+            .map(|(id, t)| (t.last_used, id.clone()))
             .collect();
-        unused.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+        stale.sort_unstable_by_key(|(tick, _)| *tick);
 
-        let mut freed = 0usize;
-        let mut evicted = 0usize;
-        let overshoot = current - self.max_memory_bytes;
-
-        for (id, size) in unused {
-            if let Some(removed) = self.textures.remove(&id)
-                && let Some(slot) = removed.atlas_slot
+        let held = self.memory_bytes();
+        let mut removed_any = false;
+        for (_, id) in stale {
+            if held.saturating_sub(self.memory_bytes()) >= need {
+                break;
+            }
+            let Some(removed) = self.textures.remove(&id) else {
+                continue;
+            };
+            removed_any = true;
+            if let Some(slot) = removed.atlas_slot
                 && let Some(page) = self.atlas_pages.get_mut(slot.page)
             {
                 page.deallocate(slot.image_id);
                 self.atlas_full = false;
             }
-            freed += size;
-            evicted += 1;
-            if freed >= overshoot {
-                break;
+            if !self.atlas_pages.is_empty()
+                && !self.textures.values().any(CachedTexture::is_atlas_entry)
+            {
+                self.atlas_pages.clear();
+                self.atlas_pages.shrink_to_fit();
             }
         }
-
-        if evicted > 0 {
+        if self.textures.is_empty() {
+            self.textures.shrink_to_fit();
+            self.pending_mipmaps.clear();
+            self.pending_mipmaps.shrink_to_fit();
+        }
+        if removed_any {
             self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         }
-        evicted
+        Evicted {
+            bytes: held.saturating_sub(self.memory_bytes()),
+            invalidates: removed_any,
+        }
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -735,43 +755,23 @@ impl TextureCache {
         true
     }
 
-    pub(crate) fn reset_use_counters(&mut self) {
-        for texture in self.textures.values_mut() {
-            texture.drawn_last_frame = texture.use_count > 0;
-            texture.use_count = 0;
-        }
-    }
-
-    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
-        if level == MemoryPressureLevel::Moderate {
-            self.textures.retain(|_, texture| {
-                texture.is_atlas_entry() || texture.drawn_last_frame || texture.use_count > 0
-            });
-        } else {
-            self.textures.clear();
-            self.textures.shrink_to_fit();
-            self.atlas_pages.clear();
-            self.atlas_pages.shrink_to_fit();
-            self.pending_mipmaps.clear();
-            self.pending_mipmaps.shrink_to_fit();
-            self.atlas_full = false;
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn mark_atlas_full(&mut self) {
         self.atlas_full = true;
     }
 
-    fn maybe_reset_atlas(&mut self) -> bool {
+    /// Frees the atlas slots of the entries the current draw did not use once
+    /// an image found every page full; answers whether it freed any, which
+    /// advances the bind-group epoch.
+    pub(crate) fn repack_atlas(&mut self) -> bool {
         if !self.atlas_full {
             return false;
         }
+        let now = self.now;
         let has_stale = self
             .textures
             .values()
-            .any(|t| t.is_atlas_entry() && t.use_count == 0);
+            .any(|t| t.is_atlas_entry() && t.last_used < now);
         if !has_stale {
             return false;
         }
@@ -781,7 +781,7 @@ impl TextureCache {
         let pages = &mut self.atlas_pages;
         self.textures.retain(|_, t| {
             if let Some(slot) = t.atlas_slot
-                && t.use_count == 0
+                && t.last_used < now
             {
                 if let Some(page) = pages.get_mut(slot.page) {
                     page.deallocate(slot.image_id);
@@ -800,16 +800,6 @@ impl TextureCache {
         true
     }
 
-    pub(crate) fn end_frame_maintenance(&mut self) -> FrameMaintenance {
-        let atlas_reset = self.maybe_reset_atlas();
-        let evicted = self.evict_over_budget();
-        self.reset_use_counters();
-        FrameMaintenance {
-            evicted,
-            atlas_reset,
-        }
-    }
-
     #[must_use]
     pub(crate) fn atlas_occupancy_permille(&self) -> u16 {
         self.atlas_pages
@@ -817,6 +807,43 @@ impl TextureCache {
             .map(super::atlas::TextureAtlas::occupancy_permille)
             .max()
             .unwrap_or(0)
+    }
+}
+
+impl MemoryHolder for TextureCache {
+    fn settle(&mut self, ledger: &mut MemoryLedger) {
+        let bytes = self.memory_bytes();
+        self.charge.set(ledger, bytes);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
+        }
+        self.textures
+            .values()
+            .map(|t| t.last_used)
+            .filter(|tick| *tick < now)
+            .min()
+    }
+
+    fn evict_oldest(
+        &mut self,
+        ledger: &mut MemoryLedger,
+        class: MemoryClass,
+        before: DrawTick,
+        need: u64,
+    ) -> Evicted {
+        if class != MemoryClass::Cache {
+            return Evicted::default();
+        }
+        let evicted = self.evict(before, need);
+        self.settle(ledger);
+        evicted
     }
 }
 

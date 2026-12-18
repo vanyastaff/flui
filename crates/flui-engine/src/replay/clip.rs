@@ -14,7 +14,7 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::clip_chain::{ClipChain, ClipTape},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    replay::clip_mask::{ClipMaskPipeline, MaskEdge, MaskInterior, MaskMapping, MaskNode},
+    replay::clip_mask::{ClipMaskPipeline, MaskInterior, MaskMapping, MaskNode},
     resources::{
         GpuResources,
         small_lru::SmallLru,
@@ -372,11 +372,7 @@ impl GpuReplay {
                 &key,
                 || key,
                 || -> Result<wgpu::BindGroup> {
-                    resources.reserve_prepared(PreparedCost {
-                        gpu_bytes: 16,
-                        cpu_bytes: 32,
-                        objects: 2,
-                    })?;
+                    resources.reserve_prepared(PreparedCost::objects(2))?;
                     let viewport = [
                         key.0.0 as f32,
                         key.0.1 as f32,
@@ -423,11 +419,7 @@ impl GpuReplay {
         origin: (i32, i32),
         enabled: bool,
     ) -> Result<wgpu::BindGroup> {
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 32,
-            cpu_bytes: 32,
-            objects: 3,
-        })?;
+        resources.reserve_prepared(PreparedCost::objects(3))?;
         let viewport = [
             self.uniform_size.0 as f32,
             self.uniform_size.1 as f32,
@@ -565,14 +557,7 @@ impl GpuReplay {
                 (false, (origin.0 as i32, origin.1 as i32), extent)
             }
         };
-        let scratch = 64 * std::mem::size_of::<MaskNode>()
-            + 512 * std::mem::size_of::<MaskEdge>()
-            + (2 * 512 + 1) * std::mem::size_of::<lyon::path::PathEvent>();
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: scratch,
-            objects: 3,
-        })?;
+        resources.reserve_prepared(PreparedCost::objects(3))?;
         clip.lower_into(&mut self.clips.tape)?;
         if empty {
             self.clips.tape.nodes.clear();
@@ -595,18 +580,6 @@ impl GpuReplay {
         };
         let (work, interior) =
             crate::replay::clip_mask::membership_work(&self.clips.tape.nodes, &mapping)?;
-        // Bound table growth, control bytes and bucket alignment before growth.
-        // Eight buckets per admitted entry conservatively cover capacity slack,
-        // and four slots per held crop cover a crop list's doubling.
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: 8
-                * (std::mem::size_of::<ClipBindingKey>()
-                    + std::mem::size_of::<Vec<(MaskCrop, CropBinding)>>()
-                    + 32)
-                + 4 * std::mem::size_of::<(MaskCrop, CropBinding)>(),
-            objects: 0,
-        })?;
         let reserve_failed = |source| crate::error::Error::PreparedResourceAllocation {
             resource: "attachment clip bindings",
             source,
@@ -1139,14 +1112,14 @@ mod clip_state_tests {
         );
 
         let mask = pool.acquire(16, 16, wgpu::TextureFormat::R8Unorm);
-        let mask_bytes = (mask.width() as usize) * (mask.height() as usize);
+        let mask_bytes = u64::from(mask.width()) * u64::from(mask.height());
         replay.hold_clip_mask(mask);
         assert_eq!(pool.idle_bytes(), 0);
         replay.finish_external_frame(&mut pool);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 
         let reclaim_mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
-        let reclaim_mask_bytes = (reclaim_mask.width() as usize) * (reclaim_mask.height() as usize);
+        let reclaim_mask_bytes = u64::from(reclaim_mask.width()) * u64::from(reclaim_mask.height());
         replay.hold_clip_mask(reclaim_mask);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 

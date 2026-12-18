@@ -253,20 +253,6 @@ impl GpuReplay {
             return Ok(None);
         }
 
-        let slots_cpu_bytes = segment
-            .tess_batches
-            .len()
-            .checked_mul(std::mem::size_of::<u32>())
-            .ok_or(crate::error::Error::PreparedResourceLimit {
-                resource: "tessellated clip slot bytes",
-                requested: usize::MAX,
-                limit: usize::MAX - 1,
-            })?;
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: slots_cpu_bytes,
-            objects: 0,
-        })?;
         let mut batch_clip_slots: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
         batch_clip_slots
             .try_reserve_exact(segment.tess_batches.len())
@@ -307,22 +293,11 @@ impl GpuReplay {
                         limit: u32::MAX as usize,
                     }
                 })?;
-                let next_unique = unique_uniforms.len() + 1;
-                let map_entry_bytes = std::mem::size_of::<([u8; CLIP_BYTES], u32)>() + 16;
-                let extra_map_bytes = match next_unique.cmp(&(CLIP_INDEX_THRESHOLD + 1)) {
-                    std::cmp::Ordering::Equal => next_unique * 2 * map_entry_bytes,
-                    std::cmp::Ordering::Greater => map_entry_bytes,
-                    std::cmp::Ordering::Less => 0,
-                };
                 let reused_identity =
                     bytes == unclipped_bytes && self.identity_tess_clip_bind_group.is_some();
-                resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: if reused_identity { 0 } else { CLIP_BYTES },
-                    cpu_bytes: std::mem::size_of::<wgpu::BindGroup>()
-                        + CLIP_BYTES
-                        + extra_map_bytes,
-                    objects: if reused_identity { 0 } else { 2 },
-                })?;
+                if !reused_identity {
+                    resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+                }
                 unique_uniforms.push(bytes);
                 if let Some(map) = &mut uniform_slots {
                     map.insert(bytes, idx);
@@ -774,16 +749,8 @@ impl GpuReplay {
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
                 resources.retain_external_lease(lease.clone())?;
-                let requested = std::mem::size_of::<(
-                    super::CapturedExternalBinding,
-                    (usize, crate::resources::external_textures::ExternalSampling),
-                )>();
-                let charge =
-                    resources.reserve_external_binding(crate::device::domain::PreparedCost {
-                        gpu_bytes: 0,
-                        cpu_bytes: requested,
-                        objects: 1,
-                    })?;
+                let charge = resources
+                    .reserve_external_binding(crate::device::domain::PreparedCost::objects(1))?;
                 self.external_bindings.try_reserve(1).map_err(|source| {
                     crate::error::Error::PreparedResourceAllocation {
                         resource: "external binding cache",

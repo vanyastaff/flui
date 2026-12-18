@@ -1210,7 +1210,7 @@ impl UiRuntime {
                     producer,
                     pending,
                     render_verdict,
-                    raster_counters,
+                    raster_counters.as_ref(),
                     held,
                 );
                 presented = tail.presented;
@@ -1525,7 +1525,7 @@ impl UiRuntime {
         presentation: &PresentationState,
         submit_at: Instant,
         present_outcome: PresentOutcome,
-        raster: Option<flui_foundation::RasterCounters>,
+        raster: Option<&flui_foundation::RasterCounters>,
         epochs: EpochDisposition,
     ) {
         if let Some((segment_start, segment_end, phases)) = telemetry.segment {
@@ -1547,7 +1547,7 @@ impl UiRuntime {
                     telemetry.epoch,
                     times,
                     present_outcome,
-                    raster,
+                    raster.copied(),
                 ),
                 EpochDisposition::Retain => presentation.clock().record_frame_retaining_epochs(
                     telemetry.cut,
@@ -1555,7 +1555,7 @@ impl UiRuntime {
                     telemetry.epoch,
                     times,
                     present_outcome,
-                    raster,
+                    raster.copied(),
                 ),
             };
             // A GPU time that arrived before this frame was recorded rides on its snapshot. Each
@@ -1628,7 +1628,11 @@ impl UiRuntime {
             region_passes = raster.map(|raster| raster.region_passes),
             recording_cache_hits = raster.map(|raster| raster.recording_cache_hits),
             recording_cache_evictions = raster.map(|raster| raster.recording_cache_evictions),
-            recording_cache_bytes = raster.map(|raster| raster.recording_cache_bytes),
+            memory_pinned_bytes = raster.map(|raster| raster.memory.pinned),
+            memory_cache_bytes = raster.map(|raster| raster.memory.cache),
+            memory_transient_bytes = raster.map(|raster| raster.memory.transient),
+            memory_retained_bytes = raster.map(|raster| raster.memory.retained),
+            memory_budget_bytes = raster.map(|raster| raster.memory.budget),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),

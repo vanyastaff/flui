@@ -220,6 +220,12 @@ pub trait RasterBackend {
         let _ = slot;
         None
     }
+
+    /// A turn of the executor begins, which may draw several slots: what any
+    /// of them uses from now on is one draw newer than what the turns before
+    /// used, so a cache entry ages by the turns that drew, not by the number
+    /// of windows (ADR-0461).
+    fn begin_turn(&mut self) {}
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -332,5 +338,9 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         (**self).take_last_counters(slot)
+    }
+
+    fn begin_turn(&mut self) {
+        (**self).begin_turn();
     }
 }

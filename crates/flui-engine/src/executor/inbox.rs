@@ -244,7 +244,7 @@ impl InboxState {
         &mut self,
         frame: &SceneSnapshot,
         status: FrameStatus,
-        counters: Option<crate::frame::protocol::RasterCounters>,
+        counters: Option<&crate::frame::protocol::RasterCounters>,
     ) {
         debug_assert!(self.in_flight > 0, "BUG: a settled frame was in flight");
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -255,7 +255,7 @@ impl InboxState {
             epoch: frame.stamp.epoch,
             status,
             panicked: std::mem::take(&mut self.panicked),
-            counters,
+            counters: counters.copied(),
         });
     }
 

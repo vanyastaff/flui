@@ -480,19 +480,23 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.region_passes = 4;
     counters.recording_cache_hits = 5;
     counters.recording_cache_evictions = 6;
-    counters.recording_cache_bytes = 7;
-    counters.pipeline_builds = 8;
-    counters.glyph_atlas_occupancy_permille = 9;
-    counters.texture_atlas_occupancy_permille = 10;
-    counters.inbox_wait_us = 11;
-    counters.raster_cpu_us = 12;
+    counters.memory.pinned = 7;
+    counters.memory.cache = 8;
+    counters.memory.transient = 9;
+    counters.memory.retained = 10;
+    counters.memory.budget = 11;
+    counters.pipeline_builds = 12;
+    counters.glyph_atlas_occupancy_permille = 13;
+    counters.texture_atlas_occupancy_permille = 14;
+    counters.inbox_wait_us = 15;
+    counters.raster_cpu_us = 16;
     counters.gpu = GpuWork::default()
-        .render_passes(13)
-        .pipeline_binds(14)
-        .bind_group_binds(15)
-        .draws(16)
-        .texture_copies(17)
-        .clip_masks(18);
+        .render_passes(17)
+        .pipeline_binds(18)
+        .bind_group_binds(19)
+        .draws(20)
+        .texture_copies(21)
+        .clip_masks(22);
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -524,7 +528,11 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "region_passes",
         "recording_cache_hits",
         "recording_cache_evictions",
-        "recording_cache_bytes",
+        "memory_pinned_bytes",
+        "memory_cache_bytes",
+        "memory_transient_bytes",
+        "memory_retained_bytes",
+        "memory_budget_bytes",
         "pipeline_builds",
         "glyph_atlas_occupancy_permille",
         "texture_atlas_occupancy_permille",

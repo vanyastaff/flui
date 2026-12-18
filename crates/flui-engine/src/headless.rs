@@ -271,6 +271,43 @@ impl HeadlessRenderer {
         Ok(())
     }
 
+    /// Bounds the renderer's cache and transient GPU memory at `budget`
+    /// bytes from the next capture on; `None` derives it, at least 256 MiB
+    /// (ADR-0461). See [`GpuContext::set_memory_budget`].
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn set_memory_budget(&self, budget: Option<u64>) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.set_memory_budget(budget);
+        Ok(())
+    }
+
+    /// What the renderer's GPU memory holds now, by class and holder, read
+    /// from the engine's ledger: between captures it shows what a
+    /// memory-pressure release left, which the next capture's report would
+    /// not (ADR-0461).
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn memory(&self) -> Result<flui_foundation::EngineMemory> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        Ok(capture.context.memory())
+    }
+
+    /// Releases memory as the application's executor does under the
+    /// operating system's `level` of memory pressure, between captures.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) {
+        crate::executor::RasterBackend::reclaim(&mut *self.context(), level);
+    }
+
     /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
     /// from the most recent profiled `RenderGraph` execution.
     ///
@@ -911,9 +948,9 @@ impl RetainedCapture {
         self.painter.recording_cache_work()
     }
 
-    /// Holds the painter's recording cache to `budget` bytes.
-    pub(crate) fn set_recording_cache_budget(&mut self, budget: usize) {
-        self.painter.set_recording_cache_budget(budget);
+    /// Bounds the painter's cache and transient memory at `budget` bytes.
+    pub(crate) fn set_memory_budget(&mut self, budget: u64) {
+        self.painter.memory_mut().set_explicit_budget(Some(budget));
     }
 
     /// Renders `scene` as a window slot renders a lent scene: a frame no
@@ -996,9 +1033,12 @@ impl RetainedCapture {
             .as_ref()
             .ok()
             .and_then(|&outcome| {
-                let decided =
-                    crate::frame::painter_reports::WindowReport::of(drawn, outcome, counters);
-                self.reports.deliver(&mut self.painter, decided)
+                let decided = crate::frame::painter_reports::WindowReport::of(
+                    drawn,
+                    outcome,
+                    counters.as_ref(),
+                );
+                self.reports.deliver(&mut self.painter, &decided)
             })
             .unwrap_or_default();
     }
@@ -1104,6 +1144,10 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
     fn finish(&mut self) {
         self.painter.finish_frame();
     }
+
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        self.painter.memory_mut()
+    }
 }
 
 #[cfg(test)]
@@ -1115,6 +1159,9 @@ impl RetainedCapture {
         use crate::executor::PresentOutcome;
         use crate::frame::damage::FramePlan;
 
+        // The capture is driven frame by frame: each frame is a draw.
+        self.frame.settle_memory(self.painter.memory_mut());
+        self.painter.begin_draw();
         let plan = self.frame.plan_scene(
             &mut self.painter,
             &mut self.lineage,
@@ -1124,6 +1171,8 @@ impl RetainedCapture {
         );
         self.last_plan = Some(plan);
         if plan == FramePlan::Skip {
+            // A frame with no damage still ages the entries, as a window's.
+            self.painter.memory_pass();
             return Ok(PresentOutcome::NoDamage);
         }
         let mut steps = CaptureFrame {
@@ -1519,47 +1568,51 @@ mod twin_readback_tests {
     /// frame that does not fit is refused for good, as when nothing came
     /// before it, not held back with `GpuBackpressure`.
     ///
-    /// A capture of a frame past the budget, then the whole budget reserved
+    /// A capture of a frame refused partway, then the whole budget reserved
     /// at once.
     ///
     /// Red-check: drop the drain after the capture in `render_content` and
     /// the reserve answers `Backpressure`.
     fn a_refused_capture_returns_with_its_work_retired() {
         use crate::error::Error;
-        use flui_foundation::geometry::{Point, Rect};
+        use flui_foundation::geometry::Rect;
         use flui_layer::{BackdropFilterLayer, Layer, PictureLayer};
-        use flui_painting::paint::{BlendMode, ImageFilter};
+        use flui_painting::paint::{BlendMode, ImageFilter, ImageSampling, ImageTransform};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
         };
-        let side = 4096_u32;
-        let span = f64::from(side);
+        // On a target as wide as the device allows, a shifted backdrop's
+        // halo takes its copy past the texture limit, after the picture
+        // under it was prepared.
+        let widest = renderer.max_texture_dimension();
+        let span = f64::from(widest);
         let mut canvas = flui_painting::Canvas::new();
         canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, span, span),
+            Rect::from_xywh(0.0, 0.0, span, 4.0),
             &flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE),
         );
         let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-        for _ in 0..3 {
-            tree.push_child(
-                tree.root(),
-                Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::try_magnify(Point::new(span / 2.0, span / 2.0), 1024.0)
-                        .expect("a valid scale"),
-                    BlendMode::Multiply,
-                    Rect::from_xywh(0.0, 0.0, span, span),
-                )),
-            );
-        }
-        // Refused partway, at the prepared budget: its encoder is discarded
-        // unsubmitted, and the frame's permits wait for the next poll.
-        let outcome = renderer.render_layer_tree(&tree, (side, side));
+        tree.push_child(
+            tree.root(),
+            Layer::from(BackdropFilterLayer::new(
+                ImageFilter::Transform {
+                    transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 0.25, 0.0)
+                        .expect("a translation"),
+                    sampling: ImageSampling::Linear,
+                },
+                BlendMode::Src,
+                Rect::from_xywh(0.0, 0.0, span, 4.0),
+            )),
+        );
+        // Refused partway: its encoder is discarded unsubmitted, and the
+        // frame's permits wait for the next poll.
+        let outcome = renderer.render_layer_tree(&tree, (widest, 4));
         assert!(
             matches!(
                 outcome,
                 Err(Error::PreparedResourceLimit {
-                    resource: "GPU payload bytes",
+                    resource: "backdrop copy dimension",
                     ..
                 })
             ),

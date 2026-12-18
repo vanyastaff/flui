@@ -322,6 +322,41 @@ impl WindowSlot {
         self.shown
     }
 
+    /// Hands the charges of the retained images that went to `ledger`.
+    pub(crate) fn settle_memory(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
+        self.frame.settle_memory(ledger);
+    }
+
+    /// Forgets the retained images' charges with the ledger that counted
+    /// them, which went with the device.
+    pub(crate) fn forget_memory(&mut self) {
+        self.frame.forget_memory();
+    }
+
+    /// Drops the spare image under critical memory pressure, keeping the one
+    /// the window shows.
+    pub(crate) fn release_spare(&mut self) {
+        self.frame.release_spare();
+    }
+
+    /// Drops both retained images, the one the window shows included, and
+    /// hands their charges to `ledger`: a hidden window under critical
+    /// pressure, and a slot being detached.
+    pub(crate) fn release_images(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
+        self.frame.release_target();
+        self.frame.settle_memory(ledger);
+    }
+
+    /// The configured target's size and bytes per pixel, for the memory
+    /// budget's share of a shown window.
+    pub(crate) fn budget_share(&self) -> Option<(u32, u32, u32)> {
+        if !self.shown {
+            return None;
+        }
+        let (format, (width, height)) = self.target_format()?;
+        Some((width, height, format.block_copy_size(None).unwrap_or(4)))
+    }
+
     /// What the passes of the slot's last frame that committed did, summed;
     /// `None` when none of its passes committed.
     pub(crate) fn counters(&self) -> Option<crate::frame::protocol::RasterCounters> {

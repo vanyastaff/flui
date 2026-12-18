@@ -316,7 +316,7 @@ impl GpuReplay {
             self.glyph_bind_group = None;
             self.external_bindings.shrink_to_fit();
             self.gradient_stops.reclaim_critical();
-            self.early_z.reclaim_critical();
+            self.early_z.release_scratch();
             self.identity_tess_clip_bind_group = None;
         }
     }
@@ -345,18 +345,13 @@ impl GpuReplay {
     pub(crate) fn admit_filter_composite(
         &self,
         size: (u32, u32),
-        format: wgpu::TextureFormat,
         resources: &mut GpuResources,
     ) -> Result<()> {
         if self.filter_attachment_depth == 0 {
             return Ok(());
         }
-        resources.admit_foreground_target(size, format, 1)?;
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: 128,
-            cpu_bytes: 128,
-            objects: 6,
-        })
+        resources.admit_foreground_target(size, 1)?;
+        resources.reserve_prepared(crate::device::domain::PreparedCost::objects(6))
     }
 
     /// Freeze group zero before any kind of composite, including offscreen-only work.

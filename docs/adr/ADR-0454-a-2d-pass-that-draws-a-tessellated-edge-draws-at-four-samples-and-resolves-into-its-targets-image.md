@@ -268,23 +268,21 @@ texture created with `sample_count: 4` and the usages `RENDER_ATTACHMENT | TRANS
 on every adapter (wgpu ignores the second where it saves nothing, `wgpu-types/src/texture.rs:200`,
 and validates its load and store everywhere), keyed by width, height and format. A pass takes an
 entry when it opens and gives it back when it ends, so passes of one size share one texture and a
-frame holds one entry per size it draws at `Four`. The cache:
+frame holds one entry per size it draws at `Four`. The cache is a holder of the engine's memory
+ledger
+([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)),
+with no byte bound of its own:
 
-- holds at most `MULTISAMPLE_ATTACHMENT_BYTES`, 192 MiB (201,326,592 B), counted as width times
-  height times bytes per pixel times four;
-- creates an entry that does not fit only after dropping idle entries, least recently used first,
-  and downgrades the pass when it still does not fit;
-- drops an entry no pass took for `IDLE_EVICTION_FRAMES` (120) of the painter's frames, which one
-  painter counts across every window it serves, so two windows that alternate keep both entries;
-- drops every entry on `GpuResources::reclaim` at any pressure level and on the transient
-  reclaim `GpuContext` runs when no window is shown;
-- goes with the painter, so a device rebuild starts it empty, and a resize or a format change
-  asks for another key and leaves the old entry to age out or be dropped for room.
+- each entry is charged to the ledger when it is created, counted as width times height times
+  bytes per pixel times four, pinned while a pass holds it and transient when idle;
+- an entry no pass took for 120 of the ledger's draw ticks goes in the ledger's pass, and the
+  ledger's one order evicts idle entries, least recently used first, when the budget needs room;
+- the transient class goes on the idle release, when no window is shown and at either pressure
+  level, so every idle entry goes then;
+- the cache goes with the painter, so a device rebuild starts it empty, and a resize or a format
+  change asks for another key and leaves the old entry to age out or be evicted for room.
 
-Like the texture pool, the cache is outside the prepared-resource budget, which excludes pools
-and caches (`device/domain.rs:1-2`); task T13 of
-[engine-capabilities](../plans/specs/engine-capabilities/tasks.md) puts every engine cache under
-one ceiling. The seeding and resolve scratches are single-sample pool textures, reserved through
+The seeding and resolve scratches are single-sample pool textures, reserved through
 `reserve_prepared` on each frame that uses them, as every pool scratch is.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
@@ -424,7 +422,7 @@ it stays as it is.
   edges step where the analytic shapes do not. Graphite falls back to a CPU atlas where it
   avoids MSAA; FLUI's fallback is one sample.
 - Bad, because a 3840x2160 `Rgba16Float` window draws its paths aliased, and two windows whose
-  attachments together pass 192 MiB create one again on every switch between them;
+  attachments together pass what the memory budget leaves create one again on every switch between them;
   `texture_creations` counts it.
 - Bad, because a `Replacing` or `Masking` stroke under a quarter pixel drops out along an axis.
 - Bad, because where a translucent stroke's triangles overlap (the inner side of a sharp join, a
@@ -507,10 +505,10 @@ it stays as it is.
   `MULTISAMPLE_RESOLVE` draws a path frame at one sample and reports one downgrade per pass that
   holds a path.
 - `sample_attachments_are_shared_aged_and_bounded`, in `resources/sample_attachments.rs`: two
-  passes of one size take one texture; another format takes another; an entry unused for
-  `IDLE_EVICTION_FRAMES` frames goes; a creation past the cap drops idle entries first and
-  refuses when it still does not fit; a reclaim at `Moderate` and the transient reclaim leave
-  none; two windows of different sizes that alternate create nothing after their first frames.
+  passes of one size take one texture; another format takes another; each entry is charged to
+  the memory ledger; an entry unused for 120 draw ticks goes; a reclaim at `Moderate` and the
+  transient reclaim leave none; two windows of different sizes that alternate create nothing
+  after their first frames.
 - ADR-0420's `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` and
   `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for`
   (`gpu_context/warm_up_tests.rs`), with path-free and path frames in every mode added to

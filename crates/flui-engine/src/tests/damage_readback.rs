@@ -436,17 +436,15 @@ fn bounded_reused_targets_preserve_pixels() {
         Arc::clone(&device),
         queue,
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 8 * 8 * 4 * 2,
-                cpu_bytes: 4096,
-                objects: 5,
-            },
+            // Two slots of two objects each.
+            cost: PreparedCost::objects(5),
             submissions: 64,
             frame_submissions: 64,
         },
     );
     missing_partial_source_preserves_both_targets(&device, domain.queue());
     let mut target = RetainedTarget::default();
+    let ledger = &mut crate::resources::memory::MemoryLedger::default();
     for (size, fail, red) in [
         ((8, 8), false, false),
         ((8, 8), false, true),
@@ -456,7 +454,13 @@ fn bounded_reused_targets_preserve_pixels() {
         ((4, 4), false, false),
     ] {
         let candidate = target
-            .begin(&domain, size, wgpu::TextureFormat::Rgba8Unorm, false)
+            .begin(
+                &domain,
+                size,
+                wgpu::TextureFormat::Rgba8Unorm,
+                false,
+                ledger,
+            )
             .expect("two-slot quota admits reused candidate");
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         {
@@ -519,11 +523,8 @@ fn missing_partial_source_preserves_both_targets(
     use crate::frame::retained_target::RetainedTarget;
     use std::sync::Arc;
     let limits = PreparedIrLimits {
-        cost: PreparedCost {
-            gpu_bytes: 8 * 8 * 4 * 2,
-            cpu_bytes: 4096,
-            objects: 5,
-        },
+        // Two slots of two objects each.
+        cost: PreparedCost::objects(5),
         submissions: 64,
         frame_submissions: 64,
     };
@@ -531,20 +532,21 @@ fn missing_partial_source_preserves_both_targets(
     let foreign = DeviceDomain::new(Arc::clone(device), Arc::clone(queue));
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut target = RetainedTarget::default();
-    let Err(missing) = target.begin(&domain, (8, 8), format, true) else {
+    let ledger = &mut crate::resources::memory::MemoryLedger::default();
+    let Err(missing) = target.begin(&domain, (8, 8), format, true, ledger) else {
         panic!("partial preparation requires a committed source");
     };
     assert!(matches!(missing, Error::MissingRetainedSource));
     assert_eq!(missing.recoverability(), Recoverability::Recoverable);
     for color in [wgpu::Color::GREEN, wgpu::Color::RED] {
         let candidate = target
-            .begin(&domain, (8, 8), format, false)
+            .begin(&domain, (8, 8), format, false, ledger)
             .expect("bounded candidate");
         crate::tests::support::clear_target(device, queue, candidate.view(), color);
         target.commit(candidate);
     }
     for (owner, size, expected_missing) in [(&foreign, (8, 8), false), (&domain, (4, 4), true)] {
-        let Err(error) = target.begin(owner, size, format, true) else {
+        let Err(error) = target.begin(owner, size, format, true, ledger) else {
             panic!("incompatible partial source must fail");
         };
         if expected_missing {
@@ -558,7 +560,7 @@ fn missing_partial_source_preserves_both_targets(
     // Acquire/reconfigure can invalidate the source after planning a partial.
     target.invalidate();
     assert!(matches!(
-        target.begin(&domain, (8, 8), format, true),
+        target.begin(&domain, (8, 8), format, true, ledger),
         Err(Error::MissingRetainedSource)
     ));
     let pixels = crate::tests::support::readback_bytes(
@@ -575,15 +577,11 @@ fn missing_partial_source_preserves_both_targets(
     // Both allocations must remain owned: polling must not free a spare that
     // failed source validation never had authority to consume.
     assert!(matches!(
-        domain.reserve(PreparedCost {
-            gpu_bytes: 1,
-            cpu_bytes: 0,
-            objects: 0
-        }),
+        domain.reserve(PreparedCost::objects(2)),
         Err(DomainError::Budget { .. })
     ));
     let candidate = target
-        .begin(&domain, (8, 8), format, false)
+        .begin(&domain, (8, 8), format, false, ledger)
         .expect("full retry reuses spare within two-target quota");
     crate::tests::support::clear_target(device, queue, candidate.view(), wgpu::Color::GREEN);
     target.commit(candidate);

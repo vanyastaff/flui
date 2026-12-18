@@ -31,6 +31,10 @@ pub(crate) enum WindowFrame {
 
 /// What a window frame that returned hands the executor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one report lives on the stack per frame; boxing the counters would allocate on every frame (ADR-0328)"
+)]
 pub(crate) enum WindowReport {
     /// No report: a lent scene, or a frame whose counters the executor does
     /// not deliver. The painter's work waits for the next report.
@@ -49,12 +53,14 @@ impl WindowReport {
     pub(crate) fn of(
         frame: WindowFrame,
         outcome: PresentOutcome,
-        recorded: Option<RasterCounters>,
+        recorded: Option<&RasterCounters>,
     ) -> Self {
         match frame {
             WindowFrame::Lent => Self::Withheld,
             WindowFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
-            WindowFrame::Managed => recorded.map_or(Self::Empty, Self::Committed),
+            WindowFrame::Managed => {
+                recorded.map_or(Self::Empty, |recorded| Self::Committed(*recorded))
+            }
         }
     }
 }
@@ -95,12 +101,11 @@ pub(crate) struct PainterReports {
 
 impl PainterReports {
     /// Takes what `painter` counted since it was last gathered into the
-    /// totals, and answers the bytes its recording cache holds now. Called
-    /// before a report and before a painter whose frame unwound is dropped,
-    /// whose recording cache goes with it.
-    pub(crate) fn gather(&mut self, painter: &mut FramePainter) -> u64 {
+    /// totals. Called before a report and before a painter whose frame
+    /// unwound is dropped, whose recording cache goes with it.
+    pub(crate) fn gather(&mut self, painter: &mut FramePainter) {
         let pipeline_builds = painter.take_pipeline_builds();
-        let (evictions, bytes) = painter.take_recording_cache_counts();
+        let evictions = painter.take_recording_cache_evictions();
         self.totals.pipeline_builds = self
             .totals
             .pipeline_builds
@@ -109,7 +114,6 @@ impl PainterReports {
             .totals
             .recording_cache_evictions
             .saturating_add(evictions);
-        bytes
     }
 
     /// Adds `builds` pipelines a frame built outside the painter (the
@@ -131,18 +135,19 @@ impl PainterReports {
         painter: &mut FramePainter,
         mut recorded: RasterCounters,
     ) -> RasterCounters {
-        let bytes = self.gather(painter);
+        self.gather(painter);
         let since = self.totals.since(self.reported);
         recorded.pipeline_builds = u32::try_from(since.pipeline_builds).unwrap_or(u32::MAX);
         recorded.recording_cache_evictions = since.recording_cache_evictions;
-        recorded.recording_cache_bytes = bytes;
+        recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;
         recorded.texture_atlas_occupancy_permille = texture;
         tracing::trace!(
             pipeline_builds = recorded.pipeline_builds,
             recording_cache_evictions = recorded.recording_cache_evictions,
-            recording_cache_bytes = recorded.recording_cache_bytes,
+            memory_cache_bytes = recorded.memory.cache,
+            memory_transient_bytes = recorded.memory.transient,
             glyph_atlas_permille = glyph,
             texture_atlas_permille = texture,
             "frame reported"
@@ -159,12 +164,12 @@ impl PainterReports {
     pub(crate) fn deliver(
         &mut self,
         painter: &mut FramePainter,
-        decided: WindowReport,
+        decided: &WindowReport,
     ) -> Option<RasterCounters> {
         match decided {
             WindowReport::Withheld => None,
             WindowReport::Empty => Some(RasterCounters::default()),
-            WindowReport::Committed(recorded) => Some(self.report(painter, recorded)),
+            WindowReport::Committed(recorded) => Some(self.report(painter, *recorded)),
         }
     }
 }
@@ -264,7 +269,7 @@ mod tests {
         ];
         for (frame, outcome, passes, expected) in rows {
             assert_eq!(
-                WindowReport::of(frame, outcome, passes),
+                WindowReport::of(frame, outcome, passes.as_ref()),
                 expected,
                 "{frame:?} {outcome:?} {passes:?}"
             );
