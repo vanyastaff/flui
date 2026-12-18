@@ -641,7 +641,9 @@ fn one_painter_samples_each_frame_for_its_own_headroom() {
 
 /// A device that binds two uniform buffers a shader stage, the floor the
 /// range's texture and the headroom's flat varying are shaped for, draws a
-/// gain-mapped image and an image shader over it.
+/// gain-mapped image. Such a device refuses a clip mask and an image shader
+/// for every image (`limited_fragment_uniforms_clip_refusal_recovers`; the
+/// fragment-program pipelines need three, `pipelines/set.rs`).
 #[test]
 fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
     let limits = wgpu::Limits {
@@ -657,16 +659,9 @@ fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
     let base = BASE.map(|code| srgb_to_linear(f32::from(code) / 255.0));
     let metadata = per_channel_metadata(0.0, 2.0);
     let image = per_channel_image(SIZE, metadata);
-    let shader = Paint::fill(Color::WHITE).with_shader(Shader::image(ImageShader::from_image(
-        image.clone(),
-        TileMode::Clamp,
-        TileMode::Clamp,
-    )));
     let expected = expected_at(base, &metadata, 4.0);
     let as_image = target.frame(4.0, |painter| {
         painter.draw_image(&image, whole(), BlendMode::SrcOver);
     });
     assert_centre("an image", &as_image, expected);
-    let through_shader = target.frame(4.0, |painter| painter.draw_rect(whole(), &shader));
-    assert_centre("an image shader", &through_shader, expected);
 }
