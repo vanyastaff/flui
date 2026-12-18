@@ -13,8 +13,9 @@
 //! `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4` blocks directly to VRAM when the
 //! device advertises the corresponding compression feature. Otherwise each level
 //! decodes to `RGBA8` for the upload and is dropped after it (ADR-0474); an image
-//! whose levels do not decode is refused once and stays refused while frames
-//! draw it (`TextureCache::refused`).
+//! whose levels do not decode is refused once, and the refusal stays among the
+//! [`MAX_REFUSALS`] most recently drawn of them, whichever slot of the context
+//! draws (`TextureCache::refused`).
 //!
 //! Over its byte budget the cache evicts by size, not by age: at a frame's end it
 //! drops the textures that frame did not draw, the largest first, until the
@@ -33,6 +34,7 @@ use wgpu::{
 };
 
 use super::mipmap::GpuMipmapGenerator;
+use super::small_lru::SmallLru;
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
 pub(crate) const IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -201,21 +203,25 @@ pub(crate) struct Ktx2Work {
     pub images_refused: u64,
 }
 
-/// A `KTX2` image the cache refused, kept under its texture key so the frames
-/// that draw it neither decode it again nor warn again.
-#[derive(Debug, Clone, Copy)]
-struct Refusal {
-    error: Ktx2DecodeError,
-    /// Whether a frame drew the image since the last frame end; the frame end
-    /// drops a refusal no frame drew, and the next draw tries again.
-    drawn: bool,
-}
+/// The refusals a cache keeps: the `KTX2` images most recently drawn among
+/// those it refused.
+///
+/// A refusal's key holds a handle on its image, so the blocks of a refused
+/// image the application has dropped stay alive until a newer refusal evicts
+/// it or a `Critical` reclaim clears them all; the cap bounds what is kept
+/// so. A refused image is a broken or unsupported asset, and 32 is more of
+/// them than the frames of a context's slots name together in practice, so
+/// each is refused and warned about once. Past 32, the least recently drawn
+/// refusal goes, and that image is tried and warned about again when drawn.
+pub(crate) const MAX_REFUSALS: usize = 32;
 
 pub(crate) struct TextureCache {
     textures: FxHashMap<TextureKey, CachedTexture>,
-    /// At most one entry per `KTX2` image the last frame drew, as the frame
-    /// end drops the others; a refusal holds no device memory.
-    refused: FxHashMap<TextureKey, Refusal>,
+    /// The refusals of the `KTX2` images whose levels did not decode for this
+    /// device, the most recently drawn first. The cache serves every slot of
+    /// its context, so no slot's frame end drops one: a refusal goes only by
+    /// the cap or a `Critical` reclaim, and holds no device memory.
+    refused: SmallLru<TextureKey, Ktx2DecodeError, MAX_REFUSALS>,
     ktx2_work: Ktx2Work,
     cache_hits: usize,
     cache_misses: usize,
@@ -240,7 +246,7 @@ impl TextureCache {
         let mip_generator = Some(mip_generator);
         Self {
             textures: FxHashMap::default(),
-            refused: FxHashMap::default(),
+            refused: SmallLru::new(),
             ktx2_work: Ktx2Work::default(),
             cache_hits: 0,
             cache_misses: 0,
@@ -302,6 +308,11 @@ impl TextureCache {
         self.textures.contains_key(id)
     }
 
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn refusals_kept(&self) -> usize {
+        self.refused.len()
+    }
+
     /// Loads `image` into the GPU texture cache: a `KTX2` image with its own
     /// levels, a decoded one as one level or, when `mip_chain` asks for it, as
     /// a standalone texture whose chain [`Self::encode_pending_mipmaps`]
@@ -312,8 +323,9 @@ impl TextureCache {
     ///
     /// A `KTX2` image whose levels do not decode for this device is refused
     /// once: the refusal is stored under its key, warned and counted, and the
-    /// draws that name the image answer [`TextureLoadError::Refused`] until a
-    /// frame end finds that no frame drew it.
+    /// draws that name the image, from any slot, answer
+    /// [`TextureLoadError::Refused`] while it stays among the
+    /// [`MAX_REFUSALS`] most recently drawn refusals.
     pub(crate) fn load_image_with_options(
         &mut self,
         image: &Image,
@@ -334,9 +346,8 @@ impl TextureCache {
 
         match image.content() {
             ImageContent::Ktx2(ktx2) => {
-                if let Some(refusal) = self.refused.get_mut(&key) {
-                    refusal.drawn = true;
-                    return Err(TextureLoadError::Refused(refusal.error));
+                if let Some(&mut error) = self.refused.get(&key) {
+                    return Err(TextureLoadError::Refused(error));
                 }
                 self.cache_misses += 1;
                 match self.upload_ktx2_texture(ktx2) {
@@ -344,7 +355,7 @@ impl TextureCache {
                     Err(TextureLoadError::Refused(error)) => {
                         self.ktx2_work.images_refused =
                             self.ktx2_work.images_refused.saturating_add(1);
-                        self.refused.insert(key, Refusal { error, drawn: true });
+                        self.refused.insert(key, error);
                         // Last: the refusal stands if a subscriber panics.
                         tracing::warn!(
                             event = "ktx2_image_refused",
@@ -870,7 +881,6 @@ impl TextureCache {
             self.textures.shrink_to_fit();
             // Each refusal's key holds its image's blocks.
             self.refused.clear();
-            self.refused.shrink_to_fit();
             self.atlas_pages.clear();
             self.atlas_pages.shrink_to_fit();
             self.pending_mipmaps.clear();
@@ -921,10 +931,6 @@ impl TextureCache {
     }
 
     pub(crate) fn end_frame_maintenance(&mut self) -> FrameMaintenance {
-        // A refusal no frame drew goes without an eviction: it holds no
-        // texture a recording or a bind group could name.
-        self.refused
-            .retain(|_, refusal| std::mem::replace(&mut refusal.drawn, false));
         let atlas_reset = self.maybe_reset_atlas();
         let evicted = self.evict_over_budget();
         self.reset_use_counters();

@@ -1075,6 +1075,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
 }
 
 #[cfg(all(test, feature = "testing"))]
+mod ktx2_refusal_tests;
+#[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
 #[cfg(test)]
 mod tests;

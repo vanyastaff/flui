@@ -718,7 +718,8 @@ fn check_frame_size(max_dimension: u32, (width, height): (u32, u32)) -> Result<(
     Ok(())
 }
 
-/// A CPU frame's RGBA8 pixels; a frame of `KTX 2.0` blocks is refused.
+/// A CPU frame's pixel bytes, in the format `Image::pixels` names, which the
+/// caller checks; a frame of `KTX 2.0` blocks is refused.
 fn frame_pixels(frame: &flui_painting::paint::Image) -> Result<&[u8]> {
     frame
         .content()

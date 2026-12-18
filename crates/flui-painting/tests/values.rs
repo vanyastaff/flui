@@ -1411,11 +1411,15 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
 }
 
 /// A `KTX 2.0` image serializes as its container and comes back as the same
-/// blocks, not as pixels; a payload naming both forms, neither, or a size its
-/// container does not have is refused.
+/// blocks, not as pixels, through JSON and through CBOR, whose maps carry the
+/// field count the image declares; a payload naming both forms, neither,
+/// `pixels` beside `ktx2`, or a size its container does not have is refused.
+///
+/// Red-check: declare four fields for a `KTX2` image and its CBOR map is cut
+/// short; accept any `pixels` beside `ktx2` and that payload deserializes.
 #[cfg(feature = "serde")]
 pub(crate) fn a_ktx2_image_round_trips_through_serde() {
-    use flui_painting::paint::{Image, ImageContent, Ktx2Format, Ktx2Image};
+    use flui_painting::paint::{Image, ImageContent, ImagePixels, Ktx2Format, Ktx2Image};
 
     let red = [255_u8, 0, 0, 255].repeat(8 * 8);
     let level_zero = Ktx2Image::compress_rgba8_to_bc1(8, 8, &red);
@@ -1427,12 +1431,31 @@ pub(crate) fn a_ktx2_image_round_trips_through_serde() {
     let wire = serde_json::to_value(&original).expect("a KTX2 image serializes");
     assert!(wire.get("data").is_none(), "no pixels are written: {wire}");
     let restored: Image = serde_json::from_value(wire.clone()).expect("a KTX2 image deserializes");
-    let (ImageContent::Ktx2(restored), ImageContent::Ktx2(original)) =
+    let (ImageContent::Ktx2(restored), ImageContent::Ktx2(blocks)) =
         (restored.content(), original.content())
     else {
         panic!("a KTX2 image comes back as blocks");
     };
-    assert_eq!(restored, original);
+    assert_eq!(restored, blocks);
+
+    let pixels = Image::try_from_pixels(1, 1, vec![0; 8], ImagePixels::Rgba16Float)
+        .expect("one float pixel");
+    for image in [&original, &pixels] {
+        let mut cbor = Vec::new();
+        ciborium::into_writer(image, &mut cbor).expect("an image writes as CBOR");
+        let read: Image = ciborium::from_reader(cbor.as_slice()).expect("an image reads from CBOR");
+        assert_eq!(
+            (read.width(), read.height(), read.pixels()),
+            (image.width(), image.height(), image.pixels())
+        );
+        match (read.content(), image.content()) {
+            (ImageContent::Ktx2(read), ImageContent::Ktx2(written)) => assert_eq!(read, written),
+            (read, written) => {
+                assert!(written.pixel_bytes().is_some(), "the image holds pixels");
+                assert_eq!(read.pixel_bytes(), written.pixel_bytes());
+            }
+        }
+    }
 
     let mut both = wire.clone();
     both["data"] = serde_json::json!([0, 0, 0, 0]);
@@ -1441,9 +1464,19 @@ pub(crate) fn a_ktx2_image_round_trips_through_serde() {
         .as_object_mut()
         .expect("an image serializes as a map")
         .remove("ktx2");
-    let mut resized = wire;
-    resized["width"] = serde_json::json!(16);
-    for (case, rejected) in [("both", both), ("neither", neither), ("resized", resized)] {
+    let mut with_pixels = wire.clone();
+    with_pixels["pixels"] = serde_json::to_value(ImagePixels::Rgba8).expect("a format serializes");
+    let mut wider = wire.clone();
+    wider["width"] = serde_json::json!(16);
+    let mut taller = wire;
+    taller["height"] = serde_json::json!(16);
+    for (case, rejected) in [
+        ("both", both),
+        ("neither", neither),
+        ("pixels beside ktx2", with_pixels),
+        ("wider", wider),
+        ("taller", taller),
+    ] {
         assert!(
             serde_json::from_value::<Image>(rejected).is_err(),
             "{case} is refused"

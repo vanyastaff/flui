@@ -140,7 +140,8 @@ pub struct RasterCounters {
     /// `KTX 2.0` image drawn uploads its blocks as they are.
     pub ktx2_levels_decoded: u64,
     /// `KTX 2.0` images refused at their upload because a level did not
-    /// decode, each once while frames keep drawing it: context-wide work since
+    /// decode, each once while it stays among the refusals the texture cache
+    /// keeps, whichever slot of the context draws it: context-wide work since
     /// the previous report, counted as [`Self::pipeline_builds`] is.
     pub ktx2_images_refused: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille

@@ -132,7 +132,13 @@ pub struct Image {
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("Image", 4)?;
+        // The size, and `pixels` and `data` or `ktx2`: a format that writes
+        // the count (a CBOR map) takes the true one for each form.
+        let fields = match &*self.inner {
+            ImageInner::Pixels { .. } => 4,
+            ImageInner::Ktx2(_) => 3,
+        };
+        let mut s = serializer.serialize_struct("Image", fields)?;
         s.serialize_field("width", &self.width)?;
         s.serialize_field("height", &self.height)?;
         match &*self.inner {

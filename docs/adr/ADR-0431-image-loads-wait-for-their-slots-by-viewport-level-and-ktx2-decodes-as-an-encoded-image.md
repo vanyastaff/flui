@@ -6,7 +6,7 @@
   "Load slots are granted in admission order", the decode slot's "earliest-admitted" and "Priority
   among live loads is admission order". The slot counts, the reservation at admission and the
   work-conserving decoder stand.
-- **Superseded in part by:** [ADR-0474](ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md)
+- **Superseded-by:** [ADR-0474](ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md)
   (§3: what an image built from a container holds, and where its levels decode).
 - **Related:** [ADR-0279](ADR-0279-image-loads-run-on-the-lanes-their-caller-holds.md) (the lanes a
   load runs on), [ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md) (one cache per UI

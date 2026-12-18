@@ -715,7 +715,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   ([ADR-0431](../../docs/adr/ADR-0431-image-loads-wait-for-their-slots-by-viewport-level-and-ktx2-decodes-as-an-encoded-image.md)).
   On a device without it the texture cache decodes each level for the upload and drops it once
   written, and a level that does not decode stores a refusal under the image's key, which answers
-  every draw until a frame end finds it undrawn
+  every draw from every slot of the context; the cache keeps the `MAX_REFUSALS` most recently
+  drawn, and a `Critical` reclaim drops them
   ([ADR-0474](../../docs/adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md));
   `RasterCounters::ktx2_levels_decoded` and `ktx2_images_refused` count both. A newly uploaded
   texture is marked used for its upload frame, and `TextureKey` separates mipmapped standalone

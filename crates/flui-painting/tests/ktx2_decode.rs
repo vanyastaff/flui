@@ -161,6 +161,41 @@ fn a_ktx2_fingerprint_follows_its_blocks() {
     );
 }
 
+/// `Ktx2Image::encode`, which `Image`'s `Serialize` writes a `KTX2` image with, starts each
+/// level on a 16-byte boundary past the header and the level index, zero-filling the gap, and
+/// indexes each level at its blocks. Levels of 32, 8 and 8 bytes after a 152-byte header and
+/// index fall off that boundary unless the encoder pads them.
+///
+/// Red-check: write each level where the previous one ends and the first two offsets are no
+/// longer multiples of 16.
+#[test]
+fn an_encoded_ktx2_level_starts_on_a_16_byte_boundary() {
+    let levels = [vec![1_u8; 32], vec![2_u8; 8], vec![3_u8; 8]];
+    let encoded = Ktx2Image::encode(Ktx2Format::Bc1RgbaUnorm, 8, 8, &levels).expect("encodes");
+    let word = |at: usize| {
+        let bytes: [u8; 8] = encoded[at..at + 8].try_into().expect("eight bytes");
+        usize::try_from(u64::from_le_bytes(bytes)).expect("an offset in memory")
+    };
+    let mut written_to = 80 + 24 * levels.len();
+    for (level, blocks) in levels.iter().enumerate() {
+        let (offset, length) = (word(80 + 24 * level), word(80 + 24 * level + 8));
+        assert_eq!(offset % 16, 0, "level {level} starts at {offset}");
+        assert_eq!(
+            &encoded[offset..offset + length],
+            blocks.as_slice(),
+            "level {level}"
+        );
+        assert!(
+            encoded[written_to..offset].iter().all(|&byte| byte == 0),
+            "the gap before level {level} is zeros"
+        );
+        written_to = offset + length;
+    }
+    assert_eq!(encoded.len(), written_to);
+    let parsed = Ktx2Image::parse(&encoded).expect("the container parses");
+    assert_eq!(parsed.levels().len(), levels.len());
+}
+
 #[test]
 fn a_ktx2_header_past_the_decoded_limit_is_refused_before_its_levels_are_read() {
     let mut bytes = container(Ktx2Format::Bc7RgbaUnorm, bc7_red_block());

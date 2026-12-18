@@ -1,6 +1,6 @@
 # ADR-0474: An image holds pixels or KTX2 blocks, and a KTX2 image decodes only for an upload that needs it
 
-- **Status:** Accepted (2026-12-17)
+- **Status:** Implemented (2026-12-17)
 - **Date:** 2026-12-17
 - **Supersedes:** [ADR-0431](ADR-0431-image-loads-wait-for-their-slots-by-viewport-level-and-ktx2-decodes-as-an-encoded-image.md)
   §3 in part: the first level an image built from a container kept as RGBA8. Its load path, its
@@ -110,14 +110,18 @@ impl Ktx2Image {
     decoded one as `data` with its format as `pixels`; `Deserialize` reads either and refuses
     both, neither, `pixels` beside `ktx2`, or a container whose size is not the one written beside
     it.
-- **A refusal is the texture cache's entry.** A level that does not decode stores a `Refusal` under
-  the image's texture key, counts it in `RasterCounters::ktx2_images_refused` and warns once
-  (`event = "ktx2_image_refused"`). Every draw that names the key gets
-  `TextureLoadError::Refused` and draws nothing, without decoding or warning again. The frame end
-  drops a refusal no frame drew since the previous frame end, and the next draw tries once more;
-  a `Critical` reclaim drops them all. A refusal holds no texture, so dropping one is not an
-  eviction and moves no recording or bind-group epoch. A KTX2 image's key ignores the quality
-  that draws it (`TextureKey::with_options`), so one refusal answers draws at every quality.
+- **A refusal is the texture cache's entry.** A level that does not decode stores the
+  `Ktx2DecodeError` under the image's texture key, counts it in
+  `RasterCounters::ktx2_images_refused` and warns once (`event = "ktx2_image_refused"`). Every
+  draw that names the key, from any slot of the context, gets `TextureLoadError::Refused` and
+  draws nothing, without decoding, warning or logging a load error again. The cache serves every
+  slot of its context, so no slot's frame end drops a refusal: the cache keeps the
+  `MAX_REFUSALS` (32) most recently drawn, and a refusal past them evicts the least recently
+  drawn, whose image is tried again at its next draw. The cap bounds the blocks the kept keys
+  hold alive after the application drops a refused image; a `Critical` reclaim drops them all. A
+  refusal holds no texture, so dropping one is not an eviction and moves no recording or
+  bind-group epoch. A KTX2 image's key ignores the quality that draws it
+  (`TextureKey::with_options`), so one refusal answers draws at every quality.
 - **Decoded levels are counted** in `RasterCounters::ktx2_levels_decoded`, context-wide work since
   the previous report as `pipeline_builds` is.
 - **The load path is unchanged.** `Image::decode` still answers `paint::ImageDecodeError` for a
@@ -134,7 +138,10 @@ impl Ktx2Image {
 | Bytes a load keeps for a 64² `BC1` container | its 2048 bytes of blocks and under 512 of bookkeeping, not the 16 KiB of RGBA8 | `a_ktx2_image_holds_no_pixels` |
 | Decodes of a KTX2 image drawn on a device with its format, over 3 frames at every quality | 0 levels | `a_ktx2_image_on_a_device_with_its_format_is_never_decoded` |
 | Decodes per upload on a device without the format | each level once, at any quality, and 0 on later frames | `a_fallback_upload_decodes_each_level_once` |
+| Decoded levels live at once during an upload on a device without the format | one: the peak passes an `RGBA8` upload of the same levels by at most level 0 and half of level 1 | `a_decoding_upload_holds_one_decoded_level_at_a_time` |
 | Refusals and warnings of an image drawn at two qualities over 100 frames | 1 | `a_broken_ktx2_image_is_refused_once` |
+| Refusals, warnings and load errors of an image one slot draws over 100 frames alternating with another slot's | 1, 1 and 0, reported in the first frame's counters | `a_refusal_stands_across_the_frames_of_every_slot_and_is_reported_once` |
+| Refusals kept | the 32 most recently drawn | `the_refusals_keep_the_most_recently_drawn_up_to_their_cap` |
 | Bytes the image cache charges a two-level 8² `BC1` entry | 40, its blocks | `the_image_cache_charges_a_ktx2_entry_its_blocks` |
 
 ### Consequences
@@ -154,19 +161,29 @@ impl Ktx2Image {
 - `a_ktx2_image_on_a_device_with_its_format_is_never_decoded`: `BC7` and `RGBA8` images on a
   device with `BC`, `Ktx2Work` stays zero.
 - `a_fallback_upload_decodes_each_level_once`.
-- `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`: in a build without
-  `ktx2-software-decode`, a `BC7` image on a device without `BC` answers
-  `Refused(NoDecoder { .. })` and makes no texture; with the feature it decodes both levels.
+- `a_decoding_upload_holds_one_decoded_level_at_a_time`: on wgpu's no-op backend, under the
+  counting allocator.
+- The refusal tests take their expectation from `Ktx2Format::supports_cpu_decode`, since
+  `flui-painting`'s `ktx2-software-decode` switches the decoder whichever crate turns it on.
+- `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`: in a build without a `BC7` decoder, a
+  `BC7` image on a device without `BC` answers `Refused(NoDecoder { .. })` and makes no texture;
+  with one it decodes both levels.
 - `a_broken_ktx2_image_is_refused_once`: an `ASTC` image on a device without `ASTC`, in a build
-  without `ktx2-software-decode`. `texture2ddecoder` decodes a corrupt block to some colour and
-  never refuses blocks the parser admitted, so `NoDecoder` is the refusal a build meets.
+  without an `ASTC` decoder. `texture2ddecoder` decodes a corrupt block to some colour and never
+  refuses blocks the parser admitted, so `NoDecoder` is the refusal a build meets.
+- `a_refusal_stands_across_the_frames_of_every_slot_and_is_reported_once`: two offscreen slots
+  of one no-op context, through `PainterReports`.
+- `the_refusals_keep_the_most_recently_drawn_up_to_their_cap`.
+- `a_critical_reclaim_drops_the_refusals_and_a_moderate_one_keeps_them`.
 - `a_ktx2_fingerprint_follows_its_blocks`: one changed block or another format changes the
   fingerprint, and equal blocks give equal fingerprints.
-- `a_ktx2_image_round_trips_through_serde`.
+- `a_ktx2_image_command_names_its_image_by_size_format_and_blocks`: the rendering seam's digest.
+- `a_ktx2_image_round_trips_through_serde`: through JSON and CBOR, whose maps carry the field
+  count.
+- `an_encoded_ktx2_level_starts_on_a_16_byte_boundary`.
 - `the_image_cache_charges_a_ktx2_entry_its_blocks`.
 - `a_ktx2_frame_is_refused_as_an_external_texture`.
 - `a_ktx2_equirect_projects_its_decoded_first_level`.
-- `a_frame_reports_the_ktx2_levels_it_decoded_and_the_images_it_refused`.
 
 ## Pros and cons of the options
 

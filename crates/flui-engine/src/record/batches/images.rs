@@ -225,7 +225,10 @@ fn load_image(
         Ok(cached) => cached,
         Err(TextureLoadError::Refused(_)) => return None,
         Err(error) => {
-            tracing::error!("Failed to load {what}: {error}");
+            tracing::error!(
+                event = "image_load_failed",
+                "Failed to load {what}: {error}"
+            );
             return None;
         }
     };
