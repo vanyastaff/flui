@@ -780,8 +780,9 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         scale: (2.0, 0.5),
         ..UPRIGHT
     };
+    type Draw<'a> = &'a dyn Fn(&mut Canvas);
     let draw_rect = |canvas: &mut Canvas| canvas.draw_rect(rect.rect(), &paint);
-    let cases: [(&str, Shape, Placement, &dyn Fn(&mut Canvas)); 4] = [
+    let cases: [(&str, Shape, Placement, Draw<'_>); 4] = [
         ("rectangle", rect, UPRIGHT, &draw_rect),
         ("rectangle at 2 by 0.5", rect, squashed, &draw_rect),
         ("rounded rectangle", rounded, UPRIGHT, &|canvas| {
@@ -844,30 +845,18 @@ fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
         ..UPRIGHT
     };
     for (placement, half_width, half_height) in [(scaled, 16.0, 48.0), (turned, 24.0, 16.0)] {
-        let mut black = Canvas::new();
-        black.draw_rect(
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
             &Paint::fill(Color::BLACK),
         );
-        let mut canvas = black;
         placement.apply(&mut canvas);
         let mut path = flui_painting::paint::Path::new();
-        path.move_to(flui_foundation::geometry::Point::new(
-            -half_width,
-            -half_height,
-        ));
-        path.line_to(flui_foundation::geometry::Point::new(
-            half_width,
-            -half_height,
-        ));
-        path.line_to(flui_foundation::geometry::Point::new(
-            half_width,
-            half_height,
-        ));
-        path.line_to(flui_foundation::geometry::Point::new(
-            -half_width,
-            half_height,
-        ));
+        let corner = |x: f64, y: f64| flui_foundation::geometry::Point::new(x, y);
+        path.move_to(corner(-half_width, -half_height));
+        path.line_to(corner(half_width, -half_height));
+        path.line_to(corner(half_width, half_height));
+        path.line_to(corner(-half_width, half_height));
         path.close();
         let gradient = flui_painting::paint::Shader::simple_linear(
             Offset::new(-half_width, 0.0),
@@ -901,11 +890,16 @@ fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
             .filter_map(|index| {
                 let (x, y) = (index % side, index / side);
                 let (red, blue) = expected(x, y);
-                let [r, g, b, _] = pixels[index];
-                ((f64::from(r) - red).abs() > TOLERANCE
-                    || (f64::from(b) - blue).abs() > TOLERANCE
-                    || f64::from(g) > TOLERANCE)
-                    .then_some((x, y, [r, g, b], [red.round(), blue.round()]))
+                let [drawn_red, drawn_green, drawn_blue, _] = pixels[index];
+                ((f64::from(drawn_red) - red).abs() > TOLERANCE
+                    || (f64::from(drawn_blue) - blue).abs() > TOLERANCE
+                    || f64::from(drawn_green) > TOLERANCE)
+                    .then_some((
+                        x,
+                        y,
+                        [drawn_red, drawn_green, drawn_blue],
+                        [red.round(), blue.round()],
+                    ))
             })
             .collect::<Vec<(usize, usize, [u8; 3], [f64; 2])>>();
         assert!(
