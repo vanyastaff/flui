@@ -356,11 +356,18 @@ fn a_frame_reports_the_ktx2_levels_it_decoded_and_the_images_it_refused() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let refuses_astc = cfg!(not(feature = "ktx2-software-decode"))
-        && !renderer
-            .context()
-            .features()
-            .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC);
+    let astc_on_the_device = renderer
+        .context()
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC);
+    // Without `ASTC` on the device, its two levels decode with the feature
+    // and are refused without it.
+    let (astc_decoded, astc_refused) =
+        match (astc_on_the_device, cfg!(feature = "ktx2-software-decode")) {
+            (true, _) => (0, 0),
+            (false, true) => (2, 0),
+            (false, false) => (0, 1),
+        };
     let mut capture = renderer
         .retained_capture((SIDE, SIDE))
         .expect("a capture of a positive size");
@@ -380,7 +387,7 @@ fn a_frame_reports_the_ktx2_levels_it_decoded_and_the_images_it_refused() {
     let counters = capture.counters();
     assert_eq!(
         (counters.ktx2_levels_decoded, counters.ktx2_images_refused),
-        (2, u64::from(refuses_astc)),
+        (2 + astc_decoded, astc_refused),
         "{counters:?}"
     );
     draw(&mut capture, &scene);
