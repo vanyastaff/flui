@@ -13,9 +13,10 @@ use flui_painting::{
 
 use super::{GpuContext, INSTANCES_CREATED};
 use crate::error::Error;
+#[cfg(feature = "testing")]
+use crate::executor::RasterBackend;
 use crate::executor::{
-    FrameStatus, RasterBackend, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotId,
-    SlotTarget,
+    FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotId, SlotTarget,
 };
 
 /// A window an interrupted attempt released answers `Ok` to the next
