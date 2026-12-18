@@ -168,13 +168,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let fill = subpixelCoverage(shape, sdfToAlpha(field.x, p, field.yz));
     let hole_coverage = subpixelCoverage(hole_shape, sdfToAlpha(hole.x, hole_p, hole.yz));
     let stroke = bandCoverage(field.x - half_stroke, in.stroke_width, p, field.yz);
-    let smooth = select(select(fill, stroke, stroked), max(fill - hole_coverage, 0.0), ring);
-    let hard = select(
+    let antialiased = select(select(fill, stroke, stroked), max(fill - hole_coverage, 0.0), ring);
+    let hard_edged = select(
         select(step(field.x, 0.0), step(abs(field.x) - half_stroke, 0.0), stroked),
         max(step(field.x, 0.0) - step(hole.x, 0.0), 0.0),
         ring,
     );
-    let alpha = select(smooth, hard, aliased);
+    let alpha = select(antialiased, hard_edged, aliased);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }
