@@ -334,8 +334,8 @@ The executor keeps one `DeviceRebuilds` (`Healthy`, `Rebuilding`, `GivenUp`) and
 given up after `REBUILD_ATTEMPTS_AT_CAP` failures at the cap
 ([ADR-0267](../../docs/adr/ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)).
 While the device is lost every frame settles `FrameStatus::DeviceLost`. A rebuild uploads each
-slot's external textures again on the new device (`SlotRecord::leave_device` keeps the images),
-replaces the pipeline store with a cold cache and restarts the painter's reports.
+slot's external textures again on the new device (`SlotRecord::leave_device` keeps their images
+and drops the slot's kept 3D scene images, `a_new_device_drops_the_kept_images`), replaces the pipeline store with a cold cache and restarts the painter's reports.
 
 ### Memory ledger
 
@@ -346,7 +346,13 @@ Each holder the painter owns (the layer texture, buffer and uniform pools, the i
 glyph atlas, the recording and path caches, the colour LUTs, the 3D caches, the early-Z
 attachments) keeps a running count of its bytes by class, changed where it makes or drops an
 entry, and reports it when the ledger measures; what it drops retires until the last submission
-completes. A window's retained target and spare and the offscreen slots' targets are `Charge`
+completes. One holder the painter does not own: each window slot keeps its still 3D scenes'
+images (`SceneImageCache`, ADR-0473), and the GPU context lends every slot's cache to the
+painter's `SceneImageHolder` for each draw and memory pass and takes them back on every exit
+(`gpu_context/scene_images.rs`). With no painter, after a frame that faulted or unwound, the
+ledger the torn painter left reads the slots' caches in place (`UnlentCaches`), so
+`GpuContext::memory` counts them and a `Critical` give-back releases them
+(`a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`). A window's retained target and spare and the offscreen slots' targets are `Charge`
 tokens, handed back through the ledger, retired until the submission that may read their object
 completes, never released on drop. The classes are pinned (lent to the open frame), cache,
 transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
@@ -357,8 +363,9 @@ transient; a draw that cannot fit without its own entries runs over and reports
 
 - **One clock.** `DrawTick` advances once per executor turn that draws
   (`RasterBackend::begin_turn`), per frame otherwise; entries record the tick of their last use,
-  and ages are in ticks: 120 for idle layer textures, the uniform ring and cached paths, 60 for the
-  3D scenes' attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
+  and ages are in ticks: 120 for idle layer textures, the uniform ring, cached paths and kept 3D
+  scene images (`an_idle_image_ages_out_and_one_in_use_stays`), 60 for the 3D scenes'
+  attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
   pass runs once, at `RasterBackend::end_turn`, after every window drew
   (`a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`);
   a window frame that ends with no damage still closes its frame's memory

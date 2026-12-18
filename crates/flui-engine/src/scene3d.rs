@@ -22,7 +22,7 @@ mod resources;
 mod uniforms;
 
 pub(crate) use ahead::{ScenesAhead, join_scenes_ahead};
-pub(crate) use kept::{SceneImage, SceneImageCaches, SceneImages};
+pub(crate) use kept::{ResolvedImage, SceneImageCache, SceneImageHolder, UnlentCaches};
 pub(crate) use pipelines::Scene3dPipelines;
 pub(crate) use record::record_spatial_draw;
 pub(crate) use recording::Scene3dRecording;
@@ -88,7 +88,7 @@ pub(crate) enum SpatialPayload {
 /// `None` when the device draws no 3D and the texture was cleared instead, or
 /// when the image is one its slot kept (ADR-0473).
 pub(crate) struct PreparedScene3d {
-    pub(crate) resolved: SceneImage,
+    pub(crate) resolved: ResolvedImage,
     pub(crate) recording: Option<Scene3dRecording>,
 }
 
@@ -110,12 +110,15 @@ pub(crate) struct SpatialOp {
     pub(crate) viewport_px: (u32, u32),
     /// Logical `(width, height)` of `dst` for camera aspect/perspective calibration.
     pub(crate) logical_size: (f64, f64),
-    /// Whether the quad lies on whole device pixels at the viewport's size, at rest
-    /// on the device grid: the image composites texel for texel (ADR-0473 §3).
+    /// Whether the quad lies on whole device pixels at the viewport's size, on the
+    /// device grid at rest or under a moving pure translation: the image composites
+    /// texel for texel, sampled nearest. A moving scale, rotation or shear takes the
+    /// grid off, and the image composites through the linear, mapped path
+    /// (ADR-0473 §3).
     pub(crate) pixel_exact: bool,
-    /// How many of the op's textures (its viewport, its cards' surfaces) were
-    /// recorded smaller than asked, at the size limit; counted each time the
-    /// op is drawn (ADR-0473 §4).
+    /// How many of the op's textures (its viewport, its cards' surfaces, its
+    /// materials' live picture surfaces) were recorded smaller than asked, at the
+    /// size limit; counted each time the op is drawn (ADR-0473 §4).
     pub(crate) clamped: u32,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
@@ -178,7 +181,7 @@ impl GpuReplay {
     pub(crate) fn replay_spatial(
         &mut self,
         op: &mut SpatialOp,
-        prepared: Option<SceneImage>,
+        prepared: Option<ResolvedImage>,
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
         target: RenderTarget<'_>,
@@ -228,7 +231,7 @@ impl GpuReplay {
                     card_surfaces,
                     card_surface_indices,
                 },
-            ) => SceneImage::Pooled(self.render_card_scene3d_to_transient(
+            ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
                 group,
                 card_surfaces,
                 card_surface_indices,
@@ -442,7 +445,7 @@ fn note_clamped(resources: &mut GpuResources, textures: u32) {
         tracing::warn!(
             event = "scene3d_viewport_clamped",
             textures,
-            "a 3D viewport or card surface is larger than the texture size limit \
+            "a 3D viewport or 2D surface is larger than the texture size limit \
              (at most 4096 a side): it is drawn smaller and magnified"
         );
     }

@@ -2004,8 +2004,10 @@
 - **Что:** код ADR-0473: `Scene3d::content_hash`, ключ `SceneImageKey` (содержимое, логический и
   пиксельный размер, формат), поиск в `prepare_scene3d`, приём на втором рендере подряд, кэш
   образов у слота окна держателем `MemoryHolderKind::SceneImages` в классе кэша книги ADR-0461;
-  осевая сцена в покое на целых пикселях с `FilterMode::Nearest`; поле `SpatialOp::opacity`
-  удалено; оба места зажима считаются в `scene3d_viewports_clamped`.
+  осевая сцена на сетке устройства (в покое или при движении чистым сдвигом) на целых пикселях
+  с `FilterMode::Nearest`, при движущемся масштабе, повороте или сдвиге осей линейно; поле
+  `SpatialOp::opacity` удалено; все три места зажима (вьюпорт сцены, поверхность карточки,
+  живая поверхность материала) считаются в `scene3d_viewports_clamped`.
 - **До кода:** ловушки чтения ADR-0473; каждая держится названным тестом или комментарием:
   - частичный кадр, чьё повреждение не достаёт сцены, её не обходит; образ не освобождается
     в таком кадре → `a_still_scene_runs_no_pass_under_overlapping_damage`;
@@ -2018,21 +2020,34 @@
   - текстура образа принадлежит кэшу, а не пулу: путь ошибки не возвращает её в пул, пока ключ
     на неё указывает → комментарий у выдачи образа в `scene3d/kept.rs`;
   - XOR равных отпечатков даёт ноль: свёрток отпечатков нет, ключ хранит хэш содержимого и
-    сравнение `PartialEq` при попадании → `an_equal_rebuilt_scene_hits`.
+    сравнение `PartialEq` при попадании → `an_equal_rebuilt_scene_hits`;
+  - после кадра с ошибкой GPU или раскруткой пейнтера нет, а образы у слотов остаются: книга,
+    оставленная пейнтером, читает кэши слотов на месте, и `Critical` их освобождает →
+    `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`.
 - **Проверка:** тесты раздела подтверждения ADR-0473; строка `design.md` направления 24 о прямом
   пути переписана на эту запись.
 - **Доказательство:** модуль `gpu_context/scene_image_tests.rs`:
   `a_still_scene_runs_no_pass_on_a_track_frame`,
   `a_still_scene_runs_no_pass_under_overlapping_damage`, `an_equal_rebuilt_scene_hits`,
   `a_changed_camera_renders_again`, `a_new_logical_size_renders_again`,
-  `an_orbiting_scene_is_never_admitted`, `a_failed_frame_keys_nothing` (и сцена с пропущенным
-  материалом), `a_scene_with_a_display_list_surface_is_never_kept`,
-  `two_windows_keep_their_own_images`, `a_budget_eviction_renders_the_scene_again`,
-  `a_clamped_scene_is_counted_each_frame_and_warned_once`; считывание
+  `an_orbiting_scene_is_never_admitted`, `a_failed_frame_keys_nothing`,
+  `an_unwound_frame_keys_nothing`, `an_incomplete_render_is_never_kept`,
+  `a_scene_with_a_display_list_surface_is_never_kept`, `two_windows_keep_their_own_images`,
+  `the_ledger_counts_the_kept_images_under_their_holder`,
+  `a_budget_eviction_renders_the_scene_again`,
+  `eviction_takes_the_image_used_longest_ago_across_slots`,
+  `an_idle_image_ages_out_and_one_in_use_stays`,
+  `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`,
+  `a_detached_slots_images_retire_through_the_ledger`, `a_new_device_drops_the_kept_images`,
+  `a_clamped_scene_is_counted_each_frame_and_warned_once`; модуль `scene3d/kept/tests.rs`:
+  `a_key_collision_misses`, `a_scene_drawn_twice_in_a_frame_renders_once`; считывание
   `tests/scene3d_composite_readback.rs`: `an_axis_aligned_scene_composites_pixel_exact_at_rest`,
-  `a_moving_scene_composites_linear`; строка `content_hash_follows_equality_and_every_builder` в
+  `a_scene_under_a_device_scale_composites_pixel_exact_at_rest`,
+  `a_sliding_scene_composites_pixel_exact`, `a_scene_under_a_moving_scale_composites_linear`,
+  `a_scene_past_the_size_limit_composites_linear`, `a_kept_image_composites_what_its_render_drew`;
+  строка `content_hash_follows_equality_and_every_builder` в
   `flui-painting/tests/scene3d_contract.rs`. Каждый тест падает, когда его строка возвращена к
-  прежней. Комментарий у выдачи образа: `SceneImages::look_up` и `SceneImage::give_back`.
+  прежней. Комментарий у выдачи образа: `SceneImageCache::look_up` и `ResolvedImage::give_back`.
 
 ### T45. Одно покрытие полупрозрачного штриха
 

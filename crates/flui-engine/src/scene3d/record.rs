@@ -36,9 +36,10 @@ pub(crate) fn record_spatial_draw(
 
     let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
     let max_dim_f64 = f64::from(max_dim);
-    // At rest on the device grid the quad's edges go to whole device pixels,
-    // as ADR-0425 fits content edges, and the scene renders at that size, so
-    // its image composites texel for texel (ADR-0473 §3).
+    // On the device grid, at rest or sliding by a pure translation, the quad's
+    // edges go to whole device pixels, as ADR-0425 fits content edges, and the
+    // scene renders at that size, so its image composites texel for texel
+    // (ADR-0473 §3). A moving scale, rotation or shear takes the grid off.
     let snapped = painter
         .fit_device_edges(dst)
         .filter(|device| device.width() <= max_dim_f64 && device.height() <= max_dim_f64);
@@ -132,6 +133,12 @@ pub(crate) fn record_spatial_draw(
                         if let Some(&existing) = dedup.get(&key) {
                             Some(existing)
                         } else if let Ok(idx) = u16::try_from(live_surfaces.len()) {
+                            // A surface past the size limit records smaller and is
+                            // magnified onto its mesh: counted once per surface.
+                            let (want_w, want_h) = inst.material.surface_size;
+                            if want_w > max_dim || want_h > max_dim {
+                                clamped = clamped.saturating_add(1);
+                            }
                             let recorded =
                                 painter.record_isolated_2d_surface(list, w, h, *background, None);
                             live_surfaces.push(Some(recorded));

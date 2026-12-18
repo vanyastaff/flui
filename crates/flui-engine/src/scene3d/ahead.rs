@@ -25,7 +25,7 @@ use crate::{
     resources::GpuResources,
 };
 
-use super::{SceneImage, SpatialPayload};
+use super::{ResolvedImage, SpatialPayload};
 
 /// The scenes of one submit whose recordings went to the encode worker,
 /// and where their buffers go in the frame.
@@ -34,7 +34,7 @@ pub(crate) struct ScenesAhead {
     tickets: SmallVec<[Ticket; CAPACITY]>,
     /// Each prepared scene's index in the walk's items and the image it
     /// resolves into, in item order.
-    prepared: SmallVec<[(usize, SceneImage); CAPACITY]>,
+    prepared: SmallVec<[(usize, ResolvedImage); CAPACITY]>,
     /// The position after the buffer that holds the scenes' live surfaces.
     position: Option<usize>,
 }
@@ -42,7 +42,7 @@ pub(crate) struct ScenesAhead {
 impl ScenesAhead {
     /// The texture the scene at `index` of the walk's items was prepared
     /// into, if it was prepared ahead.
-    pub(crate) fn take_prepared(&mut self, index: usize) -> Option<SceneImage> {
+    pub(crate) fn take_prepared(&mut self, index: usize) -> Option<ResolvedImage> {
         let position = self.prepared.iter().position(|(at, _)| *at == index)?;
         Some(self.prepared.remove(position).1)
     }

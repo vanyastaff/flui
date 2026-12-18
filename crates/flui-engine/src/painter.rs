@@ -326,7 +326,7 @@ impl FramePainter {
 
     /// The scene image caches the painter draws and ages with: the slots'
     /// ones the GPU context lends, and its own (ADR-0473).
-    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageCaches {
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
         self.resources.scene_images_mut()
     }
 

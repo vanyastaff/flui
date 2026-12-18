@@ -25,7 +25,7 @@ use super::{
     batches::BatchKey,
     bindings::{GroupLayouts, MaterialBinding},
     frame_data::FrameData,
-    kept::{SceneImage, SceneImageKey},
+    kept::{ResolvedImage, SceneImageKey},
     load_material_image,
     recording::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
@@ -61,7 +61,7 @@ impl GpuReplay {
                 .look_up(key, scene)
         {
             return Ok(PreparedScene3d {
-                resolved: SceneImage::Kept(view),
+                resolved: ResolvedImage::Kept(view),
                 recording: None,
             });
         }
@@ -147,7 +147,7 @@ impl GpuReplay {
                 multiview_mask: None,
             });
             return Ok(PreparedScene3d {
-                resolved: SceneImage::Pooled(fallback_out),
+                resolved: ResolvedImage::Pooled(fallback_out),
                 recording: None,
             });
         };
@@ -572,8 +572,8 @@ impl GpuReplay {
                 .rendered(device, key, scene)
         });
         let resolved = match admitted {
-            Some(view) => SceneImage::Kept(view),
-            None => SceneImage::Pooled(resources.layer_texture_pool_mut().acquire(
+            Some(view) => ResolvedImage::Kept(view),
+            None => ResolvedImage::Pooled(resources.layer_texture_pool_mut().acquire(
                 vp_w,
                 vp_h,
                 surface_format,

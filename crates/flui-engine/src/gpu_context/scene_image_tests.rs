@@ -7,8 +7,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::FrameStamp;
 use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::memory::MemoryPressureLevel;
+use flui_foundation::{FrameStamp, GpuFault, MemoryHolderKind};
 use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder, TrackTime};
 use flui_painting::{
     Canvas,
@@ -20,9 +21,12 @@ use flui_painting::{
     styling::Color,
 };
 
-use super::GpuContext;
 use super::tests::{drawn_frame, frame_after, noop_context, noop_context_with_a_scripted_window};
+use super::{GpuContext, scene_images};
 use crate::executor::{RasterBackend, SlotId, SlotMint};
+use crate::resources::memory::{MemoryClass, MemoryHolder};
+use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
+use crate::scene3d::UnlentCaches;
 use crate::testing::ScriptedAcquire;
 use crate::tests::support::EventCounter;
 
@@ -74,26 +78,6 @@ fn drawing(scene: &Scene3d) -> Scene {
     picture(|canvas| canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), scene.clone()))
 }
 
-/// The 3D passes `context`'s painter prepared so far.
-fn passes(context: &mut GpuContext) -> u64 {
-    context
-        .painter
-        .as_mut()
-        .expect("a frame built the painter")
-        .resources_mut()
-        .scene3d()
-        .passes_prepared()
-}
-
-/// [`passes`], or none before the first frame built the painter.
-fn passes_so_far(context: &mut GpuContext) -> u64 {
-    if context.painter.is_some() {
-        passes(context)
-    } else {
-        0
-    }
-}
-
 /// A no-op context with `N` offscreen slots of 32 × 32 pixels.
 fn offscreen_slots<const N: usize>() -> (GpuContext, [SlotId; N]) {
     let (mut context, _factory) = noop_context();
@@ -117,13 +101,13 @@ fn draw(
     scene: &Scene,
     damage: DamageRegion,
 ) -> u64 {
-    let before = passes_so_far(context);
+    let before = context.scene3d_passes_prepared();
     *frame = frame_after(*frame);
     context
         .render(slot, *frame, scene, damage, TrackTime::REST)
         .expect("the frame renders");
     let _counters = context.take_last_counters(slot);
-    passes(context) - before
+    context.scene3d_passes_prepared() - before
 }
 
 /// Three full frames of one scene on one slot: the passes each prepared.
@@ -193,12 +177,12 @@ fn a_still_scene_runs_no_pass_under_overlapping_damage() {
     };
     let mut frame = drawn_frame();
     let mut passes_of = |damage| {
-        let before = passes_so_far(&mut context);
+        let before = context.scene3d_passes_prepared();
         frame = frame_after(frame);
         context
             .render(slot, frame, &scene, damage, TrackTime::REST)
             .expect("the frame renders");
-        passes(&mut context) - before
+        context.scene3d_passes_prepared() - before
     };
     let first = passes_of(DamageRegion::Full(FullReason::FirstFrame));
     let missed = passes_of(region(24.0, 32.0));
@@ -278,15 +262,13 @@ fn an_orbiting_scene_is_never_admitted() {
 }
 
 /// A frame whose submission fails keeps none of what it admitted; the next frame
-/// admits, and the one after hits. A scene whose material image could not be loaded is
-/// drawn without it and never admitted.
+/// admits, and the one after hits.
 ///
 /// Red-check: keep an image when it is admitted rather than at the commit and the
-/// failed frame leaves one keyed; drop the material's part in `complete` and the scene
-/// without its image is kept.
+/// failed frame leaves one keyed.
 #[test]
 fn a_failed_frame_keys_nothing() {
-    let (mut context, [slot, skipped]) = offscreen_slots();
+    let (mut context, [slot]) = offscreen_slots();
     let scene = drawing(&quad_scene(0.0));
     let mut frame = drawn_frame();
     let _ = draw(&mut context, slot, &mut frame, &scene, FULL);
@@ -302,21 +284,104 @@ fn a_failed_frame_keys_nothing() {
     assert!(draw(&mut context, slot, &mut frame, &scene, FULL) > 0);
     assert_eq!(context.kept_scene_images(slot), 1);
     assert_eq!(draw(&mut context, slot, &mut frame, &scene, FULL), 0);
+}
+
+/// A frame that unwinds keeps none of what it admitted, and the slot gets its cache
+/// back: the render the frame before it noted still admits on the next frame, which is
+/// kept, and the one after hits.
+///
+/// Red-check: leave the open frame's admissions in place when it unwinds, and the next
+/// frame finds the unwound one's image and keys it without a render; leave the lent
+/// cache with the torn painter, and the slot forgets the noted render and keeps nothing.
+#[test]
+fn an_unwound_frame_keys_nothing() {
+    let (mut context, [slot]) = offscreen_slots();
+    let scene = drawing(&quad_scene(0.0));
+    let mut frame = drawn_frame();
+    assert!(draw(&mut context, slot, &mut frame, &scene, FULL) > 0);
+    context.panic_in_next_frame();
+    frame = frame_after(frame);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        context.render(slot, frame, &scene, FULL, TrackTime::REST)
+    }));
+    assert!(unwound.is_err(), "the injected panic unwinds the frame");
+    assert_eq!(
+        context.kept_scene_images(slot),
+        0,
+        "an unwound frame keys nothing"
+    );
+    assert!(
+        draw(&mut context, slot, &mut frame, &scene, FULL) > 0,
+        "the frame after renders"
+    );
+    assert_eq!(context.kept_scene_images(slot), 1, "and admits");
+    assert_eq!(draw(&mut context, slot, &mut frame, &scene, FULL), 0);
+}
+
+/// A scene whose render left something out is never kept: a material image that could
+/// not be loaded, of any of its three maps, or instances past what the frame buffer
+/// holds. Each renders on every frame.
+///
+/// Red-check: drop any one of the `complete` checks in `prepare_scene3d`, and its scene
+/// is kept by the second frame.
+#[test]
+fn an_incomplete_render_is_never_kept() {
+    let (mut context, _factory) = noop_context();
+    // A frame buffer of one mebibyte holds fewer than 16 385 instances of 64 bytes.
+    let adapter = context.adapter.clone();
+    let limits = wgpu::Limits {
+        max_buffer_size: 1 << 20,
+        ..wgpu::Limits::default()
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: limits,
+        ..wgpu::DeviceDescriptor::default()
+    }))
+    .expect("the no-op adapter gives a device of smaller buffers");
+    let _refused = context.install(adapter, device, queue);
+    let mut mint = SlotMint::default();
 
     let side = context.domain.device().limits().max_texture_dimension_2d + 1;
     let oversized = Image::from_rgba8(side, 1, vec![255; side as usize * 4]);
-    let unsampled = drawing(&quad_scene_with(
-        0.0,
-        PbrMaterial::from_color(Color::WHITE, 0.4).base_color_image(oversized),
-    ));
-    let mut frame = drawn_frame();
-    for step in 0..3 {
-        assert!(
-            draw(&mut context, skipped, &mut frame, &unsampled, FULL) > 0,
-            "frame {step} renders"
-        );
+    let material = || PbrMaterial::from_color(Color::WHITE, 0.4);
+    let mesh = Mesh3d::quad(1.5, 1.5);
+    let too_many = (0..=(1 << 20) / 64).fold(Scene3d::new(camera(0.0)), |scene, _| {
+        scene.with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            material(),
+            Matrix4::IDENTITY,
+        ))
+    });
+    let rows = [
+        (
+            "base colour image",
+            quad_scene_with(0.0, material().base_color_image(oversized.clone())),
+        ),
+        (
+            "metallic-roughness map",
+            quad_scene_with(0.0, material().metallic_roughness_map(oversized.clone())),
+        ),
+        (
+            "normal map",
+            quad_scene_with(0.0, material().normal_map(oversized)),
+        ),
+        ("instances past the frame buffer", too_many),
+    ];
+    for (label, scene) in rows {
+        let slot = mint.mint().expect("a slot id");
+        context
+            .attach_offscreen(slot, (32, 32), wgpu::TextureFormat::Rgba8Unorm)
+            .expect("an offscreen slot attaches");
+        let scene = drawing(&scene);
+        let mut frame = drawn_frame();
+        for step in 0..3 {
+            assert!(
+                draw(&mut context, slot, &mut frame, &scene, FULL) > 0,
+                "{label}: frame {step} renders"
+            );
+        }
+        assert_eq!(context.kept_scene_images(slot), 0, "{label}: nothing kept");
     }
-    assert_eq!(context.kept_scene_images(skipped), 0);
 }
 
 /// A scene with a 2D display-list surface renders every frame and is never kept: an
@@ -396,11 +461,12 @@ fn a_budget_eviction_renders_the_scene_again() {
     assert!(draw(&mut context, slot, &mut frame, &scene, FULL) > 0);
 }
 
-/// A scene's viewport and a card's surface past the size limit count in each frame's
-/// report, and the slot warns of the first alone.
+/// A scene's viewport, a card's surface and a material's live picture surface past the
+/// size limit count in each frame's report, and the slot warns of the first alone.
 ///
 /// Red-check: drop the count in `note_clamped` and the reports count none; drop the
-/// slot's warned flag and every frame warns.
+/// slot's warned flag and every frame warns; drop the material surface's count in
+/// `record_spatial_draw` and each frame counts two.
 #[test]
 fn a_clamped_scene_is_counted_each_frame_and_warned_once() {
     let warnings = Arc::new(AtomicUsize::new(0));
@@ -412,13 +478,21 @@ fn a_clamped_scene_is_counted_each_frame_and_warned_once() {
         Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
         &Paint::fill(Color::RED),
     );
+    let surface = Arc::new(surface.finish());
     let cards = CardScene3d::new().with_card(
-        Card3d::try_from_picture(Arc::new(surface.finish()), 5000.0, 1.0, Matrix4::IDENTITY)
+        Card3d::try_from_picture(Arc::clone(&surface), 5000.0, 1.0, Matrix4::IDENTITY)
+            .expect("a shallow surface"),
+    );
+    let surfaced = quad_scene_with(
+        0.0,
+        PbrMaterial::from_color(Color::WHITE, 0.4)
+            .try_live_2d_surface(surface, 5000, 1, Color::TRANSPARENT)
             .expect("a shallow surface"),
     );
     let scene = picture(|canvas| {
         canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 5000.0, 4.0), scene3d.clone());
         canvas.draw_card_scene3d(Rect::from_xywh(0.0, 8.0, 16.0, 16.0), cards.clone());
+        canvas.draw_scene3d(Rect::from_xywh(16.0, 8.0, 16.0, 16.0), surfaced.clone());
     });
     let counted = tracing::subscriber::with_default(subscriber, || {
         let mut frame = drawn_frame();
@@ -435,6 +509,243 @@ fn a_clamped_scene_is_counted_each_frame_and_warned_once() {
             })
             .collect::<Vec<u64>>()
     });
-    assert_eq!(counted, [2, 2, 2], "the viewport and the card, each frame");
+    assert_eq!(
+        counted,
+        [3, 3, 3],
+        "the viewport, the card and the material surface, each frame"
+    );
     assert_eq!(warnings.load(Ordering::Relaxed), 1);
+}
+
+/// The bytes of one kept image: the 16 × 16 square [`drawing`] draws, in the
+/// offscreen slots' four-byte format.
+const IMAGE_BYTES: u64 = 16 * 16 * 4;
+
+/// Draws `scene` on `slot` until its image is kept.
+fn keep(context: &mut GpuContext, slot: SlotId, frame: &mut FrameStamp, scene: &Scene) {
+    for _ in 0..2 {
+        let _ = draw(context, slot, frame, scene, FULL);
+    }
+    assert_eq!(
+        context.kept_scene_images(slot),
+        1,
+        "the second frame keeps it"
+    );
+}
+
+/// The bytes the ledger counts under the scene images' holder now.
+fn counted_bytes(context: &mut GpuContext) -> u64 {
+    context.memory().holder(MemoryHolderKind::SceneImages)
+}
+
+/// The ledger reads each slot's kept images under their holder, at their size.
+///
+/// Red-check: report a cache's kept bytes as none, or size the key's image wrong, and
+/// the holder reads another count.
+#[test]
+fn the_ledger_counts_the_kept_images_under_their_holder() {
+    let (mut context, slots) = offscreen_slots::<2>();
+    let scenes = [drawing(&quad_scene(0.0)), drawing(&quad_scene(0.5))];
+    let mut frames = [drawn_frame(); 2];
+    keep(&mut context, slots[0], &mut frames[0], &scenes[0]);
+    assert_eq!(counted_bytes(&mut context), IMAGE_BYTES);
+    keep(&mut context, slots[1], &mut frames[1], &scenes[1]);
+    assert_eq!(counted_bytes(&mut context), 2 * IMAGE_BYTES);
+    assert!(context.memory().cache >= 2 * IMAGE_BYTES, "as cache bytes");
+}
+
+/// After a frame that faulted or unwound the painter is gone and the slot still keeps
+/// its image: the ledger the torn painter left counts it, an out-of-memory fault gives
+/// it back as a critical notice does, and so does a critical notice that arrives while
+/// no painter exists.
+///
+/// Red-check: answer `memory()` and the give-back through a painter alone, and the
+/// slot's image is neither counted nor released.
+#[test]
+fn a_torn_painter_leaves_the_kept_images_counted_and_reclaimable() {
+    let scene = drawing(&quad_scene(0.0));
+
+    let (mut context, [slot]) = offscreen_slots();
+    let mut frame = drawn_frame();
+    keep(&mut context, slot, &mut frame, &scene);
+    context.fault_next_frame(GpuFault::OutOfMemory);
+    frame = frame_after(frame);
+    let faulted = context.render(slot, frame, &scene, FULL, TrackTime::REST);
+    assert!(faulted.is_err(), "the frame faults: {faulted:?}");
+    assert!(context.painter.is_none(), "the fault tore the painter");
+    assert_eq!(
+        context.kept_scene_images(slot),
+        0,
+        "out of memory gives the image back"
+    );
+    assert_eq!(counted_bytes(&mut context), 0);
+
+    let (mut context, [slot]) = offscreen_slots();
+    let mut frame = drawn_frame();
+    keep(&mut context, slot, &mut frame, &scene);
+    context.panic_in_next_frame();
+    frame = frame_after(frame);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        context.render(slot, frame, &scene, FULL, TrackTime::REST)
+    }));
+    assert!(unwound.is_err(), "the injected panic unwinds the frame");
+    assert!(context.painter.is_none(), "the unwind tore the painter");
+    assert_eq!(
+        context.kept_scene_images(slot),
+        1,
+        "the slot keeps its image"
+    );
+    assert_eq!(
+        counted_bytes(&mut context),
+        IMAGE_BYTES,
+        "the torn painter's ledger counts it"
+    );
+    RasterBackend::reclaim(&mut context, MemoryPressureLevel::Critical);
+    assert_eq!(
+        context.kept_scene_images(slot),
+        0,
+        "a critical notice gives it back"
+    );
+    assert_eq!(counted_bytes(&mut context), 0);
+}
+
+/// Evicts the one image the ledger's order takes first across every slot.
+fn evict_oldest_image(context: &mut GpuContext) {
+    let now = context
+        .painter
+        .as_mut()
+        .expect("a frame built the painter")
+        .memory_mut()
+        .tick()
+        .next();
+    let mut caches: UnlentCaches<'_> = context
+        .slots
+        .iter_mut()
+        .map(|(_, record)| &mut record.scene_images)
+        .collect();
+    let evicted = caches.evict_oldest(MemoryClass::Cache, now, 1);
+    assert_eq!(evicted.bytes, IMAGE_BYTES, "one image goes");
+}
+
+/// The ledger's order evicts the image the oldest draw used first, across every slot,
+/// and a hit counts as a use: a slot that keeps its image first and then hits it
+/// outlives a slot that kept its image in between.
+///
+/// Red-check: take the newest image in `evict_oldest_in`, and the image kept last goes
+/// first; leave a hit's use tick or the cache's draw tick unstamped, and the image hit
+/// last goes first.
+#[test]
+fn eviction_takes_the_image_used_longest_ago_across_slots() {
+    let scenes = [drawing(&quad_scene(0.0)), drawing(&quad_scene(0.5))];
+    let kept_after = |hit_first: bool| {
+        let (mut context, slots) = offscreen_slots::<2>();
+        let mut frames = [drawn_frame(); 2];
+        keep(&mut context, slots[0], &mut frames[0], &scenes[0]);
+        keep(&mut context, slots[1], &mut frames[1], &scenes[1]);
+        if hit_first {
+            assert_eq!(
+                draw(&mut context, slots[0], &mut frames[0], &scenes[0], FULL),
+                0
+            );
+        }
+        evict_oldest_image(&mut context);
+        slots.map(|slot| context.kept_scene_images(slot))
+    };
+    assert_eq!(kept_after(false), [0, 1], "the image kept first goes first");
+    assert_eq!(kept_after(true), [1, 0], "the image hit last stays");
+}
+
+/// An image hit on every frame stays past the ledger's idle age, and one no frame uses
+/// goes once it passes that age.
+///
+/// Red-check: leave a hit's use tick unstamped and the image in use ages out and
+/// renders again; give the cache no idle age and the unused image stays.
+#[test]
+fn an_idle_image_ages_out_and_one_in_use_stays() {
+    let (mut context, [slot]) = offscreen_slots();
+    let scene = drawing(&quad_scene(0.0));
+    let empty = picture(|canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+            &Paint::fill(Color::BLUE),
+        );
+    });
+    let mut frame = drawn_frame();
+    keep(&mut context, slot, &mut frame, &scene);
+    let draws = IDLE_EVICTION_DRAWS + 5;
+    let rendered: u64 = (0..draws)
+        .map(|_| draw(&mut context, slot, &mut frame, &scene, FULL))
+        .sum();
+    assert_eq!(rendered, 0, "an image hit every frame stays");
+    for _ in 0..draws {
+        let _ = draw(&mut context, slot, &mut frame, &empty, FULL);
+    }
+    assert_eq!(
+        context.kept_scene_images(slot),
+        0,
+        "an image no frame used ages out"
+    );
+}
+
+/// The images of a slot that detaches retire through the painter's ledger, whether the
+/// slot goes between frames or while its cache is lent to the painter.
+///
+/// Red-check: drop a detached cache without handing its bytes to the holder, in
+/// `detach` or in the take-back, and the holder retires nothing.
+#[test]
+fn a_detached_slots_images_retire_through_the_ledger() {
+    let (mut context, slots) = offscreen_slots::<2>();
+    let scenes = [drawing(&quad_scene(0.0)), drawing(&quad_scene(0.5))];
+    let mut frames = [drawn_frame(); 2];
+    keep(&mut context, slots[0], &mut frames[0], &scenes[0]);
+    keep(&mut context, slots[1], &mut frames[1], &scenes[1]);
+    let unreported = |context: &mut GpuContext| {
+        context
+            .painter
+            .as_mut()
+            .expect("a frame built the painter")
+            .scene_images_mut()
+            .unreported_detached_bytes()
+    };
+
+    assert!(context.detach(slots[0]), "the slot was attached");
+    assert_eq!(unreported(&mut context), IMAGE_BYTES, "between frames");
+    assert_eq!(counted_bytes(&mut context), IMAGE_BYTES, "the other slot's");
+    assert_eq!(unreported(&mut context), 0, "the report retired them");
+
+    {
+        let GpuContext {
+            painter,
+            slots: table,
+            ..
+        } = &mut context;
+        let painter = painter.as_deref_mut().expect("a frame built the painter");
+        scene_images::lend(table, painter, None);
+        let _detached = table.remove(slots[1]).expect("the slot was attached");
+        scene_images::take_back(table, painter);
+    }
+    assert_eq!(unreported(&mut context), IMAGE_BYTES, "while lent");
+}
+
+/// A new device drops every kept image: a texture of the device that was replaced is
+/// never composited, and the scene renders again on the new one.
+///
+/// Red-check: keep a slot's scene images when it leaves its device, and the image of
+/// the old device stays kept.
+#[test]
+fn a_new_device_drops_the_kept_images() {
+    let (mut context, [slot]) = offscreen_slots();
+    let scene = drawing(&quad_scene(0.0));
+    let mut frame = drawn_frame();
+    keep(&mut context, slot, &mut frame, &scene);
+    let adapter = context.adapter.clone();
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("the no-op adapter gives a second device");
+    let _refused = context.install(adapter, device, queue);
+    assert_eq!(context.kept_scene_images(slot), 0);
+    assert!(
+        draw(&mut context, slot, &mut frame, &scene, FULL) > 0,
+        "the scene renders on the new device"
+    );
 }

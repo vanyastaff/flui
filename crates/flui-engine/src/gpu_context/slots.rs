@@ -10,7 +10,7 @@ use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
 use crate::resources::external_textures::KeptTextures;
-use crate::scene3d::SceneImages;
+use crate::scene3d::SceneImageCache;
 use crate::surface::slot::WindowSlot;
 
 /// What one slot renders into.
@@ -69,7 +69,7 @@ pub(crate) struct SlotRecord {
     /// The still 3D scenes' images the slot keeps between frames, lent to
     /// the painter the windows share for each draw and memory pass
     /// (ADR-0473).
-    pub(crate) scene_images: SceneImages,
+    pub(crate) scene_images: SceneImageCache,
 }
 
 impl SlotRecord {
@@ -79,7 +79,7 @@ impl SlotRecord {
             textures: None,
             gpu_timer: None,
             unread_counters: None,
-            scene_images: SceneImages::default(),
+            scene_images: SceneImageCache::default(),
         }
     }
 
@@ -90,7 +90,7 @@ impl SlotRecord {
     pub(crate) fn leave_device(&mut self) {
         self.gpu_timer = None;
         self.unread_counters = None;
-        self.scene_images = SceneImages::default();
+        self.scene_images = SceneImageCache::default();
         if let Some(window) = self.target.window_mut() {
             window.forget_memory();
         }

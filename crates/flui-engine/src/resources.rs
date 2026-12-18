@@ -114,7 +114,7 @@ pub(crate) struct GpuResources {
 
     /// The still scenes' images each window keeps, lent by the GPU context
     /// for a draw or a memory pass (ADR-0473).
-    scene_images: crate::scene3d::SceneImageCaches,
+    scene_images: crate::scene3d::SceneImageHolder,
 
     /// Per-pass GPU timestamp profiler for `RenderGraph` passes.
     pass_profiler: crate::device::pass_profiler::GpuPassProfiler,
@@ -172,7 +172,7 @@ impl GpuResources {
             frame_graph: crate::graph::FrameGraph::default(),
             luts: crate::filters::lut::LutCache::new(),
             scene3d,
-            scene_images: crate::scene3d::SceneImageCaches::default(),
+            scene_images: crate::scene3d::SceneImageHolder::default(),
             pass_profiler,
             frame_clip_work: 0,
             frame_effect_work: 0,
@@ -613,7 +613,7 @@ impl GpuResources {
         &mut self.scene3d
     }
 
-    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageCaches {
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
         &mut self.scene_images
     }
 
