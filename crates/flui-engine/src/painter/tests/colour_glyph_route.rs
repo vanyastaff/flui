@@ -399,6 +399,26 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
             "{row}: the quad is the image the rasterizer placed"
         );
         let [x, y, w, h] = device_rect(instance).map(f64::from);
+        if !magnified {
+            // The pen lies on whole device pixels: the first glyph of a run
+            // at `position`, on a baseline the grid rounds.
+            let baseline = paragraph
+                .runs()
+                .next()
+                .expect("the paragraph has a run")
+                .baseline();
+            let pen_y = position.y * scale + f64::from(baseline) * scale;
+            assert!(
+                x == position.x * scale + f64::from(slot.left)
+                    && (y - (pen_y - f64::from(slot.top))).abs() <= 0.5,
+                "{row}: the quad lies where the rasterizer placed the image about the pen, \
+                 {:?} against left {} and top {} of the pen at {}, {pen_y}",
+                [x, y],
+                slot.left,
+                slot.top,
+                position.x * scale
+            );
+        }
         assert!(
             y >= 4.0 && x + w >= 4.0 && x + w + 4.0 <= 128.0,
             "{row}: precondition: the image's right and top edges lie inside the target, {:?}",
