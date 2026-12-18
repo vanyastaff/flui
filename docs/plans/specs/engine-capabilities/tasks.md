@@ -46,7 +46,7 @@
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
-| T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), предложен | не начата | нет |
+| T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `CtmRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 8 рядов в `flui-painting/tests/perspective_refusal.rs`; `has_perspective_row_agrees_with_plane_map_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build_and_draws_nothing_in_release`; запись `docs/gaps.md` переписана) | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
@@ -106,7 +106,7 @@
 | 9 | Запись и воспроизведение | 4 | нет | T35, T13 | D: новая запись не нужна, инвалидация в ADR-0461 | IMPROVE | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §3 |
 | 10 | Путь кадра и граф проходов | 2 | нет | T25, T36 | D: новая запись не нужна, правки ADR-0460 и ADR-0461 | IMPROVE (граф без планирования, долг в четырёх записях) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) §1, §3; [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §2, §4 |
 | 11 | Повреждения и частичный кадр | 17 | M36, M37 | T6, T28 | E: запись предложена | IMPROVE (рисование на месте в одной отправке) | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) |
-| 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | E: запись предложена | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
+| 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | F: код T17 и T18 под принятыми записями; T37 не начата | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: запись предложена | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
 | 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
@@ -740,17 +740,30 @@
 ### T17. Перспектива в командах холста: отказ при записи
 
 - **Что:** код ADR-0465: `Matrix4::has_perspective_row` в `flui-foundation`, его вызов из
-  `PlaneMap::of`; холст держит признак перспективы рядом с `ctm_finite`, и операция под ним
-  отказывается `finite::refusal` со счётом по причине `Perspective` (`NonFinite` становится
-  `Refusal`); проективная ветка `FramePainter::transform` с `debug_assert!`; документация
-  `Canvas::transform` указывает на слой `Transform3d`; первый пункт записи `docs/gaps.md` о
-  перспективе в командах холста переписывается под правило отказа при записи.
+  `PlaneMap::of`; холст держит одно поле `ctm_refusal: Option<CtmRefusal>` (`NonFinite`,
+  `Perspective`) вместо `ctm_finite`, и операция под ним отказывается `finite::refusal` со счётом
+  по причине `Perspective` (`NonFinite` стал `Refusal`, `NonFiniteOps` стал `RefusedOps`,
+  `DisplayList::non_finite` стал `DisplayList::refused`); проективная ветка
+  `FramePainter::transform` с `debug_assert!`; документация `Canvas::transform` указывает на слой
+  `Transform3d`; запись `docs/gaps.md` о перспективе в командах холста переписана под правило
+  отказа при записи и названа по тому, что в ней осталось.
+- **Цели:**
+
+  | Цель | Планка | Тест |
+  |---|---|---|
+  | какие команды отказываются | каждая операция под конечной матрицей с перспективной строкой: рисование, `Color` и `Paint` выпадают, клип любого `ClipOp` становится пустым пересечением, `SaveLayer` открывается без границ с прозрачной `SrcOver`; `Save`, `Restore`, `RestoreLayer` остаются и не считаются; после `restore` и при повороте вокруг Y без камеры операция пишется | `a_canvas_op_under_a_perspective_row_is_refused_by_its_kind`, `a_color_fill_under_a_perspective_row_is_refused_by_its_kind`, `a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore`, `a_save_layer_under_a_perspective_row_composites_nothing` |
+  | что видит автор | счёт `DisplayList::refused().perspective`, по одному на отказ, отдельно от `transform` и `geometry`, и одно предупреждение `Canvas::finish` | те же ряды, `a_decoration_refused_under_a_perspective_row_counts_one_refusal`, `refused_ops_count_a_perspective_refusal_in_every_reader` |
+  | что рисуется вместо | ничего на месте операции, остальной кадр рисуется, слой с `Src` не стирает пиксели под собой | `a_canvas_transform_with_a_perspective_row_drops_only_its_draws`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip` |
+
+- **Сделано:** ловушки ниже держатся названными тестами на `HEAD`; ряды
+  `perspective_refusal_contract` в `crates/flui-painting/tests/perspective_refusal.rs`.
 - **До кода:** ловушки чтения ADR-0465; каждая держится названным тестом или комментарием:
   - признак перспективы не липкий, в отличие от `ctm_finite`: тот только гаснет
     (`self.ctm_finite && …`, `canvas/transform.rs:19-60`), а перспектива уходит после
     `camera * camera.inverse()`; признак пересчитывается из матрицы после каждой операции, лежит
     в `CanvasState` (`canvas/state.rs:20,37,67,135`: `save`, `save_layer`, `restore`) и
-    сбрасывается в `take_recording` и `reset` (`canvas.rs:294,379`)
+    сбрасывается в `take_recording` и `reset` (`canvas.rs:294,379`); решено одним полем
+    `ctm_refusal`, которое каждая операция преобразования читает из произведения
     → `a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation`;
   - замена и метка отказанной операции пишутся под `IDENTITY`: `match reason` в `record_parts`
     (`display_list.rs:383-405`) выбирает преобразование для двух причин, у третьей он положил бы
@@ -760,23 +773,28 @@
     → `refused_ops_under_a_perspective_row_are_recorded_under_the_identity`;
   - `SaveLayer` отказывается слоем без границ (`finite.rs:97-110`), и его `RestoreLayer`
     составит весь клип с режимом краски: `Src` или `Clear` над пустым слоем стирает область,
-    чего старый коллапс (границы в точку) не делал; решить, оставляет ли замена режим смешивания,
-    и закрепить, метки `Save`, `Restore`, `RestoreLayer` остаются парами и не считаются
-    → `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`;
+    чего старый коллапс (границы в точку) не делал; решено: под перспективой замена берёт
+    прозрачную `SrcOver` вместо краски слоя, метки `Save`, `Restore`, `RestoreLayer` остаются
+    парами и не считаются
+    → `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip` (движок,
+    чтение пикселей) и `a_save_layer_under_a_perspective_row_composites_nothing` (запись);
   - у нового счёта читатели `NonFiniteOps`: `is_empty` и `saturating_add` (`finite.rs:34-47`,
     `append` и `append_isolated` на `display_list.rs:468,517,542`), `record_into`
     (`canvas.rs:321`), предупреждение `report_finished` (`canvas.rs:344`) и
     `scene3d/scene.rs:274,840`,
     где `list.non_finite().is_empty()` решает «конечна» ли картинка поверхности: список с одним
-    отказом перспективы стал бы неконечным целиком; решить и закрепить
-    → `non_finite_ops_count_a_perspective_refusal_in_every_reader`;
+    отказом перспективы стал бы неконечным целиком; решено: `is_empty`, `append`,
+    `append_isolated`, `record_into` и предупреждение считают каждый отказ, а поверхность читает
+    `RefusedOps::non_finite()`, где перспективы нет
+    → `refused_ops_count_a_perspective_refusal_in_every_reader`;
   - `has_perspective_row` равен `PlaneMap::of` буквально (`record/plane_map.rs:26-60`: `m[3] == 0`,
     `m[7] == 0`, `m[15] > 0`, без эпсилон; `m[2]`, `m[6]`, `m[11]` и `m[15] != 1` аффинны), а не
     трём копиям с эпсилон и `m[15] != 1` (`display_list/command_ops.rs:103`,
     `flui-layer/damage/closure.rs:577`, `painter/layer.rs:38`): они считают границы слоя и
     остаются; остаток `1e-17` после `camera * inverse` тоже перспектива
     → `has_perspective_row_agrees_with_plane_map_over_edge_matrices` (`m[15]` 2, 0, -1; `m[3]`
-    `1e-17`; NaN; `m[11] != 0`; поворот вокруг Y без камеры);
+    `1e-17`; NaN; `m[11] != 0`; поворот вокруг Y без камеры) и
+    `has_perspective_row_reads_the_w_row_of_a_finite_matrix` в `flui-foundation`;
   - клип под камерой заменяется `ClipRect::ZERO` с `Intersect` независимо от `clip_op`
     (`finite.rs:77-86`): для `ClipOp::Difference` «пустая вырезка» читается как «ничего не
     клипует»; оставить, как у коллапса (скрыто всё до `restore`), с сохранённым `clip_behavior`
@@ -793,9 +811,11 @@
   - проективная ветка движка с `debug_assert!` падает на каждом списке, собранном без `Canvas`:
     на тесте `a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
     (`tests/projective_layer_readback.rs:217`) и на любом движковом тесте с такой матрицей;
-    `collapse()` (`painter/projective.rs:44`) остаётся для списка из serde
-    → `a_deserialized_display_list_with_a_perspective_row_still_draws_nothing` (release) и
-    `#[should_panic]` в debug;
+    `collapse()` (`painter/projective.rs:44`) остаётся для списка из serde; проверено: у
+    `DisplayList` нет десериализатора, а `record` у него `pub(crate)`, так что список собирает
+    только холст, и тест вызывает `FramePainter::transform` с такой матрицей напрямую
+    → `a_command_matrix_with_a_perspective_row_stops_a_debug_build_and_draws_nothing_in_release`
+    (`#[should_panic]` в debug, пустой порядок рисования в release);
   - документ `FramePainter::transform` («collapses the transform») и `Canvas::transform` переписаны
     на правило отказа при записи, со ссылкой на `Transform3d` → комментарий у
     `crates/flui-engine/src/painter/projective.rs:FramePainter::transform` и

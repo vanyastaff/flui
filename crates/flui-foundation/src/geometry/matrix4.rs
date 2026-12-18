@@ -564,6 +564,24 @@ impl Matrix4 {
         self.approx_eq_eps(&Self::IDENTITY, epsilon)
     }
 
+    /// Whether this finite matrix has a perspective row: its `w` row reads x
+    /// or y, or its constant is not positive, so the map it makes of the
+    /// `z = 0` plane is projective (ADR-0465 §1).
+    ///
+    /// The test is exact, with no tolerance: a residue of `1e-17` left in the
+    /// `w` row by `camera * camera.inverse()` is a perspective row. The z
+    /// column and the z row (`m[2]`, `m[6]`, `m[8]`..`m[11]`, `m[14]`) do not
+    /// reach the plane, and a positive constant other than 1 divides the map
+    /// uniformly, so neither makes it projective. A matrix with a value that is
+    /// not finite answers `false`: no map of the plane can be read from it.
+    #[must_use]
+    pub fn has_perspective_row(&self) -> bool {
+        let m = &self.m;
+        // Column-major: m[3] and m[7] are the w row's x and y entries, m[15]
+        // its constant.
+        m.iter().all(|value| value.is_finite()) && !(m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0)
+    }
+
     /// This matrix as a pure 2D translation `(dx, dy)`, or `None` if it is
     /// anything else.
     ///

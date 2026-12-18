@@ -234,6 +234,8 @@ mod parley_metrics_oracle;
 mod parley_oracle;
 #[path = "path_geometry.rs"]
 mod path_geometry;
+#[path = "perspective_refusal.rs"]
+mod perspective_refusal;
 #[path = "recording.rs"]
 mod recording;
 #[path = "rich_text_example.rs"]
@@ -688,6 +690,50 @@ fn value_contract() {
             (
                 "a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend",
                 values::a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend,
+            ),
+        ],
+    );
+}
+
+/// An op recorded under a transform with a perspective row is refused by its
+/// kind and counted, and the refusal follows the matrix (ADR-0465 §2).
+#[test]
+fn perspective_refusal_contract() {
+    use perspective_refusal as pr;
+    run_cases(
+        "perspective_refusal",
+        &[
+            (
+                "a_canvas_op_under_a_perspective_row_is_refused_by_its_kind",
+                pr::a_canvas_op_under_a_perspective_row_is_refused_by_its_kind,
+            ),
+            (
+                "a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation",
+                pr::a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation,
+            ),
+            (
+                "refused_ops_under_a_perspective_row_are_recorded_under_the_identity",
+                pr::refused_ops_under_a_perspective_row_are_recorded_under_the_identity,
+            ),
+            (
+                "a_save_layer_under_a_perspective_row_composites_nothing",
+                pr::a_save_layer_under_a_perspective_row_composites_nothing,
+            ),
+            (
+                "a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore",
+                pr::a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore,
+            ),
+            (
+                "a_color_fill_under_a_perspective_row_is_refused_by_its_kind",
+                pr::a_color_fill_under_a_perspective_row_is_refused_by_its_kind,
+            ),
+            (
+                "a_decoration_refused_under_a_perspective_row_counts_one_refusal",
+                pr::a_decoration_refused_under_a_perspective_row_counts_one_refusal,
+            ),
+            (
+                "refused_ops_count_a_perspective_refusal_in_every_reader",
+                pr::refused_ops_count_a_perspective_refusal_in_every_reader,
             ),
         ],
     );

@@ -1,11 +1,14 @@
 //! Canvas transforms. Each method mutates the current matrix, which every
 //! `DrawCommand` records at emission so the engine needs no external state.
 //!
-//! A non-finite factor is accepted here and makes the matrix non-finite: every
-//! op recorded under it is then refused by its kind (ADR-0306 §4) until a
-//! `restore` brings back a finite matrix.
+//! Any factor is accepted here. A non-finite one makes the matrix non-finite,
+//! and every op recorded under it is refused by its kind (ADR-0306 §4) until a
+//! `restore` brings back a finite matrix. A matrix with a perspective row
+//! ([`Matrix4::has_perspective_row`]) refuses the ops recorded under it the
+//! same way (ADR-0465 §2) while it holds one: a later factor can clear the
+//! row, so the refusal is read from each product.
 
-use crate::display_list::matrix_finite;
+use crate::display_list::CtmRefusal;
 use flui_foundation::geometry::Matrix4;
 
 use super::Canvas;
@@ -16,7 +19,7 @@ impl Canvas {
     pub fn translate(&mut self, dx: f64, dy: f64) {
         let translation = Matrix4::translation(dx, dy, 0.0);
         self.transform *= translation;
-        self.ctm_finite = self.ctm_finite && matrix_finite(&self.transform);
+        self.ctm_refusal = CtmRefusal::of(&self.transform);
     }
 
     /// Scales the coordinate system with separate factors for each axis.
@@ -24,7 +27,7 @@ impl Canvas {
     pub fn scale(&mut self, sx: f64, sy: f64) {
         let scaling = Matrix4::scaling(sx, sy, 1.0);
         self.transform *= scaling;
-        self.ctm_finite = self.ctm_finite && matrix_finite(&self.transform);
+        self.ctm_refusal = CtmRefusal::of(&self.transform);
     }
 
     /// Rotates the coordinate system around the origin.
@@ -32,7 +35,7 @@ impl Canvas {
     pub fn rotate(&mut self, radians: f64) {
         let rotation = Matrix4::rotation_z(radians);
         self.transform *= rotation;
-        self.ctm_finite = self.ctm_finite && matrix_finite(&self.transform);
+        self.ctm_refusal = CtmRefusal::of(&self.transform);
     }
 
     /// Skews the coordinate system along the X and Y axes.
@@ -46,7 +49,7 @@ impl Canvas {
             1.0, sy, 0.0, 0.0, sx, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         );
         self.transform *= skew_matrix;
-        self.ctm_finite = self.ctm_finite && matrix_finite(&self.transform);
+        self.ctm_refusal = CtmRefusal::of(&self.transform);
     }
 
     /// Applies a transform to the current coordinate system.
@@ -54,18 +57,30 @@ impl Canvas {
     /// Accepts both `Transform` and `Matrix4` types via the `Into`
     /// trait, allowing for idiomatic Rust usage with the high-level
     /// `Transform` API.
+    ///
+    /// A canvas draws only under an affine map of its plane. While the
+    /// product has a perspective row ([`Matrix4::has_perspective_row`], a
+    /// camera over a turn about X or Y), every op recorded is refused by its
+    /// kind and counted in `DisplayList::refused().perspective`: a draw and a
+    /// colour fill are left out, a clip hides what follows until its scope's
+    /// restore, and a save layer composites nothing (ADR-0465 §2). A subtree
+    /// drawn under a camera is wrapped in a `Transform3d` layer, which draws it
+    /// projected (ADR-0437 §2). A turn about X or Y without a camera has no
+    /// perspective row and records.
     pub fn transform<T: Into<Matrix4>>(&mut self, transform: T) {
         let matrix = transform.into();
         self.transform *= matrix;
-        self.ctm_finite = self.ctm_finite && matrix_finite(&self.transform);
+        self.ctm_refusal = CtmRefusal::of(&self.transform);
     }
 
     /// Sets the transform matrix directly, in place of the one the canvas
     /// had. What is drawn next no longer follows the transform the recording
-    /// started under, which [`Self::placement_used`] reports.
+    /// started under, which [`Self::placement_used`] reports. A matrix with
+    /// a perspective row refuses what is recorded under it, as
+    /// [`Self::transform`] states.
     pub fn set_transform<T: Into<Matrix4>>(&mut self, transform: T) {
         self.transform = transform.into();
-        self.ctm_finite = matrix_finite(&self.transform);
+        self.ctm_refusal = CtmRefusal::of(&self.transform);
         self.placement_used.set(true);
     }
 

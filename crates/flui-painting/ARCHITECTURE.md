@@ -71,7 +71,14 @@ colour, blend mode, and anti-alias flag, while keeping an already-finite paint
 unchanged), and a scope marker under a non-finite
 transform is kept under the
 identity, so every scope stays balanced and the list's extents stay finite.
-`DisplayList::non_finite` counts the refusals, `append` sums them and
+An op under a finite transform with a perspective row
+(`Matrix4::has_perspective_row`) is refused the same way
+([ADR-0465](../../docs/adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+§2), except that its save-layer composites a transparent `SrcOver` paint, so
+no command of a list holds a perspective row; a `Transform3d` layer draws under
+a camera. The canvas keeps one `ctm_refusal` beside its matrix, read from each
+product, since a later factor can clear a perspective row.
+`DisplayList::refused` counts the refusals by reason, `append` sums them and
 `Canvas::finish` warns once when one is not zero. The canvas has no
 finiteness `debug_assert!`, so a release build and the dev profile do the
 same thing; a finite value too large for the engine's `f32` payload stays the

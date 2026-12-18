@@ -25,11 +25,10 @@ impl PlaneMap {
     /// The map `matrix` (column-major, `m[col * 4 + row]`) makes of the plane.
     pub(crate) fn of(matrix: &Matrix4) -> Self {
         let m = &matrix.m;
-        if m.iter().any(|value| !value.is_finite()) {
-            return Self::Affine(*matrix);
-        }
-        // m[3] and m[7] are the w row's x and y entries; m[15] its constant.
-        if m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0 {
+        if !matrix.has_perspective_row() {
+            if m.iter().any(|value| !value.is_finite()) {
+                return Self::Affine(*matrix);
+            }
             let planar = [m[2], m[6], m[8], m[9], m[11], m[14]]
                 .iter()
                 .all(|&value| value == 0.0)
@@ -108,6 +107,46 @@ mod tests {
         let mut camera = Matrix4::identity();
         camera.m[11] = -1.0 / 800.0;
         assert_eq!(PlaneMap::of(&camera), PlaneMap::Affine(Matrix4::identity()));
+    }
+
+    /// `Matrix4::has_perspective_row`, which the canvas refuses by, names
+    /// exactly the matrices this map makes projective (ADR-0465 §1).
+    #[test]
+    fn has_perspective_row_agrees_with_plane_map_over_edge_matrices() {
+        let with = |index: usize, value: f64| {
+            let mut matrix = Matrix4::identity();
+            matrix.m[index] = value;
+            matrix
+        };
+        let mut camera = Matrix4::identity();
+        camera.m[11] = -1.0 / 800.0;
+        let turned = camera * Matrix4::rotation_y(55.0_f64.to_radians());
+        let cancelled = turned
+            * turned
+                .try_inverse()
+                .expect("a camera over a turn is invertible");
+        for (name, matrix) in [
+            ("w constant 2", with(15, 2.0)),
+            ("w constant 0", with(15, 0.0)),
+            ("w constant -1", with(15, -1.0)),
+            ("w row reads x by 1e-17", with(3, 1e-17)),
+            ("NaN in the w row", with(3, f64::NAN)),
+            ("camera row m[11]", camera),
+            ("turn about Y without a camera", Matrix4::rotation_y(1.0)),
+            ("turn about X without a camera", Matrix4::rotation_x(1.0)),
+            ("camera over a turn about Y", turned),
+            ("a camera cancelled by its inverse", cancelled),
+            (
+                "translation and turn",
+                Matrix4::translation(3.0, 4.0, 0.0) * Matrix4::rotation_z(0.3),
+            ),
+        ] {
+            assert_eq!(
+                matrix.has_perspective_row(),
+                matches!(PlaneMap::of(&matrix), PlaneMap::Projective(_)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

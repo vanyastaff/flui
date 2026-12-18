@@ -5,6 +5,9 @@
 - **Superseded-by:** [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) for
   how §3's large payloads are held (beside the op, not boxed, and `Path` not one pointer); §3 below
   states the current rule
+  [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+  for §4's count type and accessor (`RefusedOps`, `DisplayList::refused`, with a third reason for
+  an op under a perspective row); §4 below states the current rule
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask panic-messages` gate only (Confirmation): the rule stands and its reader confirms
   it.
@@ -99,7 +102,7 @@ pub struct DisplayList {
     bounds: Option<Rect<f64>>,
     damage: Option<DamageExtent>,
     volatile: Option<DamageExtent>,
-    non_finite: NonFiniteOps,               // §4
+    refused: RefusedOps,                    // §4
 }
 
 impl DisplayList {
@@ -194,11 +197,12 @@ The largest inline payloads are then `RRect`, `ClipRRect`, `ClipRSuperellipse`, 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct NonFiniteOps {
+pub struct RefusedOps {
     pub transform: usize,                   // ops recorded under a CTM with a non-finite element
     pub geometry: usize,                    // ops holding a non-finite value
+    pub perspective: usize,                 // ops under a CTM with a perspective row (ADR-0465)
 }
-impl DisplayList { pub fn non_finite(&self) -> NonFiniteOps; }
+impl DisplayList { pub fn refused(&self) -> RefusedOps; }
 impl DrawOp { fn is_finite(&self) -> bool; }    // exhaustive, no wildcard
 ```
 
@@ -218,7 +222,7 @@ interns it. A refused op is handled by its kind, in a match with no wildcard:
 | `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
-Each refusal counts in `NonFiniteOps` (saturating), `append` sums the counts, `Canvas::finish` emits
+Each refusal counts in `RefusedOps` (saturating), `append` sums the counts, `Canvas::finish` emits
 one `tracing::warn!` when a count is not zero, and `Inspect` prints them. The canvas's finiteness
 `debug_assert!`s (`crates/flui-painting/src/canvas/transform.rs:12-13`, `:21-22`, `:30`, `:42-43`,
 and the NaN half of `drawing.rs:60-64`) are removed, so a release build and the dev profile CI runs
@@ -310,7 +314,7 @@ code, after the list is complete.
   `ptr::eq` transforms, a translation yields another, and the values are the CTMs),
   `appended_commands_keep_their_transforms`, `a_non_finite_op_is_refused_by_kind` (one row per
   variant and one for a non-finite CTM: a draw is absent, a clip is empty, a save-layer is
-  unbounded, the markers remain, `bounds()` and `damage_extent()` stay finite, and `non_finite()`
+  unbounded, the markers remain, `bounds()` and `damage_extent()` stay finite, and `refused()`
   counts the reason), `a_destructor_that_panics_during_reset_leaves_the_canvas_empty` and
   `a_destructor_that_panics_during_clear_leaves_the_list_empty`.
 - In `flui-engine`: `inline_picture_replay_owns_its_root_clips`
