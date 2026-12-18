@@ -151,7 +151,7 @@ impl FrameErrors {
 
     /// Opens the window of a frame (`DeviceDomain::begin_frame_scope`): as
     /// [`Self::open`], and in a test it records the faults armed for the
-    /// next frame ([`Self::arm`]).
+    /// next frame (`arm`, a test's call).
     pub(crate) fn open_frame(self: &Arc<Self>) -> ErrorWindow {
         let window = self.open();
         #[cfg(test)]

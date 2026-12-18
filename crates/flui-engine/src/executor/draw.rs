@@ -5,7 +5,7 @@
 //! draw that was not shown owes the slot a full repaint, since the screen no longer shows what
 //! the slot last drew, and a draw that unwound, or whose work the device refused, dropped the
 //! painter every slot shares (ADR-0305 §7, ADR-0460 §2). An error's status comes from
-//! [`status_of`](super::verdict::status_of), and a GPU fault that repeats is raised by the
+//! [`status_of`], and a GPU fault that repeats is raised by the
 //! slot's [`FaultStreak`](super::verdict::FaultStreak): its third loses the device. What the
 //! draw's outcome then means (a frame's settlement, the end of the ticks, a lent scene's answer)
 //! is the caller's.

@@ -11,7 +11,7 @@
 //!
 //! The tracker is the one owner of the raster side's debt (ADR-0460 §3): the
 //! plan reads it, a frame takes it out by move as an
-//! [`OwedDamage`](crate::frame::damage::OwedDamage), and a frame that is not
+//! [`OwedDamage`], and a frame that is not
 //! shown gives it back in full.
 //!
 //! The accumulator keeps a [`Region`]: the rects of every publication owed,
