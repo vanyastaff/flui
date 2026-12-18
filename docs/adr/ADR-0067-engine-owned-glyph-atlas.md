@@ -8,19 +8,19 @@ wire are gone.*
 
 - **Status:** Implemented (2026-09-18)
 - **Superseded-by:** [ADR-0122](ADR-0122-validated-glyph-image.md), only the
-  producer/atlas byte-layout validation boundary; other decisions remain in force.
+  producer/atlas byte-layout validation boundary;
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md), only the order a
+  full page makes room in (eviction before growth); other decisions remain in force.
 - **Amended by:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (`GlyphKey` names a font
   blob and face, and the atlas rasterizes through `FontRasterizer` behind `GlyphRasterizer`)
 - **Date:** 2026-09-18
 - **Amended:** 2026-10-11 — original cosmic-text surfaces are identified as historical; ADR-0092 owns current neutral runs and font identity.
 - **Amended:** 2026-11-03 — by
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1: one
-  atlas per `GpuContext` serves every window.
-- **Revised:** 2026-12-17. The growth rule: a full page evicts the slots that aged out, else
-  grows, and at the device limit evicts any slot the current frame has not used, where it evicted
-  every such slot before growing; with one atlas serving every window, that rule made two windows
-  that overflow a page together evict each other's glyphs on every frame (ADR-0305 §1 weighs the
-  options).
+  atlas per `GpuContext` serves every window, and the frame a slot is stamped with is a queue
+  submission: the counter advances once per submission, and a slot used at or after the start of
+  the oldest shown window's latest frame is immune from eviction. Eviction before growth and the
+  growth rule are unchanged.
 - **Deciders:** @vanyastaff
 - **Original scope (2026-09-18):** `flui_painting::{TextLayout::placed_glyphs, SharedFontSystem::rasterize, GlyphKey, PlacedGlyph, GlyphImage}`;
   `flui_engine::{resources::glyph_atlas, record::batches::text, GlyphInstance, DrawSegment::glyph_batch, Phase::Glyph}`.
@@ -108,14 +108,12 @@ outside shaping and without that font lock; it does not restore the old ambient 
 - `GlyphAtlas`: two pages — `R8Unorm` coverage masks, `Rgba8Unorm` colour
   bitmaps — packed by `etagere`'s bucketed shelf allocator, keyed by
   `GlyphKey` in an `FxHashMap`. A slot is stamped with the frame it was last
-  used in, and `end_frame` advances the counter once per frame of any slot
-  the atlas serves (ADR-0305 §1). A page with no room for a new glyph evicts,
-  oldest first, the slots no frame used in the last `AGE_OUT_FRAMES` (128)
-  frames; if that makes no room, the page grows (doubling to the device
-  limit), its texels copied from its CPU copy to the positions they hold; at
-  the limit it evicts, oldest first, any slot the current frame has not used,
-  and drops the glyph for the frame only when the current frame's own glyphs
-  fill the page. A page shrinks only when memory pressure resets the atlas.
+  used in; on a full page every slot not used this frame is evicted, and
+  only then does the page grow (doubling to the device limit), its texels
+  copied from its CPU copy to the positions they hold. `end_frame` advances the
+  counter once per presented frame. The order a full page makes room in is superseded by
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md): the page grows first, and only at
+  the device limit evicts the least recently used slots an earlier frame drew.
 - `DrawBatcher::draw_paragraph` records a `GlyphInstance` per inked glyph
   into `DrawSegment::glyph_batch` under the active scissor run, the SDF clip
   (`active_clip` interned into `ClipTable`), matching every other instanced
@@ -170,10 +168,6 @@ outside shaping and without that font lock; it does not restore the old ambient 
   rasterise every frame it paints; the atlas exists so a glyph is
   rasterised once per (face, size, subpixel bin) for the life of the
   process.
-- **Evict every slot the current frame has not used before growing.** A page
-  grows only for one frame's glyphs, but two windows sharing the atlas whose
-  glyphs overflow a page together evict each other's on every frame; ADR-0305
-  §1 weighs this and the other rules for making room.
 - **A separate glyph pass always.** Simpler flush; measured as the 25%
   regression.
 

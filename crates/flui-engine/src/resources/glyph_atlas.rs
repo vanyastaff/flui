@@ -42,17 +42,18 @@
 //!
 //! Eviction happens only at the limit, so windows that share a page below it
 //! never evict each other's glyphs, and the recordings they keep survive the
-//! other windows' frames (an eviction sets [`GlyphAtlas::take_slots_lost`],
-//! which retires every kept recording). Step 3 can evict every slot it may
-//! and still find no rectangle for the glyph, when the freed rectangles are
-//! scattered: the glyph is dropped and the evictions stand. The current
-//! frame's slots are never evicted: one painter records one frame at a time,
-//! and an instance it recorded names its slot's texels until the frame
-//! submits. An earlier frame's slot may be: the upload into its texels is
-//! written at the next submit, after every submission that read them, in
-//! queue order. A page keeps the size it reached until memory pressure resets
-//! the atlas ([`GlyphAtlas::reset`]); at 4096 a mask page holds 16 MiB and a
-//! colour page 64 MiB on the GPU, each with a CPU shadow of the same size.
+//! other windows' frames: an eviction is reported by
+//! [`GlyphAtlas::take_slots_lost`], and the painter then retires every kept
+//! recording. Step 3 can evict every slot it may and still find no rectangle
+//! for the glyph, when the freed rectangles are scattered: the glyph is
+//! dropped and the evictions stand. The current frame's slots are never
+//! evicted: one painter records one frame at a time, and an instance it
+//! recorded names its slot's texels until the frame submits. An earlier
+//! frame's slot may be: the upload into its texels is written at the next
+//! submit, after every submission that read them, in queue order. A page
+//! keeps the size it reached until memory pressure resets the atlas
+//! ([`GlyphAtlas::reset`]); at 4096 a mask page holds 16 MiB and a colour page
+//! 64 MiB on the GPU, each with a CPU shadow of the same size.
 
 use std::sync::Arc;
 
@@ -445,15 +446,14 @@ impl Page {
         }
     }
 
-    /// Evicts slots on this page from the head of its `O(1)` recency queue
-    /// (`last_used` ascending, oldest frames first), stopping as soon as
-    /// `wanted` allocates or the oldest remaining node was used in frame
-    /// `older_than` or later. Returns `(allocation, evicted_count,
-    /// inspected_nodes)`.
+    /// Evicts unused slots on this page from the head of its `O(1)` recency
+    /// queue (`last_used` ascending, oldest frames first), stopping as soon as
+    /// `wanted` allocates or every remaining node was used in `frame`.
+    /// Returns `(allocation, evicted_count, inspected_nodes)`.
     fn evict_lru_until_allocated<K: Copy + Eq + std::hash::Hash>(
         &mut self,
         arena: &mut NodeArena<K>,
-        older_than: u64,
+        frame: u64,
         wanted: etagere::Size,
     ) -> (Option<etagere::Allocation>, usize, usize) {
         let mut evicted = 0usize;
@@ -463,7 +463,7 @@ impl Page {
                 .as_ref()
                 .expect("BUG: live page lru_head")
                 .last_used;
-            if last_used >= older_than {
+            if last_used >= frame {
                 break;
             }
             probes += 1;
@@ -847,10 +847,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             i32::try_from(image.width() + 2 * pad).ok()?,
             i32::try_from(image.height() + 2 * pad).ok()?,
         );
-        #[cfg(all(test, feature = "testing"))]
-        {
-            self.last_eviction_probes = 0;
-        }
         loop {
             #[cfg(test)]
             if self.held_full {
@@ -872,7 +868,21 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             }
             // At the device limit every slot an earlier frame drew may go:
             // only the current frame's are still named by unsubmitted work.
-            if let Some(allocation) = self.evict_until_allocated(color_page, self.frame, wanted) {
+            let (lru_alloc, evicted, probes) =
+                page.evict_lru_until_allocated(&mut self.arena, self.frame, wanted);
+            #[cfg(all(test, feature = "testing"))]
+            {
+                self.last_eviction_probes = probes;
+            }
+            let _ = probes;
+            if evicted > 0 {
+                self.slots_lost = true;
+            }
+            #[cfg(test)]
+            {
+                self.churn.evictions += evicted as u64;
+            }
+            if let Some(allocation) = lru_alloc {
                 return Some((allocation, pad));
             }
             break;
@@ -890,32 +900,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         // this glyph is not to be kept.
         self.slot_log.dropped |= self.slot_log.active;
         None
-    }
-
-    /// Evicts the page's slots last used before frame `older_than`, oldest
-    /// first, until `wanted` fits; `None` when it still does not.
-    fn evict_until_allocated(
-        &mut self,
-        color_page: bool,
-        older_than: u64,
-        wanted: etagere::Size,
-    ) -> Option<etagere::Allocation> {
-        let page = page_mut(&mut self.mask, &mut self.color, color_page);
-        let (allocation, evicted, probes) =
-            page.evict_lru_until_allocated(&mut self.arena, older_than, wanted);
-        #[cfg(all(test, feature = "testing"))]
-        {
-            self.last_eviction_probes += probes;
-        }
-        let _ = probes;
-        if evicted > 0 {
-            self.slots_lost = true;
-        }
-        #[cfg(test)]
-        {
-            self.churn.evictions += evicted as u64;
-        }
-        allocation
     }
 
     /// The misses, evictions, grows and closed frames since the atlas was

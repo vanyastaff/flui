@@ -2,10 +2,6 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-17. §1's glyph atlas rule: a full page evicts what aged out, else grows,
-  and at the device limit evicts the least recently used glyph, after a read found that keeping
-  each shown slot's latest frame shrinks to a partial frame's damage and drops glyphs at the
-  limit; the submission stamp the first text named was never built.
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -34,6 +30,9 @@
   for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
   second format and the keyed variants, where a worker's panic lands, what a device rebuild
   orders, and when the pipeline cache is saved).
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
+  for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
+  glyph page makes room, and which glyphs a frame may evict); the image cache keeps the clause.
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -41,7 +40,7 @@
   `SurfaceFactory`, and the instance's display is the platform's connection);
   [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md) (the rebuild is
   the context's, once per context); [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (one atlas
-  per context, its glyphs aged by the frames of every slot); [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
+  per context, aged by queue submission); [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
   decision 4 (the per-window frame latency is the slot's setting)
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (the scene state a frame carries, which a coalesced frame folds);
@@ -110,9 +109,6 @@ what does each failure cost?
 3. One `GpuContext` shared by a raster thread per window, its caches behind locks.
 4. Option 2, inline on every platform, with a raster thread only once a measurement asks for one.
 5. A raster contract in `flui-layer` with a wgpu and a CPU backend (ADR-0087 §1 and §2).
-
-§1's rule for making room in the shared glyph atlas weighs options of its own, after these five
-([How the shared glyph atlas makes room](#how-the-shared-glyph-atlas-makes-room-1)).
 
 ## Decision
 
@@ -209,25 +205,15 @@ pub struct GpuContext {
   lost device's data is not saved, and a rebuild starts a cold cache on the new device. This is
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
-- **One glyph atlas serves every slot, and a glyph ages by the frames of all of them.** The atlas
-  stamps a glyph with the frame that last used it, and the counter advances once per frame of any
-  slot, each pass of a frame that presents twice included. A page that has no room for a new
-  glyph evicts, oldest first, the glyphs no frame used in the last `AGE_OUT_FRAMES` (128) frames;
-  if that does not make room, the page grows; at the device limit it evicts, oldest first, any
-  glyph the current frame has not used, and the glyph is dropped for the frame only when the
-  current frame's own glyphs fill the page (ADR-0067). The current frame's glyphs are never
-  evicted: one painter records one frame at a time, so they are the only glyphs that unsubmitted
-  work names, and an upload into an evicted glyph's texels reaches the GPU after every submission
-  that read them, in queue order. Two windows whose glyphs overflow a page together and fit apart
-  therefore grow it once and stop evicting each other; a window that does not draw keeps its
-  glyphs until they age out and rasterizes them once if it draws them again; a page shrinks only
-  when memory pressure resets the atlas. The bar the threshold holds: an idle window beside one
-  window drawing at 120 Hz keeps its glyphs for one second (128 frames), and up to 128 slots that
-  draw in turn never evict each other's glyphs. `GlyphChurn` counts the misses, evictions, grows
-  and frames that hold it. The image cache keeps a rule of its own: over its byte budget, at the
-  end of each frame, it evicts the largest images that frame did not draw
-  (`TextureCache::evict_over_budget`), so one window's frame can evict an image another window
-  drew a frame earlier, which that window uploads again.
+- **An atlas entry ages by queue submission.** The glyph atlas and the image cache stamp an entry
+  with the submission that last used it; the counter advances once per `queue.submit`, and an
+  entry used at or after the start of the oldest shown slot's latest frame is immune from
+  eviction. Work recorded and not yet submitted therefore never loses an entry, every shown
+  window keeps its working set, and an upload into an evicted region reaches the GPU after every
+  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged. For the glyph
+  atlas this clause is superseded by [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md): a full glyph page grows
+  before it evicts, and only at the device limit evicts the least recently used glyphs an earlier
+  frame drew.
 
 §2. **The owner makes surfaces through a factory over the context's instance, and the instance's
 display is the platform's connection.**
@@ -787,12 +773,7 @@ the facade. Every production use of `with_backend` becomes:
     `a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold`,
     `a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter`,
     `a_saved_pipeline_cache_seeds_the_next_context`
-    and `a_device_rebuild_restarts_the_pipeline_cache_cold`;
-  - the shared glyph atlas (§1, ADR-0067), in `gpu_context/shared_glyph_atlas_tests.rs`:
-    `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
-    `an_idle_windows_glyphs_stay_through_the_other_windows_partial_frames_until_they_age_out`,
-    `at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`
-    and `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`.
+    and `a_device_rebuild_restarts_the_pipeline_cache_cold`.
 - Tests to be added through the public API, without a GPU, in `flui-engine`'s `tests/` against
   the testing backend: `a_full_lifecycle_queue_returns_the_command`,
   `a_stale_slot_id_is_refused_after_detach`,
@@ -923,57 +904,6 @@ the facade. Every production use of `with_backend` becomes:
   user the code has; the narrow CPU oracles already check the rules that need one.
 - Bad, because moving the contract to `flui-layer` served only the optional move ADR-0091 §6 made
   conditional on it, which this decision withdraws.
-
-### How the shared glyph atlas makes room (§1)
-
-One atlas serves every slot, and its frame counter advances with each slot's frame. A page full of
-two windows' glyphs needs a rule that keeps both windows' glyphs while they fit, gives room to the
-window that draws, and does not grow the page with glyphs no window draws any more. FLUI draws on
-damage, so a window's ordinary frame is partial and reaches only the glyphs inside its damage, and
-a window that shows a still page draws nothing at all. Skia's atlas, shared by every surface of a
-context, is the prior art: `DrawAtlas::addRect` fills its pages, activates a new page up to its
-maximum, and only then evicts the least recently used plot no work of the current flush uses;
-`DrawAtlas::compact` deactivates a page whose plots went unused for `kPlotRecentlyUsedCount` (32)
-flushes, and counts an atlas unused for `kAtlasRecentlyUsedCount` (128) flushes as idle
-(`src/gpu/graphite/DrawAtlas.cpp` at skia@c496445d, lines 231 to 300 and 330 to 473).
-
-- **Evict what aged out, else grow, and at the device limit evict the least recently used glyph
-  (chosen).** Good, because two windows whose glyphs fit a page apart grow it once and then evict
-  nothing, whatever their frames' damage, with no state per window. Good, because a page grows
-  only for glyphs drawn in the last 128 frames: a window scrolling through new glyphs evicts those
-  it drew earlier than that before the page grows toward the limit. Good, because at the limit
-  the drawing frame takes the room it needs from older glyphs, so text goes missing only when one
-  frame's own glyphs overflow the largest page. Bad, because a window idle for more than 128 frames
-  of other windows loses its glyphs to the next frame that needs room, and rasterizes them again
-  when it next draws them. Bad, because a page grown for a burst stays at its size until memory
-  pressure resets the atlas, where Skia's `compact` shrinks it.
-- **Evict every glyph the current frame has not used before growing** (ADR-0067's rule before this
-  one). Good, because a page grows only for the glyphs one frame draws. Bad, because two windows
-  whose glyphs overflow a page together evict each other's glyphs on every frame, and each window
-  rasterizes its glyphs again on every frame.
-- **Grow first, and evict the least recently used glyph only at the device limit** (Skia's
-  `addRect` alone). Good, because no glyph is rasterized twice below the limit. Bad, because a page
-  grows with every glyph any frame has drawn, to the limit (16 MiB for masks, 64 MiB for colour),
-  where the glyphs the windows still draw fit a fraction of it, and without Skia's `compact` the
-  page never comes back down.
-- **A stamp floor: every glyph used at or after the start of the oldest shown slot's latest
-  frame is immune.** Good, because it needs no state per window. Bad, because a shown window that
-  does not draw freezes the floor, every glyph any window draws after it stays immune, and the
-  other window's pages grow to the limit and then drop its glyphs until the idle window draws.
-- **The stamp floor, with the immune glyphs evicted once a page is at its limit.** Good, because
-  no glyph is dropped for another window's immunity. Bad, because the idle window still grows
-  every page to its limit.
-- **Each shown slot keeps the glyphs its latest submitted frame drew, listed per slot.** Good,
-  because a glyph a window stopped drawing is evictable from that window's next frame. Bad,
-  because a partial frame lists only the glyphs inside its damage, so the list shrinks to the
-  damaged region and the rest of what the window shows is evicted. Bad, because at the page limit
-  the other windows' immune lists make the drawing window drop its own glyphs. Bad, because each
-  frame of each window stamps every glyph on every other shown window's list, a cost that grows
-  with all the windows' glyphs whether or not the page is full. Bad, because "shown" has no single
-  owner: an offscreen slot counts as always shown, an occluded window as never, and a window whose
-  surface was released still as shown. Bad, because a frame that presents twice closes two atlas
-  frames, so the list it keeps is matched to the wrong frame, and a font-source switch replaces the
-  atlas under the lists, which then name nodes of an atlas that no longer exists.
 
 ## Migration
 
