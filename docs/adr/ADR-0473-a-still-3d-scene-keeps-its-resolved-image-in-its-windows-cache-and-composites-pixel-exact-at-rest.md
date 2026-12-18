@@ -1,6 +1,6 @@
 # ADR-0473: A still 3D scene keeps its resolved image in its window's cache, and composites pixel-exact at rest
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Implemented (2026-12-18)
 - **Date:** 2026-12-17
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (a scene is prepared on an encode worker, or in place by the walk),

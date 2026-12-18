@@ -120,14 +120,15 @@ Each charge has one class:
 - **Pinned:** what the open frame reads, the layer textures the pool lends it, and what every
   frame binds, the glyph atlas's pages at their first size.
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
-  pages' growth past their first size, colour LUTs, 3D meshes.
+  pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
+  window keeps (ADR-0473).
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the layer texture
   pool's idle textures, the early-Z depth attachments, the 3D scenes' attachments.
 - **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
   through the painter's ledger when it makes them, and the offscreen slots' targets. ADR-0464's
   single retained image is not built yet; when it is, it is the one image of this class.
 
-`flui_foundation::MemoryHolderKind` names the thirteen holders, and each count and charge names
+`flui_foundation::MemoryHolderKind` names the fourteen holders, and each count and charge names
 one. The device domain counts prepared objects and admits submissions; it counts no bytes, so a
 retained target is charged once, to `RetainedImages`. A frame's `DrawItem` metadata and the
 segment pool are CPU scratch, outside the ledger, and released under `Critical`

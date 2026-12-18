@@ -73,7 +73,7 @@
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | в работе: заряд, порядок по такту и страницы атласа построены в T13; остались поколения §3 вместо эпохи | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
-| T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
+| T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), реализован | сделана (`scene3d/kept.rs`, `gpu_context/scene_images.rs`; модуль `gpu_context/scene_image_tests.rs`, `tests/scene3d_composite_readback.rs`, строка `content_hash_follows_equality_and_every_builder`) | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
 | T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | сделана (`subpixelShape`, `bandCoverage` в `include/sdf.wgsl`, `band_sides_stay_apart` в `bands.rs`; тесты `tests/thin_shape_coverage.rs`, `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`, модуль `painter/tests/thin_early_z.rs`) | нет |
@@ -118,7 +118,7 @@
 | 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
 | 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись предложена | REPLACE (путь приложения) | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md) |
-| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | E: запись предложена | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
+| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | G: код и тесты на ветке `engine/kept-scene3d` | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
 
 ### Матрица 2027 года
 
@@ -1968,11 +1968,12 @@
 
 ### T44. 3D в 2D-кадре: удержанная сцена, точное составление
 
+- **Статус:** сделана.
 - **Что:** код ADR-0473: `Scene3d::content_hash`, ключ `SceneImageKey` (содержимое, логический и
   пиксельный размер, формат), поиск в `prepare_scene3d`, приём на втором рендере подряд, кэш
-  образов у слота окна держателем `Holder::SceneImages` в классе кэша книги ADR-0461; осевая
-  сцена в покое на целых пикселях с `FilterMode::Nearest`; поле `SpatialOp::opacity` удалено;
-  оба места зажима считаются в `scene3d_viewports_clamped`.
+  образов у слота окна держателем `MemoryHolderKind::SceneImages` в классе кэша книги ADR-0461;
+  осевая сцена в покое на целых пикселях с `FilterMode::Nearest`; поле `SpatialOp::opacity`
+  удалено; оба места зажима считаются в `scene3d_viewports_clamped`.
 - **До кода:** ловушки чтения ADR-0473; каждая держится названным тестом или комментарием:
   - частичный кадр, чьё повреждение не достаёт сцены, её не обходит; образ не освобождается
     в таком кадре → `a_still_scene_runs_no_pass_under_overlapping_damage`;
@@ -1988,6 +1989,18 @@
     сравнение `PartialEq` при попадании → `an_equal_rebuilt_scene_hits`.
 - **Проверка:** тесты раздела подтверждения ADR-0473; строка `design.md` направления 24 о прямом
   пути переписана на эту запись.
+- **Доказательство:** модуль `gpu_context/scene_image_tests.rs`:
+  `a_still_scene_runs_no_pass_on_a_track_frame`,
+  `a_still_scene_runs_no_pass_under_overlapping_damage`, `an_equal_rebuilt_scene_hits`,
+  `a_changed_camera_renders_again`, `a_new_logical_size_renders_again`,
+  `an_orbiting_scene_is_never_admitted`, `a_failed_frame_keys_nothing` (и сцена с пропущенным
+  материалом), `a_scene_with_a_display_list_surface_is_never_kept`,
+  `two_windows_keep_their_own_images`, `a_budget_eviction_renders_the_scene_again`,
+  `a_clamped_scene_is_counted_each_frame_and_warned_once`; считывание
+  `tests/scene3d_composite_readback.rs`: `an_axis_aligned_scene_composites_pixel_exact_at_rest`,
+  `a_moving_scene_composites_linear`; строка `content_hash_follows_equality_and_every_builder` в
+  `flui-painting/tests/scene3d_contract.rs`. Каждый тест падает, когда его строка возвращена к
+  прежней. Комментарий у выдачи образа: `SceneImages::look_up` и `SceneImage::give_back`.
 
 ### T45. Одно покрытие полупрозрачного штриха
 
