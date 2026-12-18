@@ -165,8 +165,7 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
 }
 
 #[test]
-fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_isolates_and_epoch_syncs()
- {
+fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_isolates() {
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::{
         paint::Paint,
@@ -219,11 +218,13 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         .load_image(&fresh_standalone)
         .expect("upload fresh standalone");
     painter.texture_cache_mut().mark_atlas_full();
-    let epoch = painter.texture_cache_mut().bind_group_epoch();
     painter.end_frame_memory();
-    assert_eq!(
-        painter.texture_cache_mut().bind_group_epoch(),
-        epoch,
+    assert!(
+        [&fresh_icon, &fresh_standalone]
+            .into_iter()
+            .all(|image| painter
+                .texture_cache_mut()
+                .textures_contains_test(&TextureKey::from_image(image))),
         "uploads of the current draw survive both repack_atlas and the budget"
     );
     painter.reclaim(MemoryPressureLevel::Moderate);
@@ -334,11 +335,11 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     painter.begin_draw();
     painter.end_frame_memory();
 
-    // 4. `FramePainter::memory_pass` syncs `GpuReplay`'s cached standalone bind groups
-    //    immediately when `TextureCache::bind_group_epoch` advances, even if no later frame draws images.
+    // 4. `FramePainter::memory_pass` drops `GpuReplay`'s cached standalone bind group
+    //    as soon as it evicts the texture, even if no later frame draws images.
     let (target, view) = crate::tests::support::create_sampleable_target(
         &device,
-        "epoch sync target",
+        "evicted binding target",
         64,
         64,
         wgpu::TextureFormat::Rgba8Unorm,

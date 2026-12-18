@@ -28,8 +28,13 @@
 //! The cache is a cache-class holder of the memory ledger (ADR-0461): its
 //! standalone textures at their bytes (eight a pixel for `Rgba16Float`) and
 //! its atlas pages at theirs. The ledger's one order evicts the textures no
-//! draw used longest, and an eviction advances the bind-group epoch, so a
-//! bind group never keeps an evicted texture alive.
+//! draw used longest. Each entry and each atlas page carries the
+//! [`Generation`] of its placement (ADR-0461 §3): a recording that names an
+//! entry splices only while the entry holds the generation it drew
+//! ([`TextureCache::retain`]), a draw binds only that generation's texture
+//! ([`TextureCache::get_at`]), and the replay drops the bindings of what
+//! went ([`TextureCache::is_placed`]), so a bind group never keeps an
+//! evicted texture alive.
 
 use std::sync::Arc;
 
@@ -43,6 +48,7 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
+use super::generation::{Generation, GenerationMint};
 use super::image_range::ImageRangeBinding;
 use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use super::mipmap::GpuMipmapGenerator;
@@ -143,12 +149,20 @@ impl TextureKey {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AtlasSlotRef {
     pub page: usize,
+    /// The generation of the page's texture: a page made after another went
+    /// at the same index answers a new one.
+    pub page_generation: Generation,
     pub image_id: crate::resources::atlas::AtlasImageId,
 }
 
 #[derive(Debug)]
 pub(crate) struct CachedTexture {
     pub view: TextureView,
+    /// This placement of the image's texels (ADR-0461 §3): an image evicted
+    /// and uploaded again, or repacked into another atlas slot, answers a new
+    /// one, so a recording or a binding made against the old placement is
+    /// never taken for it.
+    pub generation: Generation,
     /// The draw that last uploaded or drew it.
     pub last_used: DrawTick,
     pub size_bytes: u64,
@@ -175,9 +189,11 @@ impl CachedTexture {
         size_bytes: usize,
         mip_count: u32,
         hardware_sampled: bool,
+        generation: Generation,
     ) -> Self {
         Self {
             view,
+            generation,
             last_used: DrawTick::default(),
             size_bytes: size_bytes as u64,
             uv_rect: None,
@@ -200,14 +216,15 @@ impl CachedTexture {
 
     fn new_atlas(
         atlas_view: TextureView,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         uv_rect: [f32; 4],
         slot: AtlasSlotRef,
+        generation: Generation,
     ) -> Self {
         let size_bytes = u64::from(width) * u64::from(height) * 4;
         Self {
             view: atlas_view,
+            generation,
             last_used: DrawTick::default(),
             size_bytes,
             uv_rect: Some(uv_rect),
@@ -224,9 +241,11 @@ impl CachedTexture {
         self.atlas_slot.is_some()
     }
 
+    /// The generation of the atlas page that holds the texture; `None` for a
+    /// texture of its own.
     #[must_use]
-    pub(crate) fn atlas_page(&self) -> Option<usize> {
-        self.atlas_slot.map(|s| s.page)
+    pub(crate) fn atlas_page(&self) -> Option<Generation> {
+        self.atlas_slot.map(|s| s.page_generation)
     }
 
     fn record_use(&mut self, now: DrawTick) {
@@ -338,7 +357,11 @@ pub(crate) struct TextureCache {
     dropped: DroppedBytes,
     atlas_pages: Vec<crate::resources::atlas::TextureAtlas>,
     atlas_full: bool,
-    bind_group_epoch: u64,
+    /// The generations of the entries and atlas pages the cache places.
+    generations: GenerationMint,
+    /// Whether an entry or an atlas page went since
+    /// [`Self::take_placements_gone`] last read it.
+    placements_gone: bool,
     mip_generator: Option<GpuMipmapGenerator>,
     pending_mipmaps: Vec<(wgpu::Texture, u32)>,
     /// Mip chains encoded since the cache was built: one per chained texture.
@@ -383,7 +406,8 @@ impl TextureCache {
             dropped: DroppedBytes::default(),
             atlas_pages: Vec::new(),
             atlas_full: false,
-            bind_group_epoch: 0,
+            generations: GenerationMint::default(),
+            placements_gone: false,
             mip_generator,
             pending_mipmaps: Vec::new(),
             mip_chains_encoded: 0,
@@ -428,9 +452,33 @@ impl TextureCache {
         }
     }
 
-    #[inline]
-    pub(crate) fn bind_group_epoch(&self) -> u64 {
-        self.bind_group_epoch
+    /// The generation of the next placement, or the refusal of a cache whose
+    /// generations are spent.
+    fn next_generation(&self) -> Result<Generation, String> {
+        self.generations
+            .next()
+            .ok_or_else(|| "the texture cache placed its last generation".to_string())
+    }
+
+    /// Whether an entry or an atlas page went since the last call, which
+    /// clears it: the bindings over what went are then to be dropped.
+    pub(crate) fn take_placements_gone(&mut self) -> bool {
+        std::mem::take(&mut self.placements_gone)
+    }
+
+    /// Whether the entry that holds `key`'s texture is still the placement
+    /// `generation` names.
+    pub(crate) fn is_placed(&self, key: &TextureKey, generation: Generation) -> bool {
+        self.textures
+            .get(key.entry().as_ref())
+            .is_some_and(|cached| cached.generation == generation)
+    }
+
+    /// Whether an atlas page of generation `page` is still one of the cache's.
+    pub(crate) fn holds_page(&self, page: Generation) -> bool {
+        self.atlas_pages
+            .iter()
+            .any(|atlas| atlas.generation() == page)
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -495,6 +543,7 @@ impl TextureCache {
             ));
         };
         self.cache_misses += 1;
+        let generation = self.next_generation().map_err(TextureLoadError::Invalid)?;
         let tiles::UploadedTiles { grid, size_bytes } =
             TileGrid::upload(&self.device, &self.queue, image, bytes, self.max_side)
                 .map_err(TextureLoadError::Invalid)?;
@@ -502,7 +551,7 @@ impl TextureCache {
             .view(0)
             .cloned()
             .expect("BUG: a non-empty image has at least one tile");
-        let mut cached = CachedTexture::new_standalone(first, size_bytes, 1, false);
+        let mut cached = CachedTexture::new_standalone(first, size_bytes, 1, false, generation);
         cached.tiles = Some(Box::new(grid));
         cached.record_use(self.now);
         Ok(self.textures.entry(key).or_insert(cached))
@@ -709,6 +758,8 @@ impl TextureCache {
             Entry::Vacant(entry) => {
                 self.cache_misses += 1;
                 let queue = &self.queue;
+                let spent = || "the texture cache placed its last generation".to_string();
+                let generation = self.generations.next().ok_or_else(spent)?;
 
                 if crate::resources::atlas::fits_in_atlas(width, height) {
                     let mut packed: Option<(
@@ -729,6 +780,7 @@ impl TextureCache {
                             crate::resources::atlas::ATLAS_DEFAULT_SIZE,
                             crate::resources::atlas::ATLAS_DEFAULT_SIZE,
                             IMAGE_TEXTURE_FORMAT,
+                            self.generations.next().ok_or_else(spent)?,
                         );
                         if let Some((image_id, rect)) = new_page.allocate(width, height) {
                             packed = Some((page_idx, image_id, rect));
@@ -745,13 +797,14 @@ impl TextureCache {
                         let atlas_view = atlas.shared_view();
                         let mut cached_texture = CachedTexture::new_atlas(
                             atlas_view,
-                            width,
-                            height,
+                            (width, height),
                             uv_rect,
                             AtlasSlotRef {
                                 page: page_idx,
+                                page_generation: atlas.generation(),
                                 image_id,
                             },
+                            generation,
                         );
                         cached_texture.record_use(self.now);
                         return Ok(entry.insert(cached_texture));
@@ -797,7 +850,8 @@ impl TextureCache {
                 );
 
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let mut cached = CachedTexture::new_standalone(view, expected_size, 1, false);
+                let mut cached =
+                    CachedTexture::new_standalone(view, expected_size, 1, false, generation);
                 cached.record_use(self.now);
                 Ok(entry.insert(cached))
             }
@@ -821,6 +875,7 @@ impl TextureCache {
             other => return Err(format!("no texture format uploads {other:?} pixels")),
         };
         let expected_size = self.validate_extent(width, height, data.len(), pixels)?;
+        let generation = self.next_generation()?;
         let mip_count = if mip_chain {
             width.max(height).ilog2() + 1
         } else {
@@ -883,6 +938,7 @@ impl TextureCache {
             size_bytes,
             mip_count,
             mip_count > 1,
+            generation,
         ))
     }
 
@@ -904,6 +960,7 @@ impl TextureCache {
                 "KTX2 dimensions exceed the texture side".to_string(),
             ));
         }
+        let generation = self.next_generation().map_err(TextureLoadError::Invalid)?;
 
         let native_format = ktx2_native_format(ktx2, self.device.features());
 
@@ -970,6 +1027,7 @@ impl TextureCache {
                 total_bytes,
                 mip_count,
                 true,
+                generation,
             ));
         }
 
@@ -1035,6 +1093,7 @@ impl TextureCache {
             total_bytes,
             mip_count,
             mip_count > 1,
+            generation,
         ))
     }
 
@@ -1051,16 +1110,55 @@ impl TextureCache {
         Ok(rgba)
     }
 
-    /// The entry that holds `id`'s texture: for a tile, its image's entry,
-    /// whose [`CachedTexture::tile_view`] gives the tile.
+    /// The entry that holds `id`'s texture at whatever placement, marked used
+    /// by the current draw, for a test that reads it.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
-        if let Some(cached) = self.textures.get_mut(id.entry().as_ref()) {
-            cached.record_use(self.now);
-            self.cache_hits += 1;
-            Some(cached)
-        } else {
-            None
-        }
+        let cached = self.textures.get_mut(id.entry().as_ref())?;
+        cached.record_use(self.now);
+        Some(cached)
+    }
+
+    /// The entry that holds `id`'s texture while it is still the placement
+    /// `generation` names, marked used by the current draw: for a tile, its
+    /// image's entry, whose [`CachedTexture::tile_view`] gives the tile. A
+    /// draw recorded against another placement gets nothing, so it never
+    /// samples texels its UV rectangle does not name.
+    pub(crate) fn get_at(
+        &mut self,
+        id: &TextureKey,
+        generation: Generation,
+    ) -> Option<&CachedTexture> {
+        let cached = self
+            .textures
+            .get_mut(id.entry().as_ref())
+            .filter(|cached| cached.generation == generation)?;
+        cached.record_use(self.now);
+        self.cache_hits += 1;
+        Some(cached)
+    }
+
+    /// Marks used by the current draw the entry of every image a kept
+    /// recording draws, as drawing them does, so no eviction before the
+    /// frame's replay takes one. `false` when one of them is gone or placed
+    /// again since: the recording names texels the entry no longer holds and
+    /// is recorded again (ADR-0461 §3).
+    pub(crate) fn retain<'a>(
+        &mut self,
+        placements: impl IntoIterator<Item = (&'a TextureKey, Generation)>,
+    ) -> bool {
+        let now = self.now;
+        placements.into_iter().all(|(key, generation)| {
+            let Some(cached) = self
+                .textures
+                .get_mut(key.entry().as_ref())
+                .filter(|cached| cached.generation == generation)
+            else {
+                return false;
+            };
+            cached.record_use(now);
+            true
+        })
     }
 
     /// The bytes the cache holds: its standalone textures and its atlas pages.
@@ -1122,15 +1220,10 @@ impl TextureCache {
             self.pending_mipmaps.clear();
             self.pending_mipmaps.shrink_to_fit();
         }
-        if removed_any {
-            self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
-        }
+        self.placements_gone |= removed_any;
         let bytes = held.saturating_sub(self.memory_bytes());
         self.dropped.add(MemoryClass::Cache, bytes);
-        Evicted {
-            bytes,
-            invalidates: removed_any,
-        }
+        Evicted { bytes }
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1144,7 +1237,7 @@ impl TextureCache {
             page.deallocate(slot.image_id);
             self.atlas_full = false;
         }
-        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
+        self.placements_gone = true;
         true
     }
 
@@ -1161,8 +1254,8 @@ impl TextureCache {
     }
 
     /// Frees the atlas slots of the entries the current draw did not use once
-    /// an image found every page full; answers whether it freed any, which
-    /// advances the bind-group epoch.
+    /// an image found every page full; answers whether it freed any. An image
+    /// it freed is placed again under a new generation when it is next drawn.
     pub(crate) fn repack_atlas(&mut self) -> bool {
         if !self.atlas_full {
             return false;
@@ -1196,7 +1289,7 @@ impl TextureCache {
             }
         }
         self.atlas_full = false;
-        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
+        self.placements_gone = true;
         true
     }
 

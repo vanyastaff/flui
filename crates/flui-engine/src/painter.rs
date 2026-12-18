@@ -1231,14 +1231,6 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// Advances the resource epoch when the glyph atlas freed a slot since
-    /// the last look: a key placed again may sit at other texels.
-    fn sync_resource_epoch(&mut self) {
-        if self.glyph_atlas.take_slots_lost() {
-            self.recording_cache.advance_epoch();
-        }
-    }
-
     /// Whether a paragraph recorded now leaves out the glyphs outside the
     /// active scissor: not while a chunk is captured, whose recording holds
     /// every glyph and is culled at each splice (ADR-0306 §2).
@@ -1251,14 +1243,16 @@ impl FramePainter {
     }
 
     /// Opens `chunk` at the current state: splices its kept recording when
-    /// one matches and `reads` allows it, and otherwise answers that its
-    /// commands are to be recorded, with the entry [`Self::end_chunk`] keeps
-    /// the recording under when the chunk can be kept at all: no external
-    /// texture, a finite planar transform in range, a live resource epoch,
-    /// and a key drawn on enough frames to be admitted ([`Admission`]), outside
-    /// a mesh surface, whose subtree records anew each time it is walked. The
-    /// scissor and SDF clip it is entered under are not in the key: a
-    /// recording takes the entry's at the splice (ADR-0306 §2).
+    /// one matches, `reads` allows it and every glyph and image it names is
+    /// still placed at the generation it drew (ADR-0461 §3), and otherwise
+    /// answers that its commands are to be recorded, with the entry
+    /// [`Self::end_chunk`] keeps the recording under when the chunk can be
+    /// kept at all: no external texture, a finite planar transform in range,
+    /// a live resource epoch, and a key drawn on enough frames to be admitted
+    /// ([`Admission`]), outside a mesh surface, whose subtree records anew
+    /// each time it is walked. The scissor and SDF clip it is entered under
+    /// are not in the key: a recording takes the entry's at the splice
+    /// (ADR-0306 §2).
     ///
     /// [`Admission`]: crate::record::cache::Admission
     pub(crate) fn begin_chunk(
@@ -1278,7 +1272,6 @@ impl FramePainter {
         {
             return ChunkStart::Record(None);
         }
-        self.sync_resource_epoch();
         let ctm = self.state.ctm();
         let (Some(epoch), Some((raster, origin))) =
             (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
@@ -1292,9 +1285,15 @@ impl FramePainter {
             epoch,
         };
         if let Some(recording) = self.recording_cache.get(&key) {
-            // Its glyphs stay placed for the rest of the frame, as drawing
-            // them would keep them; one evicted since means a miss.
-            if self.glyph_atlas.retain(recording.glyph_keys()) {
+            // Its glyphs and images stay placed for the rest of the frame, as
+            // drawing them would keep them; one evicted or placed again since
+            // means a miss, and the recording is made again.
+            if self.glyph_atlas.retain(recording.glyph_placements())
+                && self
+                    .resources
+                    .texture_cache_mut()
+                    .retain(recording.image_placements())
+            {
                 let active_clip = self.state.active_clip();
                 if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
                     // `recording` borrows the cache, so the target is built
@@ -1340,18 +1339,19 @@ impl FramePainter {
     /// Closes the chunk `entry` opened once its commands are recorded, and
     /// keeps the recording when it completed and stayed one fragment of the
     /// segment: no clip of its own, no draw item or layer, no refusal, every
-    /// glyph it asked for placed, and the resources it names unchanged since
-    /// it began. `origin` is where the chunk was drawn, which files the
-    /// recording under its slot and node.
+    /// glyph it asked for placed, and the painter's resources the same as a
+    /// whole since it began. The recording holds the generation of each glyph
+    /// and image it placed. `origin` is where the chunk was drawn, which
+    /// files the recording under its slot and node.
     pub(crate) fn end_chunk(
         &mut self,
         entry: &ChunkEntry,
         origin: Option<crate::record::cache::ChunkOrigin<'_>>,
     ) {
         self.capturing = false;
-        let glyph_keys = self.glyph_atlas.take_slot_log();
+        let glyph_placements = self.glyph_atlas.take_slot_log();
         let clip_opened = self.state.take_clip_opened();
-        let Some(glyph_keys) = glyph_keys else {
+        let Some(glyph_placements) = glyph_placements else {
             return;
         };
         if clip_opened
@@ -1361,14 +1361,15 @@ impl FramePainter {
         {
             return;
         }
-        self.sync_resource_epoch();
         if self.recording_cache.epoch() != Some(entry.key.epoch) {
             return;
         }
-        if let Some(recording) =
-            self.current_segment
-                .capture_since(&entry.mark, entry.clip, entry.origin, glyph_keys)
-        {
+        if let Some(recording) = self.current_segment.capture_since(
+            &entry.mark,
+            entry.clip,
+            entry.origin,
+            glyph_placements,
+        ) {
             self.recording_cache.insert_at(entry.key, origin, recording);
         }
     }

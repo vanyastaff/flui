@@ -467,10 +467,8 @@ impl MemoryHolder for BufferPool {
         if class != MemoryClass::Transient {
             return Evicted::default();
         }
-        let bytes = self.evict(before, need);
         Evicted {
-            bytes,
-            invalidates: false,
+            bytes: self.evict(before, need),
         }
     }
 }

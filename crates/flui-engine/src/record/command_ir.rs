@@ -22,7 +22,7 @@ use crate::{
         SweepGradientInstance, TextureInstance,
     },
     record::vertex::Vertex,
-    resources::texture_cache::TextureKey,
+    resources::{generation::Generation, texture_cache::TextureKey},
 };
 
 mod filter;
@@ -240,6 +240,10 @@ pub(crate) struct SavedLayer {
 #[derive(Debug, Clone)]
 pub(crate) struct CachedImageDraw {
     pub(crate) key: TextureKey,
+    /// The placement of the texture the instance's UV rectangle names: the
+    /// replay binds only that placement, and a kept recording splices only
+    /// while the texture cache still holds it (ADR-0461 §3).
+    pub(crate) generation: Generation,
     pub(crate) instance: TextureInstance,
     pub(crate) scissor: ScissorRect,
     pub(crate) mode: flui_painting::paint::BlendMode,

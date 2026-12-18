@@ -13,6 +13,8 @@ use crate::record::instancing::{
 use crate::record::pixel_shift::{GridExtent, PixelOrigin};
 use crate::record::state_stack::ResolvedClip;
 use crate::record::vertex::Vertex;
+use crate::resources::generation::Generation;
+use crate::resources::texture_cache::TextureKey;
 
 /// An arena's length where a chunk began, and the extent of its last
 /// element, which the chunk's first draw may have grown in place: a region's
@@ -93,8 +95,9 @@ pub(crate) struct ChunkRecording {
     /// The whole device pixels the chunk was recorded at, which every device
     /// position it holds is relative to.
     pub(super) origin: PixelOrigin,
-    /// The glyphs the recording placed, which a replay keeps placed.
-    pub(super) glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
+    /// The glyphs the recording placed, each with the generation of its
+    /// placement, which a splice checks and keeps placed (ADR-0461 §3).
+    pub(super) glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
     /// What the glyphs it holds on the device grid cover, which a splice
     /// tests against the entry scissor before it tests each glyph; `None`
     /// when it holds none.
@@ -103,8 +106,17 @@ pub(crate) struct ChunkRecording {
 }
 
 impl ChunkRecording {
-    pub(crate) fn glyph_keys(&self) -> &[flui_painting::glyphs::GlyphKey] {
-        &self.glyph_keys
+    /// The glyphs the recording placed, at the generation of each placement.
+    pub(crate) fn glyph_placements(&self) -> &[(flui_painting::glyphs::GlyphKey, Generation)] {
+        &self.glyph_placements
+    }
+
+    /// The image of each draw the recording holds, at the generation of the
+    /// texture its UV rectangle names.
+    pub(crate) fn image_placements(&self) -> impl Iterator<Item = (&TextureKey, Generation)> {
+        self.cached_images
+            .iter()
+            .map(|draw| (&draw.key, draw.generation))
     }
 }
 
@@ -394,15 +406,15 @@ impl DrawSegment {
     }
 
     /// What was appended since `mark`, recorded under `clip` at `origin` and
-    /// placing `glyph_keys`; `None` when it cannot be replayed alone: an arena
-    /// below its mark (the segment was replaced) or an external image (its
-    /// allocation is leased at recording).
+    /// placing `glyph_placements`; `None` when it cannot be replayed alone: an
+    /// arena below its mark (the segment was replaced) or an external image
+    /// (its allocation is leased at recording).
     pub(crate) fn capture_since(
         &self,
         mark: &SegmentMark,
         clip: ResolvedClip,
         origin: PixelOrigin,
-        glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
+        glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
     ) -> Option<ChunkRecording> {
         let Self {
             budget: _,
@@ -597,7 +609,7 @@ impl DrawSegment {
             runs: captured_runs,
             clip,
             origin,
-            glyph_keys,
+            glyph_placements,
             glyph_extent: None,
             bytes: 0,
         };
@@ -704,7 +716,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         runs,
         clip: _,
         origin: _,
-        glyph_keys,
+        glyph_placements,
         glyph_extent: _,
         bytes: _,
     } = recording;
@@ -735,7 +747,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(sweep_gradient_runs)
         + held(cached_images)
         + held(runs)
-        + held(glyph_keys)
+        + held(glyph_placements)
 }
 
 /// The bytes `values` holds on the heap.
@@ -775,7 +787,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         runs,
         clip: _,
         origin: _,
-        glyph_keys,
+        glyph_placements,
         glyph_extent: _,
         bytes: _,
     } = recording;
@@ -805,7 +817,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     sweep_gradient_runs.shrink_to_fit();
     cached_images.shrink_to_fit();
     runs.shrink_to_fit();
-    glyph_keys.shrink_to_fit();
+    glyph_placements.shrink_to_fit();
 }
 
 #[cfg(test)]

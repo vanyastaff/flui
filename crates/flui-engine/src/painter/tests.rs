@@ -23,6 +23,7 @@ mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
+mod texture_generations;
 mod textured_vertices;
 mod thin_early_z;
 mod vertex_alpha;
@@ -4434,13 +4435,11 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
 
 /// An image the ledger evicts takes its bind group with it in the same
 /// pass, so no binding keeps the evicted texture alive until the next frame
-/// that draws an image, and the recordings that sampled it go with the
-/// recording epoch.
+/// that draws an image. The recording that sampled it stays kept, under the
+/// same epoch: its splice checks the generations it holds (ADR-0461 §3).
 ///
-/// Red-check: drop the bind-group epoch sync from
-/// `FramePainter::follow_eviction` and the evicted image's binding stays;
-/// drop `follow_invalidation` from the eviction order and the recording
-/// epoch stays.
+/// Red-check: drop the purge from `FramePainter::follow_eviction` and the
+/// evicted image's binding stays.
 #[test]
 fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     use crate::resources::texture_cache::TextureKey;
@@ -4504,10 +4503,10 @@ fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     painter.begin_draw();
     painter.memory_mut().set_explicit_budget(Some(0));
     painter.memory_pass();
-    assert_ne!(
+    assert_eq!(
         painter.recording_cache.epoch(),
         recorded_at,
-        "the evicted texels advance the recording epoch"
+        "an eviction leaves the recording epoch, so other recordings stay"
     );
     let cache = painter.texture_cache_mut();
     assert!(!cache.textures_contains_test(&TextureKey::from_image(&standalone)));
