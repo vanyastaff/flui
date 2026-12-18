@@ -61,7 +61,7 @@
 | T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
 | T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), принят | сделана: `Image::content`, формат пикселей это `Image::pixels` из T10 (`Rgba8` у KTX2); проверка в разделе задачи | нет |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
-| T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
+| T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `AppHandle::device_report`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_the_adapter_and_limits_it_was_granted`, `the_handle_reports_the_device_the_windows_draw_on`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
 | T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), предложен | не начата | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
@@ -1333,6 +1333,35 @@
   порядок бэкендов не меняется, это отчёт и тип ошибки внутри одного крейта и его фасада.
 - **Проверка:** тест выбора устройства с урезанными лимитами адаптера сообщает урезанные поля;
   тест на lavapipe сообщает `Software`; таблица отказов по каждому варианту `BackendRefusal`.
+- **Сделано:** `device::DeviceReport` (бэкенд, имя адаптера, `AdapterKind` с `Unknown` для
+  `DeviceType::Other`, который отдают WebGPU браузера и многие драйверы GL, и `LimitReduction`
+  на каждое поле). Бэкенд берётся у ответившего адаптера: попытка аппаратного Direct3D 12, на
+  которую ответил WARP, отчитывается `Dx12Warp`. `GpuContext::device_report` читает адаптер
+  контекста, так что после пересборки отчёт называет новый адаптер, и отдаёт `None`, пока
+  устройство потеряно; `None` и у устройства без попытки бэкенда (вне экрана, пробник no-op
+  набора `testing`). Исполнитель читает `RasterBackend::device_report` при каждом сдвиге
+  здоровья устройства и после установки нового в запись, которую читает `DeviceReportReader`
+  с любого потока; хост кладёт его при размещении исполнителя и снимает при выводе,
+  `AppHandle::device_report` отдаёт приложению (`DeviceReport`, `AdapterKind`, `LimitReduction`
+  выходят через `flui-app` и фасад). Лимиты устройства и отчёт считает одна функция
+  `adapter::negotiated_limits`; `required_limits` удалена. Пробник пишет в `gpu_probe` отчёт
+  `GpuDevice::report` отданного устройства; `gpu_device_installed` пишется после завершения
+  установки. `BackendFailure::reason` стал `BackendRefusal`, текст wgpu в `detail`; шаг отказа
+  ставит место ошибки в `probe::answer`.
+  Тесты: `device::report::tests::the_report_names_each_limit_the_adapter_lowered` (точный набор
+  полей и размер текстуры 2D), `the_report_names_the_backend_and_limits_of_the_adapter_that_answered`,
+  `a_report_reads_as_its_backend_adapter_kind_and_every_lowered_limit`,
+  `the_adapter_kind_follows_the_driver_and_the_software_attempt`,
+  `device::probe::tests::the_probed_device_reports_the_adapter_and_limits_it_was_granted`
+  (`GpuContext::probe` над `testing::NoDisplay`; в шаге GPU CI с `FLUI_REQUIRE_GPU` на lavapipe
+  падает, а не пропускается), `warp_reports_a_software_adapter` (только Windows),
+  `gpu_context::tests::the_device_report_is_withdrawn_while_the_device_is_lost` (до потери,
+  потеря, усыновление с паникующим подписчиком), `engine_it`
+  `executor::the_device_report_follows_the_device_the_executor_draws_on`, `flui-app`
+  `runner_close::the_handle_reports_the_device_the_windows_draw_on`,
+  `each_backend_refusal_reaches_the_host_with_wgpus_words`,
+  `a_backend_is_refused_at_the_step_that_failed`. `DeviceRefused` из `probe::answer` тест не
+  вызывает: адаптер не отказывает в лимитах и возможностях, урезанных по нему самому.
 
 ### T33. Устойчивость золотых кадров
 

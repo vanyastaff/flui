@@ -1491,6 +1491,51 @@ fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
     (context, crate::SurfaceFactory::new(instance, display))
 }
 
+/// A probed context reports its device, none while that device is lost, and
+/// the adopted device once the install is committed: a subscriber that
+/// panics on the install's log leaves a context that renders on it.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn the_device_report_is_withdrawn_while_the_device_is_lost() {
+    use crate::{
+        device::{GpuBackend, backend::Family},
+        executor::RasterBackend,
+        gpu_context::DeviceRecipe,
+        tests::support::PanickingSubscriber,
+    };
+
+    let (mut context, _factory) = noop_context();
+    assert_eq!(
+        context.device_report(),
+        None,
+        "no backend attempt chose an offscreen context's device"
+    );
+    let [vulkan, _] = Family::Vulkan.order() else {
+        panic!("Linux tries Vulkan, then GL");
+    };
+    context.recipe = DeviceRecipe::Probed(*vulkan);
+    let report = context.device_report().expect("a probed device reports");
+    assert_eq!(report.backend, GpuBackend::Vulkan);
+    assert_eq!(report.adapter, context.adapter.get_info().name);
+
+    context.lose_device();
+    assert_eq!(context.device_report(), None, "no device draws while lost");
+
+    let display: std::sync::Arc<dyn flui_platform::DisplayConnection> =
+        std::sync::Arc::new(crate::testing::FakeDisplay);
+    let mut probe = crate::testing::noop_probe(display);
+    probe.device.recipe = DeviceRecipe::Probed(*vulkan);
+    let adopted = tracing::subscriber::with_default(PanickingSubscriber, || {
+        flui_foundation::panic::catch(|| context.adopt(probe.device))
+    });
+    assert!(adopted.is_err(), "the subscriber heard of the install");
+    assert!(
+        !RasterBackend::is_device_lost(&context),
+        "the install was committed before its log"
+    );
+    assert_eq!(context.device_report(), Some(report));
+}
+
 /// A no-op context holding one scripted window of `size`, whose surface
 /// offers BGRA8 in sRGB and Display P3 with `usages` and is asked for a wide gamut, and a
 /// Display P3 display's colour: on that display the window's frames draw in

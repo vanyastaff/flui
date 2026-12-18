@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice},
+    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice, report::DeviceReport},
     error::{Error, Result},
     executor::{DeviceRequestId, DeviceWaker, SlotId},
     frame::painter_reports::PainterReports,
@@ -26,6 +26,15 @@ pub(crate) enum DeviceRecipe {
 }
 
 impl DeviceRecipe {
+    /// The report of a device this recipe asked `adapter` for: `None` for an
+    /// offscreen device, which no backend attempt chose.
+    pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
+        match self {
+            Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
+            Self::Offscreen(_) => None,
+        }
+    }
+
     /// An adapter on `instance` that presents to `surface` when one is named,
     /// and its device.
     pub(super) async fn request(
@@ -349,7 +358,20 @@ impl GpuContext {
             self.warm_slot(id);
         }
         let slots = &self.slots;
-        self.refusals.take(|id| slots.get(id).is_some())
+        let refused = self.refusals.take(|id| slots.get(id).is_some());
+        // Logged once the install is committed: a subscriber is code the
+        // context does not own, and one that panics here leaves a context
+        // that renders. A rebuild asks the same backend again, which may
+        // answer with another adapter than the lost device's.
+        if let Some(report) = self.device_report() {
+            tracing::info!(
+                target: "flui.gpu",
+                event = "gpu_device_installed",
+                %report,
+                "GPU device installed"
+            );
+        }
+        refused
     }
 }
 

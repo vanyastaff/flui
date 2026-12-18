@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::ThreadLink;
-use super::{RasterFactory, RasterHost};
+use super::{DeviceReports, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
 use flui_foundation::PresentationAddress;
@@ -46,6 +46,9 @@ pub(crate) struct SharedRasterHost {
     /// the window goes.
     #[cfg(not(target_arch = "wasm32"))]
     link: Rc<RefCell<ThreadLink>>,
+    /// The report of the device the host's executor draws on, shared with
+    /// the host, which places and retires the executor.
+    device_reports: DeviceReports,
 }
 
 impl Default for SharedRasterHost {
@@ -119,11 +122,25 @@ impl SharedRasterHost {
         Self::placed_on(factory, placement)
     }
 
+    /// Where the application's handle reads the device this host's executor
+    /// draws on, for as long as the host serves the loop.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "only the desktop loop has an application handle to ask"
+        )
+    )]
+    pub(crate) fn device_reports(&self) -> DeviceReports {
+        self.device_reports.clone()
+    }
+
     fn placed_on(factory: RasterFactory, placement: RasterPlacement) -> Self {
         let host = RasterHost::new(factory, placement);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::clone(&host.link),
+            device_reports: host.device_reports.clone(),
             host: Rc::new(RefCell::new(host)),
             deferred: Rc::default(),
             placement,
