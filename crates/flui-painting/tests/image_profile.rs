@@ -3,15 +3,15 @@
 //! within sRGB stays RGBA8, a refused profile decodes as sRGB and says so once, and
 //! the float copy is bounded at its own depth before it is allocated.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use flui_foundation::testing::heap::largest_allocation_during;
 use flui_painting::paint::{
     Image, ImageDataError, ImageDecodeError, ImagePixels, MAX_DECODED_IMAGE_BYTES,
 };
 use flui_painting::styling::Color;
 use image::ImageEncoder as _;
+
+use crate::painting_warnings::warnings_during;
+use crate::png_chunks;
 
 /// `pixels` encoded as a PNG carrying `profile` in its `iCCP` chunk.
 fn png_tagged(pixels: &image::RgbaImage, profile: Vec<u8>) -> Vec<u8> {
@@ -236,12 +236,8 @@ pub(crate) fn a_grey_profile_converts_at_decode() {
     encoder
         .write_image(&[128, 128], 2, 1, image::ExtendedColorType::L8)
         .expect("a grey image encodes as PNG");
-    let warnings = Arc::new(PaintingWarnings::default());
-    let decoded = tracing::subscriber::with_default(Arc::clone(&warnings), || {
-        tracing::callsite::rebuild_interest_cache();
-        Image::decode(&png)
-    })
-    .expect("the PNG decodes");
+    let (warnings, decoded) = warnings_during(|| Image::decode(&png));
+    let decoded = decoded.expect("the PNG decodes");
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
     for pixel in decoded.data().as_chunks::<4>().0 {
         assert!(
@@ -249,25 +245,51 @@ pub(crate) fn a_grey_profile_converts_at_decode() {
             "{pixel:?}"
         );
     }
-    assert_eq!(
-        warnings.refusals.load(Ordering::Relaxed),
-        0,
-        "a grey profile is not refused"
+    assert!(
+        warnings.is_empty(),
+        "a grey profile is not refused: {warnings:?}"
     );
 }
 
-/// `Image`'s serde form carries its pixel format: an `Rgba16Float` image round-trips
-/// as itself, and a form written before the format was carried reads as RGBA8.
+/// `Image`'s serde form carries its pixel format and range: an `Rgba16Float` HDR
+/// image and a gain-mapped one round-trip as themselves, a map larger than its base
+/// is refused, and a form written before the format was carried reads as RGBA8.
 #[cfg(feature = "serde")]
 pub(crate) fn an_image_serde_form_carries_its_pixels() {
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, ImageRange,
+    };
+
     let half_white: Vec<u8> = [0x00, 0x3C].repeat(4 * 2);
     let wide = Image::try_from_pixels(2, 1, half_white, ImagePixels::Rgba16Float)
-        .expect("finite half floats");
+        .expect("finite half floats")
+        .try_with_range(ImageRange::Hdr)
+        .expect("an HDR image has no map");
     let json = serde_json::to_string(&wide).expect("an image serializes");
     let back: Image = serde_json::from_str(&json).expect("an image deserializes");
     assert_eq!(back.pixels(), ImagePixels::Rgba16Float);
+    assert_eq!(back.range(), &ImageRange::Hdr);
     assert_eq!(back.data(), wide.data());
     assert_eq!((back.width(), back.height()), (2, 1));
+
+    let map =
+        GainMapPixels::try_new(2, 1, GainMapChannels::One, vec![10, 250]).expect("two samples");
+    let range = ImageRange::GainMapped(
+        GainMap::try_new(map, GainMapMetadata::new(0.0, 1.5)).expect("metadata in range"),
+    );
+    let mapped = Image::from_rgba8(2, 1, vec![9; 8])
+        .try_with_range(range.clone())
+        .expect("the map fits its base");
+    let json = serde_json::to_value(&mapped).expect("an image serializes");
+    let back: Image = serde_json::from_value(json.clone()).expect("an image deserializes");
+    assert_eq!(back.range(), &range);
+    let mut larger = json;
+    larger["width"] = serde_json::json!(1);
+    larger["data"] = serde_json::json!([9, 9, 9, 9]);
+    assert!(
+        serde_json::from_value::<Image>(larger).is_err(),
+        "a map larger than its base is refused"
+    );
 
     let narrow = Image::from_rgba8(1, 1, vec![1, 2, 3, 4]);
     let mut value = serde_json::to_value(&narrow).expect("an image serializes");
@@ -281,51 +303,11 @@ pub(crate) fn an_image_serde_form_carries_its_pixels() {
     assert_eq!(older.data(), [1, 2, 3, 4]);
 }
 
-/// Counts the warnings on `flui.painting`, and those named `image_profile_refused`.
-#[derive(Default)]
-struct PaintingWarnings {
-    warnings: AtomicUsize,
-    refusals: AtomicUsize,
-}
-
-impl tracing::Subscriber for PaintingWarnings {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() == "flui.painting" && *metadata.level() == tracing::Level::WARN
-    }
-
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        /// Whether the event's message is `image_profile_refused`.
-        struct Refusal(bool);
-        impl tracing::field::Visit for Refusal {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}") == "image_profile_refused";
-                }
-            }
-        }
-        let mut refusal = Refusal(false);
-        event.record(&mut refusal);
-        self.warnings.fetch_add(1, Ordering::Relaxed);
-        if refusal.0 {
-            self.refusals.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    fn enter(&self, _span: &tracing::span::Id) {}
-
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
 /// A profile over 1 MiB and a profile `moxcms` cannot read decode as sRGB, the bytes
-/// unconverted, and each decode says so once on `flui.painting`.
+/// unconverted, and each decode says so once on `flui.painting`. A profile that
+/// inflates far past 1 MiB stops inflating there: its decode asks for no block much
+/// over twice the bound, where inflating under the decode's limit would ask for all
+/// 8 MiB.
 pub(crate) fn a_refused_profile_decodes_as_srgb() {
     let pixels = image::RgbaImage::from_fn(3, 2, |x, y| {
         image::Rgba([
@@ -339,23 +321,28 @@ pub(crate) fn a_refused_profile_decodes_as_srgb() {
     let mut oversize = display_p3_profile();
     oversize.resize(1024 * 1024 + 1, 0);
     let malformed = b"not an ICC profile, just forty bytes of it".to_vec();
-    for (what, profile) in [("over 1 MiB", oversize), ("malformed", malformed)] {
-        let warnings = Arc::new(PaintingWarnings::default());
-        let decoded = tracing::subscriber::with_default(Arc::clone(&warnings), || {
-            // Interest cached by an earlier dispatcher would hide this one.
-            tracing::callsite::rebuild_interest_cache();
-            Image::decode(&png_tagged(&pixels, profile))
-        })
-        .expect("a refused profile still decodes");
+    // 8 MiB of profile that the PNG encoder deflates to about 8 KiB.
+    let mut inflating = display_p3_profile();
+    inflating.resize(8 * 1024 * 1024, 0);
+    for (what, profile) in [
+        ("over 1 MiB", oversize),
+        ("malformed", malformed),
+        ("inflating to 8 MiB", inflating),
+    ] {
+        let png = png_tagged(&pixels, profile);
+        let (warnings, (largest, decoded)) =
+            warnings_during(|| largest_allocation_during(|| Image::decode(&png)));
+        let decoded = decoded.expect("a refused profile still decodes");
         assert_eq!(decoded.pixels(), ImagePixels::Rgba8, "{what}");
         assert_eq!(decoded.data(), pixels.as_raw().as_slice(), "{what}");
         assert_eq!(
-            (
-                warnings.warnings.load(Ordering::Relaxed),
-                warnings.refusals.load(Ordering::Relaxed),
-            ),
-            (1, 1),
+            warnings,
+            ["image_profile_refused"],
             "{what}: one warning, image_profile_refused"
+        );
+        assert!(
+            largest <= 2 * 1024 * 1024 + 64 * 1024,
+            "{what}: the profile stops inflating at its bound, asking for {largest} bytes"
         );
     }
 }
@@ -363,72 +350,12 @@ pub(crate) fn a_refused_profile_decodes_as_srgb() {
 /// `pixels` rows of `width` pixels in one colour, as a 1-bit palette PNG carrying
 /// `profile`, written with stored deflate blocks so a large image stays a few MiB.
 fn palette_png(width: u32, height: u32, colour: [u8; 3], profile: &[u8]) -> Vec<u8> {
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc = !0_u32;
-        for &byte in bytes {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 {
-                    (crc >> 1) ^ 0xEDB8_8320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        !crc
-    }
-    /// `data` as a zlib stream of stored deflate blocks.
-    fn stored_zlib(data: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x78, 0x01];
-        let mut blocks = data.chunks(65_535).peekable();
-        if blocks.peek().is_none() {
-            out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
-        }
-        while let Some(block) = blocks.next() {
-            out.push(u8::from(blocks.peek().is_none()));
-            let len = u16::try_from(block.len()).expect("a stored block holds at most 65535 bytes");
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&(!len).to_le_bytes());
-            out.extend_from_slice(block);
-        }
-        let (mut a, mut b) = (1_u32, 0_u32);
-        for &byte in data {
-            a = (a + u32::from(byte)) % 65_521;
-            b = (b + a) % 65_521;
-        }
-        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
-        out
-    }
-    fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
-        png.extend_from_slice(
-            &u32::try_from(body.len())
-                .expect("a chunk fits u32")
-                .to_be_bytes(),
-        );
-        let start = png.len();
-        png.extend_from_slice(kind);
-        png.extend_from_slice(body);
-        let crc = crc32(&png[start..]);
-        png.extend_from_slice(&crc.to_be_bytes());
-    }
-
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut header = Vec::new();
-    header.extend_from_slice(&width.to_be_bytes());
-    header.extend_from_slice(&height.to_be_bytes());
-    // One bit a pixel, palette colour, deflate, adaptive filtering, no interlace.
-    header.extend_from_slice(&[1, 3, 0, 0, 0]);
-    chunk(&mut png, b"IHDR", &header);
-    let mut iccp = b"profile\0\0".to_vec();
-    iccp.extend_from_slice(&stored_zlib(profile));
-    chunk(&mut png, b"iCCP", &iccp);
-    chunk(&mut png, b"PLTE", &colour);
-    // Each row: filter type 0, then `width` bits of palette index 0.
-    let row = 1 + (width as usize).div_ceil(8);
-    let rows = vec![0_u8; row * height as usize];
-    chunk(&mut png, b"IDAT", &stored_zlib(&rows));
-    chunk(&mut png, b"IEND", &[]);
-    png
+    png_chunks::palette_png(
+        width,
+        height,
+        colour,
+        &[(b"iCCP", png_chunks::iccp(profile).as_slice())],
+    )
 }
 
 /// An image its profile makes wider than sRGB is bounded as its `Rgba16Float` copy,

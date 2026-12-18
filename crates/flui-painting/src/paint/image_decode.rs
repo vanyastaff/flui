@@ -3,7 +3,12 @@
 //! size bounded before any pixel is decoded.
 
 use super::image::Image;
-use super::image_profile::{SourcePixels, WorkingConversion};
+use super::image_gain_map::{attach as attach_gain_map, is_jpeg};
+use super::image_hdr::{Cicp, HdrConversion};
+use super::image_png::{DecodedPng, is_png};
+use super::image_profile::{
+    SourcePixels, WorkingConversion, cicp_profile, parse_profile, profile_cicp,
+};
 use super::image_request::DecodedImage;
 use super::ktx2::{KTX2_MAGIC, Ktx2Image};
 
@@ -115,11 +120,10 @@ impl Image {
         bytes: &[u8],
         size_for: impl FnOnce((u32, u32)) -> (u32, u32),
     ) -> Result<DecodedImage, ImageDecodeError> {
-        // The formats this build decodes are PNG, JPEG and GIF through `image`, and
-        // KTX2. A profile is read through `image`, which gives a PNG's `iCCP` and a
-        // JPEG's APP2 ICC profile but no PNG `cICP` chunk, so a PNG tagged by `cICP`
-        // alone decodes as sRGB until PNG decodes through `png` itself (ADR-0477
-        // §1). AVIF, HEIF and JPEG XL have no decoder in the build (docs/gaps.md,
+        // The formats this build decodes are PNG through `png`, which gives its
+        // `cICP` and `iCCP`; JPEG and GIF through `image`, which gives a JPEG's APP2
+        // ICC profile, a JPEG's gain map read beside it (`image_gain_map`); and
+        // KTX2. AVIF, HEIF and JPEG XL have no decoder in the build (docs/gaps.md,
         // "No HDR, wide gamut or colour management").
         if let Some(image) = decode_ktx2(bytes) {
             let pixels = image?;
@@ -133,7 +137,11 @@ impl Image {
                 source_size,
             });
         }
-        let Decoded { image, profile } = decode_full(bytes)?;
+        let Decoded {
+            image,
+            profile,
+            cicp,
+        } = decode_full(bytes)?;
         let source_size = (image.width(), image.height());
         let (width, height) = size_for(source_size);
         let target = (
@@ -141,10 +149,10 @@ impl Image {
             height.clamp(1, source_size.1.max(1)),
         );
         let reduced = target != source_size;
-        let pixels = if let Some(conversion) = WorkingConversion::of(profile) {
-            // A 16-bit source converts from its own depth when it keeps its
-            // size and its RGBA copy fits the limit; a reduced one converts
-            // from the RGBA8 reduction.
+        // A 16-bit source converts from its own depth when it keeps its size and its
+        // RGBA copy fits the limit; a reduced one converts from the RGBA8 reduction,
+        // which for a PQ or HLG source quantizes its curve to 8 bits.
+        let source = |image: image::DynamicImage| -> Result<SourcePixels, ImageDecodeError> {
             let sixteen_bit = matches!(
                 image.color(),
                 image::ColorType::L16
@@ -156,17 +164,32 @@ impl Image {
                 .checked_mul(u64::from(source_size.1))
                 .and_then(|pixels| pixels.checked_mul(8))
                 .unwrap_or(u64::MAX);
-            let source = if sixteen_bit && !reduced && rgba16_bytes <= MAX_DECODED_IMAGE_BYTES {
-                SourcePixels::Rgba16(image.into_rgba16())
-            } else {
-                SourcePixels::Rgba8(rgba8_at(image, target, reduced)?)
-            };
-            conversion.convert(&source, MAX_DECODED_IMAGE_BYTES)?
+            Ok(
+                if sixteen_bit && !reduced && rgba16_bytes <= MAX_DECODED_IMAGE_BYTES {
+                    SourcePixels::Rgba16(image.into_rgba16())
+                } else {
+                    SourcePixels::Rgba8(rgba8_at(image, target, reduced)?)
+                },
+            )
+        };
+        let pixels = match SourceColour::of(cicp, profile.as_deref()) {
+            SourceColour::Hdr(conversion) => {
+                conversion.convert(&source(image)?, MAX_DECODED_IMAGE_BYTES)?
+            }
+            SourceColour::Profile(conversion) => {
+                conversion.convert(&source(image)?, MAX_DECODED_IMAGE_BYTES)?
+            }
+            SourceColour::Srgb => {
+                let rgba = rgba8_at(image, target, reduced)?;
+                let (width, height) = rgba.dimensions();
+                Self::try_from_rgba8(width, height, rgba.into_raw())
+                    .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?
+            }
+        };
+        let pixels = if is_jpeg(bytes) {
+            attach_gain_map(pixels, bytes, source_size, MAX_DECODED_IMAGE_BYTES)
         } else {
-            let rgba = rgba8_at(image, target, reduced)?;
-            let (width, height) = rgba.dimensions();
-            Self::try_from_rgba8(width, height, rgba.into_raw())
-                .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?
+            pixels
         };
         Ok(DecodedImage {
             pixels,
@@ -189,18 +212,71 @@ fn rgba8_at(
     }
 }
 
-/// A source decoded at its own size and depth, and the ICC profile it carries.
+/// A source decoded at its own size and depth, and what names its colour: the ICC
+/// profile it carries and a PNG's `cICP` code points.
 struct Decoded {
     image: image::DynamicImage,
     profile: Option<Vec<u8>>,
+    cicp: Option<Cicp>,
+}
+
+/// How a decoded source reaches the working encoding.
+enum SourceColour {
+    /// Its pixels are sRGB already.
+    Srgb,
+    /// A profile, or code points that are not PQ or HLG, converted by `moxcms`
+    /// (ADR-0470 §3).
+    Profile(WorkingConversion),
+    /// PQ or HLG, decoded scene-referred (ADR-0477 §1).
+    Hdr(HdrConversion),
+}
+
+impl SourceColour {
+    /// The conversion a source's `cICP` code points and ICC profile ask for. The code
+    /// points come first, as the PNG standard orders them; ones a decode does not
+    /// convert leave the profile to decide. A profile's own `cicp` tag naming PQ or
+    /// HLG makes the image HDR. Each refusal logs `image_profile_refused`.
+    fn of(cicp: Option<Cicp>, icc: Option<&[u8]>) -> Self {
+        let from_profile = |profile: &moxcms::ColorProfile| {
+            WorkingConversion::of(profile).map_or(Self::Srgb, Self::Profile)
+        };
+        if let Some(cicp) = cicp {
+            if let Some(hdr) = HdrConversion::of(cicp) {
+                return Self::Hdr(hdr);
+            }
+            if let Some(profile) = cicp_profile(cicp) {
+                return from_profile(&profile);
+            }
+        }
+        let Some(profile) = icc.and_then(parse_profile) else {
+            return Self::Srgb;
+        };
+        if let Some(hdr) = profile_cicp(&profile).and_then(HdrConversion::of) {
+            return Self::Hdr(hdr);
+        }
+        from_profile(&profile)
+    }
 }
 
 /// The source decoded at its own size and depth, bounded before any pixel is
-/// decoded, with its ICC profile.
+/// decoded, with what names its colour. A PNG decodes through `png`, every other
+/// format through `image`.
 fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
     use image::ImageDecoder as _;
 
     let limit = MAX_DECODED_IMAGE_BYTES;
+    if is_png(bytes) {
+        let DecodedPng {
+            image,
+            profile,
+            cicp,
+        } = super::image_png::decode(bytes, limit)?;
+        return Ok(Decoded {
+            image,
+            profile,
+            cicp,
+        });
+    }
     let malformed = |error: image::ImageError| match error {
         image::ImageError::Limits(_) => ImageDecodeError::TooLarge {
             requested: u64::MAX,
@@ -232,7 +308,11 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
     // A profile the decoder fails to read is no profile: the pixels still decode.
     let profile = decoder.icc_profile().ok().flatten();
     let image = image::DynamicImage::from_decoder(decoder).map_err(malformed)?;
-    Ok(Decoded { image, profile })
+    Ok(Decoded {
+        image,
+        profile,
+        cicp: None,
+    })
 }
 
 /// The image a `KTX 2.0` container holds, or `None` for bytes that are not one: its blocks

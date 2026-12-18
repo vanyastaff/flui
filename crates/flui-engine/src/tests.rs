@@ -48,6 +48,8 @@ mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod hdr_readback;
 #[cfg(feature = "testing")]
+mod image_range_readback;
+#[cfg(feature = "testing")]
 mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;

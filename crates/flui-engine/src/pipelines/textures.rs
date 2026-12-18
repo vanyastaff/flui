@@ -11,6 +11,8 @@ use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
 
+use crate::resources::image_range::ImageRangeBinding;
+
 use crate::pipelines::{
     PipelineDevice,
     unit_quad::{
@@ -281,7 +283,10 @@ impl TextureCompositePipelines {
     }
 }
 
+/// Group 1 of the texture pipelines: the sampler, the texture and, at bindings
+/// 3 and 4, its image's range ([`ImageRangeBinding`]).
 fn create_texture_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let [map, range] = ImageRangeBinding::layout_entries();
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Texture Bind Group Layout"),
         entries: &[
@@ -301,6 +306,37 @@ fn create_texture_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLay
                 },
                 count: None,
             },
+            map,
+            range,
+        ],
+    })
+}
+
+/// The bind group of `view` at group 1 of a texture pipeline, read through
+/// `sampler`, with `range` its image's (the texture cache's SDR range for any
+/// other texture).
+pub(crate) fn texture_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    (sampler, view): (&wgpu::Sampler, &wgpu::TextureView),
+    range: &ImageRangeBinding,
+) -> wgpu::BindGroup {
+    let [map, uniform] = range.entries();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            map,
+            uniform,
         ],
     })
 }

@@ -602,7 +602,7 @@ pub(crate) fn readback_texels(
 }
 
 /// Converts an IEEE-754 binary16 bit pattern (`f16`) to `f32`.
-fn f16_to_f32(bits: u16) -> f32 {
+pub(crate) fn f16_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits >> 15) << 31;
     let exp = u32::from((bits >> 10) & 0x1F);
     let mant = u32::from(bits & 0x03FF);

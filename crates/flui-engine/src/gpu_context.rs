@@ -432,6 +432,14 @@ impl GpuContext {
             .map(FramePainter::transient_scratch_bytes)
     }
 
+    /// The headroom the painter's last frame sampled its images for.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn sampled_image_headroom(&self) -> Option<f32> {
+        self.painter
+            .as_deref()
+            .map(FramePainter::sampled_image_headroom)
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_atlas_occupancy_permille(&self) -> Option<u16> {
         self.painter

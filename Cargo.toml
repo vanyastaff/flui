@@ -446,6 +446,14 @@ fast_image_resize = "6.2"
 # (`flui_painting::Image::decode_at`, ADR-0470 §3): the version `image` already
 # builds. `extended_range` keeps a wide colour's channels outside `0..=1`.
 moxcms = { version = "0.8.1", default-features = false, features = ["extended_range"] }
+# A PNG decoded directly, for the `cICP` chunk `image` does not expose, and a JPEG's
+# gain map read from its MPF entry and its ISO 21496-1 or XMP metadata
+# (`flui_painting::Image::decode_at`, ADR-0477 §1): the versions `image` already
+# builds, with the features it already enables. `fdeflate` inflates a PNG's `iCCP`
+# under the profile's own bound.
+png = "0.18.1"
+zune-jpeg = "0.5.15"
+fdeflate = "0.3.7"
 
 # === Engine/geometry shared math dependencies ===
 # glam: SIMD GPU math used by flui-engine (serde+bytemuck features) and

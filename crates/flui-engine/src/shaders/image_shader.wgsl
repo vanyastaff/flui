@@ -1,9 +1,12 @@
 // Tiled and affine-transformed `Shader::Image` rounded-quad shader.
-// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`, `include/coverage.wgsl`.
+// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`, `include/coverage.wgsl`
+// and `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
 
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,
+    // The window's headroom over SDR white (`GpuReplay::output_headroom`).
+    headroom: f32,
 }
 
 @group(0) @binding(0)
@@ -39,6 +42,9 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
     @location(1) local_pos: vec2<f32>,
+    // The viewport's headroom, handed on so the fragment stage binds no uniform
+    // buffer for it: a device may allow only two per stage.
+    @location(2) @interpolate(flat) headroom: f32,
 }
 
 fn tileCoord(t: f32, mode: u32) -> f32 {
@@ -61,6 +67,7 @@ fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.world_pos = world_pos;
     out.local_pos = local_pos;
+    out.headroom = viewport.headroom;
     return out;
 }
 
@@ -131,7 +138,12 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clamp_hi = vec2<f32>(1.0) - clamp_lo;
     let mapped_uv = clamp(tiled_uv, clamp_lo, clamp_hi);
     let final_uv = mix(img_u.atlas_uv.xy, img_u.atlas_uv.zw, mapped_uv);
-    var sampled = textureSampleLevel(img_tex, img_sampler, final_uv, mip_lod);
+    var sampled = image_sample(
+        textureSampleLevel(img_tex, img_sampler, final_uv, mip_lod),
+        final_uv,
+        img_sampler,
+        in.headroom,
+    );
     sampled.a = sampled.a * img_u.image_meta.z;
 
     var shaded: ShadedFragment;

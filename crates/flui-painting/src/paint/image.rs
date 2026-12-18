@@ -6,6 +6,7 @@ use crate::{
     paint::{
         BlendMode,
         effects::ColorMatrix,
+        image_range::{ImageRange, InvalidGainMap},
         ktx2::{Ktx2Error, Ktx2Image},
     },
     styling::Color,
@@ -51,6 +52,9 @@ struct ImageInner {
     data: Vec<u8>,
     pixels: ImagePixels,
     ktx2: Option<Arc<Ktx2Image>>,
+    /// What the pixels mean above SDR white, a gain map included: part of the
+    /// image's identity, since it lives in the allocation [`Image::data_ptr`] names.
+    range: ImageRange,
 }
 
 /// A handle to an image resource.
@@ -83,11 +87,12 @@ pub struct Image {
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("Image", 4)?;
+        let mut s = serializer.serialize_struct("Image", 5)?;
         s.serialize_field("width", &self.width)?;
         s.serialize_field("height", &self.height)?;
         s.serialize_field("pixels", &self.inner.pixels)?;
         s.serialize_field("data", &self.inner.data)?;
+        s.serialize_field("range", &self.inner.range)?;
         s.end()
     }
 }
@@ -102,10 +107,14 @@ impl<'de> serde::Deserialize<'de> for Image {
             #[serde(default)]
             pixels: ImagePixels,
             data: Vec<u8>,
+            #[serde(default)]
+            range: ImageRange,
         }
 
         let repr = <ImageRepr as serde::Deserialize>::deserialize(deserializer)?;
         Self::try_from_pixels(repr.width, repr.height, repr.data, repr.pixels)
+            .map_err(serde::de::Error::custom)?
+            .try_with_range(repr.range)
             .map_err(serde::de::Error::custom)
     }
 }
@@ -165,6 +174,7 @@ impl Default for Image {
                 data: Vec::new(),
                 pixels: ImagePixels::Rgba8,
                 ktx2: None,
+                range: ImageRange::Sdr,
             }),
         }
     }
@@ -269,8 +279,75 @@ impl Image {
                 data,
                 pixels,
                 ktx2: None,
+                range: ImageRange::Sdr,
             }),
         })
+    }
+
+    /// This image's pixels read as `range` (ADR-0477): a decode of an HDR image or
+    /// a gain-mapped one builds its image here, and so can an image provider.
+    ///
+    /// The result is a new image, whose identity ([`data_ptr`](Self::data_ptr))
+    /// differs from this one's; the pixels move into it when no other handle shares
+    /// them, and are copied otherwise.
+    ///
+    /// ```
+    /// use flui_painting::paint::{
+    ///     GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    /// };
+    /// use flui_painting::styling::Color;
+    ///
+    /// let map = GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![255])
+    ///     .expect("one sample");
+    /// let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 1.0))
+    ///     .expect("metadata in range");
+    /// let image = Image::solid_color(2, 2, Color::WHITE)
+    ///     .try_with_range(ImageRange::GainMapped(gain_map))
+    ///     .expect("the map is no larger than its base");
+    /// assert!(matches!(image.range(), ImageRange::GainMapped(_)));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidGainMap::LargerThanBase`] for a gain map wider or taller than this
+    /// image.
+    pub fn try_with_range(self, range: ImageRange) -> Result<Self, InvalidGainMap> {
+        if let ImageRange::GainMapped(gain_map) = &range {
+            let map = gain_map.pixels();
+            if map.width() > self.width || map.height() > self.height {
+                return Err(InvalidGainMap::LargerThanBase {
+                    map_width: map.width(),
+                    map_height: map.height(),
+                    width: self.width,
+                    height: self.height,
+                });
+            }
+        }
+        let ImageInner {
+            data,
+            pixels,
+            ktx2,
+            range: _,
+        } = Arc::try_unwrap(self.inner).unwrap_or_else(|shared| (*shared).clone());
+        Ok(Self {
+            width: self.width,
+            height: self.height,
+            inner: Arc::new(ImageInner {
+                data,
+                pixels,
+                ktx2,
+                range,
+            }),
+        })
+    }
+
+    /// What the pixels mean above SDR white (ADR-0477): [`ImageRange::Sdr`] unless a
+    /// decode or [`try_with_range`](Self::try_with_range) made the image HDR or gave
+    /// it a gain map. [`data`](Self::data) holds the base's pixels either way.
+    #[inline]
+    #[must_use]
+    pub fn range(&self) -> &ImageRange {
+        &self.inner.range
     }
 
     /// Creates an [`Image`] backed by a parsed [`Ktx2Image`] (`BCn`, `ETC2`,
@@ -296,6 +373,7 @@ impl Image {
                 data: rgba0,
                 pixels: ImagePixels::Rgba8,
                 ktx2: Some(Arc::new(ktx2)),
+                range: ImageRange::Sdr,
             }),
         }
     }

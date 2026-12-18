@@ -162,7 +162,7 @@ flui-objects = { workspace = true }
 # `testing::heap::CountingAllocator`, the global allocator of the allocation tests.
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-rendering = { workspace = true, features = ["testing"] }
-flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels"] }
+flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels", "decode"] }
 # `SurfaceMemory::Unbacked`, an external surface whose planes a test supplies.
 flui-layer = { workspace = true, features = ["testing"] }
 pollster = { workspace = true }

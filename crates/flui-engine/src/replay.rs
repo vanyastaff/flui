@@ -104,6 +104,11 @@ pub(super) struct GpuReplay {
     pub(super) uniform_size: (u32, u32),
     /// Signed root-space pixel corresponding to attachment pixel (0, 0).
     pub(super) attachment_origin: AttachmentOrigin,
+    /// The headroom over SDR white of the window the frame presents to, the
+    /// value its presentation blit maps to: `1` for a window with no blit, a
+    /// headless frame and an offscreen slot. The viewport uniform carries it to
+    /// `image_sample` (ADR-0477 §2).
+    pub(super) output_headroom: f32,
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
     /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
@@ -250,6 +255,7 @@ impl GpuReplay {
             image_bindings: flush::ImageBindGroupCache::new(),
             uniform_size: (initial_width, initial_height),
             attachment_origin: AttachmentOrigin::ROOT,
+            output_headroom: 1.0,
             filter_attachment_depth: 0,
             unit_quad_buffer,
             unit_quad_index_buffer,
@@ -534,7 +540,7 @@ impl GpuReplay {
                     img_shader.filter_quality,
                     Some(FilterQuality::Medium | FilterQuality::High)
                 );
-                let (view, atlas_uv, mip_count, is_standalone) = match resources
+                let (view, atlas_uv, mip_count, is_standalone, range) = match resources
                     .texture_cache_mut()
                     .load_image_with_options(image, wants_mips)
                 {
@@ -543,16 +549,18 @@ impl GpuReplay {
                         entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
                         entry.mip_count,
                         entry.uv_rect.is_none(),
+                        entry.range.clone(),
                     ),
                     Err(_) => return Ok(()),
                 };
+                let range = range.unwrap_or_else(|| resources.texture_cache().sdr_range().clone());
                 resources
                     .texture_cache_mut()
                     .encode_pending_mipmaps(encoder);
                 Some((
                     image.width(),
                     image.height(),
-                    view,
+                    (view, range),
                     atlas_uv,
                     mip_count,
                     is_standalone,
@@ -667,8 +675,15 @@ impl GpuReplay {
                     wgpu::LoadOp::Load
                 };
 
-                if let Some((img_w, img_h, view, atlas_uv, mip_count, is_standalone, img_shader)) =
-                    prepared_image
+                if let Some((
+                    img_w,
+                    img_h,
+                    (view, range),
+                    atlas_uv,
+                    mip_count,
+                    is_standalone,
+                    img_shader,
+                )) = prepared_image
                 {
                     let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
                     // A `KTX2` image keeps its own levels at every quality, so the
@@ -704,6 +719,7 @@ impl GpuReplay {
                     } else {
                         &frag_pipes.linear_sampler
                     };
+                    let [range_map, range_uniform] = range.entries();
                     let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("FLUI ImageShader BindGroup"),
                         layout: &frag_pipes.image_shader_layout,
@@ -720,6 +736,8 @@ impl GpuReplay {
                                 binding: 2,
                                 resource: wgpu::BindingResource::Sampler(sampler),
                             },
+                            range_map,
+                            range_uniform,
                         ],
                     });
                     let render_pipe =
