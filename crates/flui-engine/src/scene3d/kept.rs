@@ -477,10 +477,7 @@ fn evict_oldest_in(
         }
         released = released.saturating_add(step);
     }
-    Evicted {
-        bytes: released,
-        invalidates: false,
-    }
+    Evicted { bytes: released }
 }
 
 /// A kept image unused for [`IDLE_EVICTION_DRAWS`] draws goes whatever the budget.
