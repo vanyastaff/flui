@@ -321,19 +321,19 @@ fn the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_p
         let _ = atlas.draw(&mut b, &blank, corner());
     }
     let overflow = atlas.draw(&mut b, &lower, full());
-    assert_eq!(
-        (overflow.misses, overflow.evictions, overflow.color_grows),
-        (20, 0, 1),
-        "B's glyphs grow the page and evict none of A's"
-    );
-    atlas.keep_a_recording(&mut b, &lower);
-
     let replayed = atlas.draw(&mut a, &upper, full());
     assert_eq!(
         (atlas.recorded(&a), replayed.misses),
         ((0, 1), 0),
         "A replays the recording it kept before B's misses"
     );
+    assert_eq!(
+        (overflow.misses, overflow.evictions, overflow.color_grows),
+        (20, 0, 1),
+        "B's glyphs grew the page and evicted none of A's"
+    );
+
+    atlas.keep_a_recording(&mut b, &lower);
     let missed = atlas.draw(&mut a, &digits, full());
     assert_eq!(
         (missed.misses, missed.evictions),
