@@ -21,7 +21,7 @@ use super::{
     raster_slot::ThreadSettled,
 };
 
-const SIZE: (u32, u32) = (640, 480);
+pub(super) const SIZE: (u32, u32) = (640, 480);
 
 fn address() -> PresentationAddress {
     PresentationAddress {
@@ -1114,7 +1114,7 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 
 /// A window drawn through a slot of an inline host over scripted slots, its
 /// first frame presented.
-fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+pub(super) fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
     ui_runtime
         .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 20.0))
@@ -1157,7 +1157,10 @@ fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlo
 
 /// One frame of `slot`'s window, in full; a panic it resumes (a scripted
 /// one) is dropped. Answers whether it presented.
-fn window_frame(slot: &mut RasterSlot, ui_runtime: &mut crate::app::ui_runtime::UiRuntime) -> bool {
+pub(super) fn window_frame(
+    slot: &mut RasterSlot,
+    ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+) -> bool {
     let mut caught = flui_foundation::panic::FirstPanic::new();
     let presented = caught.contain(|| {
         ui_runtime.mark_primary_needs_full_repaint();
@@ -1913,7 +1916,7 @@ fn threaded_host() -> (
 }
 
 /// [`threaded_host`] with its window at `at`, drawing `textures`.
-fn threaded_host_at(
+pub(super) fn threaded_host_at(
     at: PresentationAddress,
     textures: Option<flui_layer::TextureRegistry>,
 ) -> (

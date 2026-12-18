@@ -30,6 +30,9 @@
   for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
   second format and the keyed variants, where a worker's panic lands, what a device rebuild
   orders, and when the pipeline cache is saved).
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
+  for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
+  glyph page makes room, and which glyphs a frame may evict); the image cache keeps the clause.
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -207,7 +210,10 @@ pub struct GpuContext {
   entry used at or after the start of the oldest shown slot's latest frame is immune from
   eviction. Work recorded and not yet submitted therefore never loses an entry, every shown
   window keeps its working set, and an upload into an evicted region reaches the GPU after every
-  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged.
+  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged. For the glyph
+  atlas this clause is superseded by [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md): a full glyph page grows
+  before it evicts, and only at the device limit evicts the least recently used glyphs an earlier
+  frame drew.
 
 §2. **The owner makes surfaces through a factory over the context's instance, and the instance's
 display is the platform's connection.**

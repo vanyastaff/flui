@@ -302,6 +302,9 @@ struct HostSlot {
     /// Raster counters from the last inline frame settled on this slot, until
     /// `SlotFrame`'s `take_raster_counters` takes them.
     last_counters: Option<flui_foundation::RasterCounters>,
+    /// What the GPU refused of the last inline frame settled on this slot,
+    /// until `SlotFrame`'s `take_gpu_fault` takes it.
+    last_fault: Option<flui_foundation::GpuFault>,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -607,5 +610,7 @@ pub(crate) fn desktop_placement(host: flui_native::CurrentHost) -> RasterPlaceme
     RasterPlacement::Inline
 }
 
+#[cfg(all(test, feature = "testing"))]
+mod gpu_fault_tests;
 #[cfg(all(test, feature = "testing"))]
 pub(super) mod tests;

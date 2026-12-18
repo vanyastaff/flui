@@ -35,15 +35,22 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    and pressure and idle reach the backend through `RasterBackend::reclaim` and
    `reclaim_transient`.
 5. **An error says what happened, and one place decides what follows.**
-   `Error::recoverability` names every variant of `Error` with no wildcard arm, and `classify` in
-   `executor/draw.rs` turns an error into a frame verdict and a surface loss. A variant's text
-   (`reason`, `resource`) is for the reader; no production code matches on it.
+   `executor::verdict::status_of` names every variant of `Error` with no wildcard arm and turns
+   it into a frame status and a surface loss; a slot's `FaultStreak` raises the status of a
+   draw the GPU refused (`Error::Gpu`) by its place in the run of such draws, which only a
+   presented draw or a rebuilt device restarts, and the executor's `FaultRebuilds` stops the run
+   asking for a device rebuild past `FAULT_REBUILDS` without a presented draw, holding
+   `Error::GpuFaultPersists` once (ADR-0460 §2). A
+   variant's text (`reason`, `resource`, `message`) is for the reader; no production code
+   matches on it.
 6. **Threads follow [ADR-0323].** Owner-thread state is `Rc`, `Cell` and `RefCell` (the owner's
    slot table in `executor/sender.rs`, `HeadlessRenderer`'s `RefCell<Capture>`); `GpuContext` and
    `HeadlessRenderer` are `Send` and `!Sync` by assertion. State two threads share sits behind
    `parking_lot` mutexes held only to swap values (`executor/shared.rs`, `executor/inbox.rs`)
    and the submit gate of `device/domain.rs`, held across `queue.submit` to order submissions;
-   their move to `CrossThreadMutex` is open in
+   the device's error window (`device/frame_errors.rs`), which wgpu's handler writes from the
+   thread that raised the error, is a `CrossThreadMutex` (ADR-0323 §2's `handle`). The others'
+   move to `CrossThreadMutex` is open in
    [gaps](../../docs/gaps.md#crates-still-lock-with-raw-parking_lot-types). Code the engine does
    not own runs under `flui_foundation::panic` (`FirstPanic`, `discard_payload`); a site that
    catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]`.
@@ -210,9 +217,33 @@ worker records 3D scenes (ADR-0432).
   owes one too; a superseded frame's region folds into the frame that replaced it
   (`latest_frame_wins_and_superseded_damage_folds_into_the_survivor`), and the debt is cleared
   only when a frame or tick is presented.
+- **The raster side owes what its tracker holds.** A slot's `DamageTracker` holds the
+  rectangles and the full repaint (`Option<FullReason>`) its next frame must draw; planning a
+  frame reads it. A frame takes the debt out as an `OwedDamage` and pays it only once the frame
+  is shown; dropped unpaid (a fault, a refusal, an unwind, a surface that took no present) it
+  gives the debt back as a full repaint with its reason, and a mark made while the frame ran
+  stays owed to the next one (`a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`,
+  `an_uncommitted_frame_gives_its_debt_back_in_full`; ADR-0460 §3).
+- **A frame learns of the GPU errors its own work raised.** `DeviceDomain` installs the device's
+  uncaptured-error handler, `device::frame_errors::FrameErrors`, and every frame's submission
+  scope opens its window: the first error wgpu raises on the frame's thread while it is open is
+  kept, and the frame reads it after its last submit and before it commits
+  (`a_refused_call_fails_the_frame_only_on_the_frames_thread`). A frame with a fault
+  commits nothing, drops its retained target and spare, presents nothing, lets the painter and
+  the slot's external textures go (and, out of memory, reclaims as under `Critical` pressure),
+  and returns `Error::Gpu`; an unwound frame's fault, and one read before its cleanup panicked,
+  is kept for the executor (`RasterBackend::take_unwound_fault`). A window slot's uploads and
+  painter setup run under a window of their own (`GpuContext::prepare_window_frame`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`; ADR-0460 §1). A device has one
+  domain: a second one made on it takes the handler, and the first refuses its frames with
+  `Error::GpuErrorHandlerReplaced`. Metal's command-buffer execution errors and browser WebGPU's
+  reach no frame (`FaultReach::Unobserved`).
 - **A failed frame leaves no painter state.** The content step (`FrameSteps::content`) returns a
   `Result`; on error the painter's end-of-frame maintenance runs before the error propagates. A
-  panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint.
+  panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint;
+  with a GPU fault captured before it, the fault decides the status and the panic stays the
+  slot's held failure.
 - **A zero-sized resize mints nothing.** A `SlotChange::Size` with a side of zero answers
   `SendOutcome::Unconfigured`, and the caller keeps its last `SurfaceGeneration`: a window
   minimised to zero is a pause.
@@ -586,6 +617,29 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   an optimisation. Fractional `Plus` always takes the portable path. Scratch textures crop to
   conservative bounds and the scissor, keeping the attachment's 2×2 derivative grid, and each
   logical primitive composites before the next overlapping one.
+- **An analytic shape covers its area at any size.** The SDF edge (`sdfToAlpha`) is one device
+  pixel wide, so a shape thinner than that would tend to half coverage. A rectangle, rounded
+  rectangle or oval with an axis under a device pixel is drawn one pixel across on that axis and
+  its coverage scaled by its true area over the drawn one (`subpixelShape`); a shape under two
+  pixels on both axes blends toward its area spread evenly over its device bounding box, each
+  side at least a pixel (`point_coverage`), so a dot sums to its area at every phase. Between one
+  and two pixels the field's smoothstep edge still aliases with the phase, a tenth of a pixel per
+  row an edge crosses, so such a shape sums within a third of its area. A band under a pixel is
+  drawn one pixel wide about its centre line and scaled by its width (`bandCoverage`); each side
+  so drawn reaches a pixel either way, so `bands.rs` (`band_sides_stay_apart`) keeps an instance
+  only where the box is at least `2 + width` device pixels across, and sends a narrower one to the
+  tessellated route. That route draws the band a pixel wide at the alpha of its width
+  (ADR-0454 §5), and where the widened stroke folds over itself its triangles blend more than
+  once: its sums miss by up to 29% with the phase. Readbacks against the exact area in each
+  pixel are in `tests/thin_shape_coverage.rs`
+  (`a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
+  `a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route`,
+  `a_circle_or_oval_thinner_than_a_pixel_covers_its_area`,
+  `a_shape_one_to_two_pixels_across_covers_its_area`,
+  `a_shaded_fill_thinner_than_a_pixel_covers_its_area`); the route:
+  `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
+  `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
+  `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
 - **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
   `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
@@ -765,6 +819,16 @@ and a glyph run is a primitive family of the segment.
   `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
+- **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
+  space, else a grown page, else at the device limit the room of the least recently used slots
+  an earlier frame drew, else it is dropped for the frame. Below the limit nothing is evicted, so
+  windows sharing the atlas keep their glyphs and kept recordings across each other's frames
+  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
+  frame counter advances once per submitted frame of any slot and only protects the frame being
+  recorded (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`). A font-source switch
+  still replaces the atlas for every window ([gaps](../../docs/gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
 
 ## Layers, effects and compositing
 

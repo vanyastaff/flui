@@ -48,11 +48,21 @@ struct BlitPipeline {
 }
 
 impl SurfaceBlitter {
-    /// Construct the presentation helper with a shared GPU device.
+    /// Construct the presentation helper on a GPU device no renderer draws
+    /// on: it takes the device's error handler. Beside a painter, build it
+    /// with [`Self::beside`].
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) -> Self {
         Self::with_domain(DeviceDomain::new(device, queue), None)
+    }
+
+    /// Construct the presentation helper on `painter`'s device, sharing its
+    /// device domain and the record of the device's errors.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn beside(painter: &crate::painter::FramePainter) -> Self {
+        Self::with_domain(Arc::clone(painter.domain()), None)
     }
     /// The presentation helper on `domain`'s device, its pipelines created
     /// through `driver_cache`, one the device created.
@@ -78,6 +88,12 @@ impl SurfaceBlitter {
     pub(crate) fn warm_format(&mut self, format: wgpu::TextureFormat) {
         let _ = self.blit_pipeline(format, Asked::Ahead);
         let _ = self.transform_pipeline(format, Asked::Ahead);
+    }
+
+    /// Whether any presentation pipeline is built.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn holds_any(&self) -> bool {
+        !self.blit_pipelines.is_empty() || !self.transform_pipelines.is_empty()
     }
 
     /// Whether both presentation pipelines of `format` are built.

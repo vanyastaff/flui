@@ -296,6 +296,13 @@ impl GpuReplay {
         self.gradient_stops.dirty_for_test();
     }
 
+    /// Whether an early-Z pass drew a compact rounded box and a compact
+    /// circle ([`flush::early_z::EarlyZState::compact_shapes_drawn`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compact_shapes_drawn(&self) -> (bool, bool) {
+        self.early_z.compact_shapes_drawn()
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.early_z.retained_scratch_capacity()
