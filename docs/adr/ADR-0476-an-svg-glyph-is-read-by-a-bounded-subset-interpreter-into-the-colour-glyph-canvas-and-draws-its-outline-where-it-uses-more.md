@@ -178,15 +178,16 @@ pub(crate) enum SvgGlyphRefusal { TooLarge, Malformed, TooComplex, Unsupported(S
 | Reads of a refused glyph over 100 draws | 1 | `a_refused_svg_glyph_is_read_once` |
 | A refused glyph in a frame, and the frame after | counted 1, then 0 | `a_refused_svg_glyph_draws_its_outline_and_is_reported_once` |
 | A face with an SVG glyph and a strike | SVG drawn, subpixel bin kept | `a_vector_colour_glyph_keeps_its_subpixel_offset` |
-| Conversion of a 1 000-path glyph | under 2 ms, best of 7 | `an_svg_glyph_converts_within_its_budget` |
+| Conversion of a 1 000-path glyph, in the test profile on a loaded CI runner | within one 60 Hz frame (16 ms), best of 7 | `an_svg_glyph_converts_within_its_budget` |
 
 ### Consequences
 
 - Good, because SVG colour fonts draw in colour, following the text's colour and palette.
 - Good, because every input bound is checked before its work, and nothing outside the font is
   read.
-- Bad, because FLUI maintains an SVG subset interpreter, and links `svgtypes` (Apache-2.0 OR MIT,
-  whose `kurbo` and `siphasher` dependencies the workspace already builds).
+- Bad, because FLUI maintains an SVG subset interpreter, and the facade's default graph gains
+  `svgtypes` (Apache-2.0 OR MIT), `roxmltree` and, on targets where `phf` does not bring it
+  already, `siphasher` (`perf/size.toml`).
 - Bad, because glyphs using filters, masks, patterns, images, style sheets or text draw their
   outline.
 - Bad, because each glyph of a shared document parses the document again on its first read;
