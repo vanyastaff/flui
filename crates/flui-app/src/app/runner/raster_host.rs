@@ -78,6 +78,7 @@ impl std::fmt::Debug for RasterFactory {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod bounded_wait;
+mod device_reports;
 mod device_retry;
 mod executor_turn;
 mod frame_submit;
@@ -87,6 +88,7 @@ pub(super) mod slot_lifecycle;
 mod slot_surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_link;
+pub(crate) use device_reports::DeviceReports;
 pub(crate) use raster_slot::RasterSlot;
 #[cfg(all(test, feature = "testing"))]
 use raster_slot::SlotFrame;
@@ -102,6 +104,9 @@ pub(crate) struct RasterHost {
     factory: RasterFactory,
     placement: RasterPlacement,
     placed: Option<Placed>,
+    /// The report of the placed executor's device, which the application's
+    /// handle reads, shared with the [`SharedRasterHost`].
+    device_reports: DeviceReports,
     /// The textures each window's slot kept on an executor its owner
     /// retired, for the slot attached for it next (the web, ADR-0305 §8).
     carried: rustc_hash::FxHashMap<PresentationAddress, flui_layer::TextureUpdates>,

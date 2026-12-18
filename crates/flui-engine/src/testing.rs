@@ -234,6 +234,8 @@ struct Script {
     /// The slots the next successful rebuild cannot present to.
     rebuild_refusals: Vec<(SlotId, Error)>,
     device_lost: bool,
+    /// What `device_report` answers while the device renders.
+    device_report: Option<crate::device::DeviceReport>,
     lose_in_next_render: bool,
     no_device_requests: bool,
     /// GPU times each slot hands out, oldest first; `None` panics when
@@ -395,6 +397,13 @@ impl ScriptedSlots {
     /// while a frame records.
     pub fn lose_device_in_next_render(&self) {
         self.script.lock().lose_in_next_render = true;
+    }
+
+    /// Answer `report` from [`RasterBackend::device_report`] while the device
+    /// renders, and nothing while it is lost; the executor reads it again
+    /// when the device's health moves or another device is installed.
+    pub fn report_device(&self, report: Option<crate::device::DeviceReport>) {
+        self.script.lock().device_report = report;
     }
 
     /// Make the owner's next probe for a retried device answer no device,
@@ -794,6 +803,14 @@ impl RasterBackend for ScriptedSlots {
         self.script.lock().unwound_fault.take()
     }
 
+    fn device_report(&self) -> Option<crate::device::DeviceReport> {
+        let script = self.script.lock();
+        if script.device_lost {
+            return None;
+        }
+        script.device_report.clone()
+    }
+
     fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
         let mut script = self.script.lock();
         // A request under an earlier ID is dropped, as a context drops
@@ -1070,6 +1087,55 @@ impl raw_window_handle::HasDisplayHandle for FakeDisplay {
 }
 
 impl flui_platform::DisplayConnection for FakeDisplay {}
+
+/// The display of a host with no window system: it answers no handle, so
+/// [`GpuContext::probe`](crate::GpuContext::probe) over it asks each backend
+/// for an adapter without a window, on the machine's real GPU.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoDisplay;
+
+impl raw_window_handle::HasDisplayHandle for NoDisplay {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::NotSupported)
+    }
+}
+
+impl flui_platform::DisplayConnection for NoDisplay {}
+
+/// The report of a device on `backend`, named `adapter`, of `kind`, that
+/// lowered `reduced_limits`: what a [`RasterBackend`] a test drives answers
+/// from [`RasterBackend::device_report`], since no adapter stands behind it.
+#[must_use]
+pub fn device_report(
+    backend: crate::device::GpuBackend,
+    adapter: &str,
+    kind: crate::device::AdapterKind,
+    reduced_limits: Vec<crate::device::LimitReduction>,
+) -> crate::device::DeviceReport {
+    crate::device::DeviceReport {
+        backend,
+        adapter: adapter.to_owned(),
+        kind,
+        reduced_limits,
+    }
+}
+
+/// A limit named `limit` the adapter lowered to `granted` from the
+/// `wanted` the engine asks for, for a [`device_report`].
+#[must_use]
+pub fn limit_reduction(
+    limit: &'static str,
+    wanted: u64,
+    granted: u64,
+) -> crate::device::LimitReduction {
+    crate::device::LimitReduction {
+        limit,
+        wanted,
+        granted,
+    }
+}
 
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter

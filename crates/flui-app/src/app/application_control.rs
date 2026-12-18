@@ -1,4 +1,5 @@
 //! Closed cross-thread application commands. UI factories never enter this state.
+use flui_engine::device::DeviceReport;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::{ClaimHandle, ClaimOutcome, ClaimSlot, PresentationAddress, claim_slot};
 use flui_native::PlatformProxy;
@@ -188,6 +189,22 @@ impl AppHandle {
         self.ingress.device_retry.request();
         Ok(())
     }
+
+    /// The GPU device the application's windows draw on: the backend the
+    /// probe chose, the adapter under it, whether that adapter is software
+    /// (WARP, llvmpipe, lavapipe, SwiftShader) and each limit it lowered from
+    /// what the engine asks for. A host reads it to say why rendering is
+    /// slow or to turn effects down on a software adapter.
+    ///
+    /// `None` before the first window placed the renderer, while the device
+    /// is lost (until a rebuild or a retried device is installed, when the
+    /// report names the adapter that answered), once the application shut
+    /// down, and on a renderer that draws on no GPU adapter a probe chose.
+    /// Callable from any thread.
+    #[must_use]
+    pub fn device_report(&self) -> Option<DeviceReport> {
+        self.ingress.device_reports.current()
+    }
 }
 
 /// Receipt for showing the main window. Success means mounted/wired and redraw requested,
@@ -273,11 +290,18 @@ pub(crate) struct Ingress {
     state: CrossThreadMutex<State>,
     proxy: PlatformProxy,
     device_retry: Arc<DeviceRetry>,
+    /// The device the loop's executor draws on.
+    device_reports: crate::app::runner::raster_host::DeviceReports,
 }
 impl Ingress {
-    pub(crate) fn new(proxy: PlatformProxy, startup_open: bool) -> Arc<Self> {
+    pub(crate) fn new(
+        proxy: PlatformProxy,
+        startup_open: bool,
+        device_reports: crate::app::runner::raster_host::DeviceReports,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device_retry: Arc::default(),
+            device_reports,
             proxy,
             state: CrossThreadMutex::new(State {
                 phase: Phase::Accepting,
@@ -709,7 +733,14 @@ mod tests {
             }))
             .expect("headless owner");
         let owner = saved.take().expect("owner was delivered");
-        (Ingress::new(owner.proxy(), false), owner)
+        (
+            Ingress::new(
+                owner.proxy(),
+                false,
+                crate::app::runner::raster_host::DeviceReports::default(),
+            ),
+            owner,
+        )
     }
     fn main_window_exit_and_admission_linearize_on_same_ingress() {
         let (ingress, _owner) = ingress();
