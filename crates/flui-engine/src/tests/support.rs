@@ -492,6 +492,7 @@ impl EventCounter {
     }
 
     /// Also counts the events named `name`, into `count`.
+    #[cfg(feature = "testing")]
     pub(crate) fn and(
         mut self,
         name: &'static str,
