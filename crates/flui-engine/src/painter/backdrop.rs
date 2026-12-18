@@ -42,6 +42,10 @@ impl FramePainter {
         self.current_segment.recording_result()?;
         let result = self.record_backdrop_filter_impl(bounds, filter, blend, group);
         if let Err(error) = &result {
+            // Recorded where it is raised, as every recording error is: the
+            // frame's latch takes a limit, and inside the entry's scope a
+            // refusal of the backdrop's own goes to the scope's fault slot
+            // and never to the latch (ADR-0463 §1).
             let fault = match error {
                 Error::InvalidGeometry(error) => Some(RecordError::Geometry(error.clone())),
                 Error::UnsupportedBackdropFilter { reason } => Some(RecordError::Backdrop(reason)),

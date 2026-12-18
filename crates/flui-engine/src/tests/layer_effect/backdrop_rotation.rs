@@ -64,14 +64,25 @@ pub(super) fn quarter_turn_backdrops_match_baked_axes(renderer: &HeadlessRendere
             "public rotation_z({angle}) differs at {mismatch:?}"
         );
     }
-    // A real rotation still requires a directional kernel, not axis snapping.
+    // A real rotation still requires a directional kernel, not axis snapping:
+    // the backdrop is refused and left out alone (ADR-0463 §2), so the frame
+    // draws its siblings unblurred.
     let skewed = Matrix4::translation(32.0, 32.0, 0.0)
         * Matrix4::rotation_z(0.01)
         * Matrix4::translation(-32.0, -32.0, 0.0);
-    assert!(matches!(
-        renderer.render_layer_tree(&scene(skewed, local_source, (4.0, 1.0)), (SIDE, SIDE)),
-        Err(crate::Error::UnsupportedBackdropFilter { .. })
-    ));
+    let refused = renderer
+        .render_layer_tree(&scene(skewed, local_source, (4.0, 1.0)), (SIDE, SIDE))
+        .expect("a refused backdrop leaves the frame drawn");
+    let mut unfiltered = LayerTree::new(Layer::from(TransformLayer::at_rest(skewed)));
+    unfiltered.push_child(
+        unfiltered.root(),
+        picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::BLACK),
+    );
+    unfiltered.push_child(unfiltered.root(), picture(local_source, Color::WHITE));
+    assert!(
+        refused == capture(renderer, &unfiltered),
+        "the refused backdrop draws nothing and its siblings draw as without it"
+    );
     expect_pixel(
         &capture(
             renderer,

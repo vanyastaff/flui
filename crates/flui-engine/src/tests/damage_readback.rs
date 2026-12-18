@@ -1332,9 +1332,21 @@ fn registry_frames_upload_replace_resize_and_retire() {
         None,
     );
     capture.mark_full_repaint();
+    // A retired texture is no longer drawable: the list that samples it is
+    // left out of the frame, and the frame counts it (ADR-0463 §1).
+    capture
+        .render_scene(&tree)
+        .expect("a list sampling a retired texture is left out");
+    let counters = capture.counters();
+    assert_eq!(counters.chunks_left_out, 1);
+    assert_eq!(
+        counters.first_left_out.map(|left_out| left_out.kind),
+        Some(flui_foundation::LayerFault::External)
+    );
+    let shown = px(&capture.read_rgba().expect("readback"), 56, 56);
     assert!(
-        capture.render_scene(&tree).is_err(),
-        "a retired texture is no longer drawable"
+        !near(shown, GREEN, 2),
+        "the retired texture's last frame is not drawn: {shown:?}"
     );
 }
 
@@ -1823,8 +1835,8 @@ fn green_background(canvas: &mut Canvas) {
 const GREEN_COLOR: Color = Color::rgba(0, 255, 0, 255);
 
 /// A damage scissor belongs to the group's output, even when recording the
-/// group's input temporarily clears it. Failed geometry must not commit a
-/// candidate, and the same capture must accept the following valid frame.
+/// group's input temporarily clears it. A list whose clip is invalid is left
+/// out of the frame, and the same capture accepts the following valid frame.
 #[test]
 fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1859,7 +1871,8 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
                 let mut canvas = Canvas::new();
                 green_background(&mut canvas);
                 if invalid {
-                    // Finite but inverted: the engine refuses it at the frame.
+                    // Finite but inverted: the engine refuses it, a fault of
+                    // the list.
                     canvas.clip_rect(Rect::from_xywh(20.0, 0.0, -20.0, 20.0));
                 }
                 canvas.save_layer(None, &Paint::fill(Color::WHITE).with_opacity(opacity));
@@ -1896,17 +1909,18 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
             assert_eq!(px(&partial, 48, 48), px(&expected, 48, 48));
             assert_eq!(px(&partial, 20, 80), px(&expected, 20, 80));
 
-            let committed = capture.read_retained_rgba().expect("committed readback");
+            // The inverted clip is a fault of the background's list, which
+            // the partial frame leaves out alone (ADR-0463 §1).
             capture.mark_dirty(Rect::from_xywh(40.0, 40.0, 16.0, 16.0));
-            assert!(matches!(
-                capture.render_scene(&build(true)),
-                Err(crate::Error::InvalidGeometry(_))
-            ));
-            assert_eq!(
-                capture
-                    .read_retained_rgba()
-                    .expect("failed candidate readback"),
-                committed
+            capture
+                .render_scene(&build(true))
+                .expect("a list with an inverted clip is left out");
+            let left_out = capture.read_retained_rgba().expect("left-out readback");
+            assert_eq!(px(&left_out, 100, 100), BLUE, "outside damage is untouched");
+            assert_ne!(
+                px(&left_out, 48, 48),
+                px(&expected, 48, 48),
+                "nothing of the left-out list is drawn"
             );
             capture.mark_full_repaint();
             capture.render_scene(&valid).expect("same painter recovers");
