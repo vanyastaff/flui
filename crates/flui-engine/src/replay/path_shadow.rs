@@ -354,12 +354,9 @@ impl GpuReplay {
             return Ok(());
         };
         let (columns, rows) = tile.extent;
-        let tile_format = ctx.surface_format;
         if self.filter_attachment_depth != 0 {
-            ctx.resources
-                .admit_foreground_target((columns, rows), COVERAGE_FORMAT, 2)?;
-            ctx.resources
-                .admit_foreground_target((columns, rows), tile_format, 1)?;
+            // The coverage pair and the tile.
+            ctx.resources.admit_foreground_target((columns, rows), 3)?;
             let taps = (2 * tile.radius.unsigned_abs() as usize + 1) * 2 + 1;
             let work = (columns as usize)
                 .checked_mul(rows as usize)
@@ -367,11 +364,7 @@ impl GpuReplay {
                 .ok_or(Error::PreparedResourceOverflow)?;
             ctx.resources.admit_effect_work(work)?;
             ctx.resources
-                .reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: 3 * std::mem::size_of::<BlurUniforms>(),
-                    cpu_bytes: 3 * std::mem::size_of::<wgpu::BindGroup>(),
-                    objects: 5,
-                })?;
+                .reserve_prepared(crate::device::domain::PreparedCost::objects(5))?;
         }
 
         let ReplayContext {

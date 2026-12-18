@@ -232,7 +232,6 @@ impl GpuReplay {
                         backing,
                         &snapshot,
                         geometry.snapshot_extent,
-                        surface_format,
                         resources,
                         encoder,
                     )?;
@@ -244,7 +243,7 @@ impl GpuReplay {
         let Some(draw) = geometry.draw else {
             return Ok(());
         };
-        Self::admit_backdrop(op, &draw, surface_format, resources)?;
+        Self::admit_backdrop(op, &draw, resources)?;
 
         let pad = draw
             .read
@@ -397,23 +396,18 @@ impl GpuReplay {
     }
 
     /// Charges the chain of `draw` to the frame by the model a layer filter's
-    /// chain is charged by, with the copy held beside its targets.
-    fn admit_backdrop(
-        op: &BackdropOp,
-        draw: &Draw,
-        surface_format: wgpu::TextureFormat,
-        resources: &mut GpuResources,
-    ) -> Result<()> {
+    /// chain is charged by, with the copy's texture, view, sampler and
+    /// binding held beside its passes; its textures are the layer pool's
+    /// loans, which the memory ledger counts.
+    fn admit_backdrop(op: &BackdropOp, draw: &Draw, resources: &mut GpuResources) -> Result<()> {
+        const COPY_OBJECTS: usize = 4;
         let cost = crate::graph::frame::chain_cost(
             op.chain
                 .iter()
                 .zip(&draw.steps)
                 .map(|(pass, step)| (pass, step.input, step.output, step.terminal)),
         )?;
-        let copy = (draw.copy.dim.0 as usize)
-            .checked_mul(draw.copy.dim.1 as usize)
-            .ok_or(Error::PreparedResourceOverflow)?;
-        resources.admit_filter_chain(cost, surface_format, copy)
+        resources.admit_filter_chain(cost, COPY_OBJECTS)
     }
 }
 
@@ -424,21 +418,10 @@ fn capture_snapshot(
     backing: &wgpu::Texture,
     snapshot: &PassTarget,
     extent: (u32, u32),
-    format: wgpu::TextureFormat,
     resources: &mut GpuResources,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> Result<()> {
-    let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
-    let bytes = (extent.0 as usize)
-        .checked_mul(extent.1 as usize)
-        .and_then(|pixels| pixels.checked_mul(bpp))
-        .and_then(|bytes| bytes.checked_add(64))
-        .ok_or(Error::PreparedResourceOverflow)?;
-    resources.reserve_prepared(PreparedCost {
-        gpu_bytes: bytes,
-        cpu_bytes: 0,
-        objects: 2,
-    })?;
+    resources.reserve_prepared(PreparedCost::objects(2))?;
     encoder.copy_texture_to_texture(
         wgpu::TexelCopyTextureInfo {
             texture: backing,

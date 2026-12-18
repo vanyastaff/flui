@@ -20,5 +20,5 @@
   turn or shears. A length a `Compose` step states is held to the lone filter's rule (finite,
   not negative, an `f32` that keeps a nonzero value nonzero), with no upper bound: the device
   pass caps what it draws.
-- **`flui-engine`**: a layer filter and a backdrop charge a frame by one model: the passes'
-  work, the largest set of targets one step writes, and a backdrop's copy.
+- **`flui-engine`**: a layer filter and a backdrop charge a frame by one model, the passes' work
+  and objects; their textures are the layer pool's loans, which the memory ledger counts.

@@ -751,19 +751,7 @@ impl ClipMaskPipeline {
             .map_err(|_| limit("clip node count", nodes.len(), u32::MAX as usize))?;
         mapping.extent_counts[3] = if all_hard { 1 } else { 64 };
         mapping.interior = interior.map_or([[0; 4]; 2], MaskInterior::packed);
-        // Fixed uniform arrays work on baseline WebGL2 without storage buffers.
-        let payload = 7168 + 8192 + std::mem::size_of::<MaskMapping>();
-        let texture_bytes = (extent.0 as usize)
-            .checked_mul(extent.1 as usize)
-            .ok_or_else(|| limit("clip mask bytes", usize::MAX, usize::MAX - 1))?;
-        let gpu_bytes = payload
-            .checked_add(texture_bytes)
-            .ok_or_else(|| limit("clip prepared bytes", usize::MAX, usize::MAX - 1))?;
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes,
-            cpu_bytes: payload,
-            objects: 6,
-        })?;
+        resources.reserve_prepared(PreparedCost::objects(6))?;
         let kind = if nodes.iter().any(|node| node.meta[0] == 3) {
             MembershipKind::General
         } else if nodes.iter().any(|node| node.meta[0] != 0) {
@@ -772,11 +760,7 @@ impl ClipMaskPipeline {
             MembershipKind::Rect
         };
         if self.pipelines[kind as usize].get().is_none() {
-            resources.reserve_prepared(PreparedCost {
-                gpu_bytes: 0,
-                cpu_bytes: 0,
-                objects: 1,
-            })?;
+            resources.reserve_prepared(PreparedCost::objects(1))?;
             let _ = self.pipelines[kind as usize].set(self.create_pipeline(gpu, kind));
         }
         let node_bytes = bytemuck::cast_slice(nodes);

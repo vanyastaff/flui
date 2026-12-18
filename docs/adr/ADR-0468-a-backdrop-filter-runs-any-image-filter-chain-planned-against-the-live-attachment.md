@@ -107,8 +107,8 @@ encoder of a layer chain's steps, and the composite reads the last. Only the las
 ends at reduced resolution, which the composite samples bilinearly, as a lone blur does.
 
 A layer filter and a backdrop charge the frame by one model, `graph::frame::chain_cost`: the
-passes' work, the largest set of targets one step writes, and a backdrop's copy held beside
-them.
+passes' work and objects, with a backdrop's copy held beside them. Their textures are the layer
+pool's loans, which the memory ledger counts (ADR-0461).
 
 ### §3. Forms replaced
 

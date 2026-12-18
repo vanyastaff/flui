@@ -501,7 +501,7 @@ mod tests {
             counters.region_passes = base + 4;
             counters.recording_cache_hits = base + 5;
             counters.recording_cache_evictions = base + 6;
-            counters.recording_cache_bytes = base + 7;
+            counters.memory.cache = base + 7;
             counters.pipeline_builds = u32::try_from(base + 8).expect("a small test count");
             counters.glyph_atlas_occupancy_permille =
                 u16::try_from(base + 9).expect("a small test count");
@@ -518,6 +518,7 @@ mod tests {
                 .clip_masks(base + 18);
             counters.ktx2_levels_decoded = base + 19;
             counters.ktx2_images_refused = base + 20;
+            counters.color_glyphs_unplaced = base + 21;
             counters
         };
 
@@ -550,7 +551,8 @@ mod tests {
         expected.region_passes = 104 + 4;
         expected.recording_cache_hits = 105 + 5;
         expected.recording_cache_evictions = 106 + 6;
-        expected.recording_cache_bytes = 107;
+        // A memory snapshot: the later report's, not the sum.
+        expected.memory.cache = 7;
         expected.pipeline_builds = 108 + 8;
         expected.glyph_atlas_occupancy_permille = 109;
         expected.texture_atlas_occupancy_permille = 110;
@@ -565,6 +567,7 @@ mod tests {
             .clip_masks(118 + 18);
         expected.ktx2_levels_decoded = 119 + 19;
         expected.ktx2_images_refused = 120 + 20;
+        expected.color_glyphs_unplaced = 121 + 21;
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 

@@ -35,6 +35,8 @@ mod color_lut_filter;
 #[cfg(feature = "testing")]
 mod color_matrix_filter;
 #[cfg(feature = "testing")]
+mod colour_glyph_readback;
+#[cfg(feature = "testing")]
 mod compositing_readback;
 #[cfg(feature = "testing")]
 mod cubic_resample_readback;
@@ -56,6 +58,8 @@ mod image_range_readback;
 mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;
+#[cfg(feature = "testing")]
+mod memory_ledger;
 #[cfg(feature = "testing")]
 mod mipmap_readback;
 #[cfg(feature = "testing")]

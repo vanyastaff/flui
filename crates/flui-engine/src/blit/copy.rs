@@ -85,10 +85,7 @@ impl SurfaceBlitter {
             return self.encode_blit(retained, view, (surface.format(), clear), encoder);
         }
         self.domain.poll()?;
-        let permit = self.domain.reserve(PreparedCost {
-            objects: 1,
-            ..PreparedCost::default()
-        })?;
+        let permit = self.domain.reserve(PreparedCost::objects(1))?;
         encoder.copy_texture_to_texture(
             retained.as_image_copy(),
             surface.as_image_copy(),
@@ -268,10 +265,7 @@ impl SurfaceBlitter {
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
-        let permit = self.domain.reserve(PreparedCost {
-            objects: 1,
-            ..PreparedCost::default()
-        })?;
+        let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let device = Arc::clone(&self.device);
         let sampler = self.nearest_sampler();
         let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);

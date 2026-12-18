@@ -811,17 +811,14 @@ pub(crate) fn pass_target_sizes(
 }
 
 /// What a filter chain's steps ask of a frame: the one model a layer
-/// filter's admission and a backdrop's charge.
+/// filter's admission and a backdrop's charge. Their targets are loans of the
+/// layer pool, which the memory ledger counts, so the model holds no bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChainCost {
     /// Texture fetches.
     pub(crate) work: usize,
     /// Render passes.
     pub(crate) subpasses: usize,
-    /// Texels of the largest set of targets one step writes
-    /// ([`pass_target_sizes`]): the graph aliases a step's targets onto the
-    /// slots an earlier step released, so the steps' sets do not add up.
-    pub(crate) targets: usize,
 }
 
 /// The cost of `steps`, each a pass with the frame it reads, the frame it
@@ -870,18 +867,12 @@ pub(crate) fn chain_cost<'a>(
             ),
             ImageFilterPass::Identity => (0, 0),
         };
-        let targets = pass_target_sizes(pass, input.dim, output.dim, terminal)
-            .into_iter()
-            .try_fold(0_usize, |sum, size| {
-                sum.checked_add(area(size)?).ok_or_else(overflow)
-            })?;
         total = ChainCost {
             work: total.work.checked_add(work).ok_or_else(overflow)?,
             subpasses: total
                 .subpasses
                 .checked_add(subpasses)
                 .ok_or_else(overflow)?,
-            targets: total.targets.max(targets),
         };
     }
     Ok(total)

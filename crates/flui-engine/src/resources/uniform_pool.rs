@@ -18,6 +18,12 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use flui_foundation::MemoryHolderKind;
+
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+};
+
 /// Universal uniform-buffer offset alignment across WebGPU, DX12, Vulkan,
 /// Metal, and WebGL2 (`min_uniform_buffer_offset_alignment <= 256`).
 const UNIFORM_ALIGN: u64 = 256;
@@ -73,6 +79,12 @@ pub(crate) struct UniformPool {
     /// allowing oversized post-spike rings to shrink back to `INITIAL_RING_CAPACITY`.
     low_usage_frames: u32,
     retired_rings: Vec<wgpu::Buffer>,
+    /// The draw the pool serves, and the last that allocated from the ring.
+    now: DrawTick,
+    last_used: DrawTick,
+    /// The rings dropped since the last report, which work already
+    /// submitted may still read.
+    dropped: DroppedBytes,
     #[cfg(all(test, feature = "testing"))]
     write_buffer_calls: u64,
 }
@@ -92,6 +104,9 @@ impl UniformPool {
             batch_depth: 0,
             low_usage_frames: 0,
             retired_rings: Vec::new(),
+            now: DrawTick::default(),
+            last_used: DrawTick::default(),
+            dropped: DroppedBytes::default(),
             #[cfg(all(test, feature = "testing"))]
             write_buffer_calls: 0,
         }
@@ -147,6 +162,7 @@ impl UniformPool {
     /// only `data` at its start offset.
     pub(crate) fn alloc_padded(&mut self, data: &[u8], total_size: u64) -> UniformSlice {
         debug_assert!(data.len() as u64 <= total_size);
+        self.last_used = self.now;
         let aligned_stride = total_size
             .max(UNIFORM_ALIGN)
             .next_multiple_of(UNIFORM_ALIGN);
@@ -218,17 +234,20 @@ impl UniformPool {
 
     /// Rewind the ring cursor and release any mid-frame retired buffers.
     ///
-    /// Call once per frame after the final submit (`FramePainter::end_frame_maintenance`).
+    /// Call once per frame after the final submit (`FramePainter::finish_frame`).
     pub(crate) fn reset_frame(&mut self) {
         const SHRINK_HYSTERESIS_FRAMES: u32 = 120;
         let used = self.ring_cursor;
         self.ring_cursor = 0;
         self.flushed_cursor = 0;
         self.batch_depth = 0;
+        let retired: u64 = self.retired_rings.iter().map(wgpu::Buffer::size).sum();
+        self.dropped.add(MemoryClass::Transient, retired);
         self.retired_rings.clear();
         if self.ring_capacity > INITIAL_RING_CAPACITY * 4 && used * 4 <= self.ring_capacity {
             self.low_usage_frames = self.low_usage_frames.saturating_add(1);
             if self.low_usage_frames >= SHRINK_HYSTERESIS_FRAMES {
+                self.dropped.add(MemoryClass::Transient, self.ring_capacity);
                 self.ring = None;
                 self.ring_capacity = 0;
                 self.cpu_staging.clear();
@@ -240,28 +259,62 @@ impl UniformPool {
         }
     }
 
-    /// Release retained uniform-ring capacity according to `level`.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        self.ring_cursor = 0;
+    /// The bytes of the ring and of the rings retired this frame.
+    fn held_bytes(&self) -> u64 {
+        let retired: u64 = self.retired_rings.iter().map(wgpu::Buffer::size).sum();
+        self.ring_capacity.saturating_add(retired)
+    }
+}
+
+impl MemoryHolder for UniformPool {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.held_bytes();
+        report.held(MemoryHolderKind::Uniforms, MemoryClass::Transient, bytes);
+        report.dropped(MemoryHolderKind::Uniforms, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        // A ring the open frame writes is in use until `reset_frame`.
+        (class == MemoryClass::Transient && self.ring.is_some() && self.ring_cursor == 0)
+            .then_some(self.last_used)
+            .filter(|tick| *tick < now)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+        if class != MemoryClass::Transient
+            || self.ring.is_none()
+            || self.ring_cursor != 0
+            || self.last_used >= before
+        {
+            return Evicted::default();
+        }
+        let bytes = self.held_bytes();
+        self.dropped.add(MemoryClass::Transient, bytes);
         self.flushed_cursor = 0;
         self.batch_depth = 0;
         self.retired_rings.clear();
         self.retired_rings.shrink_to_fit();
-        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
-            if self.ring_capacity > INITIAL_RING_CAPACITY * 4 {
-                self.ring = None;
-                self.ring_capacity = 0;
-                self.cpu_staging.clear();
-                self.cpu_staging.shrink_to_fit();
-            }
-        } else {
-            self.ring = None;
-            self.ring_capacity = 0;
-            self.cpu_staging.clear();
-            self.cpu_staging.shrink_to_fit();
+        self.ring = None;
+        self.ring_capacity = 0;
+        self.cpu_staging.clear();
+        self.cpu_staging.shrink_to_fit();
+        Evicted {
+            bytes,
+            invalidates: false,
         }
     }
 
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Transient)
+            .then_some(crate::resources::texture_pool::IDLE_EVICTION_DRAWS)
+    }
+}
+
+impl UniformPool {
     /// Capacity in bytes of the active uniform ring buffer.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn ring_capacity(&self) -> u64 {
@@ -278,26 +331,32 @@ impl UniformPool {
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
-    use flui_foundation::memory::MemoryPressureLevel;
 
     #[test]
-    fn reclaim_drops_oversized_and_critical_ring_buffers() {
+    fn the_ring_is_charged_and_evicted_only_between_frames() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut pool = UniformPool::new(device, queue);
+        let ledger = &mut crate::resources::memory::MemoryLedger::default();
         let payload = vec![0u8; 128 * 1024];
         let _slice = pool.alloc(&payload);
+        assert_eq!(
+            ledger.measure(&mut [&mut pool]).transient,
+            pool.ring_capacity()
+        );
         assert!(pool.ring_capacity() >= 128 * 1024);
 
-        pool.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!(pool.ring_capacity(), 0);
+        ledger.advance_tick();
+        let before = ledger.tick();
+        let open = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
+        assert_eq!(open, Evicted::default(), "the open frame writes the ring");
 
-        let _small = pool.alloc(&[1u8; 64]);
-        assert_eq!(pool.ring_capacity(), INITIAL_RING_CAPACITY);
-        pool.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!(pool.ring_capacity(), INITIAL_RING_CAPACITY);
-
-        pool.reclaim(MemoryPressureLevel::Critical);
+        pool.reset_frame();
+        let evicted = pool.evict_oldest(MemoryClass::Transient, before, u64::MAX);
+        assert!(evicted.bytes >= 128 * 1024);
         assert_eq!(pool.ring_capacity(), 0);
+        let completed = crate::device::domain::SubmissionSerial::default();
+        ledger.sweep(completed, completed);
+        assert_eq!(ledger.measure(&mut [&mut pool]).transient, 0);
     }
 
     #[test]

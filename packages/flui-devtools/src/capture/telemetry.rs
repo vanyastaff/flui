@@ -10,7 +10,7 @@
 use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
-use flui_sdk::foundation::{PresentationId, RasterCounters, UiRuntimeId};
+use flui_sdk::foundation::{MemoryHolderKind, PresentationId, RasterCounters, UiRuntimeId};
 use tracing::field::{Field, Visit};
 use tracing::{Level, Metadata};
 use web_time::Duration;
@@ -299,6 +299,14 @@ impl TelemetryFields {
     }
 }
 
+/// The memory holder a `memory_<holder>_bytes` field names.
+fn memory_holder_of(field: &str) -> Option<MemoryHolderKind> {
+    let name = field.strip_prefix("memory_")?.strip_suffix("_bytes")?;
+    MemoryHolderKind::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name)
+}
+
 impl Visit for TelemetryFields {
     fn record_u64(&mut self, field: &Field, value: u64) {
         match field.name() {
@@ -338,9 +346,29 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.recording_cache_evictions = value;
             }
-            "recording_cache_bytes" => {
+            "memory_pinned_bytes" => {
                 self.has_raster = true;
-                self.raster.recording_cache_bytes = value;
+                self.raster.memory.pinned = value;
+            }
+            "memory_cache_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.cache = value;
+            }
+            "memory_transient_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.transient = value;
+            }
+            "memory_retained_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.retained = value;
+            }
+            "memory_budget_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.budget = value;
+            }
+            "memory_overrun_bytes" => {
+                self.has_raster = true;
+                self.raster.memory.overrun = value;
             }
             "pipeline_builds" => {
                 self.has_raster = true;
@@ -353,6 +381,10 @@ impl Visit for TelemetryFields {
             "ktx2_images_refused" => {
                 self.has_raster = true;
                 self.raster.ktx2_images_refused = value;
+            }
+            "color_glyphs_unplaced" => {
+                self.has_raster = true;
+                self.raster.color_glyphs_unplaced = value;
             }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
@@ -396,7 +428,12 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.gpu.clip_masks = value;
             }
-            _ => {}
+            other => {
+                if let Some(kind) = memory_holder_of(other) {
+                    self.has_raster = true;
+                    self.raster.memory = self.raster.memory.with_holder(kind, value);
+                }
+            }
         }
     }
 

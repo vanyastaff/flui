@@ -131,10 +131,7 @@ impl SurfaceBlitter {
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
-        let permit = self.domain.reserve(PreparedCost {
-            objects: 1,
-            ..PreparedCost::default()
-        })?;
+        let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);
         let sampler = self.nearest_sampler();

@@ -681,9 +681,12 @@ the candidates with the recordings. Flutter's second rule, which
 skips a picture too simple to be worth caching, is not taken: the measured frames capture nothing
 once admission waits for a second draw, so it has nothing left to save there. An admitted entry
 is inserted only after its recording completed and placed every glyph it asked for; a refused
-capture starts its key over as a candidate. Eviction is least recently rastered first under a byte budget (a hypothesis), and a presentation's
-entries go when its slot detaches. Counters: `recording_cache_bytes`, `recording_cache_hits`,
-`recording_cache_evictions`. A chunk has one parent entry, so it never straddles an effect scope,
+capture starts its key over as a candidate. Eviction is least recently rastered first, by the
+engine's memory ledger and its one budget
+([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)),
+and a presentation's entries go when its slot detaches. Counters: `recording_cache_hits` and
+`recording_cache_evictions`; the cache's bytes are the `Recordings` holder of
+`RasterCounters::memory`. A chunk has one parent entry, so it never straddles an effect scope,
 and a destination-reading chunk across a pass's rect is redrawn whole because the damage is
 closed over it (§6): the renderer keeps no straddle self-heal. The raster side draws one form. A
 scene authored by hand is a `LayerTree` that `Scene::new` converts into a version

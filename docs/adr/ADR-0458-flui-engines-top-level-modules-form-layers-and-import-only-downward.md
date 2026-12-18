@@ -142,14 +142,14 @@ module of that row the table of §1 names for it.
 | M15 | `PresentOutcome` to `frame`, `FontReset` to `surface` | frame → executor, surface → executor |
 | M16 | `RasterExecutor`'s default type parameter to the crate root: `executor::RasterExecutor<B>` has none, and `lib.rs` exports `type RasterExecutor<B = GpuContext>` | executor → gpu_context |
 
-M12 keeps one function for the order that `GpuResources::reclaim` holds today
-(`resources.rs:603-631`):
-`ReplayResources::reclaim(&mut self, mode: ReclaimMode, resources: &mut GpuResources)` releases
-the graph's bindings and the 3D textures held live into the layer pool and trims the LUT cache at
-the level `mode` gives, then has `resources` trim its pools for that mode. A pressure reclaim
-(`FramePainter::reclaim`) still reclaims the texture cache at its level, and a transient reclaim
-(`FramePainter::reclaim_transient_pools`) still keeps it. `ReplayResources::end_frame` carries
-the 3D end of frame. Every reader of these fields is
+M12 keeps one function for the order a reclaim needs: the graph's bindings, the replay's clip
+masks and the 3D textures held live go back to the layer pool before the memory ledger's
+eviction runs over the pools
+([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+§4), so the pool's idle textures can go with them. The pools, the LUT cache and the 3D caches are
+holders of that ledger, which ages and evicts them; the replay's resources keep no pass or level
+of their own: their `reclaim` returns the frame's textures and drops every binding and scratch
+capacity, whenever the ledger's release asks. Every reader of these fields is
 replay code once M11 lands, so the state sits on replay's row and not on `FramePainter`'s.
 
 After these moves `record` cannot name `graph`, `replay`, `painter` or `layers`, so the seam of

@@ -424,7 +424,8 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
     report.record_snapshot(&snapshot);
     assert_eq!(report.raster, Some(expected));
 
-    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters.
+    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters,
+    //    each holder's bytes included.
     let produced = capture.produced_frames_of(runtime.id());
     assert_eq!(produced.len(), 1, "{produced:?}");
     assert_eq!(produced[0].raster(), Some(expected));
@@ -471,7 +472,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
-    use flui_sdk::foundation::{GpuWork, RasterCounters};
+    use flui_sdk::foundation::{GpuWork, MemoryHolderKind, RasterCounters};
 
     let mut counters = RasterCounters::default();
     counters.nodes_entered = 1;
@@ -480,21 +481,30 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.region_passes = 4;
     counters.recording_cache_hits = 5;
     counters.recording_cache_evictions = 6;
-    counters.recording_cache_bytes = 7;
-    counters.pipeline_builds = 8;
-    counters.glyph_atlas_occupancy_permille = 9;
-    counters.texture_atlas_occupancy_permille = 10;
-    counters.inbox_wait_us = 11;
-    counters.raster_cpu_us = 12;
+    counters.memory.pinned = 7;
+    counters.memory.cache = 8;
+    counters.memory.transient = 9;
+    counters.memory.retained = 10;
+    counters.memory.budget = 11;
+    counters.pipeline_builds = 12;
+    counters.glyph_atlas_occupancy_permille = 13;
+    counters.texture_atlas_occupancy_permille = 14;
+    counters.inbox_wait_us = 15;
+    counters.raster_cpu_us = 16;
     counters.gpu = GpuWork::default()
-        .render_passes(13)
-        .pipeline_binds(14)
-        .bind_group_binds(15)
-        .draws(16)
-        .texture_copies(17)
-        .clip_masks(18);
-    counters.ktx2_levels_decoded = 19;
-    counters.ktx2_images_refused = 20;
+        .render_passes(17)
+        .pipeline_binds(18)
+        .bind_group_binds(19)
+        .draws(20)
+        .texture_copies(21)
+        .clip_masks(22);
+    counters.ktx2_levels_decoded = 23;
+    counters.ktx2_images_refused = 24;
+    counters.memory.overrun = 25;
+    for (bytes, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
+        counters.memory = counters.memory.with_holder(kind, bytes);
+    }
+    counters.color_glyphs_unplaced = 99;
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -526,7 +536,11 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "region_passes",
         "recording_cache_hits",
         "recording_cache_evictions",
-        "recording_cache_bytes",
+        "memory_pinned_bytes",
+        "memory_cache_bytes",
+        "memory_transient_bytes",
+        "memory_retained_bytes",
+        "memory_budget_bytes",
         "pipeline_builds",
         "glyph_atlas_occupancy_permille",
         "texture_atlas_occupancy_permille",
@@ -543,5 +557,11 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     ];
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
+    }
+    assert_eq!(args["color_glyphs_unplaced"].as_u64(), Some(99), "{args}");
+    assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(25), "{args}");
+    for (value, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
+        let key = format!("memory_{}_bytes", kind.name());
+        assert_eq!(args[key.as_str()].as_u64(), Some(value), "{key}: {args}");
     }
 }

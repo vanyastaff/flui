@@ -53,6 +53,8 @@ mod elliptical_rings;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
+#[cfg(all(test, feature = "testing"))]
+pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
@@ -249,14 +251,6 @@ impl DrawBatcher {
         self.spatial_dedup.shrink_to_fit();
         self.isolated_state.clear();
         self.isolated_state.shrink_to_fit();
-    }
-
-    /// Reclaim the tessellation cache and, above `Moderate`, the scratch containers.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        self.path_cache.reclaim(level);
-        if level != flui_foundation::memory::MemoryPressureLevel::Moderate {
-            self.reclaim_scratch();
-        }
     }
 
     // ===== Segment accumulation primitives =====
