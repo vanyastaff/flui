@@ -49,6 +49,16 @@ fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::
 /// resource-pool and render-graph invariants without touching hardware GPUs.
 #[cfg(feature = "testing")]
 pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_with(wgpu::Features::empty())
+}
+
+/// A `Backends::NOOP` device and queue with `features`, which the noop adapter
+/// offers all of: a device with or without a texture compression family, for
+/// a test of what an upload does on each.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_with(
+    features: wgpu::Features,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
@@ -60,11 +70,34 @@ pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("noop adapter");
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("noop device");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    }))
+    .expect("noop device");
     (Arc::new(device), Arc::new(queue))
 }
+
+/// An 8 by 8 `KTX2` image of `format` with two levels, every block of each
+/// `block`.
+#[cfg(feature = "testing")]
+pub(crate) fn two_level_ktx2(
+    format: flui_painting::paint::Ktx2Format,
+    block: &[u8],
+) -> flui_painting::paint::Image {
+    use flui_painting::paint::{Image, Ktx2Image};
+
+    let (block_width, block_height) = format.block_dimensions();
+    let level = |side: u32| block.repeat((side / block_width * (side / block_height)) as usize);
+    let encoded = Ktx2Image::encode(format, 8, 8, &[level(8), level(4)]).expect("encodes");
+    Image::from_ktx2_bytes(&encoded).expect("parses")
+}
+
+/// A `BC1` block in 3-colour mode whose texels all select index 3: a `BC1`
+/// RGB image of it decodes on the CPU on every device
+/// ([`ktx2_native_format`](crate::resources::texture_cache::ktx2_native_format)).
+#[cfg(feature = "testing")]
+pub(crate) const BC1_BLACK: [u8; 8] = [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
 /// Creates a wgpu `Backends::NOOP` device for unit tests that do not need a queue.
 #[cfg(feature = "testing")]
@@ -452,11 +485,11 @@ impl tracing::Subscriber for PanickingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// A `tracing` subscriber that counts the events whose `event` field is
-/// `name`, into a count the test reads after the subscriber is gone.
+/// A `tracing` subscriber that counts the events whose `event` field is one
+/// of its names, each into a count the test reads after the subscriber is
+/// gone.
 pub(crate) struct EventCounter {
-    name: &'static str,
-    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
 }
 
 impl EventCounter {
@@ -465,7 +498,20 @@ impl EventCounter {
         name: &'static str,
         count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) -> Self {
-        Self { name, count }
+        Self {
+            counted: vec![(name, count)],
+        }
+    }
+
+    /// Also counts the events named `name`, into `count`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn and(
+        mut self,
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.counted.push((name, count));
+        self
     }
 }
 
@@ -483,11 +529,12 @@ impl tracing::Subscriber for EventCounter {
     fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        struct Named<'a>(&'a str, bool);
-        impl tracing::field::Visit for Named<'_> {
+        /// The event's `event` field, when it is a string.
+        struct Named(Option<String>);
+        impl tracing::field::Visit for Named {
             fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                if field.name() == "event" && value == self.0 {
-                    self.1 = true;
+                if field.name() == "event" {
+                    self.0 = Some(value.to_owned());
                 }
             }
 
@@ -498,11 +545,15 @@ impl tracing::Subscriber for EventCounter {
             ) {
             }
         }
-        let mut named = Named(self.name, false);
+        let mut named = Named(None);
         event.record(&mut named);
-        if named.1 {
-            self.count
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(name) = named.0 else {
+            return;
+        };
+        for (counted, count) in &self.counted {
+            if *counted == name {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 

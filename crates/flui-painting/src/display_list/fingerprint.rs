@@ -24,7 +24,7 @@ use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, ShapedParagraph};
 use crate::paint::ColorFilter;
-use crate::paint::{DashPattern, Image, ImageRange, ImageShader, Paint, Shader};
+use crate::paint::{DashPattern, Image, ImageContent, ImageRange, ImageShader, Paint, Shader};
 use crate::styling::Color;
 
 impl DisplayList {
@@ -448,23 +448,28 @@ impl<S: Sink> Fingerprint<S> {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
         if S::COMPARES {
-            // The allocation holds the pixels, the KTX2 payload and the range,
-            // none of which changes once the image is built.
+            // The allocation holds the pixels and their range, or the KTX2
+            // blocks, none of which changes once the image is built.
             self.0.write_usize(image.data_ptr());
             return;
         }
-        // The size and the byte count `bytes` writes fix the depth: an `Rgba16Float`
-        // image takes twice the bytes of an RGBA8 one of its size.
-        self.bytes(image.data());
-        self.image_range(image.range());
-        self.tag(&image.ktx2());
-        if let Some(ktx2) = image.ktx2() {
-            ktx2.format().hash(&mut self.0);
-            self.len(ktx2.levels().len());
-            for level in ktx2.levels() {
-                self.0.write_u32(level.width());
-                self.0.write_u32(level.height());
-                self.bytes(level.bytes());
+        let content = image.content();
+        self.tag(&content);
+        match content {
+            // The size and the byte count `bytes` writes fix the depth: an
+            // `Rgba16Float` image takes twice the bytes of an RGBA8 one of its size.
+            ImageContent::Pixels { bytes, .. } => {
+                self.bytes(bytes);
+                self.image_range(image.range());
+            }
+            ImageContent::Ktx2(ktx2) => {
+                ktx2.format().hash(&mut self.0);
+                self.len(ktx2.levels().len());
+                for level in ktx2.levels() {
+                    self.0.write_u32(level.width());
+                    self.0.write_u32(level.height());
+                    self.bytes(level.bytes());
+                }
             }
         }
     }

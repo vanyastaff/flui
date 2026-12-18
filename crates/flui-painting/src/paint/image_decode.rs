@@ -117,10 +117,12 @@ impl Image {
     /// bytes that do not decode fail before it runs.
     ///
     /// A `KTX 2.0` container keeps its source size whatever `size_for`
-    /// answers: its blocks do not reduce without being encoded again. Its first
-    /// level decodes to RGBA8 where its format decodes on the CPU
-    /// ([`Ktx2Format::supports_cpu_decode`](super::Ktx2Format::supports_cpu_decode)),
-    /// and it carries no profile.
+    /// answers: its blocks do not reduce without being encoded again. It keeps
+    /// its blocks and mip levels for the GPU upload
+    /// ([`ImageContent::Ktx2`](super::ImageContent::Ktx2)) and decodes none of
+    /// them here, so a container whose format this build cannot decode on the
+    /// CPU loads and is refused at an upload to a device without the format
+    /// (ADR-0474). It carries no profile.
     ///
     /// CPU-bound and synchronous: call it off the frame path.
     ///
@@ -343,9 +345,9 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
 }
 
 /// The image a `KTX 2.0` container holds, or `None` for bytes that are not one: its blocks
-/// and mip levels are kept for the GPU upload ([`Image::ktx2`]), and its first level decodes
-/// to RGBA8 where the format decodes on the CPU (ADR-0431). The header's size is checked
-/// against [`MAX_DECODED_IMAGE_BYTES`] before any level is read.
+/// and mip levels, kept for the GPU upload with no pixels ([`ImageContent::Ktx2`](super::ImageContent::Ktx2),
+/// ADR-0474). The header's size is checked against [`MAX_DECODED_IMAGE_BYTES`] before any
+/// level is read, so a level a reader decodes later stays under it too.
 fn decode_ktx2(bytes: &[u8]) -> Option<Result<Image, ImageDecodeError>> {
     if !bytes.starts_with(&KTX2_MAGIC) {
         return None;

@@ -54,16 +54,22 @@ fn code(sample: u16) -> f64 {
     f64::from(sample) / 65_535.0
 }
 
+/// The decoded pixel bytes `image` holds, in the format its `pixels` names.
+fn bytes(image: &Image) -> &[u8] {
+    image
+        .content()
+        .pixel_bytes()
+        .expect("a decoded image holds pixels")
+}
+
 /// The colour channels of pixel `index` of an HDR image, as linear light.
 fn linear_pixel(image: &Image, index: usize) -> [f64; 3] {
     assert_eq!(image.range(), &ImageRange::Hdr);
     assert_eq!(image.pixels(), ImagePixels::Rgba16Float);
     let at = index * 8;
+    let data = bytes(image);
     std::array::from_fn(|channel| {
-        let bits = u16::from_le_bytes([
-            image.data()[at + channel * 2],
-            image.data()[at + channel * 2 + 1],
-        ]);
+        let bits = u16::from_le_bytes([data[at + channel * 2], data[at + channel * 2 + 1]]);
         f64::from(srgb_to_linear(half_to_f32(bits)))
     })
 }
@@ -372,7 +378,7 @@ pub(crate) fn a_cicp_tagged_png_converts_at_decode() {
     assert_eq!(p3.range(), &ImageRange::Sdr);
     assert_eq!(p3.pixels(), ImagePixels::Rgba16Float);
     let red: [f64; 3] = std::array::from_fn(|channel| {
-        let bits = u16::from_le_bytes([p3.data()[channel * 2], p3.data()[channel * 2 + 1]]);
+        let bits = u16::from_le_bytes([bytes(&p3)[channel * 2], bytes(&p3)[channel * 2 + 1]]);
         f64::from(srgb_to_linear(half_to_f32(bits)))
     });
     let expected = PRIMARIES[1].1.to_bt709.map(|row| row[0]);
@@ -388,7 +394,7 @@ pub(crate) fn a_cicp_tagged_png_converts_at_decode() {
     let decoded = decoded.expect("a refused cICP still decodes");
     assert_eq!(decoded.range(), &ImageRange::Sdr);
     assert_eq!(decoded.pixels(), ImagePixels::Rgba8);
-    assert_eq!(&decoded.data()[..4], &[255, 0, 0, 255], "decoded as sRGB");
+    assert_eq!(&bytes(&decoded)[..4], &[255, 0, 0, 255], "decoded as sRGB");
     assert_eq!(warnings, ["image_profile_refused"]);
 
     let p3_profile = moxcms::ColorProfile::new_display_p3()

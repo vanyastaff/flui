@@ -694,6 +694,11 @@ fn value_contract() {
             ),
             #[cfg(feature = "serde")]
             (
+                "a_ktx2_image_round_trips_through_serde",
+                values::a_ktx2_image_round_trips_through_serde,
+            ),
+            #[cfg(feature = "serde")]
+            (
                 "a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend",
                 values::a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend,
             ),
@@ -1318,6 +1323,10 @@ fn image_decode_contract() {
                 image_decode::each_format_decodes_to_its_pixels,
             ),
             (
+                "each_png_form_decodes_to_its_pixels",
+                image_decode::each_png_form_decodes_to_its_pixels,
+            ),
+            (
                 "a_header_past_the_limit_is_refused_before_decoding",
                 image_decode::a_header_past_the_limit_is_refused_before_decoding,
             ),
@@ -1462,6 +1471,14 @@ fn image_gain_map_contract() {
             (
                 "a_refused_gain_map_keeps_its_base",
                 image_gain_map::a_refused_gain_map_keeps_its_base,
+            ),
+            (
+                "a_gain_map_outside_its_ranges_is_refused",
+                image_gain_map::a_gain_map_outside_its_ranges_is_refused,
+            ),
+            (
+                "an_image_with_a_range_is_a_new_image_of_pixels",
+                image_gain_map::an_image_with_a_range_is_a_new_image_of_pixels,
             ),
         ],
     );

@@ -153,12 +153,16 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
     the map (under `flui_foundation::panic::catch`) keeps the base as `Sdr` and logs
     `image_gain_map_refused` at `warn`.
   - `decode_at` scales the map by the base's factor.
-- **KTX2** carries no gain map. AVIF, HEIF and JPEG XL wait on a decoder in the build, and
-  `docs/gaps.md` names them.
-- **Pixel access.** `Image::data()` gives the base's pixels; `range()` gives the rest. An image's
-  identity covers both: `try_with_range` allocates the new image before it frees the old, so the
-  two never share a `data_ptr`, and the display list's fingerprint reads the range, the map's
-  samples and its metadata. An image cache charges an image for its base's and its map's bytes.
+- **KTX2** carries no range: an image that holds a `KTX 2.0` container's blocks (ADR-0474) has
+  no decoded pixels for a gain to act on per texel before filtering, so `Image::try_with_range`
+  refuses it (`InvalidGainMap::NotPixels`) and its `range()` is `Sdr`. Its texture entry is
+  charged its blocks, a ranged image's entry its pixels, map and parameters. AVIF, HEIF and JPEG
+  XL wait on a decoder in the build, and `docs/gaps.md` names them.
+- **Pixel access.** `Image::content()` gives the base's pixels; `range()` gives the rest. An
+  image's identity covers both: `try_with_range` allocates the new image before it frees the old,
+  so the two never share a `data_ptr`, and the display list's fingerprint reads the range, the
+  map's samples and its metadata. An image cache charges an image `Image::held_bytes`: its base's
+  and its map's bytes.
 
 ### §2. Sampling
 
@@ -215,6 +219,12 @@ configure, is ADR-0256 §5's question, and `docs/gaps.md` already names it.
 | An MPF offset past the end, a map larger than its base, a gamma of 0, a map in the alternate's space, an HDR Ultra HDR base | base alone, `Sdr`, logged once | `a_refused_gain_map_keeps_its_base` |
 | A panic in the map's decode; a map one byte past the budget | base alone; refused before the decode runs | `a_refused_gain_map_keeps_its_base_when_its_decode_panics`, `a_gain_map_past_the_budget_is_refused_before_its_decode` |
 | A recording drawn at `h` 2, then 4 | one recording, replayed in the full frame the reconfigure owes, sampled for the new `h` | `a_change_of_headroom_drops_the_slots_copies` |
+| PQ and HLG in BT.709, Display P3 and BT.2020 primaries | each channel of the BT.2100 conversion within 0.5% | `pq_and_hlg_convert_from_each_primaries` |
+| A per-channel map with asymmetric gains, gammas and offsets, its headrooms in both orders, at `h` 1, 2 and 16, drawn bilinear, nearest, minified through the taps and the sampler, through a rotated image shader, under a rounded clip, in a translucent layer and under `Screen` | each channel within 1% of the metadata's formula | `a_per_channel_gain_map_reads_alike_on_every_sampling_path` |
+| A gain map over an HDR base; one painter at `h` 2, 4, 1, 2, 4; a device with two uniform buffers a fragment stage | the base's linear light gained; each frame at its own `h`; drawn | `a_gain_map_over_an_hdr_base_gains_its_linear_light`, `one_painter_samples_each_frame_for_its_own_headroom`, `a_ranged_image_draws_on_a_device_with_two_fragment_uniforms` |
+| Metadata outside its ranges, an empty or short map, a map larger than its base, a `KTX 2.0` image with a range | `InvalidGainMap` naming the field; `NotPixels` | `a_gain_map_outside_its_ranges_is_refused`, `an_image_with_a_range_is_a_new_image_of_pixels` |
+| An SDR image and the same pixels HDR or gain-mapped, maps that differ in one sample or one metadata field | distinct fingerprints | `a_fingerprint_reads_what_the_commands_draw` |
+| A gain-mapped image in the image cache and in the texture cache | charged its base and its map, and the range's parameters on the GPU | `a_gain_mapped_image_is_charged_its_map`, `an_image_range_is_charged_to_its_texture_entry` |
 
 The perf scenarios count CPU work; the GPU cost of a gain-mapped sample against a plain one (a
 second fetch and the per-channel arithmetic) is unmeasured until a scenario reads GPU time on a

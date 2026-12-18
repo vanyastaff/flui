@@ -38,7 +38,8 @@ pub use effects::{
     MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS,
 };
 pub use image::{
-    ColorFilter, Image, ImageDataError, ImagePixels, ImageRepeat, MAX_ENCODED_IMAGE_BYTES,
+    ColorFilter, Image, ImageContent, ImageDataError, ImagePixels, ImageRepeat,
+    MAX_ENCODED_IMAGE_BYTES,
 };
 #[cfg(feature = "decode")]
 pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
@@ -47,8 +48,8 @@ pub use image_range::{
 };
 pub use image_request::{DecodedImage, ImageRequest, decode_step};
 pub use ktx2::{
-    KTX2_MAGIC, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel, MAX_KTX2_DIMENSION,
-    MAX_KTX2_UNCOMPRESSED_BYTES,
+    KTX2_MAGIC, Ktx2DecodeError, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel,
+    MAX_KTX2_DIMENSION, MAX_KTX2_UNCOMPRESSED_BYTES,
 };
 pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
 pub use shader::{

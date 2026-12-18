@@ -243,6 +243,9 @@ slab = "0.4.12"
 # SERIALIZATION - Core functionality
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+# CBOR, whose maps carry their length: a test of a `Serialize` whose field
+# count must match what it writes (serde_json ignores the count).
+ciborium = "0.2.2"
 # Heap profiles by allocation site for perf tests (flui-testing's `dhat`).
 dhat = "0.3"
 # Symbols of the addresses a DHAT profile records, resolved in the process that recorded them.

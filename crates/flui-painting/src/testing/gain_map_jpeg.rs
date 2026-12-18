@@ -43,7 +43,9 @@ pub fn gain_mapped_jpeg(
 ) -> Vec<u8> {
     assert_eq!(base.pixels(), ImagePixels::Rgba8, "a test base is RGBA8");
     let rgb: Vec<u8> = base
-        .data()
+        .content()
+        .pixel_bytes()
+        .expect("a test base is pixels")
         .as_chunks::<4>()
         .0
         .iter()

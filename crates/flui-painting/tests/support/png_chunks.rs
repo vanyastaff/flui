@@ -83,6 +83,47 @@ pub(crate) fn palette_png(
     png
 }
 
+/// The fields of a PNG's `IHDR` past its size.
+#[derive(Clone, Copy)]
+pub(crate) struct PngHeader {
+    /// Bits a sample, or a palette index.
+    pub(crate) bit_depth: u8,
+    /// 0 grey, 2 RGB, 3 palette, 4 grey and alpha, 6 RGBA.
+    pub(crate) colour_type: u8,
+    /// Whether the rows are in Adam7's seven passes.
+    pub(crate) adam7: bool,
+}
+
+/// A `width` by `height` PNG of `header` whose filtered rows are `rows` (each its
+/// filter byte, then its packed samples, in order of the passes for Adam7), with
+/// `chunks` written between its header and its data.
+pub(crate) fn png_of_rows(
+    (width, height): (u32, u32),
+    header: PngHeader,
+    chunks: &[(&[u8; 4], &[u8])],
+    rows: &[u8],
+) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    // Deflate and adaptive filtering, the only methods the standard defines.
+    ihdr.extend_from_slice(&[
+        header.bit_depth,
+        header.colour_type,
+        0,
+        0,
+        u8::from(header.adam7),
+    ]);
+    chunk(&mut png, b"IHDR", &ihdr);
+    for (kind, body) in chunks {
+        chunk(&mut png, kind, body);
+    }
+    chunk(&mut png, b"IDAT", &stored_zlib(rows));
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
 /// The body of an `iCCP` chunk holding `profile`, stored uncompressed.
 pub(crate) fn iccp(profile: &[u8]) -> Vec<u8> {
     let mut body = b"profile\0\0".to_vec();

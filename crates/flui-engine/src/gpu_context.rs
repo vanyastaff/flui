@@ -1125,6 +1125,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
     }
 }
 
+#[cfg(all(test, feature = "testing"))]
+mod ktx2_refusal_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod refusal_tests;
 #[cfg(all(test, feature = "testing"))]

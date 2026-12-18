@@ -1283,7 +1283,8 @@ fn frames_taken(laid: &LaidOut, feeds: &Feeds) -> Vec<(usize, u8)> {
                 .iter()
                 .position(|registration| registration.id() == *id)
                 .expect("a frame of a registered texture");
-            (index, image.data()[0])
+            let pixels = image.content().pixel_bytes().expect("a frame is pixels");
+            (index, pixels[0])
         })
         .collect();
     frames.sort_unstable();

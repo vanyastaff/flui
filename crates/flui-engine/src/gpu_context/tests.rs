@@ -1480,7 +1480,7 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// A context and its factory on wgpu's no-op backend: no GPU, and
 /// surfaces for any window, which no adapter presents to.
 #[cfg(feature = "testing")]
-fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
+pub(super) fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
     use std::sync::Arc;
 
     let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(crate::testing::FakeDisplay);

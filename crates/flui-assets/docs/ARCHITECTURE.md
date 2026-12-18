@@ -109,11 +109,13 @@ outvotes and a promotion of a load already queued.
 
 ## KTX2 containers
 
-A `KTX 2.0` container decodes like any encoded image (`Image::decode_at`, ADR-0431 §3): at its own
-size whatever its requests ask, with its blocks and mip levels kept for the GPU upload, and its
-first level as RGBA8 where its format decodes on the CPU. The `ktx2-software-decode` feature
-forwards to `flui-painting`'s, which decodes `BC7`, `ETC2` and `ASTC 4x4` too.
-`ktx2_assets_decode_on_the_lanes_at_their_own_size` loads one of each through an asset bundle.
+A `KTX 2.0` container loads like any encoded image (`Image::decode_at`, ADR-0431 §3): at its own
+size whatever its requests ask, as its blocks and mip levels for the GPU upload and no pixels
+(ADR-0474). An entry is charged the blocks of its levels
+(`the_image_cache_charges_a_ktx2_entry_its_blocks`). The `ktx2-software-decode` feature forwards
+to `flui-painting`'s, which lets the engine decode `BC7`, `ETC2` and `ASTC 4x4` levels for a
+device without the format. `ktx2_assets_decode_on_the_lanes_at_their_own_size` loads one of each
+through an asset bundle.
 
 ## One entry per source, at the size its requests need
 

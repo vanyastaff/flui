@@ -1997,9 +1997,11 @@ impl Future for ImageLoad {
     }
 }
 
-/// The bytes a kept entry holds against the budget: its pixels with a gain
-/// map's samples, the encoded bytes it keeps, and for a source in memory the
-/// encoded bytes its key keeps alive as long as the entry is kept.
+/// The bytes a kept entry holds against the budget: what its image holds
+/// (`Image::held_bytes`: its pixels with a gain map's samples, or a `KTX 2.0`
+/// image's blocks of every level, ADR-0474), the encoded bytes it keeps, and
+/// for a source in memory the encoded bytes its key keeps alive as long as the
+/// entry is kept.
 fn charged(key: &SourceKey, entry: &Entry) -> usize {
     let held = match key {
         SourceKey::Memory(encoded) => encoded.bytes().len(),
@@ -2196,5 +2198,36 @@ mod tests {
         );
         drop(decode_load);
         drop(held_decode);
+    }
+
+    /// A `KTX 2.0` entry is charged the blocks of its levels, which is all it
+    /// holds: 40 bytes for an 8 by 8 `BC1` image with two levels, not the
+    /// 256 its first level takes as RGBA8. A decoded entry is charged its pixels.
+    #[test]
+    fn the_image_cache_charges_a_ktx2_entry_its_blocks() {
+        use flui_painting::paint::{DecodedImage, Image, Ktx2Format, Ktx2Image};
+
+        let red = [255_u8, 0, 0, 255].repeat(8 * 8);
+        let levels = [
+            Ktx2Image::compress_rgba8_to_bc1(8, 8, &red),
+            Ktx2Image::compress_rgba8_to_bc1(4, 4, &red[..4 * 4 * 4]),
+        ];
+        let container =
+            Ktx2Image::encode(Ktx2Format::Bc1RgbaUnorm, 8, 8, &levels).expect("two levels encode");
+        let key = super::SourceKey::File(Arc::from(std::path::Path::new("red.ktx2")));
+        let charge = |pixels: Image| {
+            super::charged(
+                &key,
+                &super::Entry {
+                    decoded: DecodedImage::full(pixels),
+                    encoded: None,
+                },
+            )
+        };
+        assert_eq!(
+            charge(Image::from_ktx2_bytes(&container).expect("the container parses")),
+            32 + 8
+        );
+        assert_eq!(charge(Image::from_rgba8(8, 8, red)), 8 * 8 * 4);
     }
 }

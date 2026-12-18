@@ -147,7 +147,7 @@ fn find_gain_map(
         ));
     }
     // The map's decode buffer, a byte per component, beside the base's pixels.
-    let base_bytes = u64::try_from(base.data().len()).unwrap_or(u64::MAX);
+    let base_bytes = u64::try_from(base.held_bytes()).unwrap_or(u64::MAX);
     let map_bytes = u64::from(map_width)
         .checked_mul(u64::from(map_height))
         .and_then(|pixels| pixels.checked_mul(4))
@@ -409,7 +409,10 @@ fn xmp_values(xmp: &[u8], name: &str) -> Result<Option<Vec<XmpValue>>, String> {
 
 /// The value of an attribute whose name `rest` follows: `="…"` or `='…'`.
 fn attribute_value(rest: &[u8]) -> Option<Vec<XmpValue>> {
-    let rest = rest.trim_ascii_start().strip_prefix(b"=")?.trim_ascii_start();
+    let rest = rest
+        .trim_ascii_start()
+        .strip_prefix(b"=")?
+        .trim_ascii_start();
     let (&quote, value) = rest.split_first()?;
     if quote != b'"' && quote != b'\'' {
         return None;
@@ -570,7 +573,7 @@ mod tests {
     #[test]
     fn a_gain_map_past_the_budget_is_refused_before_its_decode() {
         let (base, jpeg) = gain_mapped();
-        let base_bytes = u64::try_from(base.data().len()).expect("small");
+        let base_bytes = u64::try_from(base.held_bytes()).expect("small");
         let decoded = std::cell::Cell::new(None);
         let decode = |_: &[u8], limit: u64| {
             decoded.set(Some(limit));
@@ -602,12 +605,13 @@ mod tests {
     #[test]
     fn an_accepted_gain_map_moves_its_base_without_a_copy() {
         let (base, jpeg) = gain_mapped();
-        let pixels = base.data().as_ptr();
+        let pixels = |image: &Image| image.content().pixel_bytes().map(<[u8]>::as_ptr);
+        let base_pixels = pixels(&base);
         let mapped = attach(base, &jpeg, (8, 8), u64::MAX);
         assert!(matches!(mapped.range(), ImageRange::GainMapped(_)));
         assert_eq!(
-            mapped.data().as_ptr(),
-            pixels,
+            pixels(&mapped),
+            base_pixels,
             "the mapped image holds the base's own pixels"
         );
     }
@@ -639,12 +643,8 @@ mod tests {
             fields.extend_from_slice(&signed(1, 64 << channel));
             fields.extend_from_slice(&signed(1, 8));
         }
-        let metadata = iso_metadata(&iso(
-            0,
-            ISO_BASE_COLOUR_SPACE | ISO_MULTICHANNEL,
-            &fields,
-        ))
-        .expect("a payload of per-fraction denominators reads");
+        let metadata = iso_metadata(&iso(0, ISO_BASE_COLOUR_SPACE | ISO_MULTICHANNEL, &fields))
+            .expect("a payload of per-fraction denominators reads");
         assert_eq!(metadata.headroom_base, 0.5);
         assert_eq!(metadata.headroom_alternate, 2.25);
         assert_eq!(metadata.gain_min, [-0.25, -0.5, -0.75]);
@@ -735,7 +735,11 @@ mod tests {
         assert_eq!(metadata.offset_base, [0.25, 0.5, 0.75]);
         assert_eq!(metadata.headroom_base, 0.0, "HDRCapacityMin's default");
         assert_eq!(metadata.gain_min, [0.0; 3], "GainMapMin's default");
-        assert_eq!(metadata.offset_alternate, [1.0 / 64.0; 3], "OffsetHDR's default");
+        assert_eq!(
+            metadata.offset_alternate,
+            [1.0 / 64.0; 3],
+            "OffsetHDR's default"
+        );
     }
 
     /// A field the packet states but that does not read refuses the map, where a

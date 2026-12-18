@@ -387,4 +387,8 @@ pub enum InvalidGainMap {
         /// The base's height.
         height: u32,
     },
+    /// The image holds a `KTX 2.0` container, whose blocks carry no range: an HDR
+    /// or gain-mapped image is decoded pixels (ADR-0477 §1).
+    #[error("a KTX 2.0 image carries no range")]
+    NotPixels,
 }

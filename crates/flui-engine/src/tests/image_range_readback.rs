@@ -295,8 +295,12 @@ fn a_gain_map_is_weighted_by_the_headroom() {
                 image.range()
             );
         };
+        let pixels = image
+            .content()
+            .pixel_bytes()
+            .expect("a decoded JPEG holds pixels");
         let decoded_base: [u8; 3] = std::array::from_fn(|channel| {
-            image.data()[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize + channel]
+            pixels[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize + channel]
         });
         let sample =
             f32::from(kept.pixels().data()[(SIZE / 4 * SIZE / 2 + SIZE / 4) as usize]) / 255.0;
@@ -386,6 +390,9 @@ fn a_translucent_gain_mapped_image_blends_scene_referred() {
 }
 
 /// The base colour of the per-channel images below.
+/// A named way to draw a frame's image.
+type DrawPath<'a> = (&'a str, &'a dyn Fn(&mut FramePainter));
+
 const BASE: [u8; 3] = [100, 150, 200];
 
 /// The map sample of each channel of the per-channel images below.
@@ -434,7 +441,12 @@ fn expected_at(base: [f32; 3], metadata: &GainMapMetadata, headroom: f32) -> [f3
     if weight == 0.0 {
         return base;
     }
-    rendition_of_linear(base, SAMPLES.map(|sample| f32::from(sample) / 255.0), metadata, weight)
+    rendition_of_linear(
+        base,
+        SAMPLES.map(|sample| f32::from(sample) / 255.0),
+        metadata,
+        weight,
+    )
 }
 
 /// Whether the centre of `drawn` reads `expected` (linear) within 1%.
@@ -475,11 +487,13 @@ fn a_per_channel_gain_map_reads_alike_on_every_sampling_path() {
     ] {
         let image = per_channel_image(SIZE, metadata);
         let large = per_channel_image(4 * SIZE, metadata);
-        let shader = Paint::fill(Color::WHITE).with_shader(Shader::image(
-            ImageShader::from_image(image.clone(), TileMode::Repeat, TileMode::Repeat),
-        ));
+        let shader = Paint::fill(Color::WHITE).with_shader(Shader::image(ImageShader::from_image(
+            image.clone(),
+            TileMode::Repeat,
+            TileMode::Repeat,
+        )));
         let layer_alpha = 128;
-        let paths: [(&str, &dyn Fn(&mut FramePainter)); 8] = [
+        let paths: [DrawPath<'_>; 8] = [
             ("bilinear", &|painter| {
                 painter.draw_image(&image, whole(), BlendMode::SrcOver);
             }),
@@ -515,7 +529,10 @@ fn a_per_channel_gain_map_reads_alike_on_every_sampling_path() {
                 painter.rotate(0.5);
                 painter.translate(Offset::new(-half, -half));
                 let side = f64::from(SIZE);
-                painter.draw_rect(Rect::from_xywh(-side, -side, 3.0 * side, 3.0 * side), &shader);
+                painter.draw_rect(
+                    Rect::from_xywh(-side, -side, 3.0 * side, 3.0 * side),
+                    &shader,
+                );
                 painter.restore();
             }),
             ("a rounded clip", &|painter| {

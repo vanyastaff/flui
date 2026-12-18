@@ -1498,8 +1498,8 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
         .fingerprint()
     };
     let gain_map = |sample: u8, metadata: GainMapMetadata| {
-        let pixels = GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![sample])
-            .expect("one sample");
+        let pixels =
+            GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![sample]).expect("one sample");
         Some(ImageRange::GainMapped(
             GainMap::try_new(pixels, metadata).expect("metadata in range"),
         ))
@@ -1525,7 +1525,10 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
     ];
     for (index, (what, fingerprint)) in ranges.iter().enumerate() {
         for (other, other_fingerprint) in &ranges[index + 1..] {
-            assert_ne!(fingerprint, other_fingerprint, "{what} reads apart from {other}");
+            assert_ne!(
+                fingerprint, other_fingerprint,
+                "{what} reads apart from {other}"
+            );
         }
     }
     assert_eq!(
