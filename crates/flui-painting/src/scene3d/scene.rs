@@ -271,7 +271,9 @@ impl PbrMaterial {
     pub fn is_finite(&self) -> bool {
         let surface_ok = match &self.base_color_texture {
             Some(SurfaceContent::Picture { list, .. }) => {
-                self.surface_size.0 > 0 && self.surface_size.1 > 0 && list.non_finite().is_empty()
+                self.surface_size.0 > 0
+                    && self.surface_size.1 > 0
+                    && list.refused().non_finite() == 0
             }
             Some(SurfaceContent::Layer(surface)) => surface.is_finite(),
             _ => true,
@@ -837,7 +839,7 @@ impl Card3d {
     #[must_use]
     pub fn is_finite(&self) -> bool {
         let content_ok = match &self.content {
-            SurfaceContent::Picture { list, .. } => list.non_finite().is_empty(),
+            SurfaceContent::Picture { list, .. } => list.refused().non_finite() == 0,
             SurfaceContent::Image(_) => true,
             SurfaceContent::Layer(surface) => surface.is_finite(),
         };

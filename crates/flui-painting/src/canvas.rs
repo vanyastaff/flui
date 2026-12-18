@@ -20,7 +20,9 @@ use smallvec::SmallVec;
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
-use crate::display_list::{DisplayList, DrawOp, Paint, Payload, PayloadId, paint_finite};
+use crate::display_list::{
+    DisplayList, DrawOp, Paint, Payload, PayloadId, TransformRefusal, paint_finite,
+};
 use crate::paint::Shader;
 
 mod clipping;
@@ -59,8 +61,9 @@ pub struct Canvas {
     /// Current transform matrix.
     pub(crate) transform: Matrix4,
 
-    /// Cached finiteness of `transform`, updated whenever `transform` changes.
-    pub(crate) ctm_finite: bool,
+    /// Why every op recorded under `transform` is refused, `None` when ops
+    /// record: `TransformRefusal::of(&transform)`, set wherever `transform` is.
+    pub(crate) transform_refusal: Option<TransformRefusal>,
 
     /// Save/restore stack (stores previous states).
     pub(crate) save_stack: Vec<CanvasState>,
@@ -161,7 +164,7 @@ impl Canvas {
         Self {
             display_list: DisplayList::new(),
             transform: Matrix4::identity(),
-            ctm_finite: true,
+            transform_refusal: None,
             save_stack: Vec::new(),
             paint_pool: SmallVec::new(),
             last_paint_index: 0,
@@ -171,13 +174,14 @@ impl Canvas {
     }
 
     /// Records `op` under the current transform; an op that is not finite, or
-    /// a transform that is not, is refused by the list (ADR-0306 §4).
+    /// one under a transform that is not finite or has a perspective row, is
+    /// refused by the list (ADR-0306 §4, ADR-0465 §2).
     #[inline]
     pub(crate) fn record(&mut self, op: DrawOp) {
         let pool = &self.paint_pool;
         let last_index = self.last_paint_index;
         self.display_list
-            .record(&self.transform, self.ctm_finite, op, |paint| {
+            .record(&self.transform, self.transform_refusal, op, |paint| {
                 pooled_paint_finite(pool, last_index, paint)
             });
     }
@@ -191,16 +195,21 @@ impl Canvas {
     ) {
         let pool = &self.paint_pool;
         let last_index = self.last_paint_index;
-        self.display_list
-            .record_with(&self.transform, self.ctm_finite, payload, op, |paint| {
-                pooled_paint_finite(pool, last_index, paint)
-            });
+        self.display_list.record_with(
+            &self.transform,
+            self.transform_refusal,
+            payload,
+            op,
+            |paint| pooled_paint_finite(pool, last_index, paint),
+        );
     }
 
-    /// Counts a draw refused before constructing its [`DrawOp`].
+    /// Counts a draw refused before constructing its [`DrawOp`], under the
+    /// transform's refusal when it has one, as [`Self::record`] counts it.
     #[inline]
     pub(crate) fn refuse_non_finite_draw(&mut self) {
-        self.display_list.refuse_non_finite_draw(self.ctm_finite);
+        self.display_list
+            .refuse_non_finite_draw(self.transform_refusal);
     }
 
     /// Returns an `Arc<Paint>` from the per-canvas interning pool,
@@ -291,7 +300,7 @@ impl Canvas {
         self.report_finished();
         let recording = std::mem::take(&mut self.display_list);
         self.transform = Matrix4::identity();
-        self.ctm_finite = true;
+        self.transform_refusal = None;
         self.placement_used.set(false);
         self.save_stack.clear();
         self.paint_pool
@@ -317,8 +326,7 @@ impl Canvas {
     /// (no command, no refused op) and holds less room; otherwise `buffer`
     /// drops.
     pub fn record_into(&mut self, mut buffer: DisplayList) {
-        let untouched = self.display_list.is_empty()
-            && self.display_list.non_finite() == crate::display_list::NonFiniteOps::default();
+        let untouched = self.display_list.is_empty() && self.display_list.refused().is_empty();
         if untouched && self.display_list.room() < buffer.room() {
             buffer.clear();
             self.display_list = buffer;
@@ -341,12 +349,13 @@ impl Canvas {
             );
         }
 
-        let non_finite = self.display_list.non_finite();
-        if !non_finite.is_empty() {
+        let refused = self.display_list.refused();
+        if !refused.is_empty() {
             tracing::warn!(
-                transform = non_finite.transform,
-                geometry = non_finite.geometry,
-                "Canvas refused non-finite ops"
+                transform = refused.transform,
+                geometry = refused.geometry,
+                perspective = refused.perspective,
+                "Canvas refused ops: non-finite values or a perspective row, which a Transform3d layer draws"
             );
         }
 
@@ -376,7 +385,7 @@ impl Canvas {
         let paint_index = self.paint_index.take();
         self.last_paint_index = 0;
         self.transform = Matrix4::identity();
-        self.ctm_finite = true;
+        self.transform_refusal = None;
         self.placement_used.set(false);
         self.save_stack.clear();
         drop(paint_index);
