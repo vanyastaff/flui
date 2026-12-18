@@ -175,7 +175,7 @@ pub(crate) struct RecordingCache {
     mint: IdMint<NonZeroU64>,
     /// `None` once the mint is spent: nothing is kept after that.
     epoch: Option<ResourceEpoch>,
-    /// Recordings dropped since [`Self::take_counts`] last reported.
+    /// Recordings dropped since [`Self::take_evictions`] last reported.
     evictions: u64,
     /// The keys drawn but not kept yet, which a recording is captured under
     /// only once they are drawn on enough frames, at most
