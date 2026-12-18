@@ -6,9 +6,9 @@
 //! image-filter group, drawn under the transform outside the layer, and the
 //! group composites through a [`ImageFilterPass::Projective`] pass: each output
 //! pixel shows the input point the inverse projection sends it to, divided by
-//! its camera depth, and nothing at or behind the camera plane. A command whose
-//! own matrix has a perspective row draws nothing (`docs/gaps.md`, "A canvas
-//! transform with a perspective row draws nothing").
+//! its camera depth, and nothing at or behind the camera plane. A canvas
+//! refuses an op recorded under a matrix with a perspective row (ADR-0465 §2),
+//! so no command of a display list carries one.
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::Motion;
@@ -69,18 +69,30 @@ impl FramePainter {
     /// Concatenate a command's matrix at rest onto the current transform, as
     /// `Canvas::transform` states it: the plane's affine map, so skew and a
     /// turn about X or Y without a camera are kept and a non-finite result is
-    /// refused through the frame recording error. A matrix with a perspective
-    /// row collapses the transform, so the draws under it are empty and the
-    /// rest of the frame records.
+    /// refused through the frame recording error.
+    ///
+    /// A command's matrix never has a perspective row: the canvas, the only
+    /// recorder of a display list, refuses every op under one and records its
+    /// replacements under the identity (ADR-0465 §2), and a subtree drawn
+    /// under a camera is a `Transform3d` layer ([`Self::open_transform_layer`]).
+    /// A matrix that has one here is a recording defect: a debug build stops
+    /// on it, and a release build goes on through [`Self::concat_command`].
     pub(crate) fn transform(&mut self, matrix: &Matrix4) {
+        debug_assert!(
+            !matrix.has_perspective_row(),
+            "BUG: a command matrix has a perspective row, which the canvas refuses at record (ADR-0465 §2)"
+        );
+        self.concat_command(matrix);
+    }
+
+    /// What [`Self::transform`] does past its debug check: concatenate the
+    /// plane's affine map, or, for a matrix with a perspective row, collapse
+    /// the transform, so the draws under it are empty and the rest of the
+    /// frame records.
+    pub(super) fn concat_command(&mut self, matrix: &Matrix4) {
         match PlaneMap::of(matrix) {
             PlaneMap::Affine(planar) => self.state.concat(&planar, Motion::AtRest),
-            PlaneMap::Projective(_) => {
-                tracing::debug!(
-                    "FramePainter::transform: a command matrix with a perspective row draws nothing"
-                );
-                self.state.concat(&collapse(), Motion::AtRest);
-            }
+            PlaneMap::Projective(_) => self.state.concat(&collapse(), Motion::AtRest),
         }
         self.validate_current_transform();
     }

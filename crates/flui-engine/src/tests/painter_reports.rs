@@ -272,10 +272,12 @@ fn a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report() {
         crate::executor::PresentOutcome::NotShown,
         "the re-present was not shown"
     );
+    let mut work = capture.counters();
+    work.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        capture.counters(),
+        work,
         flui_foundation::RasterCounters::default(),
-        "a frame not shown reports nothing"
+        "a frame not shown reports no work"
     );
     draw(&mut capture, &plain);
     let counters = capture.counters();
@@ -315,8 +317,16 @@ fn a_skipped_frame_leaves_the_painters_work_to_the_next_report() {
         crate::executor::PresentOutcome::NoDamage,
         "nothing is owed"
     );
+    let skipped = capture.counters();
+    assert_ne!(
+        skipped.memory,
+        flui_foundation::EngineMemory::default(),
+        "a skipped frame carries the memory the engine holds, never zeros"
+    );
+    let mut work = skipped;
+    work.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        capture.counters(),
+        work,
         flui_foundation::RasterCounters::default(),
         "a skipped frame reports that it drew nothing"
     );

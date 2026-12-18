@@ -105,6 +105,41 @@ fn checked_projection_preserves_the_local_plane_and_finite_extremes() {
         );
     }
 }
+/// A perspective row is read exactly from a finite matrix's `w` row
+/// (ADR-0465 §1): its x or y entry not zero, or its constant not positive.
+#[test]
+fn has_perspective_row_reads_the_w_row_of_a_finite_matrix() {
+    let with = |index: usize, value: f64| {
+        let mut matrix = Matrix4::identity();
+        matrix.m[index] = value;
+        matrix
+    };
+    let mut camera = Matrix4::identity();
+    camera.m[11] = -1.0 / 800.0;
+    let turned = camera * Matrix4::rotation_y(55.0_f64.to_radians());
+    let mut residue = Matrix4::identity();
+    residue.m[3] = 1e-17;
+    for (name, matrix, perspective) in [
+        ("identity", Matrix4::identity(), false),
+        ("w constant 2", with(15, 2.0), false),
+        ("w constant 0", with(15, 0.0), true),
+        ("w constant -1", with(15, -1.0), true),
+        ("w row reads x by 1e-17", residue, true),
+        ("w row reads y", with(7, 0.001), true),
+        ("camera over an unturned plane (m[11])", camera, false),
+        (
+            "turn about Y without a camera",
+            Matrix4::rotation_y(1.0),
+            false,
+        ),
+        ("camera over a turn about Y", turned, true),
+        ("NaN in the w row", with(3, f64::NAN), false),
+        ("infinite translation", with(12, f64::INFINITY), false),
+    ] {
+        assert_eq!(matrix.has_perspective_row(), perspective, "{name}");
+    }
+}
+
 #[test]
 fn matrix_tolerance_requires_finite_values() {
     crate::run_table(&[

@@ -1,6 +1,8 @@
 //! What a committed frame reports of the painter's context-wide work: the
 //! pipelines compiled on the frame path, the recordings the cache evicted,
-//! and the `KTX2` levels the texture cache decoded and the images it refused.
+//! the `KTX2` levels the texture cache decoded and the images it refused,
+//! and the colour glyphs at rest drawn from their field image because the
+//! glyph atlas could not place their device-size image.
 //!
 //! That work belongs to the painter every slot of a context shares, not to the
 //! frame that happened to run when it was done, so one record per context
@@ -34,6 +36,10 @@ pub(crate) enum SlotFrame {
 
 /// What a slot's frame that returned hands the executor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one report lives on the stack per frame; boxing the counters would allocate on every frame (ADR-0328)"
+)]
 pub(crate) enum SlotReport {
     /// No report: a lent scene, or a frame whose counters the executor does
     /// not deliver. The painter's work waits for the next report.
@@ -52,12 +58,14 @@ impl SlotReport {
     pub(crate) fn of(
         frame: SlotFrame,
         outcome: PresentOutcome,
-        recorded: Option<RasterCounters>,
+        recorded: Option<&RasterCounters>,
     ) -> Self {
         match frame {
             SlotFrame::Lent => Self::Withheld,
             SlotFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
-            SlotFrame::Managed => recorded.map_or(Self::Empty, Self::Committed),
+            SlotFrame::Managed => {
+                recorded.map_or(Self::Empty, |recorded| Self::Committed(*recorded))
+            }
         }
     }
 }
@@ -69,6 +77,7 @@ struct PainterCounts {
     recording_cache_evictions: u64,
     ktx2_levels_decoded: u64,
     ktx2_images_refused: u64,
+    color_glyphs_unplaced: u64,
 }
 
 impl PainterCounts {
@@ -85,6 +94,9 @@ impl PainterCounts {
             ktx2_images_refused: self
                 .ktx2_images_refused
                 .saturating_sub(earlier.ktx2_images_refused),
+            color_glyphs_unplaced: self
+                .color_glyphs_unplaced
+                .saturating_sub(earlier.color_glyphs_unplaced),
         }
     }
 }
@@ -106,12 +118,11 @@ pub(crate) struct PainterReports {
 
 impl PainterReports {
     /// Takes what `painter` counted since it was last gathered into the
-    /// totals, and answers the bytes its recording cache holds now. Called
-    /// before a report and before a painter whose frame unwound is dropped,
-    /// whose recording cache goes with it.
-    pub(crate) fn gather(&mut self, painter: &mut FramePainter) -> u64 {
+    /// totals. Called before a report and before a painter whose frame
+    /// unwound is dropped, whose recording cache goes with it.
+    pub(crate) fn gather(&mut self, painter: &mut FramePainter) {
         let pipeline_builds = painter.take_pipeline_builds();
-        let (evictions, bytes) = painter.take_recording_cache_counts();
+        let evictions = painter.take_recording_cache_evictions();
         let ktx2 = painter.take_ktx2_work();
         self.totals.pipeline_builds = self
             .totals
@@ -129,7 +140,10 @@ impl PainterReports {
             .totals
             .ktx2_images_refused
             .saturating_add(ktx2.images_refused);
-        bytes
+        self.totals.color_glyphs_unplaced = self
+            .totals
+            .color_glyphs_unplaced
+            .saturating_add(painter.take_color_glyphs_unplaced());
     }
 
     /// Adds `builds` pipelines a frame built outside the painter (the
@@ -151,20 +165,22 @@ impl PainterReports {
         painter: &mut FramePainter,
         mut recorded: RasterCounters,
     ) -> RasterCounters {
-        let bytes = self.gather(painter);
+        self.gather(painter);
         let since = self.totals.since(self.reported);
         recorded.pipeline_builds = u32::try_from(since.pipeline_builds).unwrap_or(u32::MAX);
         recorded.recording_cache_evictions = since.recording_cache_evictions;
         recorded.ktx2_levels_decoded = since.ktx2_levels_decoded;
         recorded.ktx2_images_refused = since.ktx2_images_refused;
-        recorded.recording_cache_bytes = bytes;
+        recorded.color_glyphs_unplaced = since.color_glyphs_unplaced;
+        recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;
         recorded.texture_atlas_occupancy_permille = texture;
         tracing::trace!(
             pipeline_builds = recorded.pipeline_builds,
             recording_cache_evictions = recorded.recording_cache_evictions,
-            recording_cache_bytes = recorded.recording_cache_bytes,
+            memory_cache_bytes = recorded.memory.cache,
+            memory_transient_bytes = recorded.memory.transient,
             glyph_atlas_permille = glyph,
             texture_atlas_permille = texture,
             "frame reported"
@@ -176,17 +192,22 @@ impl PainterReports {
     }
 
     /// The counters a slot's frame hands the executor, as `decided`: none
-    /// for a withheld report, zero for an empty one (the baseline stays),
-    /// and for a committed frame its report, which moves the baseline.
+    /// for a withheld report, no work for an empty one (the baseline stays)
+    /// with the memory the engine holds now, a level and not work, and for
+    /// a committed frame its report, which moves the baseline.
     pub(crate) fn deliver(
         &mut self,
         painter: &mut FramePainter,
-        decided: SlotReport,
+        decided: &SlotReport,
     ) -> Option<RasterCounters> {
         match decided {
             SlotReport::Withheld => None,
-            SlotReport::Empty => Some(RasterCounters::default()),
-            SlotReport::Committed(recorded) => Some(self.report(painter, recorded)),
+            SlotReport::Empty => {
+                let mut empty = RasterCounters::default();
+                empty.memory = painter.memory_snapshot();
+                Some(empty)
+            }
+            SlotReport::Committed(recorded) => Some(self.report(painter, *recorded)),
         }
     }
 }
@@ -286,7 +307,7 @@ mod tests {
         ];
         for (frame, outcome, passes, expected) in rows {
             assert_eq!(
-                SlotReport::of(frame, outcome, passes),
+                SlotReport::of(frame, outcome, passes.as_ref()),
                 expected,
                 "{frame:?} {outcome:?} {passes:?}"
             );

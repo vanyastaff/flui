@@ -11,8 +11,8 @@
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §9 (the kept recordings an eviction retires);
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
-  (Proposed: one memory ledger, and a recording that checks the generation of each glyph slot it
-  names); [ADR-0122](ADR-0122-validated-glyph-image.md) (what the atlas accepts from the
+  (one memory ledger, which charges the pages' growth and frees it whole; a recording that
+  checks the generation of each glyph slot it names, accepted and not built yet); [ADR-0122](ADR-0122-validated-glyph-image.md) (what the atlas accepts from the
   rasterizer)
 - **Sources:** `google/skia@c496445d src/gpu/graphite/DrawAtlas.cpp` (`addRect` at lines
   237–321, `compact` at 330–473, `kPlotRecentlyUsedCount` at 231, `kAtlasRecentlyUsedCount` at
@@ -80,9 +80,10 @@ no state beyond the page's recency list.
 4. else nowhere: the glyph is dropped for this frame, a `SlotLog` that is open records the drop,
    and the frame's recordings are not kept.
 
-The atlas frame counter advances in `GlyphAtlas::end_frame`, which `FramePainter::finish_frame`
-calls once per submitted frame of any slot: a window frame, each pass of a window frame that
-presents twice, an offscreen slot's frame and a headless capture. The counter only separates the
+The atlas frame counter advances in `GlyphAtlas::end_frame`, which `FramePainter::memory_pass`
+calls once per frame of any slot: a window frame, each pass of a window frame that presents
+twice, an offscreen slot's frame, a headless capture, and a window frame that ends before it
+draws (`GpuContext::draw_slot` runs the pass for it). The counter only separates the
 frame being recorded from frames already submitted; no age is measured with it. A slot an earlier
 frame drew can be evicted: its texels are rewritten by `queue.write_texture`, which wgpu runs at
 the next submit, after every submission that read them.
@@ -95,9 +96,13 @@ the next submit, after every submission that read them.
   offscreen slot and a window that presents twice all leave the page as it is.
 - Good, because at the limit the drawing frame takes room from older glyphs, so its text goes
   missing only when its own glyphs or the page's fragmentation leave none.
-- Bad, because a page keeps the size it reached until memory pressure resets the atlas
-  (`FramePainter::reclaim` at `Critical`; `Moderate` keeps it), and the Web and headless hosts
-  deliver no memory pressure (the `memory-pressure` row of `crates/flui-native/platform-parity.toml`).
+- Bad, because a page keeps the size it reached until the memory ledger frees the pages' growth
+  whole (ADR-0461 §3): when the engine's memory passes the budget and the order, oldest first,
+  reaches the atlas's growth, which a `Moderate` notice runs down to half the budget, or at a
+  `Critical` notice, which frees it whole. Below the budget nothing shrinks it; the Web host
+  delivers no memory notice (the `memory-pressure` row of
+  `crates/flui-native/platform-parity.toml`), and a headless renderer only the one its caller
+  passes.
   The worst case at the 4096 cap is 160 MiB: 16 MiB of mask texture and its 16 MiB shadow, 64 MiB
   of colour texture and its 64 MiB shadow. The colour page's last grow, from 2048, also holds
   the old 16 MiB texture until the submissions that read it finish, the old 16 MiB shadow while
@@ -120,7 +125,7 @@ the next submit, after every submission that read them.
 
 ### Confirmation
 
-- `gpu_context::shared_glyph_atlas_tests` on wgpu's no-op backend, through `GpuContext::render_window`:
+- `gpu_context::shared_glyph_atlas_tests` on wgpu's no-op backend, through the window frames of `RasterBackend::render`:
   - `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`:
     the first frame that needs room grows the page and evicts nothing; with option 2 it evicts.
   - `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`:
@@ -143,7 +148,7 @@ the next submit, after every submission that read them.
 - Good, because below the limit no glyph is evicted and no recording is retired.
 - Good, because the state that decides room is the page's packer and its recency list alone.
 - Bad, because pages grow to the cap with every glyph any frame has drawn and stay there until
-  a pressure reset (the memory consequence above).
+  the ledger frees their growth (the memory consequence above).
 
 ### 2. Evict every glyph the current frame has not used before growing
 
@@ -204,8 +209,8 @@ the next submit, after every submission that read them.
   drawing does not age while no text draws and keeps its memory. The compaction FLUI owes weighs
   that ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
 - The recording cache keys every kept recording by one resource epoch, so one eviction retires
-  all of them. A recording that checks the generation of each glyph slot it names, as ADR-0461
-  proposes after Skia's plot generations, would let an eviction retire only the recordings that
+  all of them. A recording that checks the generation of each glyph slot it names, which ADR-0461
+  accepts after Skia's plot generations and which is not built yet, would let an eviction retire only the recordings that
   name the evicted glyphs, and would make option 3's cost a rasterization alone.
 - Revisit when a run shows two windows overflowing the largest page (option 7), or a device's
   memory where the 160 MiB worst case matters before a pressure notice arrives (compaction).

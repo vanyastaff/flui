@@ -219,7 +219,12 @@ impl PipelineSet {
                 reason: "fragment program pipelines unavailable for target format".to_owned(),
             });
         };
-        programs.ensure_fragment_program(gpu, program, BlendMode::SrcOver, false)?;
+        programs.ensure_fragment_program(
+            gpu,
+            program,
+            BlendMode::SrcOver,
+            crate::pipelines::fragment_program::ProgramGeometry::Quad,
+        )?;
         Ok(())
     }
 
@@ -911,6 +916,18 @@ fn create_glyph_atlas_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
                 binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            // The coverage table (`resources::glyph_coverage`), read by
+            // `textureLoad` alone.
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],

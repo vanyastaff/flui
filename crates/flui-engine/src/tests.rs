@@ -35,9 +35,13 @@ mod color_lut_filter;
 #[cfg(feature = "testing")]
 mod color_matrix_filter;
 #[cfg(feature = "testing")]
+mod colour_glyph_readback;
+#[cfg(feature = "testing")]
 mod compositing_readback;
 #[cfg(feature = "testing")]
 mod cubic_resample_readback;
+#[cfg(feature = "testing")]
+mod elliptical_stroke_readback;
 #[cfg(feature = "testing")]
 mod fragment_program_readback;
 #[cfg(feature = "testing")]
@@ -49,9 +53,13 @@ mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod hdr_readback;
 #[cfg(feature = "testing")]
+mod image_range_readback;
+#[cfg(feature = "testing")]
 mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;
+#[cfg(feature = "testing")]
+mod memory_ledger;
 #[cfg(feature = "testing")]
 mod mipmap_readback;
 #[cfg(feature = "testing")]

@@ -30,8 +30,8 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    and `SceneVisitor`, whose other implementations are test doubles); `SideRecording`,
    implemented only by `Scene3dRecording`, is the encode worker's job type.
 4. **The executor owns time, not frames.** Rebuild backoff, track ticks and the idle release
-   read the executor's `MonotonicClock`; caches age by frames (`EVICTION_THRESHOLD`,
-   `IDLE_EVICTION_FRAMES`). An idle executor gives its transient pools back (`executor/idle.rs`),
+   read the executor's `MonotonicClock`; caches age by the memory ledger's `DrawTick`, which a
+   turn that draws advances once (ADR-0461 §2). An idle executor gives its transient pools back (`executor/idle.rs`),
    and pressure and idle reach the backend through `RasterBackend::reclaim` and
    `reclaim_transient`.
 5. **An error says what happened, and one place decides what follows.**
@@ -222,9 +222,13 @@ worker records 3D scenes (ADR-0432).
   `GpuContext::draw_slot`: a lost device, a slot not attached and a draw the slot does not take
   are refused before any work; the ledger refuses before any texture write; the uploads and the
   setup of the painter and the blitter run under an error window of their own (`prepare_frame`);
-  the slot draws through its `FrameProtocol::run`, whose cleanup finishes the painter's frame on
-  every exit; and each exit leaves the context alike for every kind of draw: a frame that unwound
-  drops its kept recordings in that cleanup, and the next report counts them
+  the draw begins on the memory ledger (`begin_draw`) under the same containment as the
+  painter's checkout; the slot draws through its `FrameProtocol::run`, whose cleanup finishes the
+  painter's frame on every exit; the draw closes its memory once (`close_draw_memory`), which a
+  frame that ended before its content leaves to it; and each exit leaves the context alike for
+  every kind of draw: a frame that unwound drops its kept recordings in that cleanup, and the
+  next report counts them, and a painter let go hands on a ledger that charges none of its
+  holders
   (`every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`,
   `a_slot_with_nothing_to_draw_into_answers_before_any_work`). An offscreen slot's plan is always
   `FramePlan::Direct`; its damage owed across frames, a failed frame's `Full(DamageOff)`
@@ -333,21 +337,63 @@ While the device is lost every frame settles `FrameStatus::DeviceLost`. A rebuil
 slot's external textures again on the new device (`SlotRecord::leave_device` keeps the images),
 replaces the pipeline store with a cold cache and restarts the painter's reports.
 
+### Memory ledger
+
+One `resources::memory::MemoryLedger`, a plain value of `GpuResources`, counts every byte the
+engine keeps
+([ADR-0461](../../docs/adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)).
+Each holder the painter owns (the layer texture, buffer and uniform pools, the image cache, the
+glyph atlas, the recording and path caches, the colour LUTs, the 3D caches, the early-Z
+attachments) keeps a running count of its bytes by class, changed where it makes or drops an
+entry, and reports it when the ledger measures; what it drops retires until the last submission
+completes. A window's retained target and spare and the offscreen slots' targets are `Charge`
+tokens, handed back through the ledger, retired until the submission that may read their object
+completes, never released on drop. The classes are pinned (lent to the open frame), cache,
+transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
+of each shown window, or `GpuContext::set_memory_budget`. Eviction takes only cache and
+transient; a draw that cannot fit without its own entries runs over and reports
+`EngineMemory::overrun`, and past four budgets a frame's foreground attachments are refused with
+`PreparedResourceLimit`.
+
+- **One clock.** `DrawTick` advances once per executor turn that draws
+  (`RasterBackend::begin_turn`), per frame otherwise; entries record the tick of their last use,
+  and ages are in ticks: 120 for idle layer textures, the uniform ring and cached paths, 60 for the
+  3D scenes' attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
+  pass runs once, at `RasterBackend::end_turn`, after every window drew
+  (`a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`);
+  a window frame that ends with no damage still closes its frame's memory
+  (`a_window_whose_frames_end_with_no_damage_still_ages_its_entries`).
+- **One order.** `memory::evict_to` evicts transient before cache, the oldest tick first, never
+  what the current tick used, across every holder; it runs in `FramePainter::memory_pass` and at
+  each chunk boundary (`FramePainter::hold_budget`,
+  `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`).
+- **What follows an eviction.** An eviction of texels a recording may sample advances the
+  recording cache's epoch before the order goes on, and the replay's image bind groups follow the
+  texture cache's bind-group epoch in the same pass
+  (`an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
+- **A torn painter.** A painter a panic or a refused frame lets go hands on
+  `MemoryLedger::survivor`, which the context sweeps until the next painter takes it
+  (`a_failed_or_unwound_frame_leaves_only_what_is_still_held`).
+- **Reports.** `RasterCounters::memory` carries a frame's `EngineMemory`, a skipped frame's
+  included; `GpuContext::memory()` and `HeadlessRenderer::memory()` read the ledger between
+  frames (`critical_is_read_from_the_ledger_not_from_the_next_frames_counters`).
+
 ### Idle and memory release
 
-Three triggers release memory between frames, each on the executor's mutator:
+Three triggers release memory between frames, each on the executor's mutator, each an eviction
+of the ledger with a target:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | At either level the recording epoch advances, which evicts every kept recording. `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, the colour LUTs and 3D scenes not drawn recently, standalone image textures not drawn in the last frame. `Critical`: the painter's pools and caches (buffers, uniform rings, layer targets, colour LUTs, 3D scenes, cached paths, batch and segment scratch, clip masks), the glyph atlas, every image texture with its atlas pages and the fragment programs, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a presentation's retained target stay |
-| No slot is shown | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | The transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and replay's transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and 3D scenes |
-| No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient pools |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the fragment programs, batch and segment scratch, clip masks, each shown window's spare once, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
+| No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
+| No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class, and each window's spare while a `Critical` notice holds: until a `Moderate` notice, or until `IDLE_EVICTION_DRAWS` draws pass with no new `Critical`. A window drawing under the notice keeps its one new candidate as the spare at the commit, so the notice costs one allocation, not one a frame |
 
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
   pipelines and the image textures, so the next frame refills the pools and records nothing again
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
-  not a `Moderate` reclaim, whose epoch advance would make a caret blink after an idle stretch
-  record and upload the whole scene.
+  not a `Moderate` reclaim, which may evict images and so advance the recording epoch, making a
+  caret blink after an idle stretch record and upload the whole scene.
 - **A draw is one that reached the painter** (`Drawn::painted`): shown, panicked, or refused with
   its surface kept. A frame of a hidden slot or one the surface turned away is none
   (`a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter`).
@@ -363,14 +409,14 @@ Three triggers release memory between frames, each on the executor's mutator:
   `a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
   `an_inline_executors_idle_release_is_the_owners_turns_and_no_frames`,
   `the_owners_turn_at_the_idle_release_gives_the_pools_back`.
-- **Frame-aged pools.** A pooled texture idle for `IDLE_EVICTION_FRAMES` frames, and a cached
-  path unused for `EVICTION_THRESHOLD` frames, are evicted. The offscreen texture pool keeps the
-  most recently returned allocations and evicts the oldest when full, so a resized working set
-  replaces the old dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an
-  allocation never touches a texture a submitted command references.
-- **The image texture cache evicts by size, not by age.** At a frame's end, over its byte budget,
-  it drops the textures the frame did not draw, the largest first, until the overshoot is freed;
-  a texture drawn that frame is never dropped, and an atlas entry gives its slot back to its page.
+- **Tick-aged pools.** A pooled texture idle for `IDLE_EVICTION_DRAWS` draws, and a cached path
+  unused as long, are evicted. The offscreen texture pool keeps the most recently returned
+  allocations and evicts the oldest when full, so a resized working set replaces the old
+  dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an allocation never
+  touches a texture a submitted command references.
+- **The image texture cache evicts by age, under the budget.** The ledger's order drops the
+  textures the oldest draws used first; a texture the current draw used is never dropped, an
+  atlas entry gives its slot back to its page, and a page goes with its last entry.
 
 ## Recording and replay
 
@@ -447,11 +493,12 @@ chunk replays it instead of recording again.
   clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
 - **Invalidation.** Whatever moves texels a recording names (a glyph slot evicted, an atlas
   reset, a font-source switch, an image evicted, a reclaim) advances the epoch, which drops every
-  entry, as a raster panic does (ADR-0304 §10). The target format is not an input: no recording
+  entry, as a raster panic does (ADR-0304 §10). ADR-0461 §3's per-entry generations, which keep
+  the recordings an eviction does not touch, are not built yet. The target format is not an input: no recording
   names a pipeline. A hit marks its glyphs used (`GlyphAtlas::retain`); a glyph gone since is a
   miss. An admitted capture that is refused starts its key over.
-- **Eviction.** Entries past `BUDGET_BYTES` (64 MiB) or past `PER_CONTENT` per chunk are evicted
-  least recently rastered first, from a `RecencyList` indexed by content version, lineage, chunk
+- **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
+  entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,
   each a `TalliedMap` that counts every entry they touch in a test build; an eviction touches only
   what it evicts (`a_cache_over_its_budget_looks_only_at_what_each_frame_evicts`,
@@ -537,7 +584,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 | Gradient and image-shader fill of a rectangle or rounded rectangle | `fit_edges` on the box; the shader's points stay as recorded | a mesh, a fragment program's box |
 | Image, image region, texture | `fit_edges` on the destination | an atlas sprite |
 | Repeated image, nine-slice | `fit_edges` on each tile or slice | a tile or slice thinner than a pixel |
-| Ring (`DrawOp::DRRect`) and stroke of a rectangle | `fit_ring` | the corner curves; a dash, a bevel, a stroke as wide as its rectangle |
+| Ring (`DrawOp::DRRect`) and stroke of a rectangle or rounded rectangle | `fit_ring` | the corner curves; a dash, a bevel, a stroke as wide as its rectangle |
 | Axis-parallel line with a width, butt or square caps | `fit_edges`, a rectangle instance | an oblique line, round caps |
 | Axis-parallel hairline, butt or square caps | `fit_hairline` | an oblique line, round caps |
 | Hard and anti-aliased rectangle clip | `fit_edges` for scissor and link | off `Direct`: the bounding box is covered |
@@ -669,7 +716,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **Vertex colours and clip coverage own the source alpha.** Supplied mesh colours replace
   `Paint::color`; the fragment premultiplies interpolated straight RGBA; every untextured `SrcOver`
   mesh blends, since coverage can make an opaque colour translucent
-  (`painter_vertices_use_effective_colors_for_compositing`).
+  (`painter_vertices_use_effective_colors_for_compositing`). A mesh's indices are `u32`; a strip
+  or a fan is expanded to a triangle list at recording, its length checked against the recording
+  budget first, and an index past the vertex count fails the frame with
+  `GeometryError::VertexIndexOutOfRange`. A mesh painted with an image shader is a shader fill
+  (`ShaderFillMesh::Textured`): the shader is sampled at each vertex's texture coordinate and
+  combined with its colour by the `VertexBlendMode`
+  (`vertex_blend_mode_combines_colours_with_the_shader`).
 - **Parent opacity is a group composite**, never baked into mesh or shader colour.
 
 ### Gradients
@@ -719,7 +772,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   rounded rectangle this way. `draw_path` takes a rounded-rectangle path whose radii it needs
   not fit (`BoxCorners::of_unbuilt`: each nonnegative, a corner zero on one axis zero on both,
   the radii along each side no longer than it), and a superellipse path whose corners are
-  circular and at most half the shorter side (`is_direct_circular_box`). Other paths, strokes
+  circular and at most half the shorter side (`is_direct_circular_box`). A solid `SrcOver`
+  stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a concentric band on
+  circular corners a `RectInstance` (`bands.rs`), any other stroke on corners all rounded or
+  under a round join, and any other ring whose inner shape nests in the outer one, an
+  `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
+  (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Other paths, strokes
   and paints keep tessellation
   (`rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
@@ -753,19 +811,51 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Images
 
-- **Sampling.** `FilterQuality::None` reads the nearest level-zero texel and `Low` filters level
-  zero bilinearly; `Medium` and `High` read a texture that has levels (a generated mip chain or a
-  `KTX2` image's own) through the sampler, and bilinearly at level zero otherwise. An image
-  shader follows the same rule. Straight-alpha linear sampling premultiplies four texel loads
+- **Sampling** ([ADR-0457](../../docs/adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)).
+  `FilterQuality::None` reads the nearest level-zero texel and `Low` filters level zero
+  bilinearly; `Medium` and `High` read a texture that has levels (a generated mip chain or a
+  `KTX2` image's own) through `samplers::TRILINEAR_IMAGE`, anisotropic up to 4x, and bilinearly at
+  level zero otherwise. Where the draw magnifies along both axes, `High` reads the 4x4
+  Mitchell-Netravali cubic (`B = C = 1/3`, `cubic.wgsl`, shared with the resample pass) of level
+  zero in the same fragment: each tap is premultiplied and colour-filtered before it is weighed,
+  and the sum is clamped alpha first, then rgb (`SOURCE_BICUBIC`,
+  `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`). An image shader follows the
+  same rule over its tile modes. Straight-alpha linear sampling premultiplies four texel loads
   before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
-  sources use the hardware sampler. The colour contract is extended-range sRGB encoding blended in
-  encoded space: an image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8
-  atlas (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a
-  downsample pipeline of its own, built by the first wide image that takes one, so an adapter that
-  cannot render `Rgba16Float` never builds it (`a_wide_image_with_a_mip_chain_keeps_its_range`).
-  sRGB views, linear-light and HDR inputs are refused. A CPU frame of an external texture is
-  RGBA8: an `Rgba16Float` frame is refused with `UnsupportedFormat`
+  sources use the hardware sampler; composited layers, offscreen reads and 3D cards bind
+  `samplers::LINEAR`, without anisotropy (`decoded_image_draws_bind_the_anisotropic_sampler`).
+  The colour contract is extended-range sRGB encoding blended in encoded space: an image wider
+  than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8 atlas (ADR-0470 §3,
+  `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a downsample pipeline of
+  its own, built by the first wide image that takes one, so an adapter that cannot render
+  `Rgba16Float` never builds it (`a_wide_image_with_a_mip_chain_keeps_its_range`). sRGB views,
+  linear-light and HDR inputs are refused. A CPU frame of an external texture is RGBA8: an
+  `Rgba16Float` frame is refused with `UnsupportedFormat`
   (`a_float_frame_is_refused_and_keeps_the_previous_image`).
+- **Images past the texture side tile** (`resources/texture_cache/tiles.rs`). A decoded SDR image
+  wider or taller than the device's texture side is one cache entry of tiles with a two-texel
+  apron of their neighbours' texels (`TileGrid`); every image draw route cuts each quad at the
+  fractions of its source a tile holds and binds each tile by its `TextureKey`, the isolated
+  coverage path included (`oversized_image_tiles_without_seams`,
+  `every_image_route_draws_a_tiled_image_as_the_whole`). The tiles have one level. An image with
+  a range and a `KTX2` image are not tiled and are refused past the side. An image shader, a
+  textured mesh or a 3D material of an image past the side draws nothing, and the frame writes an
+  event for it once it is finished (`image_shader_image_not_loaded`,
+  `material_image_not_loaded`): a subscriber is user code, and none runs while a pass is
+  recorded.
+- **An image's range** (ADR-0477 §2). Every 2D shader that samples an `Image` (the texture draws,
+  their image-filter and isolation variants, and the image shader) reads it through
+  `image_sample` in `shaders/include/image_sample.wgsl`, on every sampling path: nearest,
+  bilinear, minified and hardware. Group 1 binds the image's gain map at binding 3 and its
+  range's parameters at binding 4, a 6x1 `Rgba32Float` texture; the frame's headroom rides in the
+  viewport uniform and reaches the fragment stage as a flat varying, since a device may bind two
+  uniform buffers a stage (`a_ranged_image_draws_on_a_device_with_two_fragment_uniforms`). A
+  window frame sets the headroom its blit maps to (`FramePainter::sample_images_for`), every other
+  frame takes the painter at `1`, and a bind group made at one headroom is keyed by it. A gain map
+  is weighted by the headroom and applied per channel to the straight texel; an HDR image on a
+  window without headroom is scaled by its brightest channel. An image with a range is never
+  atlas-packed, and its map and parameters are charged to its texture entry
+  (`an_image_range_is_charged_to_its_texture_entry`).
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`,
   transform each texel before premultiplication, interpolation and tint, and batch only when
   texture, scissor, blend and filter agree. `color_filter.wgsl` owns the arithmetic layer effects
@@ -819,6 +909,31 @@ and a glyph run is a primitive family of the segment.
   (`a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`,
   `each_run_takes_the_route_its_transform_and_size_give_it`). A field glyph whose quad misses the
   scissor records no instance (`a_field_glyph_outside_the_scissor_records_no_instance`).
+- **A resting colour glyph draws at its device size**
+  ([ADR-0471](../../docs/adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
+  §2). On a field-route run under a grid with agreeing scales (at rest, or moving by a
+  translation the grid carries), the recorder places the run as the grid would and asks the face
+  (`FontRegistry::is_color_glyph`) before any key: a colour glyph up to `COLOR_MAX_DEVICE_SIZE`
+  (256 px) is rasterised at its device size on the colour page, a larger one is its 256 px image
+  scaled about its pen, and one whose image there is wider than the `COLR` compositor draws is
+  the largest size that fits, magnified, never its outline as a mask. It is culled before it is
+  rasterised by the box `FontRasterizer::color_image` says the image lies in. One the atlas
+  cannot place draws its 48 px field image and, once that is recorded, is counted in
+  `RasterCounters::color_glyphs_unplaced` (`a_resting_colour_glyph_draws_at_its_device_size`,
+  `an_oversized_colour_glyph_draws_the_largest_image_that_fits`,
+  `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`,
+  `an_unplaced_colour_glyph_draws_its_field_image`,
+  `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`).
+- **Coverage is corrected for the blend in sRGB encoding** (ADR-0471 §1). The atlas uploads
+  Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
+  8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)
+  picks the row from the clamped luma of the instance's encoded colour and corrects a mask's and
+  a distance field's coverage in both glyph pipelines
+  (`text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `coverage_table_matches_skia_at_sampled_points`). A colour glyph's texels and a shadow's
+  silhouette, whose `GlyphPage` (`record/instancing.rs`) marks its coverage uncorrected, are not
+  corrected (`a_text_shadow_silhouette_is_not_corrected`,
+  `a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow`).
 - **Text shadows** (`DrawOp::ParagraphShadow`, ADR-0309 §3) draw with `GlyphInk::Silhouette`,
   so a colour glyph casts its coverage. A blurred shadow opens an image-filter layer around its
   glyphs (`FramePainter::draw_paragraph_shadow`), its device sigma clamped to
@@ -848,8 +963,9 @@ and a glyph run is a primitive family of the segment.
   windows sharing the atlas keep their glyphs and kept recordings across each other's frames
   (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
   `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
-  frame counter advances once per submitted frame of any slot and only protects the frame being
-  recorded (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  frame counter advances in each frame's memory pass, once per frame of any slot, and only
+  protects the frame being recorded; the pages' age to the memory ledger is the ledger's draw tick
+  of their last glyph, a separate clock (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
   `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`). A font-source switch
   still replaces the atlas for every window ([gaps](../../docs/gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
 

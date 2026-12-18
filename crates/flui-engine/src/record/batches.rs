@@ -20,7 +20,7 @@
 //! `draw_inset_shadow`. Each takes `(&mut RecordTarget, &GpuStateStack, ...)`
 //! through the same seam. `draw_path` owns the tessellation-cache hit and miss
 //! logic; `draw_vertices` owns the per-vertex colour and uv assembly and the
-//! u16→u32 index conversion.
+//! expansion of a strip or a fan into its triangle list.
 //!
 //! # Invariants
 //!
@@ -49,9 +49,12 @@ use crate::{
 
 mod bands;
 pub(crate) mod corners;
+mod elliptical_rings;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
+#[cfg(all(test, feature = "testing"))]
+pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
@@ -214,7 +217,8 @@ pub(crate) struct DrawBatcher {
     /// Reusable scratch buffer for gradient-shaded mesh vertex positions.
     pub(super) scratch_positions: Vec<[f32; 2]>,
 
-    /// Reusable scratch buffer for `u16 -> u32` widened vertex indices.
+    /// Reusable scratch buffer for a vertex mesh's triangle list: a list's whole
+    /// triangles, or the triangles a strip or a fan expands to.
     pub(super) scratch_indices: Vec<u32>,
 
     /// Reusable deduplication map for 3D live `DisplayList` surfaces.
@@ -247,14 +251,6 @@ impl DrawBatcher {
         self.spatial_dedup.shrink_to_fit();
         self.isolated_state.clear();
         self.isolated_state.shrink_to_fit();
-    }
-
-    /// Reclaim the tessellation cache and, above `Moderate`, the scratch containers.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        self.path_cache.reclaim(level);
-        if level != flui_foundation::memory::MemoryPressureLevel::Moderate {
-            self.reclaim_scratch();
-        }
     }
 
     // ===== Segment accumulation primitives =====

@@ -303,6 +303,9 @@ impl GpuContext {
         }
         self.blit = None;
         self.painter_reports = PainterReports::default();
+        // The ledger counted the old device's objects; the windows forget
+        // their charges with it. The application's budget stays.
+        self.kept_memory = None;
         for (_, record) in self.slots.iter_mut() {
             record.leave_device();
         }

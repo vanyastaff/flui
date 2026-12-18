@@ -116,6 +116,17 @@ pub(super) fn drawn_frame() -> FrameStamp {
 /// A 32×32 version of one chunk, a red square.
 #[cfg(feature = "testing")]
 pub(super) fn one_chunk_scene() -> Scene {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
+        &Paint::fill(Color::RED),
+    );
+    chunk_scene(canvas)
+}
+
+/// A 32×32 version of one chunk, what `canvas` drew.
+#[cfg(feature = "testing")]
+fn chunk_scene(canvas: Canvas) -> Scene {
     use std::sync::Arc;
 
     use flui_foundation::RenderId;
@@ -124,11 +135,6 @@ pub(super) fn one_chunk_scene() -> Scene {
     let mut owner = SceneOwner::new();
     {
         let mut writer = owner.writer();
-        let mut canvas = Canvas::new();
-        canvas.draw_rect(
-            Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
-            &Paint::fill(Color::RED),
-        );
         let mut content = BoundaryContent::builder();
         content.chunk(Arc::new(Chunk::new(
             RenderId::new(2),
@@ -2191,9 +2197,17 @@ fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
         [Some(first)],
         "a frame owing nothing presents nothing"
     );
+    let counters = counters.expect("a frame with no damage still reports");
+    assert_ne!(
+        counters.memory,
+        flui_foundation::EngineMemory::default(),
+        "it carries what the ledger holds"
+    );
+    let mut drew = counters;
+    drew.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        counters,
-        Some(crate::frame::protocol::RasterCounters::default()),
+        drew,
+        crate::frame::protocol::RasterCounters::default(),
         "and reports that it drew nothing"
     );
     assert_eq!(
@@ -3125,9 +3139,152 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
     );
 }
 
+/// A window's frames sample their images for the headroom its blit maps to,
+/// one value of the slot's configuration (ADR-0477 §2): a recording of a
+/// gain-mapped image drawn at headroom 2 is replayed, not recorded again, at
+/// headroom 4, and the reconfigure that changed the headroom owes a full frame,
+/// so the retained image drawn at 2 is redrawn. wgpu refuses no call of a frame
+/// binding the image's map and range.
+///
+/// Red-check: drop the `sample_images_for` call from `SwapchainFrame::content`
+/// and both frames sample for headroom 1; drop `self.frame.surface_changed()`
+/// from the colour configure in `surface/slot.rs` and the frame owing nothing
+/// is skipped.
+#[cfg(feature = "testing")]
+#[test]
+fn a_change_of_headroom_drops_the_slots_copies() {
+    use std::sync::Arc;
+
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    };
+    use flui_platform::{ColorGamut, DisplayColor, Headroom};
+
+    use crate::{
+        SurfaceColor,
+        executor::{PresentOutcome, RasterBackend},
+        surface::slot::{SurfaceOffer, WindowSlot},
+        testing::ScriptedAcquire,
+    };
+
+    let pairs = [
+        (
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::SurfaceColorSpaces::SRGB,
+        ),
+        (
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR,
+        ),
+    ];
+    let offered = wgpu::SurfaceCapabilities {
+        formats: pairs.map(|(format, _)| format).to_vec(),
+        format_capabilities: pairs
+            .map(|(format, color_spaces)| wgpu::SurfaceFormatCapabilities {
+                format,
+                color_spaces,
+            })
+            .to_vec(),
+        present_modes: vec![wgpu::PresentMode::Fifo],
+        alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+        usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+    };
+    let (mut context, slot, _shown, refused) = noop_context_with_a_window(|surface| {
+        let mut window = WindowSlot::configured_without_capabilities(
+            surface,
+            (32, 32),
+            ScriptedAcquire::Success,
+        );
+        window.offered = Some(Arc::new(SurfaceOffer {
+            capabilities: offered,
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        }));
+        window.set_surface_color(SurfaceColor::Hdr);
+        window
+    });
+    let display = |headroom: f32| {
+        DisplayColor::High(
+            ColorGamut::Rec2020,
+            Ok(Headroom::from_luminance(200.0 * headroom, 200.0).expect("a positive headroom")),
+        )
+    };
+
+    let map = GainMapPixels::try_new(8, 8, GainMapChannels::One, vec![200; 64]).expect("a map");
+    let image = Image::solid_color(16, 16, Color::rgb(100, 150, 200))
+        .try_with_range(ImageRange::GainMapped(
+            GainMap::try_new(map, GainMapMetadata::new(0.0, 2.0)).expect("metadata in range"),
+        ))
+        .expect("the map fits its base");
+    let mut canvas = Canvas::new();
+    canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 16.0, 16.0), None);
+    let scene = chunk_scene(canvas);
+
+    RasterBackend::set_display_color(&mut context, slot, display(2.0))
+        .expect("the surface offers an HDR pair");
+    let mut frame = drawn_frame();
+    let mut draw = |context: &mut GpuContext, damage| {
+        let (answered, counters) = window_frame(context, slot, frame, &scene, damage);
+        frame = frame_after(frame);
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{answered:?}"
+        );
+        counters.expect("a presented frame committed a pass")
+    };
+    for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
+        let _admitted = draw(
+            &mut context,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        );
+    }
+    let at_two = draw(
+        &mut context,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    assert_eq!(
+        (at_two.chunks_recorded, at_two.recording_cache_hits),
+        (0, 1),
+        "the chunk replays its recording"
+    );
+    assert_eq!(context.sampled_image_headroom(), Some(2.0));
+
+    RasterBackend::set_display_color(&mut context, slot, display(4.0))
+        .expect("the surface offers an HDR pair");
+    let at_four = draw(&mut context, DamageRegion::Unchanged);
+    assert_eq!(
+        (
+            at_four.chunks_recorded,
+            at_four.recording_cache_hits,
+            at_four.region_passes
+        ),
+        (0, 1, 0),
+        "one recording, replayed in a full frame the reconfigure owed"
+    );
+    assert_eq!(
+        context.sampled_image_headroom(),
+        Some(4.0),
+        "the frame samples for the headroom its blit maps to"
+    );
+    assert_eq!(
+        configures_refused(&refused),
+        2,
+        "two configures, and no other refusal"
+    );
+
+    // The next frame that takes the painter outside a window (an offscreen slot,
+    // a headless frame) samples for no headroom, not the window's 4.
+    let painter = context.take_painter(
+        wgpu::TextureFormat::Rgba8Unorm,
+        (16, 16),
+        crate::pipelines::WarmupScope::FirstFrame,
+    );
+    assert_eq!(painter.sampled_image_headroom(), 1.0);
+}
+
 /// Attach one RGBA offscreen slot of 32×16 to `sender`'s executor.
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_rgba(
+pub(super) fn attach_rgba(
     sender: &crate::executor::RasterSender,
 ) -> (SlotId, PresentationAddress, SurfaceGeneration) {
     let slot = sender.mint_slot().expect("a slot id is left");
@@ -3743,9 +3900,9 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
 /// frame would rebuild: the glyph atlas, and the recordings, which the next
 /// frame replays to the same pixels.
 ///
-/// Red-check: drop the painter's `reclaim_transient_pools` from
-/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at a
-/// pressure level in its place and the next frame records its chunk again.
+/// Red-check: drop the painter's `release_transient` from
+/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at
+/// `Critical` in its place and the next frame records its chunk again.
 #[cfg(feature = "testing")]
 #[test]
 fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
@@ -4120,7 +4277,7 @@ fn fragment_scene() -> Scene {
 /// Send `slot` a frame of `scene`, turn the executor and answer what the
 /// frame settled as.
 #[cfg(not(target_arch = "wasm32"))]
-fn draw_settled(
+pub(super) fn draw_settled(
     executor: &mut RasterExecutor<GpuContext>,
     sender: &crate::executor::RasterSender,
     (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),
@@ -4407,10 +4564,9 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// back to the layer texture pool before it trims the pool, so the pool ends
 /// empty: on a critical reclaim and on the one when every slot is hidden.
 ///
-/// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
-/// `release_replay` in `GpuResources::reclaim` and the critical
-/// (`ReclaimMode::Pressure`) or transient (`ReclaimMode::Transient`) case
-/// keeps idle textures.
+/// Red-check: run the ledger's eviction in `FramePainter::reclaim` or
+/// `release_transient` before `return_frame_textures` and the critical or
+/// transient case keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {

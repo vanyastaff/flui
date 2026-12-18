@@ -137,6 +137,7 @@ pub trait RasterBackend {
     /// The next frame refills the pools and re-records nothing. The executor
     /// asks it once no slot has drawn for a while, so a window that stays shown
     /// and draws nothing does not hold the pools until a memory-pressure notice.
+    /// While a `Critical` notice holds, it drops the windows' spare images too.
     fn reclaim_transient(&mut self);
 
     /// Whether the device is lost: every frame fails
@@ -240,6 +241,17 @@ pub trait RasterBackend {
         let _ = slot;
         None
     }
+
+    /// A turn of the executor begins, which may draw several slots: what any
+    /// of them uses from now on is one draw newer than what the turns before
+    /// used, so a cache entry ages by the turns that drew, not by the number
+    /// of windows (ADR-0461).
+    fn begin_turn(&mut self) {}
+
+    /// The turn begun by [`Self::begin_turn`] ended, after every slot of it
+    /// drew: the memory ledger's one pass runs now, so no window's frame
+    /// evicts what a window drawn later in the same turn uses (ADR-0461).
+    fn end_turn(&mut self) {}
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -360,5 +372,13 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         (**self).take_last_counters(slot)
+    }
+
+    fn begin_turn(&mut self) {
+        (**self).begin_turn();
+    }
+
+    fn end_turn(&mut self) {
+        (**self).end_turn();
     }
 }

@@ -8,7 +8,7 @@ use flui_foundation::{GpuFault, memory::MemoryPressureLevel, panic::FirstPanic};
 use crate::{
     blit::SurfaceBlitter,
     error::{Error, Result},
-    executor::{RasterBackend, SlotId},
+    executor::SlotId,
     gpu_context::GpuContext,
     painter::FramePainter,
     pipelines::WarmupScope,
@@ -53,11 +53,13 @@ impl GpuContext {
         let prepared = caught.contain(|| {
             let wrote = self.prepare_textures(slot);
             let (painter, blit) = self.after_uploads(wrote, |this| {
-                let painter = this.take_painter(format, size, warmup);
+                // The blitter first: once the painter is out of `self`, a
+                // panic here would drop it with the ledger it holds.
                 let blit = this.blit.take().unwrap_or_else(|| {
                     let cache = this.driver_cache().cloned();
                     SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), cache)
                 });
+                let painter = this.take_painter(format, size, warmup);
                 (painter, blit)
             });
             PreparedFrame {
@@ -83,7 +85,10 @@ impl GpuContext {
         if wrote {
             let _flushed = caught.contain(|| self.flush_texture_writes());
         }
-        let _bytes = self.painter_reports.gather(&mut painter);
+        self.painter_reports.gather(&mut painter);
+        // The windows' retained images stay, counted by the ledger kept here;
+        // what the painter's holders held retires with them.
+        self.kept_memory = Some(painter.take_surviving_ledger());
         let _dropped = caught.contain(move || drop((painter, blit)));
         let _settled = caught.contain(|| self.after_fault(slot, captured.fault));
         self.resume_refused(caught, captured.fault);
@@ -129,9 +134,11 @@ impl GpuContext {
     /// Runs once the painter is let go, on every exit of a refused frame:
     /// `slot`'s external textures leave the device, since an upload of
     /// theirs may be what the device refused, and a frame out of memory also
-    /// gives back what `Critical` pressure does
-    /// ([`RasterBackend::reclaim`]): the blitter's pipelines and sampler,
-    /// and what the device holds for work it finished.
+    /// gives back what the ledger's order takes under `Critical` pressure
+    /// (`GpuContext::give_back_memory`): the windows' spares, the blitter's
+    /// pipelines and sampler, and what the device holds for work it
+    /// finished. A fault is one frame's, so the windows go on keeping a
+    /// spare; only a notice of the OS holds them back.
     fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
         if let Some(kept) = self
             .slots
@@ -141,7 +148,8 @@ impl GpuContext {
             kept.leave_device();
         }
         if fault == GpuFault::OutOfMemory {
-            RasterBackend::reclaim(self, MemoryPressureLevel::Critical);
+            self.release_spares();
+            self.give_back_memory(MemoryPressureLevel::Critical);
         }
     }
 }

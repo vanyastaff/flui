@@ -395,14 +395,26 @@ impl<'a> ShapedRun<'a> {
         offset: (f64, f64),
         scale: f32,
     ) -> impl Iterator<Item = PlacedGlyph> + 'a {
-        let size = self.data.font_size * scale;
-        let synthesis = self.data.synthesis;
-        let color = self.data.color;
-        let baseline = (self.data.baseline * scale).round();
+        let placement = self.grid_placement(key, whole, offset, scale);
+        self.glyphs()
+            .iter()
+            .filter_map(move |glyph| placement.place(glyph))
+    }
+
+    /// The placement [`Self::placed_glyphs`] gives each glyph, to place one
+    /// glyph of the run at a time: a renderer that draws most of a run
+    /// another way places on the grid only the glyphs it draws there.
+    #[must_use]
+    pub fn grid_placement(
+        &self,
+        key: RunKey,
+        whole: (f64, f64),
+        offset: (f64, f64),
+        scale: f32,
+    ) -> GridPlacement {
         let lead = (whole.0.floor(), whole.1.floor());
         let offset = (offset.0 + (whole.0 - lead.0), offset.1 + (whole.1 - lead.1));
         let inner = (offset.0.floor(), offset.1.floor());
-        let base = (lead.0 + inner.0, lead.1 + inner.1);
         // In [0, 1) before narrowing, which can round it up to 1.0; the pen
         // then starts a pixel on, as the same bits do in every call.
         #[expect(
@@ -410,32 +422,67 @@ impl<'a> ShapedRun<'a> {
             reason = "a fraction narrows to f32; every caller with the same offset bits gets the same f32"
         )]
         let fraction = ((offset.0 - inner.0) as f32, (offset.1 - inner.1) as f32);
-        self.glyphs().iter().filter_map(move |glyph| {
-            let horizontal = glyph.x.mul_add(scale, fraction.0);
-            device_coordinate(f64::from(horizontal))?;
-            device_coordinate(base.0 + f64::from(horizontal))?;
-            let (column, raw_bin) = SubpixelBin::split(horizontal);
-            // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
-            // offsets during rasterization, so collapsing them to `Zero` avoids
-            // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
-            // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
-            let bin = if !key.has_colr && key.has_bitmaps {
-                SubpixelBin::Zero
-            } else {
-                raw_bin
-            };
-            let x = device_coordinate(base.0 + f64::from(column))?;
-            let dy = glyph.dy.mul_add(scale, fraction.1).floor();
-            let y = device_coordinate(f64::from(baseline) + base.1 + f64::from(dy))?;
-            let glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
-                .with_variation(key.variation)
-                .with_synthesis(synthesis);
-            Some(PlacedGlyph {
-                key: glyph_key,
-                x,
-                y,
-                color,
-            })
+        GridPlacement {
+            key,
+            size: self.data.font_size * scale,
+            scale,
+            synthesis: self.data.synthesis,
+            color: self.data.color,
+            baseline: (self.data.baseline * scale).round(),
+            base: (lead.0 + inner.0, lead.1 + inner.1),
+            fraction,
+        }
+    }
+}
+
+/// Where the glyphs of one run land on the device grid, as
+/// [`ShapedRun::placed_glyphs`] states, for one glyph at a time
+/// ([`ShapedRun::grid_placement`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GridPlacement {
+    key: RunKey,
+    /// The device size, `font_size × scale`, before the key rounds it.
+    size: f32,
+    scale: f32,
+    synthesis: Synthesis,
+    color: Option<Color>,
+    /// The line's baseline in device pixels, rounded.
+    baseline: f32,
+    /// The whole pixels of the paragraph's top-left.
+    base: (f64, f64),
+    /// The paragraph's top-left past `base`, narrowed.
+    fraction: (f32, f32),
+}
+
+impl GridPlacement {
+    /// `glyph` placed in device pixels and keyed for an atlas; `None` where
+    /// its coordinates are not finite or not representable.
+    #[must_use]
+    pub fn place(&self, glyph: &ShapedGlyph) -> Option<PlacedGlyph> {
+        let horizontal = glyph.x.mul_add(self.scale, self.fraction.0);
+        device_coordinate(f64::from(horizontal))?;
+        device_coordinate(self.base.0 + f64::from(horizontal))?;
+        let (column, raw_bin) = SubpixelBin::split(horizontal);
+        // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
+        // offsets during rasterization, so collapsing them to `Zero` avoids
+        // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
+        // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
+        let bin = if !self.key.has_colr && self.key.has_bitmaps {
+            SubpixelBin::Zero
+        } else {
+            raw_bin
+        };
+        let x = device_coordinate(self.base.0 + f64::from(column))?;
+        let dy = glyph.dy.mul_add(self.scale, self.fraction.1).floor();
+        let y = device_coordinate(f64::from(self.baseline) + self.base.1 + f64::from(dy))?;
+        let glyph_key = GlyphKey::new(self.key.face, glyph.id, self.size, bin)
+            .with_variation(self.key.variation)
+            .with_synthesis(self.synthesis);
+        Some(PlacedGlyph {
+            key: glyph_key,
+            x,
+            y,
+            color: self.color,
         })
     }
 }

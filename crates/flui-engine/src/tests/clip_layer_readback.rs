@@ -1561,10 +1561,7 @@ fn lazy_pipeline_admission_recovers() {
             Arc::clone(&device),
             Arc::clone(&queue),
             PreparedIrLimits {
-                cost: PreparedCost {
-                    objects: 7,
-                    ..PreparedIrLimits::default().cost
-                },
+                cost: PreparedCost::objects(7),
                 ..Default::default()
             },
         );
@@ -1600,10 +1597,7 @@ fn lazy_pipeline_admission_recovers() {
         // Leave room for the mask (6 objects) but not its first membership pipeline (+1 object).
         for occupied in [1, 2] {
             let blocker = domain
-                .reserve(PreparedCost {
-                    objects: occupied,
-                    ..Default::default()
-                })
+                .reserve(PreparedCost::objects(occupied))
                 .expect("competing allocation fits");
             let mut resources = GpuResources::new(Arc::clone(&domain));
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
@@ -1635,10 +1629,7 @@ fn lazy_pipeline_admission_recovers() {
         drop(resources);
         // A materialized pipeline requires no second creation charge.
         let blocker = domain
-            .reserve(PreparedCost {
-                objects: 1,
-                ..Default::default()
-            })
+            .reserve(PreparedCost::objects(1))
             .expect("competing allocation fits after completion");
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);

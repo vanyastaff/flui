@@ -793,10 +793,19 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["region_passes"] = json!(raster.region_passes);
         args["recording_cache_hits"] = json!(raster.recording_cache_hits);
         args["recording_cache_evictions"] = json!(raster.recording_cache_evictions);
-        args["recording_cache_bytes"] = json!(raster.recording_cache_bytes);
+        args["memory_pinned_bytes"] = json!(raster.memory.pinned);
+        args["memory_cache_bytes"] = json!(raster.memory.cache);
+        args["memory_transient_bytes"] = json!(raster.memory.transient);
+        args["memory_retained_bytes"] = json!(raster.memory.retained);
+        args["memory_budget_bytes"] = json!(raster.memory.budget);
+        args["memory_overrun_bytes"] = json!(raster.memory.overrun);
+        for kind in flui_sdk::foundation::MemoryHolderKind::ALL {
+            args[format!("memory_{}_bytes", kind.name())] = json!(raster.memory.holder(kind));
+        }
         args["pipeline_builds"] = json!(raster.pipeline_builds);
         args["ktx2_levels_decoded"] = json!(raster.ktx2_levels_decoded);
         args["ktx2_images_refused"] = json!(raster.ktx2_images_refused);
+        args["color_glyphs_unplaced"] = json!(raster.color_glyphs_unplaced);
         args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
         args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
         args["inbox_wait_us"] = json!(raster.inbox_wait_us);

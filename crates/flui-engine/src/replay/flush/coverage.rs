@@ -269,21 +269,22 @@ impl GpuReplay {
                 ) else {
                     continue;
                 };
-                let Some(texture) = resources
-                    .texture_cache_mut()
-                    .get(key)
-                    .map(|cached| cached.view.clone())
+                // The draw's own tile: a tiled image's entry holds one view per
+                // tile, and its `view` is the first tile's.
+                let Some((texture, range)) =
+                    resources.texture_cache_mut().get(key).and_then(|cached| {
+                        let view = cached.tile_view(key.tile())?.clone();
+                        Some((view, cached.range.clone()))
+                    })
                 else {
                     continue;
                 };
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, crop.region, encoder)?;
                 let bytes = bytemuck::bytes_of(instance);
-                if let Err(err) = resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: bytes.len(),
-                    cpu_bytes: bytes.len(),
-                    objects: 2,
-                }) {
+                if let Err(err) =
+                    resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
+                {
                     scratch.release(resources.layer_texture_pool_mut());
                     return Err(err);
                 }
@@ -296,20 +297,15 @@ impl GpuReplay {
                         bytes,
                     )
                     .clone();
-                let texture_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Isolated image source"),
-                    layout: &pipelines.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Sampler(&self.default_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&texture),
-                        },
-                    ],
-                });
+                let texture_binding = crate::pipelines::textures::texture_bind_group(
+                    device,
+                    &pipelines.texture_bind_group_layout,
+                    "Isolated image source",
+                    (self.image_sampler.bind(), &texture),
+                    range
+                        .as_ref()
+                        .unwrap_or_else(|| resources.texture_cache().sdr_range()),
+                );
                 let filter_binding = match filter
                     .map(|filter| {
                         filter.prepare_bind_group(device, &pipelines.image_filter_layout, resources)

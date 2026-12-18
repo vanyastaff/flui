@@ -151,16 +151,12 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         } => {
             dispatcher.render_points(*mode, points, paint, transform);
         }
-        DrawOp::Vertices { mesh, paint } => {
-            let mesh = command.payload(*mesh);
-            dispatcher.render_vertices(
-                &mesh.vertices,
-                mesh.colors.as_deref(),
-                mesh.tex_coords.as_deref(),
-                &mesh.indices,
-                paint,
-                transform,
-            );
+        DrawOp::Vertices {
+            mesh,
+            blend_mode,
+            paint,
+        } => {
+            dispatcher.render_vertices(command.payload(*mesh), *blend_mode, paint, transform);
         }
         DrawOp::Color { color, blend_mode } => {
             dispatcher.render_color(*color, *blend_mode, transform);

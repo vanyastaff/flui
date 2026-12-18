@@ -60,6 +60,17 @@ pub(crate) enum OutputEncoding {
     Transform(OutputTransform),
 }
 
+impl OutputEncoding {
+    /// The headroom over SDR white the blit maps to, `1` with no blit: the
+    /// value a frame's images are sampled for (ADR-0477 §2).
+    pub(crate) const fn headroom(self) -> f32 {
+        match self {
+            Self::Identity => 1.0,
+            Self::Transform(transform) => transform.headroom,
+        }
+    }
+}
+
 /// The surface colour space a blit converts to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OutputTransform {
@@ -165,10 +176,7 @@ impl ResolvedSurfaceColor {
     #[must_use]
     #[cfg(test)]
     pub(crate) fn headroom(&self) -> f32 {
-        match self.output {
-            OutputEncoding::Identity => 1.0,
-            OutputEncoding::Transform(transform) => transform.headroom,
-        }
+        self.output.headroom()
     }
 
     pub(crate) const fn output(&self) -> OutputEncoding {

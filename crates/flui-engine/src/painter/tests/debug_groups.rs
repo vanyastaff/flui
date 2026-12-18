@@ -130,11 +130,7 @@ fn a_replay_that_fails_inside_its_groups_leaves_none_open() {
         Arc::clone(&device),
         Arc::clone(&queue),
         crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 40_000,
-                cpu_bytes: 4_000_000,
-                objects: 4,
-            },
+            cost: crate::device::domain::PreparedCost::objects(4),
             ..Default::default()
         },
     );

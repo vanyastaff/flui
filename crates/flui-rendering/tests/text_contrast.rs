@@ -1443,10 +1443,14 @@ fn a_shape_painted_over_the_text_box_is_unresolved_and_one_away_from_it_is_not()
         }),
         ("vertices", |ctx, at| {
             ctx.canvas().draw_vertices(
-                vec![at.top_left(), at.top_right(), at.bottom_right()],
-                None,
-                None,
-                vec![0, 1, 2],
+                flui_painting::VertexMesh::new(
+                    flui_painting::paint::VertexMode::Triangles,
+                    vec![at.top_left(), at.top_right(), at.bottom_right()],
+                    None,
+                    None,
+                    vec![0, 1, 2],
+                ),
+                flui_painting::paint::VertexBlendMode::Modulate,
                 &Paint::fill(Color::BLACK),
             );
         }),

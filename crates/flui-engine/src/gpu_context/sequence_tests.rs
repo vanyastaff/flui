@@ -59,6 +59,10 @@ struct Left {
     flushes: usize,
     /// The fault kept for the executor after the frame unwound.
     unwound_fault: Option<GpuFault>,
+    /// Whether the ledger charges the painter's holders (its caches, pools
+    /// and atlases) once the device finished the frame's work: a painter
+    /// let go hands on a ledger that charges none of them.
+    holders_charged: bool,
     next: Answer,
     /// The kept recordings the next frame's report counts as evicted;
     /// `None` when it reports nothing.
@@ -163,6 +167,9 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
     let textures_on_device = attached.then(|| rig.textures_on_device(path));
     let flushes = rig.context.texture_flushes() - flushes;
     let unwound_fault = rig.context.take_unwound_fault();
+    let _ = rig.context.domain.poll();
+    let memory = rig.context.memory();
+    let holders_charged = memory.pinned + memory.cache + memory.transient > 0;
     let (next, counters) = draw.run(&mut rig);
     Left {
         answer,
@@ -171,6 +178,7 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
         textures_on_device,
         flushes,
         unwound_fault,
+        holders_charged,
         next: Answer::of(&next),
         next_evictions: counters.map(|counters| counters.recording_cache_evictions),
     }
@@ -180,24 +188,29 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
 /// scene and the offscreen slot's frame and capture alike: what the draw
 /// answers, whether it reports (a lent scene never does), whether the
 /// painter comes back with its frame closed, where the slot's textures are,
-/// what was flushed and kept, how the slot's next draw ends, and the kept
-/// recordings its report counts as evicted: a draw that unwound drops them
-/// through its cleanup (`FrameSteps::unwound`) before the painter is let go,
-/// and the next report counts them; one the device refused lets them go
-/// with the painter uncounted.
+/// what was flushed and kept, whether the ledger still charges the painter's
+/// holders, how the slot's next draw ends, and the kept recordings its report
+/// counts as evicted: a draw that unwound in its frame drops them through
+/// its cleanup (`FrameSteps::unwound`) before the painter is let go, and the
+/// next report counts them; one the device refused, or that unwound before
+/// its frame, lets them go with the painter uncounted.
 ///
 /// Red-check: drop `finish_frame` from the offscreen frame's `finish` step
 /// and the offscreen rows that keep the painter close no atlas frame; drop
 /// `drop_recordings` from either frame's `unwound` step and that path's
 /// panic rows count no eviction; drop the lending of the submission faults
-/// in `GpuContext::draw_slot` and the failure and panic rows draw.
+/// in `GpuContext::draw_slot` and the failure and panic rows draw; close the
+/// draw's memory in `draw_slot` whatever the frame closed and the failed
+/// rows close two atlas frames; let `MemoryLedger::survivor` charge the
+/// holders' bytes without retiring them and the torn rows still charge them.
 #[test]
 fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
     const FRAME: &str = "injected panic between a slot's encoding and its submission";
     const CLEANUP: &str = "injected panic dropping a torn painter";
     const UPLOADS: &str = "injected panic after a slot's uploads";
+    const SETUP: &str = "injected panic between the painter's checkout and its frame";
     type Arm = fn(&mut Rig, Path);
-    let rows: [(&str, Arm, Left); 9] = [
+    let rows: [(&str, Arm, Left); 10] = [
         (
             "presented",
             |_, _| {},
@@ -208,6 +221,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(true),
                 flushes: 0,
                 unwound_fault: None,
+                holders_charged: true,
                 next: Answer::Presented,
                 next_evictions: Some(0),
             },
@@ -222,6 +236,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(true),
                 flushes: 1,
                 unwound_fault: None,
+                holders_charged: true,
                 next: Answer::Presented,
                 next_evictions: Some(0),
             },
@@ -236,6 +251,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(false),
                 flushes: 1,
                 unwound_fault: None,
+                holders_charged: false,
                 next: Answer::Presented,
                 next_evictions: Some(0),
             },
@@ -250,6 +266,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(true),
                 flushes: 1,
                 unwound_fault: None,
+                holders_charged: false,
                 next: Answer::Presented,
                 next_evictions: Some(KEPT as u64),
             },
@@ -267,6 +284,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(true),
                 flushes: 1,
                 unwound_fault: None,
+                holders_charged: false,
                 next: Answer::Presented,
                 next_evictions: Some(KEPT as u64),
             },
@@ -284,6 +302,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(false),
                 flushes: 1,
                 unwound_fault: Some(GpuFault::Validation),
+                holders_charged: false,
                 next: Answer::Presented,
                 next_evictions: Some(0),
             },
@@ -298,6 +317,22 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(true),
                 flushes: 1,
                 unwound_fault: None,
+                holders_charged: true,
+                next: Answer::Presented,
+                next_evictions: Some(0),
+            },
+        ),
+        (
+            "panicked between the painter's checkout and its frame",
+            |rig, _| rig.context.panic_in_next_draw_setup(),
+            Left {
+                answer: Answer::Panicked(SETUP.to_owned()),
+                reported: false,
+                atlas_frames_closed: None,
+                textures_on_device: Some(true),
+                flushes: 1,
+                unwound_fault: None,
+                holders_charged: false,
                 next: Answer::Presented,
                 next_evictions: Some(0),
             },
@@ -312,6 +347,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: Some(false),
                 flushes: 0,
                 unwound_fault: None,
+                holders_charged: true,
                 next: Answer::Failed("DeviceLost"),
                 next_evictions: None,
             },
@@ -329,6 +365,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 textures_on_device: None,
                 flushes: 0,
                 unwound_fault: None,
+                holders_charged: true,
                 next: Answer::Failed("InvalidRenderTarget"),
                 next_evictions: None,
             },

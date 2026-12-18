@@ -475,6 +475,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut told = false;
         // Whether a slot drew a frame or a tick this turn.
         let mut drew = false;
+        first.contain(|| self.backend.begin_turn());
         for index in 0..self.slots.len() {
             // An executor that died while a render held a slot renders nothing
             // more once that render returns: the owner gave its windows up, and
@@ -490,6 +491,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             told |= ticked.told;
             drew |= serviced.rendered || ticked.rendered;
         }
+        first.contain(|| self.backend.end_turn());
         if self.shared.health() != ExecutorHealth::Died {
             self.follow_idle(drew, &mut first);
         }
@@ -1424,7 +1426,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     at: sampling.at,
                 });
             }
-            state.settle(&frame, verdict, counters, fault);
+            state.settle(&frame, verdict, counters.as_ref(), fault);
             extra
         };
         // A frame shown with a track still moving stays with the slot, which draws it again

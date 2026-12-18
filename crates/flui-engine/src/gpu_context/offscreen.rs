@@ -199,4 +199,11 @@ impl FrameSteps for OffscreenFrame<'_> {
     fn finish(&mut self) {
         self.painter.finish_frame();
     }
+
+    /// The painter's ledger. A direct plan keeps no retained image, so
+    /// nothing is charged here: the slot's texture is held by the ledger as
+    /// an offscreen target when the draw begins.
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        self.painter.memory_mut()
+    }
 }

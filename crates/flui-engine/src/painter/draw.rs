@@ -55,7 +55,10 @@ impl super::FramePainter {
     /// circular and no longer than half the shorter side, and as an
     /// `EllipticalRectInstance` otherwise; the SDF evaluator in
     /// `rect_instanced.wgsl` or `rect_elliptical.wgsl` cuts the rounded
-    /// boundary in the fragment shader, so no tessellation is needed.
+    /// boundary in the fragment shader, so no tessellation is needed. A solid
+    /// `SrcOver` stroke takes the same instances: a `RectInstance` band on
+    /// circular corners, an `EllipticalRectInstance` on any other corners
+    /// that are all rounded or under a round join (ADR-0427 §1).
     pub(crate) fn draw_rrect(
         &mut self,
         rrect: flui_foundation::geometry::RRect,
@@ -187,10 +190,13 @@ impl super::FramePainter {
 
     /// Draw a double rounded rectangle (annular ring / bordered shape).
     ///
-    /// Renders the area between `outer` and `inner` rounded rectangles.
-    /// Typical use: a border or ring where `inner` carves out the fill.
-    /// Both shapes must be coaxial (same center); the behaviour is undefined
-    /// if `inner` extends beyond `outer`.
+    /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
+    /// is the outer one's concentric band on circular corners is a
+    /// `RectInstance`, and such a band the `RectInstance` refuses (fitted
+    /// sides of unequal width, or sides too thin to stay apart) tessellates;
+    /// any other ring whose inner shape provably nests in the outer one is an
+    /// `EllipticalRectInstance`; the rest tessellate the difference
+    /// (ADR-0427 §1).
     pub(crate) fn draw_drrect(
         &mut self,
         outer: flui_foundation::geometry::RRect,
@@ -634,26 +640,13 @@ impl super::FramePainter {
         );
     }
 
-    /// Draw indexed triangle geometry with per-vertex color + uv.
-    ///
-    /// # `tex_coords` parameter
-    ///
-    /// The per-vertex uv extraction IS implemented (the
-    /// `tex_coords` slice is consumed at the per-vertex loop, copied into
-    /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
-    /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
-    /// so the uv values reach the vertex shader but the fragment shader has no
-    /// texture to sample.  A textured pipeline-key variant is tracked as
-    /// follow-up work; until then `tex_coords` callers pre-populate the vertex
-    /// stream for forward-compat (the data path is correct, only the pipeline
-    /// binding is missing).
+    /// Draw `mesh` (ADR-0457 §2): a strip or a fan expands to a triangle list
+    /// here, and a mesh with texture coordinates under an image shader samples
+    /// the image, combined with its vertex colours by `blend_mode`.
     pub(crate) fn draw_vertices(
         &mut self,
-        vertices: &[flui_foundation::geometry::Point<f64>],
-        colors: Option<&[flui_painting::styling::Color]>,
-        tex_coords: Option<&[flui_foundation::geometry::Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &flui_painting::paint::Paint,
     ) {
         let super::RecordBorrows {
@@ -662,15 +655,7 @@ impl super::FramePainter {
             state,
             ..
         } = self.recording();
-        batcher.draw_vertices(
-            &mut target,
-            state,
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        );
+        batcher.draw_vertices(&mut target, state, mesh, blend_mode, paint);
     }
 
     /// Draw a registered external texture with explicit per-draw sampling.

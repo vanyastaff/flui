@@ -89,9 +89,7 @@ use flui_foundation::IdMint;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::panic::{FirstPanic, drop_contained, payload_text};
 use flui_foundation::sync::CrossThreadMutex;
-use flui_painting::paint::{
-    DecodedImage, Image, ImageContent, ImageRequest, MAX_ENCODED_IMAGE_BYTES,
-};
+use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_BYTES};
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::file::read_bounded;
@@ -1999,10 +1997,11 @@ impl Future for ImageLoad {
     }
 }
 
-/// The bytes a kept entry holds against the budget: its pixels or, for a
-/// `KTX 2.0` image, the blocks of every level it holds in their place
-/// (ADR-0474), the encoded bytes it keeps, and for a source in memory the
-/// encoded bytes its key keeps alive as long as the entry is kept.
+/// The bytes a kept entry holds against the budget: what its image holds
+/// (`Image::held_bytes`: its pixels with a gain map's samples, or a `KTX 2.0`
+/// image's blocks of every level, ADR-0474), the encoded bytes it keeps, and
+/// for a source in memory the encoded bytes its key keeps alive as long as the
+/// entry is kept.
 fn charged(key: &SourceKey, entry: &Entry) -> usize {
     let held = match key {
         SourceKey::Memory(encoded) => encoded.bytes().len(),
@@ -2012,19 +2011,12 @@ fn charged(key: &SourceKey, entry: &Entry) -> usize {
         .encoded
         .as_ref()
         .map_or(0, |encoded| encoded.as_bytes().len());
-    let image = match entry.decoded.pixels.content() {
-        ImageContent::Pixels { bytes, .. } => bytes.len(),
-        ImageContent::Ktx2(ktx2) => ktx2
-            .levels()
-            .iter()
-            .map(|level| level.bytes().len())
-            .fold(0, usize::saturating_add),
-        // A form this crate does not name yet is charged its size as RGBA8.
-        _ => (entry.decoded.pixels.width() as usize)
-            .saturating_mul(entry.decoded.pixels.height() as usize)
-            .saturating_mul(4),
-    };
-    image.saturating_add(kept).saturating_add(held)
+    entry
+        .decoded
+        .pixels
+        .held_bytes()
+        .saturating_add(kept)
+        .saturating_add(held)
 }
 
 #[cfg(test)]

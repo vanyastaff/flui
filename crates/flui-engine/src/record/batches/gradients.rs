@@ -1011,6 +1011,64 @@ impl DrawBatcher {
         geometry: ShaderGeometry<'_>,
         payload: crate::record::command_ir::ShaderFillPayload,
     ) -> bool {
+        Self::push_shader_fill(target, state, bounds, paint, payload, |target, bounds| {
+            match geometry {
+                ShaderGeometry::RoundedBox { radii_x, radii_y } => Some((radii_x, radii_y, None)),
+                ShaderGeometry::Mesh { positions, indices } => {
+                    if indices.is_empty() {
+                        return None;
+                    }
+                    let mesh_bytes = positions
+                        .len()
+                        .saturating_mul(std::mem::size_of::<[f32; 2]>())
+                        .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
+                    let mesh_elements = positions.len().saturating_add(indices.len());
+                    if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
+                        return None;
+                    }
+                    let (left, top) = (bounds.left(), bounds.top());
+                    let (width, height) = (bounds.width(), bounds.height());
+                    let unit_positions: Vec<[f32; 2]> = positions
+                        .iter()
+                        .map(|&[x, y]| {
+                            [
+                                ((f64::from(x) - left) / width) as f32,
+                                ((f64::from(y) - top) / height) as f32,
+                            ]
+                        })
+                        .collect();
+                    Some((
+                        [0.0; 4],
+                        [0.0; 4],
+                        Some(crate::record::command_ir::ShaderFillMesh::Positions {
+                            positions: unit_positions,
+                            indices: indices.to_vec(),
+                        }),
+                    ))
+                }
+            }
+        })
+    }
+
+    /// Seals the open segment and places a [`crate::record::command_ir::ShaderFillOp`]
+    /// over `bounds` in the draw order. `shape` gives the op's corner radii and mesh once
+    /// the bounds and the transform are known to be representable, charging the budget
+    /// for what it builds; `None` draws nothing. `true`: the paint is handled.
+    pub(super) fn push_shader_fill(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        bounds: Rect<f64>,
+        paint: &Paint,
+        payload: crate::record::command_ir::ShaderFillPayload,
+        shape: impl FnOnce(
+            &mut RecordTarget<'_>,
+            Rect<f64>,
+        ) -> Option<(
+            [f32; 4],
+            [f32; 4],
+            Option<crate::record::command_ir::ShaderFillMesh>,
+        )>,
+    ) -> bool {
         if !bounds.left().is_finite()
             || !bounds.top().is_finite()
             || !bounds.width().is_finite()
@@ -1055,33 +1113,8 @@ impl DrawBatcher {
                 return true;
             }
         }
-        let (corner_radii, corner_radii_y, mesh) = match geometry {
-            ShaderGeometry::RoundedBox { radii_x, radii_y } => (radii_x, radii_y, None),
-            ShaderGeometry::Mesh { positions, indices } => {
-                if indices.is_empty() {
-                    return true;
-                }
-                let mesh_bytes = positions
-                    .len()
-                    .saturating_mul(std::mem::size_of::<[f32; 2]>())
-                    .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
-                let mesh_elements = positions.len().saturating_add(indices.len());
-                if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
-                    return true;
-                }
-                let (left, top) = (bounds.left(), bounds.top());
-                let (width, height) = (bounds.width(), bounds.height());
-                let unit_positions: Vec<[f32; 2]> = positions
-                    .iter()
-                    .map(|&[x, y]| {
-                        [
-                            ((f64::from(x) - left) / width) as f32,
-                            ((f64::from(y) - top) / height) as f32,
-                        ]
-                    })
-                    .collect();
-                ([0.0; 4], [0.0; 4], Some((unit_positions, indices.to_vec())))
-            }
+        let Some((corner_radii, corner_radii_y, mesh)) = shape(target, bounds) else {
+            return true;
         };
         let attachment_to_root = target.segment.attachment_to_root;
         let clip = state.clip_chain();

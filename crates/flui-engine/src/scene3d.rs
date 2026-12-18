@@ -327,7 +327,8 @@ impl GpuReplay {
                 mode: BlendMode::SrcOver,
                 target,
                 texture_view: resolved_1x.view(),
-                sampling: wgpu::FilterMode::Linear,
+                range: None,
+                sampling: crate::replay::BatchSampling::Linear,
                 scissor: op.scissor,
             },
             None,
@@ -417,9 +418,22 @@ pub(super) fn load_material_image(
     resources: &mut GpuResources,
     image: &Image,
 ) -> Option<wgpu::TextureView> {
-    resources
+    match resources
         .texture_cache_mut()
         .load_image_with_options(image, true)
-        .ok()
-        .map(|cached| cached.view.clone())
+    {
+        Ok(cached) => Some(cached.view.clone()),
+        // The cache warned once when it stored the refusal.
+        Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
+        // An image larger than the texture side is tiled only by an image
+        // draw; a material samples one texture. Reported when the frame is
+        // finished.
+        Err(error) => {
+            resources.texture_cache_mut().note_unsampled(
+                crate::resources::texture_cache::WholeImageReader::Material,
+                error,
+            );
+            None
+        }
+    }
 }

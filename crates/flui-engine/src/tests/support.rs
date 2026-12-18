@@ -11,11 +11,41 @@
 //! - [`try_test_device_and_queue`] returns `None` instead — for suites whose
 //!   tests self-skip on hosts without a usable adapter.
 //!
-//! Not served here: a test that needs limits or features the shared device lacks
-//! (a device with fewer uniform buffers, say) requests its own from wgpu.
+//! A test that needs tighter limits (a device with fewer uniform buffers, say)
+//! takes [`try_test_device_with_limits`]; one that needs features the shared
+//! device lacks requests its own from wgpu.
 
 #[cfg(feature = "testing")]
 use std::sync::Arc;
+
+#[cfg(feature = "testing")]
+use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
+
+/// `text` laid out left to right without a width limit over `fonts` and
+/// shaped as the public paint records it: the paragraph a scene hands the
+/// engine.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<ShapedParagraph> {
+    use flui_foundation::{TextDirection, geometry::Offset};
+    use flui_painting::{Canvas, DrawOp, TextContext, TextPainter};
+
+    let mut painter = TextPainter::new()
+        .with_text(text)
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
+        .expect("a text fixture has valid text geometry");
+    let mut canvas = Canvas::new();
+    painter.paint(&mut canvas, Offset::ZERO);
+    canvas
+        .finish()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("public paint records the paragraph")
+}
 
 /// Requests the low-power test adapter every GPU suite uses.
 ///
@@ -121,11 +151,22 @@ pub(crate) fn test_device_and_queue(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu
 pub(crate) fn try_test_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_test_device_with_limits(label, wgpu::Limits::default())
+}
+
+/// [`try_test_device_and_queue`] for a device held to `limits`, such as one that
+/// binds two uniform buffers a shader stage.
+#[cfg(feature = "testing")]
+pub(crate) fn try_test_device_with_limits(
+    label: &str,
+    limits: wgpu::Limits,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let device_and_queue = request_test_adapter()
         .map_err(|error| error.to_string())
         .and_then(|adapter| {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some(label),
+                required_limits: limits,
                 ..Default::default()
             }))
             .map_err(|error| error.to_string())
@@ -478,6 +519,9 @@ impl tracing::Subscriber for PanickingSubscriber {
 /// gone.
 pub(crate) struct EventCounter {
     counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+    /// Whether a counted event then panics, as a subscriber that is user code
+    /// may, where every other event passes.
+    panics: bool,
 }
 
 impl EventCounter {
@@ -488,7 +532,15 @@ impl EventCounter {
     ) -> Self {
         Self {
             counted: vec![(name, count)],
+            panics: false,
         }
+    }
+
+    /// Panics at each counted event, once it is counted.
+    #[cfg(feature = "testing")]
+    pub(crate) fn then_panics(mut self) -> Self {
+        self.panics = true;
+        self
     }
 
     /// Also counts the events named `name`, into `count`.
@@ -541,6 +593,7 @@ impl tracing::Subscriber for EventCounter {
         for (counted, count) in &self.counted {
             if *counted == name {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(!self.panics, "the subscriber fails at {name} on purpose");
             }
         }
     }

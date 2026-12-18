@@ -6,10 +6,10 @@ use crate::frame_failure::{FrameFailureKind, SegmentPhase};
 use crate::held_input::HeldPointerReplay;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::PresentationId;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::panic::catch;
+use flui_foundation::{MemoryHolderKind, PresentationId};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -1214,7 +1214,7 @@ impl UiRuntime {
                     producer,
                     pending,
                     render_verdict,
-                    raster_counters,
+                    raster_counters.as_ref(),
                     gpu_fault,
                     held,
                 );
@@ -1530,7 +1530,7 @@ impl UiRuntime {
         presentation: &PresentationState,
         submit_at: Instant,
         present_outcome: PresentOutcome,
-        raster: Option<flui_foundation::RasterCounters>,
+        raster: Option<&flui_foundation::RasterCounters>,
         epochs: EpochDisposition,
     ) {
         if let Some((segment_start, segment_end, phases)) = telemetry.segment {
@@ -1552,7 +1552,7 @@ impl UiRuntime {
                     telemetry.epoch,
                     times,
                     present_outcome,
-                    raster,
+                    raster.copied(),
                 ),
                 EpochDisposition::Retain => presentation.clock().record_frame_retaining_epochs(
                     telemetry.cut,
@@ -1560,7 +1560,7 @@ impl UiRuntime {
                     telemetry.epoch,
                     times,
                     present_outcome,
-                    raster,
+                    raster.copied(),
                 ),
             };
             // A GPU time that arrived before this frame was recorded rides on its snapshot. Each
@@ -1609,6 +1609,9 @@ impl UiRuntime {
         // A frame whose sink reported no raster counters carries none of their fields: tracing
         // records an `Option` field only when it is `Some`.
         let raster = snapshot.raster.as_ref();
+        // Each holder's bytes, named `memory_<holder>_bytes` as
+        // `MemoryHolderKind::name` spells them.
+        let held = |kind: MemoryHolderKind| raster.map(|raster| raster.memory.holder(kind));
         tracing::trace!(
             target: "flui.frame",
             event = "frame_telemetry",
@@ -1633,10 +1636,29 @@ impl UiRuntime {
             region_passes = raster.map(|raster| raster.region_passes),
             recording_cache_hits = raster.map(|raster| raster.recording_cache_hits),
             recording_cache_evictions = raster.map(|raster| raster.recording_cache_evictions),
-            recording_cache_bytes = raster.map(|raster| raster.recording_cache_bytes),
+            memory_pinned_bytes = raster.map(|raster| raster.memory.pinned),
+            memory_cache_bytes = raster.map(|raster| raster.memory.cache),
+            memory_transient_bytes = raster.map(|raster| raster.memory.transient),
+            memory_retained_bytes = raster.map(|raster| raster.memory.retained),
+            memory_budget_bytes = raster.map(|raster| raster.memory.budget),
+            memory_overrun_bytes = raster.map(|raster| raster.memory.overrun),
+            memory_retained_images_bytes = held(MemoryHolderKind::RetainedImages),
+            memory_layer_textures_bytes = held(MemoryHolderKind::LayerTextures),
+            memory_buffers_bytes = held(MemoryHolderKind::Buffers),
+            memory_uniforms_bytes = held(MemoryHolderKind::Uniforms),
+            memory_depth_attachments_bytes = held(MemoryHolderKind::DepthAttachments),
+            memory_scene_attachments_bytes = held(MemoryHolderKind::SceneAttachments),
+            memory_recordings_bytes = held(MemoryHolderKind::Recordings),
+            memory_paths_bytes = held(MemoryHolderKind::Paths),
+            memory_images_bytes = held(MemoryHolderKind::Images),
+            memory_glyphs_bytes = held(MemoryHolderKind::Glyphs),
+            memory_color_luts_bytes = held(MemoryHolderKind::ColorLuts),
+            memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
+            memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
+            color_glyphs_unplaced = raster.map(|raster| raster.color_glyphs_unplaced),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =

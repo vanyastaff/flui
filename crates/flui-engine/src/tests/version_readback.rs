@@ -1504,9 +1504,17 @@ fn a_frame_counts_the_chunks_it_records() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     let counters = capture.counters();
+    assert_eq!(
+        counters
+            .memory
+            .holder(flui_foundation::MemoryHolderKind::Recordings),
+        0,
+        "a full frame keeps no chunk it drew once"
+    );
     let mut expected_full = RasterCounters::default();
     expected_full.nodes_entered = 5;
     expected_full.chunks_recorded = 4;
+    expected_full.memory = counters.memory;
     expected_full.pipeline_builds = counters.pipeline_builds;
     expected_full.glyph_atlas_occupancy_permille = counters.glyph_atlas_occupancy_permille;
     expected_full.texture_atlas_occupancy_permille = counters.texture_atlas_occupancy_permille;
@@ -1537,7 +1545,7 @@ fn a_frame_counts_the_chunks_it_records() {
     expected_partial.cull_tests = 5;
     expected_partial.chunks_recorded = 1;
     expected_partial.region_passes = 1;
-    expected_partial.recording_cache_bytes = counters.recording_cache_bytes;
+    expected_partial.memory = counters.memory;
     expected_partial.pipeline_builds = counters.pipeline_builds;
     expected_partial.glyph_atlas_occupancy_permille = counters.glyph_atlas_occupancy_permille;
     expected_partial.texture_atlas_occupancy_permille = counters.texture_atlas_occupancy_permille;
@@ -1548,8 +1556,16 @@ fn a_frame_counts_the_chunks_it_records() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the frame with no damage renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Skip));
+    let skipped = capture.counters();
+    assert_ne!(
+        skipped.memory,
+        flui_foundation::EngineMemory::default(),
+        "a skipped frame carries what the ledger holds"
+    );
+    let mut drew = skipped;
+    drew.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        capture.counters(),
+        drew,
         RasterCounters::default(),
         "a skipped frame keeps no count of the frame before it"
     );
@@ -2354,7 +2370,10 @@ fn a_chunk_drawn_once_is_not_captured() {
             (
                 drawn.counters.chunks_recorded,
                 drawn.counters.recording_cache_hits,
-                drawn.counters.recording_cache_bytes,
+                drawn
+                    .counters
+                    .memory
+                    .holder(flui_foundation::MemoryHolderKind::Recordings),
             ),
             (MIXED_CHUNKS, 0, 0),
             "frame {frame} records every chunk and keeps none"
@@ -3542,9 +3561,8 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         }
         let first = first.expect("every chunk is kept within a few frames");
         // Full from here on: each recording the cell adds pushes one out.
-        capture.set_recording_cache_budget(
-            usize::try_from(first.recording_cache_bytes).expect("bytes fit"),
-        );
+        // The budget bounds every class, the frame's own targets included.
+        capture.set_memory_budget(first.memory.total());
         capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         capture
             .render_scene(&Scene::from_version(owner.current().clone()))

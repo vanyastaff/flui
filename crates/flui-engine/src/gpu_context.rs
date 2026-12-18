@@ -47,6 +47,8 @@ use crate::{
     pipelines::WarmupScope,
     pipelines::library::PipelineLibrary,
     resources::external_textures::KeptTextures,
+    resources::memory::{DrawTick, MemoryLedger},
+    resources::texture_pool::IDLE_EVICTION_DRAWS,
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
 };
@@ -110,9 +112,32 @@ pub struct GpuContext {
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     painter_reports: PainterReports,
     pass_profiling: bool,
+    /// The application's bound on cache and transient bytes; `None` derives
+    /// it from the shown windows (ADR-0461). Every painter this context
+    /// builds, a rebuilt device's included, takes it.
+    memory_budget: Option<u64>,
+    /// The ledger of a painter dropped after a panic: the windows' retained
+    /// images it still counts, handed to the next painter.
+    kept_memory: Option<MemoryLedger>,
+    draw_clock: DrawClock,
+    /// The draw tick of the last `Critical` notice while the pressure holds:
+    /// until a `Moderate` notice, or until the ledger's aging horizon passes
+    /// with no new one, an idle release drops the windows' spares too.
+    critical_since: Option<DrawTick>,
     #[cfg(test)]
     faults: ContextFaults,
     _one_mutator: PhantomData<Cell<()>>,
+}
+
+/// When the painter's draw tick advances (ADR-0461).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawClock {
+    /// Each frame is a draw of its own: a context driven frame by frame
+    /// rather than by an executor.
+    PerFrame,
+    /// The executor's turn is the draw, whatever number of slots it draws;
+    /// `advanced` once a frame of the turn began it.
+    PerTurn { advanced: bool },
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -250,6 +275,10 @@ impl GpuContext {
             loss_wake: None,
             painter_reports: PainterReports::default(),
             pass_profiling: false,
+            memory_budget: None,
+            kept_memory: None,
+            draw_clock: DrawClock::PerFrame,
+            critical_since: None,
             #[cfg(test)]
             faults: ContextFaults::new(),
             _one_mutator: PhantomData,
@@ -334,6 +363,7 @@ impl GpuContext {
         window.set_shown(config.visibility.is_shown());
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         self.warm_slot(slot);
+        self.refresh_slot_memory();
         Ok(())
     }
 
@@ -358,7 +388,7 @@ impl GpuContext {
     pub(crate) fn resize_slot(&mut self, slot: SlotId, size: (u32, u32)) -> Result<()> {
         let max_dim = self.max_texture_dimension();
         let (adapter, domain) = (&self.adapter, &self.domain);
-        match self.slots.get_mut(slot).map(|record| &mut record.target) {
+        let resized = match self.slots.get_mut(slot).map(|record| &mut record.target) {
             Some(ContextSlot::Offscreen(entry)) => {
                 if entry.size == size && entry.texture.is_some() {
                     return Ok(());
@@ -369,7 +399,9 @@ impl GpuContext {
             }
             Some(ContextSlot::Window(window)) => window.resize(&slot_device(adapter, domain), size),
             None => Err(not_attached()),
-        }
+        };
+        self.refresh_slot_memory();
+        resized
     }
 
     /// Detach `slot`; `false` for a stale id or one already detached.
@@ -378,11 +410,16 @@ impl GpuContext {
             return false;
         };
         let SlotRecord {
-            target,
+            mut target,
             textures,
             gpu_timer,
             unread_counters,
         } = record;
+        // The retained images' charges leave with them, each counted until
+        // the submissions that may read its image complete.
+        if let (Some(window), Some(ledger)) = (target.window_mut(), self.ledger_mut()) {
+            window.release_images(ledger);
+        }
         // The executor reports the slot detached even when this call panics,
         // and the host may then destroy the slot's window. So the target,
         // whose surface presents to that window, goes first, and each step
@@ -410,6 +447,11 @@ impl GpuContext {
         first.contain(|| self.reclaim_if_all_windows_hidden());
         first.contain(|| {
             let _ = self.domain.poll();
+            self.refresh_slot_memory();
+            if let Some(painter) = self.painter.as_mut() {
+                painter.sweep_memory();
+            }
+            self.sweep_kept_memory();
         });
         first.resume();
         true
@@ -421,7 +463,7 @@ impl GpuContext {
             .iter()
             .any(|(_, record)| record.target.is_shown());
         if !any_shown && let Some(painter) = self.painter.as_mut() {
-            painter.reclaim_transient_pools();
+            painter.release_transient();
         }
     }
 
@@ -432,6 +474,13 @@ impl GpuContext {
             .map(FramePainter::transient_scratch_bytes)
     }
 
+    /// The headroom the painter's last frame sampled its images for.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn sampled_image_headroom(&self) -> Option<f32> {
+        self.painter
+            .as_deref()
+            .map(FramePainter::sampled_image_headroom)
+    }
     /// The shared glyph atlas's misses, evictions, grows and closed frames
     /// since it was made.
     #[cfg(all(test, feature = "testing"))]
@@ -561,14 +610,35 @@ impl GpuContext {
             mut painter,
             mut blit,
         } = self.prepare_frame(slot, format, size, warmup)?;
-        painter.sample_tracks_at(match draw {
-            SlotDraw::Frame { at, .. } => at,
-            SlotDraw::Capture | SlotDraw::Lent { .. } => flui_layer::TrackTime::REST,
+        // From here the painter is out of `self`: a panic before its frame
+        // returns it through `keep_pipelines`, which keeps its ledger.
+        let mut caught = FirstPanic::new();
+        let lent = caught.contain(|| {
+            self.begin_draw(&mut painter);
+            #[cfg(test)]
+            assert!(
+                !self.faults.take_draw_setup_panic(),
+                "injected panic between the painter's checkout and its frame"
+            );
+            painter.sample_tracks_at(match draw {
+                SlotDraw::Frame { at, .. } => at,
+                SlotDraw::Capture | SlotDraw::Lent { .. } => flui_layer::TrackTime::REST,
+            });
+            self.note_lineage(slot, scene.version(), &mut painter);
+            self.lend_textures(slot, &mut painter)
         });
+        let Some(own_textures) = lent else {
+            self.blit = Some(blit);
+            self.keep_pipelines(painter, &mut caught);
+            self.after_unwound_fault(slot, &mut caught);
+            if wrote {
+                let _flushed = caught.contain(|| self.flush_texture_writes());
+            }
+            caught.resume();
+            unreachable!("BUG: a contained call that did not return holds its panic")
+        };
         #[cfg(test)]
         self.lend_submit_faults(&mut painter);
-        self.note_lineage(slot, scene.version(), &mut painter);
-        let own_textures = self.lend_textures(slot, &mut painter);
         let Self {
             adapter,
             domain,
@@ -582,7 +652,6 @@ impl GpuContext {
         else {
             unreachable!("BUG: the slot was found above and nothing removed it");
         };
-        let mut caught = FirstPanic::new();
         let rendered = caught.contain(|| {
             painter.resize(size.0, size.1);
             let (drawn, rendered) = match (&mut *target, draw) {
@@ -642,10 +711,13 @@ impl GpuContext {
                     unreachable!("BUG: a draw the slot does not take was refused above")
                 }
             };
+            // Every draw closes its memory once, on every kind of slot: a
+            // frame that ended before its content closes it here.
+            painter.close_draw_memory();
             rendered.map(|outcome| {
                 painter_reports.count_pipeline_builds(blit.take_pipeline_builds());
-                let decided = SlotReport::of(drawn, outcome, target.counters());
-                (outcome, painter_reports.deliver(&mut painter, decided))
+                let decided = SlotReport::of(drawn, outcome, target.counters().as_ref());
+                (outcome, painter_reports.deliver(&mut painter, &decided))
             })
         });
         self.blit = Some(blit);
@@ -690,6 +762,173 @@ impl GpuContext {
         if let Some(painter) = self.painter.as_mut() {
             painter.set_pass_profiling(enabled);
         }
+    }
+
+    /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
+    /// `None` derives the bound from the shown windows, at least 256 MiB
+    /// (ADR-0461). The bound holds from the next frame on, across device
+    /// rebuilds. A window's retained image and what the frame in flight
+    /// uses are outside it.
+    pub fn set_memory_budget(&mut self, budget: Option<u64>) {
+        self.memory_budget = budget;
+        if let Some(painter) = self.painter.as_mut() {
+            painter.memory_mut().set_explicit_budget(budget);
+        }
+        if let Some(kept) = self.kept_memory.as_mut() {
+            kept.set_explicit_budget(budget);
+        }
+    }
+
+    /// What the engine's GPU memory holds now, by class and holder, read
+    /// from its ledger rather than from the last frame's report (ADR-0461).
+    #[must_use]
+    pub fn memory(&mut self) -> flui_foundation::EngineMemory {
+        self.settle_windows();
+        self.sweep_kept_memory();
+        match (self.painter.as_mut(), self.kept_memory.as_ref()) {
+            (Some(painter), _) => painter.memory_snapshot(),
+            (None, Some(kept)) => kept.snapshot(),
+            (None, None) => MemoryLedger::new(self.memory_budget).snapshot(),
+        }
+    }
+
+    /// Releases the charges a panicked painter's ledger retired whose
+    /// submissions completed: no painter sweeps it until one takes it over.
+    fn sweep_kept_memory(&mut self) {
+        if let Some(kept) = self.kept_memory.as_mut() {
+            kept.sweep(
+                self.domain.completed_submission(),
+                self.domain.last_submission(),
+            );
+        }
+    }
+
+    /// Hands the ledger what the slots hold apart from the painter: the
+    /// shown windows' share of the budget and the offscreen slots' targets.
+    /// Called whenever a slot is shown, hidden, resized, attached or
+    /// detached, and at each draw.
+    fn refresh_slot_memory(&mut self) {
+        let shares: Vec<(u32, u32, u32)> = self
+            .slots
+            .iter()
+            .filter_map(|(_, record)| match &record.target {
+                ContextSlot::Window(window) => window.budget_share(),
+                ContextSlot::Offscreen(_) => None,
+            })
+            .collect();
+        let offscreen = offscreen_bytes(&self.slots);
+        let (completed, submitted) = (
+            self.domain.completed_submission(),
+            self.domain.last_submission(),
+        );
+        if let Some(ledger) = self.ledger_mut() {
+            // A dropped target retires after the newest submission, which
+            // may read it.
+            ledger.sweep(completed, submitted);
+            ledger.set_window_budget(shares);
+            ledger.hold_offscreen_targets(offscreen);
+        }
+    }
+
+    /// The ledger that counts the windows' retained images: the painter's,
+    /// or the one a panicked painter left; `None` before the first painter
+    /// of a device, when no image is charged.
+    fn ledger_mut(&mut self) -> Option<&mut MemoryLedger> {
+        match (self.painter.as_mut(), self.kept_memory.as_mut()) {
+            (Some(painter), _) => Some(painter.memory_mut()),
+            (None, kept) => kept,
+        }
+    }
+
+    /// Whether the last `Critical` notice still holds: no `Moderate` notice
+    /// since, and fewer than [`IDLE_EVICTION_DRAWS`] draws, the ledger's
+    /// aging horizon, have passed. A ledger whose tick is behind the
+    /// notice's is a new device's, whose windows drew nothing yet: the
+    /// pressure it was raised for is taken as passed.
+    fn critical_holds(&mut self) -> bool {
+        let Some(since) = self.critical_since else {
+            return false;
+        };
+        let now = self.ledger_mut().map(|ledger| ledger.tick());
+        let holds = now
+            .is_some_and(|now| now >= since && now.count() - since.count() < IDLE_EVICTION_DRAWS);
+        if !holds {
+            self.critical_since = None;
+        }
+        holds
+    }
+
+    /// Drops each window's spare image once; a window drawing frame after
+    /// frame makes one candidate and keeps it again as the spare. A hidden
+    /// window holds no image to drop: hiding released both.
+    pub(super) fn release_spares(&mut self) {
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(window) = record.target.window_mut() {
+                window.release_spare();
+            }
+        }
+        self.settle_windows();
+    }
+
+    /// Gives back the memory `level` takes: the painter's holders through
+    /// the ledger's order (`FramePainter::reclaim`), the blitter's, and the
+    /// charges whose submissions completed once the device is polled.
+    pub(super) fn give_back_memory(&mut self, level: MemoryPressureLevel) {
+        if let Some(painter) = self.painter.as_mut() {
+            painter.reclaim(level);
+        }
+        if let Some(blit) = self.blit.as_mut() {
+            blit.reclaim(level);
+        }
+        let _ = self.domain.poll();
+        if let Some(painter) = self.painter.as_mut() {
+            painter.sweep_memory();
+        }
+        self.sweep_kept_memory();
+    }
+
+    /// Hands the windows' released retained images to the ledger that
+    /// counts them.
+    fn settle_windows(&mut self) {
+        let Some(ledger) = (match (self.painter.as_mut(), self.kept_memory.as_mut()) {
+            (Some(painter), _) => Some(painter.memory_mut()),
+            (None, kept) => kept,
+        }) else {
+            return;
+        };
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(window) = record.target.window_mut() {
+                window.settle_memory(ledger);
+            }
+        }
+    }
+
+    /// Begins a draw of `painter`, checked out for a frame: the windows'
+    /// released images reach its ledger, the budget follows the shown
+    /// windows, and the draw tick advances once per turn, or per frame for
+    /// a draw outside a turn. A painter built inside a turn draws at the
+    /// turn's tick, and in a turn the memory pass waits for its end.
+    fn begin_draw(&mut self, painter: &mut FramePainter) {
+        let (advance, per_turn) = match &mut self.draw_clock {
+            DrawClock::PerFrame => (true, false),
+            DrawClock::PerTurn { advanced } => (!std::mem::replace(advanced, true), true),
+        };
+        // The painter is checked out: the slots' shares go to its ledger.
+        let ledger = painter.memory_mut();
+        ledger.set_window_budget(self.slots.iter().filter_map(
+            |(_, record)| match &record.target {
+                ContextSlot::Window(window) => window.budget_share(),
+                ContextSlot::Offscreen(_) => None,
+            },
+        ));
+        ledger.hold_offscreen_targets(offscreen_bytes(&self.slots));
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(window) = record.target.window_mut() {
+                window.settle_memory(ledger);
+            }
+        }
+        painter.defer_memory_pass(per_turn);
+        painter.begin_draw_at(advance);
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -793,6 +1032,21 @@ pub(super) fn not_attached() -> Error {
     }
 }
 
+/// The bytes of the offscreen slots' targets, the retained class.
+fn offscreen_bytes(slots: &SlotTable) -> u64 {
+    slots
+        .iter()
+        .filter_map(|(_, record)| match &record.target {
+            ContextSlot::Offscreen(entry) => entry.texture.as_ref(),
+            ContextSlot::Window(_) => None,
+        })
+        .fold(0_u64, |sum, texture| {
+            let extent = texture.size();
+            let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+            sum.saturating_add(u64::from(extent.width) * u64::from(extent.height) * texel)
+        })
+}
+
 pub(super) fn offscreen_texture(
     domain: &DeviceDomain,
     max_dim: u32,
@@ -832,6 +1086,7 @@ impl RasterBackend for GpuContext {
                 if let Some(record) = self.slots.get_mut(slot) {
                     record.target.set_shown(config.visibility.is_shown());
                 }
+                self.refresh_slot_memory();
                 Ok(())
             }
         }
@@ -886,6 +1141,8 @@ impl RasterBackend for GpuContext {
         } else {
             return;
         }
+        self.settle_windows();
+        self.refresh_slot_memory();
         if !shown {
             if let Some(blit) = self.blit.as_mut() {
                 blit.clear_bind_group_cache();
@@ -931,22 +1188,49 @@ impl RasterBackend for GpuContext {
     }
 
     fn reclaim(&mut self, level: MemoryPressureLevel) {
-        if let Some(painter) = self.painter.as_mut() {
-            painter.reclaim(level);
+        // The retained class is the windows': under critical pressure each
+        // drops its spare once and keeps the image it shows. A window that
+        // keeps drawing makes one candidate and keeps it as the spare again,
+        // so the notice costs one allocation, not one a frame; while the
+        // pressure holds, an idle release drops the spares again.
+        if level == MemoryPressureLevel::Moderate {
+            self.critical_since = None;
+        } else {
+            self.release_spares();
+            self.critical_since = Some(
+                self.ledger_mut()
+                    .map_or_else(DrawTick::default, |ledger| ledger.tick()),
+            );
         }
-        if let Some(blit) = self.blit.as_mut() {
-            blit.reclaim(level);
-        }
-        let _ = self.domain.poll();
+        self.give_back_memory(level);
     }
 
     fn reclaim_transient(&mut self) {
+        if self.critical_holds() {
+            self.release_spares();
+        }
         if let Some(painter) = self.painter.as_mut() {
-            painter.reclaim_transient_pools();
+            painter.release_transient();
         }
         // The pools' buffers and textures are destroyed once the device is
         // polled, not when the pools drop them.
         let _ = self.domain.poll();
+        if let Some(painter) = self.painter.as_mut() {
+            painter.sweep_memory();
+        }
+    }
+
+    fn begin_turn(&mut self) {
+        self.draw_clock = DrawClock::PerTurn { advanced: false };
+    }
+
+    fn end_turn(&mut self) {
+        let drew = matches!(self.draw_clock, DrawClock::PerTurn { advanced: true });
+        // A draw outside a turn (an immediate render) is a draw of its own.
+        self.draw_clock = DrawClock::PerFrame;
+        if drew && let Some(painter) = self.painter.as_mut() {
+            painter.memory_pass();
+        }
     }
 
     fn is_device_lost(&self) -> bool {
@@ -1035,6 +1319,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
 
 #[cfg(all(test, feature = "testing"))]
 mod ktx2_refusal_tests;
+#[cfg(all(test, feature = "testing"))]
+mod memory_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod refusal_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

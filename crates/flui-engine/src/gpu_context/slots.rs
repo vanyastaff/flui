@@ -41,6 +41,14 @@ impl ContextSlot {
             Self::Window(slot) => slot.counters(),
         }
     }
+
+    /// The window the slot shows, if it is one.
+    pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
+        match self {
+            Self::Offscreen(_) => None,
+            Self::Window(slot) => Some(slot),
+        }
+    }
 }
 
 /// Everything a context keeps for one attached slot, so a detach takes it
@@ -75,6 +83,9 @@ impl SlotRecord {
     pub(crate) fn leave_device(&mut self) {
         self.gpu_timer = None;
         self.unread_counters = None;
+        if let Some(window) = self.target.window_mut() {
+            window.forget_memory();
+        }
         if let Some(kept) = self.textures.as_mut() {
             kept.leave_device();
         }
