@@ -83,7 +83,7 @@ pub(crate) const EXTERNAL_LINEAR: wgpu::SamplerDescriptor<'static> = wgpu::Sampl
 
 /// A sampler the device built from one of the descriptors above. A test build
 /// keeps the descriptor and reads which one each bind group was given
-/// ([`bound::take`]).
+/// (`bound::take`).
 #[derive(Debug, Clone)]
 pub(crate) struct ReplaySampler {
     #[cfg(all(test, feature = "testing"))]

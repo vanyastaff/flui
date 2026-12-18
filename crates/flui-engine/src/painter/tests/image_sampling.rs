@@ -711,11 +711,13 @@ fn image_shader_cubic_taps_follow_the_tile_modes() {
 
 /// `FilterQuality::High` at one texel per pixel keeps the bilinear read, which reads each
 /// texel centre as that texel: the cubic would weigh its neighbours by `1/18` there and
-/// soften the image's steps. An image draw and an image shader both read the texels
-/// exactly.
+/// soften the image's steps. An image draw reads the texels exactly. An image shader reads
+/// them through the anisotropic sampler, whose footprint is the adapter's to choose (a
+/// software rasterizer probes it apart from the texel centre), so its `High` read is held
+/// to its `Medium` one, which never takes the cubic.
 ///
 /// Red-check: compare the larger singular value in `magnifies_for_cubic` of `cubic.wgsl`
-/// with `1.01` instead of `0.999`, and the steps soften.
+/// with `1.01` instead of `0.999`, and the steps soften on both routes.
 #[test]
 fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
     let (device, queue) = test_device_and_queue();
@@ -737,31 +739,51 @@ fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
             );
         },
     );
-    let shader = render(
-        &mut painter(&device, &queue),
-        &device,
-        &queue,
-        wgpu::Color::TRANSPARENT,
-        |canvas| {
-            draw_shader(
-                canvas,
-                texels.image(),
-                &placement,
-                Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-                [TileMode::Clamp; 2],
-                FilterQuality::High,
-            );
-        },
+    let (compared, differing) = compare(&image_draw.pixels, &placement, &texels, [0.0; 4], exact);
+    assert_eq!(compared, 64, "image draw: every texel is a pixel");
+    assert!(
+        differing.is_empty(),
+        "image draw: {:?}",
+        &differing[..differing.len().min(8)]
     );
-    for (route, frame) in [("image draw", image_draw), ("image shader", shader)] {
-        let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], exact);
-        assert_eq!(compared, 64, "{route}: every texel is a pixel");
-        assert!(
-            differing.is_empty(),
-            "{route}: {:?}",
-            &differing[..differing.len().min(8)]
-        );
-    }
+
+    let shader = |quality| {
+        render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::TRANSPARENT,
+            |canvas| {
+                draw_shader(
+                    canvas,
+                    texels.image(),
+                    &placement,
+                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                    [TileMode::Clamp; 2],
+                    quality,
+                );
+            },
+        )
+        .pixels
+    };
+    let high = shader(FilterQuality::High);
+    let medium = shader(FilterQuality::Medium);
+    let apart = high
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(medium.as_chunks::<4>().0)
+        .filter(|(high, medium)| high.iter().zip(*medium).any(|(h, m)| h.abs_diff(*m) > 1))
+        .count();
+    assert_eq!(apart, 0, "image shader: High reads apart from Medium");
+    let drawn = high
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count();
+    // Three quarters of the texels are opaque.
+    assert!(drawn >= 48, "image shader: the image is drawn: {drawn}");
 }
 
 /// A `FilterQuality::High` draw magnified along one axis and minified along the other

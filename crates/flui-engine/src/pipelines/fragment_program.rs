@@ -623,7 +623,7 @@ mod tests {
     /// reads under its name.
     #[test]
     fn image_shader_flags_are_the_shaders() {
-        let shader = include_str!("../shaders/image_shader.wgsl");
+        let shader = crate::shaders::IMAGE_SHADER;
         for (name, value) in [
             ("FLAG_MIP_LOD", ImageShaderFlags::MIP_LOD),
             ("FLAG_STANDALONE", ImageShaderFlags::STANDALONE),
