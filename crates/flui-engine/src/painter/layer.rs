@@ -119,6 +119,38 @@ impl FramePainter {
         );
     }
 
+    /// Opens an isolated layer that composites with `blend` over the device
+    /// image of `local_bounds`, cut by the clip bounds, and returns whether it
+    /// opened.
+    ///
+    /// The bounds size the offscreen only and add no clip, so a caller that
+    /// draws nothing past them composites no more than they cover, and bounds
+    /// past the clip's packed range ([`ValidatedClip`]) cannot fail the frame.
+    /// At the nesting limit nothing opens: the limit is recorded as
+    /// [`Self::save_layer`] records it, and the caller draws without the layer.
+    pub(super) fn save_isolated_layer(
+        &mut self,
+        local_bounds: Rect<f64>,
+        blend: BlendMode,
+    ) -> bool {
+        let region = self.composite_region(Some(local_bounds));
+        let depth = self.compositor.depth();
+        self.save_layer_impl(
+            Some(region),
+            1.0,
+            blend,
+            LayerFilters::Color(LayerFilterChain::new()),
+            None,
+        );
+        if self.compositor.depth() > depth {
+            self.compositor.force_current_layer_isolation();
+            true
+        } else {
+            self.restore_layer();
+            false
+        }
+    }
+
     /// Open an isolated group whose inherited coverage is applied at composite.
     pub(crate) fn save_layer_clipped(&mut self, clip: GroupClip, bounds: Rect<f64>) {
         self.save_layer_impl(

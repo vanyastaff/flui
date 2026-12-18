@@ -64,7 +64,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) vertices: BudgetVec<Vertex>,   // the silhouette's triangles, device pixels
     pub(crate) indices: BudgetVec<u32>,
     pub(crate) device_bounds: Rect<f64>,
-    pub(crate) sigma: f32,                    // elevation × the transform's largest basis scale
+    pub(crate) sigma: [f32; 2],               // along device x and y: a shadow's elevation × the
+                                              // largest basis scale on both; a mask blur's sigma ×
+                                              // each row norm of the linear part (ADR-0455 §2)
     pub(crate) offset: [f32; 2],              // (0, sigma / 2)
     pub(crate) color: [f32; 4],               // the colour at 32% of its alpha
     pub(crate) scissor: ScissorRect,
@@ -82,11 +84,14 @@ the recording cache, as no chunk that opens a draw item of its own is.
 
 ### §2 Replay
 
-`GpuReplay::render_path_shadow` plans a `ShadowTile`: the shadow's bounds grown by its reach
+`GpuReplay::render_path_shadow` plans a `ShadowTile`, each of whose reach, texel, sigma in texels
+and tap radius is per axis: the shadow's bounds grown along each axis by its reach
 (`ceil(3 sigma) + 1`) and cut by the attachment and the scissor, moved back to the silhouette and
 padded by the reach again, so every tap of a visible pixel lies in the tile and a texel past it is
-zero. A sigma above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number of device
-pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps. On the
+zero. An axis whose sigma is above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number
+of device pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps.
+The pass across blurs at the x sigma and texel, the pass down at the y ones
+(`each_axis_takes_its_own_sigma`, `a_wide_path_blur_samples_each_axis_at_its_own_texel`). On the
 filter `RenderGraph`:
 
 | Pass | Kind | Reads | Writes |

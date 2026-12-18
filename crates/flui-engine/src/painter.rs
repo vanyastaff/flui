@@ -1659,6 +1659,7 @@ mod bounds;
 mod draw;
 mod image_filter;
 mod layer;
+mod mask_blur;
 mod mesh_surface;
 mod opacity_elision;
 mod projective;

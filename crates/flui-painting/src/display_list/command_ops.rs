@@ -29,8 +29,9 @@ pub enum DamageExtent {
         /// Ink that reaches equally far in every direction of the target,
         /// however the mapping stretches each axis: a shadow's blur, whose
         /// sigma the renderer takes from the transform's largest scale and
-        /// applies isotropically. Growing `rect` in its own space instead
-        /// falls short along an axis the transform compresses.
+        /// applies isotropically, and a mask filter's blur. Growing `rect`
+        /// in its own space instead falls short along an axis the transform
+        /// compresses.
         spread: f64,
     },
     /// The content can change any pixel its clip allows.
@@ -193,6 +194,23 @@ fn stroked_extent(rect: Rect<f64>, reach: f64) -> DamageExtent {
     DamageExtent::rect(rect.expand(reach))
 }
 
+/// `extent` spread by the blur of `paint`'s mask filter, for a draw an engine
+/// route blurs (ADR-0455 §2): three sigma and a pixel past the ink. The
+/// renderer's device sigma is `sigma` times at most the transform's largest
+/// stretch (a path's per axis, a shape's at the longest basis column), so the
+/// reach is a [`DamageExtent::Bounded`] spread, which the stretch scales.
+fn mask_blurred(extent: Option<DamageExtent>, paint: &crate::paint::Paint) -> Option<DamageExtent> {
+    match (extent, paint.mask_filter) {
+        (Some(DamageExtent::Bounded { rect, spread }), Some(filter)) => {
+            Some(DamageExtent::Bounded {
+                rect,
+                spread: spread + 3.0 * filter.sigma() + 1.0,
+            })
+        }
+        (extent, _) => extent,
+    }
+}
+
 /// How many elevations a shadow's ink reaches past its path. The GPU's
 /// shadow, the analytic instance (`flui-engine`'s
 /// `try_draw_analytic_box_shadow`) and the blurred path alike (ADR-0428),
@@ -269,6 +287,9 @@ impl DrawOp {
     ///   unbounded when a face gives no bounds to take them from;
     /// - a shadow reaches [`SHADOW_REACH`] elevations past its path in every
     ///   direction of the target, a spread;
+    /// - a rectangle, an oval, a rounded rectangle or superellipse, a circle,
+    ///   a line or a path whose paint holds a mask filter reaches three sigma
+    ///   of its blur and a pixel past its ink, a spread (`mask_blurred`);
     /// - a paragraph's shadow covers what the paragraph would at its offset,
     ///   spread by three sigmas of its blur plus one pixel for the
     ///   renderer's whole-pixel kernel;
@@ -280,24 +301,30 @@ impl DrawOp {
         let bounded = |rect: Rect<f64>| Some(DamageExtent::rect(rect));
         match self {
             DrawOp::Rect { rect, paint } | DrawOp::Oval { rect, paint } => {
-                bounded(rect.expand(stroke(paint)))
+                mask_blurred(bounded(rect.expand(stroke(paint))), paint)
             }
             DrawOp::Arc { rect, paint, .. } => Some(stroked_extent(
                 *rect,
                 cornered_stroke_reach(paint, stroke(paint)),
             )),
-            DrawOp::RRect { rrect, paint } => bounded(
-                resolve(payloads, *rrect)
-                    .bounding_rect()
-                    .expand(stroke(paint)),
+            DrawOp::RRect { rrect, paint } => mask_blurred(
+                bounded(
+                    resolve(payloads, *rrect)
+                        .bounding_rect()
+                        .expand(stroke(paint)),
+                ),
+                paint,
             ),
             DrawOp::RSuperellipse {
                 rsuperellipse,
                 paint,
-            } => bounded(
-                resolve(payloads, *rsuperellipse)
-                    .outer_rect()
-                    .expand(stroke(paint)),
+            } => mask_blurred(
+                bounded(
+                    resolve(payloads, *rsuperellipse)
+                        .outer_rect()
+                        .expand(stroke(paint)),
+                ),
+                paint,
             ),
             DrawOp::DRRect { rrects, paint } => bounded(
                 resolve(payloads, *rrects)
@@ -311,17 +338,26 @@ impl DrawOp {
                 paint,
             } => {
                 let reach = *radius + stroke(paint);
-                bounded(Rect::from_center_size(
-                    *center,
-                    Size::new(reach * 2.0, reach * 2.0),
-                ))
+                mask_blurred(
+                    bounded(Rect::from_center_size(
+                        *center,
+                        Size::new(reach * 2.0, reach * 2.0),
+                    )),
+                    paint,
+                )
             }
-            DrawOp::Line { p1, p2, paint } => point_bounds([p1, p2].into_iter())
-                .and_then(|b| bounded(b.expand(line_width(paint) * 2.0))),
-            DrawOp::Path { path, paint } => Some(stroked_extent(
-                resolve(payloads, *path).compute_bounds(),
-                cornered_stroke_reach(paint, stroke(paint)),
-            )),
+            DrawOp::Line { p1, p2, paint } => mask_blurred(
+                point_bounds([p1, p2].into_iter())
+                    .and_then(|b| bounded(b.expand(line_width(paint) * 2.0))),
+                paint,
+            ),
+            DrawOp::Path { path, paint } => mask_blurred(
+                Some(stroked_extent(
+                    resolve(payloads, *path).compute_bounds(),
+                    cornered_stroke_reach(paint, stroke(paint)),
+                )),
+                paint,
+            ),
             DrawOp::Points {
                 mode,
                 points,

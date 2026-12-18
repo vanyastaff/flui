@@ -54,7 +54,7 @@ pub fn measure_warm_render_graph<R>(
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-        4.0,
+        [4.0, 4.0],
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
