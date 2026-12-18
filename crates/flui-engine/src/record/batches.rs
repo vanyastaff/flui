@@ -53,7 +53,7 @@ mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
 #[cfg(all(test, feature = "testing"))]
-pub(crate) use text::COLOUR_MAX_DEVICE_SIZE;
+pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;

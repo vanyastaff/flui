@@ -195,8 +195,8 @@ pub(crate) fn the_face_names_its_color_glyphs() {
 pub(crate) fn a_color_image_lies_where_its_raster_lies() {
     // Three strikes, each its own size and origin offset: a box from the
     // wrong strike lies elsewhere.
-    let texels: [(u16, (i16, i16), Vec<u8>); 3] = [(16, (0, 0)), (32, (3, -2)), (64, (-5, 4))]
-        .map(|(ppem, origin)| {
+    let texels: [(u16, (i16, i16), Vec<u8>); 3] =
+        [(16, (0, 0)), (32, (3, -2)), (64, (-5, 4))].map(|(ppem, origin)| {
             let side = usize::from(ppem);
             (ppem, origin, [255, 0, 0, 255].repeat(side * side))
         });
@@ -245,7 +245,10 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
         ("strikes at 12 px", key(strikes, 1, 12.0, SubpixelBin::Zero)),
         ("strikes at 24 px", key(strikes, 1, 24.0, SubpixelBin::Zero)),
         ("strikes at 40 px", key(strikes, 1, 40.0, SubpixelBin::Zero)),
-        ("strikes at 100 px", key(strikes, 1, 100.0, SubpixelBin::Zero)),
+        (
+            "strikes at 100 px",
+            key(strikes, 1, 100.0, SubpixelBin::Zero),
+        ),
         (
             "variable COLR at its default",
             key(variable, variable_glyph, 128.0, SubpixelBin::Zero),
@@ -260,8 +263,14 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
                 .with_variation(Some(heavy))
                 .with_synthesis(italic),
         ),
-        ("large COLR at 140 px", key(large, 1, 140.0, SubpixelBin::Zero)),
-        ("large COLR at 256 px", key(large, 1, 256.0, SubpixelBin::Zero)),
+        (
+            "large COLR at 140 px",
+            key(large, 1, 140.0, SubpixelBin::Zero),
+        ),
+        (
+            "large COLR at 256 px",
+            key(large, 1, 256.0, SubpixelBin::Zero),
+        ),
     ];
     let mut failed = Vec::new();
     let mut boxes = Vec::new();
@@ -275,8 +284,14 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
             height: image.height(),
         });
         match (found, drawn) {
-            (Some(ColorImage::Oversized { width, height, max_axis }), None)
-                if width.max(height) > max_axis => {}
+            (
+                Some(ColorImage::Oversized {
+                    width,
+                    height,
+                    max_axis,
+                }),
+                None,
+            ) if width.max(height) > max_axis => {}
             (found, drawn) if found == drawn && found.is_some() => {}
             (found, drawn) => failed.push(format!("{row}: found {found:?}, drew {drawn:?}")),
         }
@@ -292,13 +307,19 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
     for (one, other) in [
         ("COLR at 128 px", "COLR at 128 px, synthetic italic"),
         ("strikes at 24 px", "strikes at 40 px"),
-        ("variable COLR at its default", "variable COLR at its heaviest"),
+        (
+            "variable COLR at its default",
+            "variable COLR at its heaviest",
+        ),
     ] {
         if at(one) == at(other) {
             failed.push(format!("precondition: {one} and {other} lie alike"));
         }
     }
-    if !matches!(at("large COLR at 256 px"), Some(ColorImage::Oversized { .. })) {
+    if !matches!(
+        at("large COLR at 256 px"),
+        Some(ColorImage::Oversized { .. })
+    ) {
         failed.push("precondition: the large glyph is oversized at 256 px".to_owned());
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

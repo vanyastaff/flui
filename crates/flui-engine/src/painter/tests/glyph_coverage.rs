@@ -6,17 +6,15 @@
 //! [`CoverageTable::linear`], which draws coverage as the atlas holds it.
 
 use super::*;
-use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Point};
+use flui_foundation::geometry::{Matrix4, Point};
 use flui_layer::TransformLayer;
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{
-    BlurSigma, Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter,
-};
+use flui_painting::{BlurSigma, FontCollection, ShapedParagraph};
 
 use crate::resources::glyph_coverage::CoverageTable;
+use crate::tests::support::shaped_paragraph;
 
 const SIZE: u32 = 128;
 
@@ -40,25 +38,10 @@ enum Placement {
 
 /// A string of round and straight strokes at 16 px over the host's face.
 fn paragraph() -> Arc<ShapedParagraph> {
-    let fonts = FontCollection::new();
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::styled(
-            "Hamburgefonstiv",
-            TextStyle::new().with_font_size(16.0),
-        ))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(&mut TextContext::new(&fonts), 0.0, f64::INFINITY)
-        .expect("the fixture has valid text geometry");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
-            _ => None,
-        })
-        .expect("public paint records the paragraph")
+    shaped_paragraph(
+        &FontCollection::new(),
+        TextSpan::styled("Hamburgefonstiv", TextStyle::new().with_font_size(16.0)),
+    )
 }
 
 /// The frame `draw` records over `clear`, its glyphs reading `table`, read
@@ -226,6 +209,50 @@ fn both_glyph_pipelines_apply_one_correction() {
             "{colour:?}: the compact shader reads the table"
         );
     }
+}
+
+/// A sharp text shadow over an opaque rectangle, which the compact early-Z
+/// shader draws, is the shadow the instanced shader draws over the target's
+/// clear, within one code, and reads no table: the compact shader samples a
+/// mask silhouette from the mask page and leaves its coverage uncorrected.
+#[test]
+fn a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow() {
+    let paragraph = paragraph();
+    let full = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
+    let instanced = render(Table::Skia, Color::WHITE, |painter| {
+        painter.draw_paragraph_shadow(&paragraph, POSITION, Color::BLACK, BlurSigma::ZERO);
+    });
+    let over_rect = |table| {
+        render(table, Color::TRANSPARENT, |painter| {
+            painter.draw_rect(full, &Paint::fill(Color::WHITE));
+            painter.draw_paragraph_shadow(&paragraph, POSITION, Color::BLACK, BlurSigma::ZERO);
+        })
+    };
+    let compact = over_rect(Table::Skia);
+    let compact_linear = over_rect(Table::Linear);
+    assert!(!instanced.1, "the shadow alone takes the instanced shader");
+    assert!(
+        compact.1,
+        "the shadow over a rectangle takes the compact shader"
+    );
+    assert!(
+        instanced.0.iter().any(|&code| code < 128),
+        "precondition: the shadow inks"
+    );
+    let largest = instanced
+        .0
+        .iter()
+        .zip(&compact.0)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(
+        largest.is_some_and(|difference| difference <= 1),
+        "the two shaders' shadows differ by {largest:?} codes"
+    );
+    assert_eq!(
+        compact.0, compact_linear.0,
+        "the compact shader's shadow reads no table"
+    );
 }
 
 /// A sharp text shadow draws its silhouette's coverage as the atlas holds

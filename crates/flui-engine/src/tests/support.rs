@@ -18,6 +18,35 @@
 #[cfg(feature = "testing")]
 use std::sync::Arc;
 
+#[cfg(feature = "testing")]
+use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
+
+/// `text` laid out left to right without a width limit over `fonts` and
+/// shaped as the public paint records it: the paragraph a scene hands the
+/// engine.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<ShapedParagraph> {
+    use flui_foundation::{TextDirection, geometry::Offset};
+    use flui_painting::{Canvas, DrawOp, TextContext, TextPainter};
+
+    let mut painter = TextPainter::new()
+        .with_text(text)
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
+        .expect("a text fixture has valid text geometry");
+    let mut canvas = Canvas::new();
+    painter.paint(&mut canvas, Offset::ZERO);
+    canvas
+        .finish()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("public paint records the paragraph")
+}
+
 /// Requests the low-power test adapter every GPU suite uses.
 ///
 /// `apply_limit_buckets: false` — wgpu 30's anti-fingerprinting knob is for

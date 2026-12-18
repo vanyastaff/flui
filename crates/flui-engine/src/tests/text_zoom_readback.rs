@@ -6,13 +6,14 @@
 
 use std::sync::Arc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{SceneBuilder, TransformLayer};
 use flui_painting::glyphs::GlyphKey;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use flui_painting::{Canvas, FontCollection, ShapedParagraph};
+
+use crate::tests::support::shaped_paragraph;
 
 const SIZE: (u32, u32) = (360, 120);
 
@@ -33,49 +34,22 @@ fn paragraph() -> Arc<ShapedParagraph> {
     let colour = TextStyle::new()
         .with_font_size(24.0)
         .with_font_family("ColrTest");
-    let mut text = TextPainter::new()
-        .with_text(
-            TextSpan::with_children(vec![
-                TextSpan::styled("Zoom", TextStyle::new().with_font_size(16.0)),
-                TextSpan::styled("A", colour),
-            ])
-            .with_style(TextStyle::new().with_font_size(16.0)),
-        )
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(&mut TextContext::new(&fonts), 0.0, f64::INFINITY)
-        .expect("the fixture has valid text geometry");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
-            _ => None,
-        })
-        .expect("public paint records the paragraph")
+    shaped_paragraph(
+        &fonts,
+        TextSpan::with_children(vec![
+            TextSpan::styled("Zoom", TextStyle::new().with_font_size(16.0)),
+            TextSpan::styled("A", colour),
+        ])
+        .with_style(TextStyle::new().with_font_size(16.0)),
+    )
 }
 
 /// `text` shaped over `fonts` at `size` logical pixels.
 fn paragraph_of(fonts: &FontCollection, text: &str, size: f64) -> Arc<ShapedParagraph> {
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::styled(
-            text,
-            TextStyle::new().with_font_size(size),
-        ))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
-        .expect("the fixture has valid text geometry");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
-            _ => None,
-        })
-        .expect("public paint records the paragraph")
+    shaped_paragraph(
+        fonts,
+        TextSpan::styled(text, TextStyle::new().with_font_size(size)),
+    )
 }
 
 /// The paragraph at `(4, 2)` under `layer`, a scale about the origin.

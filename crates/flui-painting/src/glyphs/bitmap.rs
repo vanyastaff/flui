@@ -93,7 +93,9 @@ pub(super) fn color_bitmap_box(
     skrifa_size: Size,
     requested_size: f32,
 ) -> Option<BitmapBox> {
-    let bitmap = font.bitmap_strikes().glyph_for_size(skrifa_size, glyph_id)?;
+    let bitmap = font
+        .bitmap_strikes()
+        .glyph_for_size(skrifa_size, glyph_id)?;
     let (src_w, src_h) = match bitmap.data {
         BitmapData::Png(png_bytes) => png_size(png_bytes)?,
         BitmapData::Bgra(_) => {

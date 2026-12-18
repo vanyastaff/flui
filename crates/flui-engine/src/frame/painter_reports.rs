@@ -1,6 +1,8 @@
 //! What a committed frame reports of the painter's context-wide work: the
 //! pipelines compiled on the frame path, the recordings the cache evicted,
-//! and the `KTX2` levels the texture cache decoded and the images it refused.
+//! the `KTX2` levels the texture cache decoded and the images it refused,
+//! and the colour glyphs at rest drawn from their field image because the
+//! glyph atlas could not place their device-size image.
 //!
 //! That work belongs to the painter every slot of a context shares, not to the
 //! frame that happened to run when it was done, so one record per context
@@ -67,7 +69,7 @@ struct PainterCounts {
     recording_cache_evictions: u64,
     ktx2_levels_decoded: u64,
     ktx2_images_refused: u64,
-    colour_glyphs_unplaced: u64,
+    color_glyphs_unplaced: u64,
 }
 
 impl PainterCounts {
@@ -84,9 +86,9 @@ impl PainterCounts {
             ktx2_images_refused: self
                 .ktx2_images_refused
                 .saturating_sub(earlier.ktx2_images_refused),
-            colour_glyphs_unplaced: self
-                .colour_glyphs_unplaced
-                .saturating_sub(earlier.colour_glyphs_unplaced),
+            color_glyphs_unplaced: self
+                .color_glyphs_unplaced
+                .saturating_sub(earlier.color_glyphs_unplaced),
         }
     }
 }
@@ -131,10 +133,10 @@ impl PainterReports {
             .totals
             .ktx2_images_refused
             .saturating_add(ktx2.images_refused);
-        self.totals.colour_glyphs_unplaced = self
+        self.totals.color_glyphs_unplaced = self
             .totals
-            .colour_glyphs_unplaced
-            .saturating_add(painter.take_colour_glyphs_unplaced());
+            .color_glyphs_unplaced
+            .saturating_add(painter.take_color_glyphs_unplaced());
         bytes
     }
 
@@ -163,7 +165,7 @@ impl PainterReports {
         recorded.recording_cache_evictions = since.recording_cache_evictions;
         recorded.ktx2_levels_decoded = since.ktx2_levels_decoded;
         recorded.ktx2_images_refused = since.ktx2_images_refused;
-        recorded.colour_glyphs_unplaced = since.colour_glyphs_unplaced;
+        recorded.color_glyphs_unplaced = since.color_glyphs_unplaced;
         recorded.recording_cache_bytes = bytes;
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;

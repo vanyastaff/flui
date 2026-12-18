@@ -398,6 +398,50 @@ mod tests {
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
+    /// A coverage between two of the table's entries, as a distance field's
+    /// ramp and a resampled mask give, reads the straight line between them:
+    /// a quarter and a half of the way from entry `k` to entry `k + 1` of a
+    /// grey's row answers that share of their difference, within a tenth of
+    /// a code.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn coverage_between_entries_reads_between_them() {
+        use flui_painting::styling::Color;
+
+        let [r, g, b, _] = Color::rgb(80, 80, 80).to_rgba_f32_array();
+        let table = CoverageTable::skia_default();
+        let row = table.row(2);
+        let samples: Vec<(usize, f32)> = [8_usize, 40, 100, 180]
+            .into_iter()
+            .flat_map(|entry| [(entry, 0.25), (entry, 0.5)])
+            .collect();
+        let stepping = samples
+            .iter()
+            .filter(|(entry, _)| row[entry + 1] != row[*entry])
+            .count();
+        assert!(
+            stepping >= 6,
+            "precondition: most sampled entries differ from the next, {stepping} do"
+        );
+        let inputs: Vec<[f32; 4]> = samples
+            .iter()
+            .map(|&(entry, share)| [(entry as f32 + share) / 255.0, r, g, b])
+            .collect();
+        let answers = shader_coverage(&table, &inputs);
+        let mut failed = Vec::new();
+        for (&(entry, share), answer) in samples.iter().zip(answers) {
+            let (below, above) = (f32::from(row[entry]), f32::from(row[entry + 1]));
+            let want = below + share * (above - below);
+            let got = answer * 255.0;
+            if (got - want).abs() > 0.1 {
+                failed.push(format!(
+                    "{share} of the way from entry {entry}: shader {got}, line {want}"
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
     /// Every row maps no coverage to none and full coverage to full.
     #[test]
     fn coverage_table_is_identity_at_its_ends() {

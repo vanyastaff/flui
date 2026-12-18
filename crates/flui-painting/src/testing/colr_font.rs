@@ -97,15 +97,19 @@ pub fn colrv1_large_font() -> Vec<u8> {
     be_u16(&mut colr, 0); // paletteIndex 0: red
     be_i16(&mut colr, 0x4000); // alpha 1.0
 
-    square_glyph_font("ColrLarge", vec![(*b"COLR", colr), (*b"CPAL", red_palette())])
+    square_glyph_font(
+        "ColrLarge",
+        vec![(*b"COLR", colr), (*b"CPAL", red_palette())],
+    )
 }
 
 /// Builds a minimal spec-valid variable OpenType font with one axis,
 /// `wght` from 100 to 900, whose `'A'` is a `COLRv1` `PaintVarScale` of the
-/// red square: scale 1 at the default instance, growing to 1.5 at the
-/// heaviest (normalized coordinate 1). Family name `ColrVariable`. A
-/// consumer's tests read that a renderer bounds a colour glyph at the
-/// variation instance it draws.
+/// red square: scale 1 at the default instance, growing about the origin to
+/// 1.125 at the heaviest (normalized coordinate 1), which stays inside the
+/// twentieth of an em a paragraph's ink box allows a variation instance past
+/// the face's `head` box. Family name `ColrVariable`. A consumer's tests read
+/// that a renderer bounds a colour glyph at the variation instance it draws.
 #[must_use]
 pub fn colrv1_variable_font() -> Vec<u8> {
     let mut colr = colrv1_base_glyph_list();
@@ -138,13 +142,13 @@ pub fn colrv1_variable_font() -> Vec<u8> {
     be_i16(&mut colr, 0); // startCoord
     be_i16(&mut colr, 0x4000); // peakCoord
     be_i16(&mut colr, 0x4000); // endCoord
-    // ItemVariationData at 68 + 22: scaleX and scaleY each +0.5 at the peak
+    // ItemVariationData at 68 + 22: scaleX and scaleY each +0.125 at the peak
     be_u16(&mut colr, 2); // itemCount
     be_u16(&mut colr, 1); // wordDeltaCount
     be_u16(&mut colr, 1); // regionIndexCount
     be_u16(&mut colr, 0); // regionIndexes[0]
-    be_i16(&mut colr, 0x2000); // item 0 (scaleX): +0.5
-    be_i16(&mut colr, 0x2000); // item 1 (scaleY): +0.5
+    be_i16(&mut colr, 0x0800); // item 0 (scaleX): +0.125
+    be_i16(&mut colr, 0x0800); // item 1 (scaleY): +0.125
 
     // fvar: one axis, wght 100..400..900, no named instances
     let mut fvar = Vec::new();

@@ -13,7 +13,7 @@
 mod route;
 
 use flui_foundation::geometry::Point;
-use flui_painting::glyphs::{ColourGlyph, GlyphContent, GlyphKey, SubpixelBin, Synthesis};
+use flui_painting::glyphs::{ColorImage, GlyphContent, GlyphKey, SubpixelBin, Synthesis};
 use flui_painting::styling::Color;
 use flui_painting::{GridPlacement, ShapedGlyph, ShapedParagraph};
 
@@ -22,7 +22,7 @@ use self::route::{GlyphRoute, ParagraphRoute};
 use super::{DrawBatcher, RecordTarget};
 use crate::{
     record::command_ir::{DrawRun, DrawSegment},
-    record::instancing::GlyphInstance,
+    record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind},
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GlyphSlotKind, TextAtlas},
 };
@@ -41,12 +41,13 @@ impl DrawBatcher {
     /// glyphs are canonical 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`)
     /// placed at exact floating-point coordinates, so a zoom or a spin asks
     /// the atlas for the same keys on every frame. A colour glyph keeps its
-    /// colour image on either route; on the device grid of a frame at rest a
-    /// colour glyph of a run on the field route is drawn at its device size
-    /// instead, keyed as a grid glyph, up to [`COLOUR_MAX_DEVICE_SIZE`]
-    /// pixels and magnified from that size above it (ADR-0471 §2). One the
-    /// atlas cannot place there draws its field image and is counted
-    /// (`RasterCounters::colour_glyphs_unplaced`).
+    /// colour image on either route; on the device grid a colour glyph of a
+    /// run on the field route is drawn at its device size instead, keyed as
+    /// a grid glyph, up to [`COLOR_MAX_DEVICE_SIZE`] pixels and magnified
+    /// from that size above it, or from the largest size whose image the
+    /// compositor draws (ADR-0471 §2). One the atlas cannot place there
+    /// draws its field image and, once that is recorded, is counted
+    /// (`RasterCounters::color_glyphs_unplaced`).
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
     /// colour wins, and the same colour is the foreground of a `COLR` glyph
@@ -120,12 +121,8 @@ impl DrawBatcher {
                 }
             };
             match route.for_run(run.font_size()) {
-                GlyphRoute::Grid {
-                    scale,
-                    whole,
-                    offset,
-                } => {
-                    for glyph in run.placed_glyphs(key, whole, offset, scale) {
+                GlyphRoute::Grid(grid) => {
+                    for glyph in run.placed_glyphs(key, grid.whole, grid.offset, grid.scale) {
                         let glyph_key =
                             ink_key(atlas, ink, glyph.key, glyph.color.unwrap_or(color));
                         let Some(slot) = atlas.slot(glyph_key) else {
@@ -147,23 +144,13 @@ impl DrawBatcher {
                         }
 
                         let fill_rgba = resolve_fill_rgba(ink, glyph.color, default_rgba);
-                        let mut instance = GlyphInstance::with_rgba(
+                        let instance = GlyphInstance::with_rgba(
                             [x as f32, y as f32, w as f32, h as f32],
                             slot.texel,
-                            slot.kind.uses_color_page(),
+                            slot_page(slot.kind),
                             fill_rgba,
                         );
-                        if ink == GlyphInk::Silhouette {
-                            instance = instance.silhouette(slot.kind == GlyphSlotKind::Color);
-                        }
-                        if clip_id != 0 {
-                            instance = instance.with_clip_id(clip_id);
-                        }
-
-                        let _ = target
-                            .segment
-                            .glyph_batch
-                            .add_budgeted(&mut target.segment.budget, instance);
+                        record_glyph(target, instance, ink, clip_id);
                     }
                 }
                 GlyphRoute::Field { linear, origin } => {
@@ -179,16 +166,12 @@ impl DrawBatcher {
                     let synthesis = run.synthesis();
                     let edge_bias = field_edge_bias(synthesis, font_size, linear);
                     let baseline = run.baseline();
-                    // At rest on the grid a colour glyph draws at its device
+                    let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
+                    // On the device grid a colour glyph draws at its device
                     // size (ADR-0471 §2); off it, it keeps its field image.
-                    let resting = match route.resting_grid() {
-                        Some(GlyphRoute::Grid {
-                            scale,
-                            whole,
-                            offset,
-                        }) => Some(run.grid_placement(key, whole, offset, scale)),
-                        _ => None,
-                    };
+                    let resting = route
+                        .device_grid()
+                        .map(|grid| run.grid_placement(key, grid.whole, grid.offset, grid.scale));
 
                     for glyph in run.glyphs() {
                         if !glyph.x.is_finite() || !glyph.dy.is_finite() {
@@ -197,35 +180,26 @@ impl DrawBatcher {
                         // Asked of the face before any key: the field key
                         // below would leave a 48 px entry for a glyph drawn
                         // at its device size.
+                        let mut unplaced = false;
                         if let Some(placement) = &resting
-                            && let Some(colour) = atlas
+                            && atlas
                                 .rasterizer_mut()
                                 .fonts_mut()
-                                .colour_glyph(key.face(), glyph.id)
+                                .is_color_glyph(key.face(), glyph.id)
                         {
                             let fill = RestingFill {
                                 ink,
-                                key_colour: run_color.unwrap_or(color),
-                                rgba: resolve_fill_rgba(ink, run_color, default_rgba),
+                                key_color: run_color.unwrap_or(color),
+                                rgba: fill_rgba,
                             };
-                            match resting_colour_glyph(atlas, placement, glyph, colour, fill, cull)
-                            {
-                                RestingColour::Drawn { mut instance, kind } => {
-                                    if ink == GlyphInk::Silhouette {
-                                        instance =
-                                            instance.silhouette(kind == GlyphSlotKind::Color);
-                                    }
-                                    if clip_id != 0 {
-                                        instance = instance.with_clip_id(clip_id);
-                                    }
-                                    let _ = target
-                                        .segment
-                                        .glyph_batch
-                                        .add_budgeted(&mut target.segment.budget, instance);
+                            match resting_color_glyph(atlas, placement, glyph, fill, cull) {
+                                RestingColor::Drawn(instance) => {
+                                    record_glyph(target, instance, ink, clip_id);
                                     continue;
                                 }
-                                RestingColour::Skipped => continue,
-                                RestingColour::Unplaced => atlas.count_colour_glyphs_unplaced(1),
+                                RestingColor::Skipped => continue,
+                                RestingColor::Unplaced => unplaced = true,
+                                RestingColor::NotColor => {}
                             }
                         }
                         let msdf_key = ink_key(
@@ -255,30 +229,29 @@ impl DrawBatcher {
                             None => continue,
                             Some(_) => {}
                         }
-                        let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
-                        let mut instance = match slot.kind {
+                        let instance = match slot.kind {
                             GlyphSlotKind::Msdf => {
                                 GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, fill_rgba)
                             }
                             GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
                                 dst_rect,
                                 slot.texel,
-                                slot.kind.uses_color_page(),
+                                slot_page(slot.kind),
                                 fill_rgba,
                             ),
                         };
-                        if ink == GlyphInk::Silhouette {
-                            instance = instance.silhouette(slot.kind == GlyphSlotKind::Color);
+                        record_glyph(
+                            target,
+                            instance.with_affine(affine_linear, origin),
+                            ink,
+                            clip_id,
+                        );
+                        // Counted once its field image is recorded: a glyph
+                        // neither image of which the atlas placed is not
+                        // drawn, and is not counted as drawn.
+                        if unplaced {
+                            atlas.count_color_glyphs_unplaced(1);
                         }
-                        instance = instance.with_affine(affine_linear, origin);
-                        if clip_id != 0 {
-                            instance = instance.with_clip_id(clip_id);
-                        }
-
-                        let _ = target
-                            .segment
-                            .glyph_batch
-                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
             }
@@ -341,126 +314,208 @@ fn field_edge_bias(synthesis: Synthesis, font_size: f32, linear: [f32; 4]) -> f3
 /// rasterized at (ADR-0471 §2): a side of its image at that size costs up to
 /// 256 KiB of the colour page, and above it the image at this size is
 /// magnified.
-pub(crate) const COLOUR_MAX_DEVICE_SIZE: f32 = 256.0;
+pub(crate) const COLOR_MAX_DEVICE_SIZE: f32 = 256.0;
+
+/// How many smaller sizes a colour glyph at rest whose image is wider than
+/// the compositor draws is asked at before it keeps its field image: each
+/// size is chosen to fit within two pixels, so the second covers a box the
+/// first's rounding left a pixel too wide, and the rest a paint whose box
+/// does not shrink with its size.
+const OVERSIZED_ASKS: usize = 4;
 
 /// How a colour glyph at rest takes colour: the ink, the colour its `COLR`
 /// foreground is keyed with, and the instance's fill.
 #[derive(Clone, Copy)]
 struct RestingFill {
     ink: GlyphInk,
-    key_colour: Color,
+    key_color: Color,
     rgba: [f32; 4],
 }
 
-/// What [`resting_colour_glyph`] made of a colour glyph.
-enum RestingColour {
-    /// Its quad on the grid, in the fill's colour, before the ink's
-    /// silhouette and the clip; `kind` is what the atlas placed.
-    Drawn {
-        instance: GlyphInstance,
-        kind: GlyphSlotKind,
-    },
-    /// Nothing to draw: off the grid's coordinates, outside the scissor, or
-    /// an image with no texels.
+/// What [`resting_color_glyph`] made of a colour glyph.
+enum RestingColor {
+    /// Its quad on the grid, sampled from its colour image, in the fill's
+    /// colour, before the ink's silhouette and the clip.
+    Drawn(GlyphInstance),
+    /// Nothing to draw: off the grid's coordinates, an image with no texels,
+    /// or an image the scissor shows none of.
     Skipped,
     /// The atlas could not place its image: it draws its field image.
     Unplaced,
+    /// No size up to its device size rasterizes to a colour image the
+    /// compositor draws: it draws its field image.
+    NotColor,
 }
 
-/// A colour glyph of a run on the field route drawn on the grid of a frame at
-/// rest, at its device size up to [`COLOUR_MAX_DEVICE_SIZE`] and above it
-/// that size's image magnified about its pen (ADR-0471 §2).
-fn resting_colour_glyph(
+/// A colour glyph of a run on the field route drawn on the device grid, at
+/// its device size up to [`COLOR_MAX_DEVICE_SIZE`] and above it that size's
+/// image magnified about its pen (ADR-0471 §2). Where the image at that size
+/// is wider than the compositor draws, the largest size that fits is drawn
+/// magnified instead, never the glyph's outline as a mask.
+fn resting_color_glyph(
     atlas: &mut TextAtlas,
     placement: &GridPlacement,
     glyph: &ShapedGlyph,
-    colour: ColourGlyph,
     fill: RestingFill,
     cull: crate::record::command_ir::ScissorRect,
-) -> RestingColour {
+) -> RestingColor {
     let Some(placed) = placement.place(glyph) else {
-        return RestingColour::Skipped;
+        return RestingColor::Skipped;
     };
-    let device_size = placed.key.size();
+    let Some((raster_key, image)) = color_raster(atlas, placed.key) else {
+        return RestingColor::NotColor;
+    };
     let pen = [
         placed.x as f32 + placed.key.x_bin().offset(),
         placed.y as f32,
     ];
-    // The glyph is culled against the scissor from the ink box its face
-    // states before it is rasterized: a paragraph of emoji larger than its
+    let [left, top] = image.offset;
+    let [width, height] = image.size;
+    // On the grid at the device size the image's box is whole pixels from
+    // the placed origin; smaller, it is that size's box magnified about the
+    // pen.
+    let quad = if raster_key == placed.key {
+        let x = i64::from(placed.x) + i64::from(left);
+        let y = i64::from(placed.y) - i64::from(top);
+        GlyphQuad::Grid([x, y, i64::from(width), i64::from(height)])
+    } else {
+        let ratio = placed.key.size() / raster_key.size();
+        GlyphQuad::Magnified {
+            linear: [ratio, 0.0, 0.0, ratio],
+            dst_rect: [left as f32, -(top as f32), width as f32, height as f32],
+        }
+    };
+    // Culled against the scissor from the box the rasterizer places the
+    // image at, before it is rasterized: a paragraph of emoji larger than its
     // viewport would otherwise rasterize every one, and the invisible ones
-    // would fill the colour page and evict the visible ones. A face that
-    // states no box is culled once its image is placed, below.
-    if let Some([left, top, right, bottom]) = colour.ink_ems {
-        let quad = [
-            left * device_size,
-            top * device_size,
-            (right - left) * device_size,
-            (bottom - top) * device_size,
-        ];
-        // A pixel of margin on each side for the image's rounded bearings.
-        let padded = [quad[0] - 1.0, quad[1] - 1.0, quad[2] + 2.0, quad[3] + 2.0];
-        match field_quad_bounds([1.0, 0.0, 0.0, 1.0], pen, padded) {
-            Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => {
-                return RestingColour::Skipped;
-            }
-            None => return RestingColour::Skipped,
-            Some(_) => {}
-        }
-    }
-    let magnified = device_size > COLOUR_MAX_DEVICE_SIZE;
-    let raster_key = if magnified {
-        GlyphKey::new(
-            placed.key.face(),
-            placed.key.glyph_id(),
-            COLOUR_MAX_DEVICE_SIZE,
-            SubpixelBin::Zero,
-        )
-        .with_variation(placed.key.variation())
-        .with_synthesis(placed.key.synthesis())
-    } else {
-        placed.key
+    // would fill the colour page and evict the visible ones.
+    let visible = match quad {
+        GlyphQuad::Grid([x, y, w, h]) => !outside_scissor(cull, x, y, w, h),
+        GlyphQuad::Magnified { linear, dst_rect } => field_quad_bounds(linear, pen, dst_rect)
+            .is_some_and(|(x, y, w, h)| !outside_scissor(cull, x, y, w, h)),
     };
-    let raster_key = ink_key(atlas, fill.ink, raster_key, fill.key_colour);
+    if !visible || width == 0 || height == 0 {
+        return RestingColor::Skipped;
+    }
+    let raster_key = ink_key(atlas, fill.ink, raster_key, fill.key_color);
     let Some(slot) = atlas.slot(raster_key) else {
-        return RestingColour::Unplaced;
+        return RestingColor::Unplaced;
     };
-    if slot.is_empty() {
-        return RestingColour::Skipped;
+    if slot.kind != GlyphSlotKind::Color {
+        return RestingColor::NotColor;
     }
-    // A grid key asks for no distance field.
-    debug_assert_ne!(slot.kind, GlyphSlotKind::Msdf);
-    let size = [slot.size[0] as f32, slot.size[1] as f32];
-    let instance = if magnified {
-        let ratio = device_size / COLOUR_MAX_DEVICE_SIZE;
-        let linear = [ratio, 0.0, 0.0, ratio];
-        let dst_rect = [slot.left as f32, -(slot.top as f32), size[0], size[1]];
-        match field_quad_bounds(linear, pen, dst_rect) {
-            Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => {
-                return RestingColour::Skipped;
-            }
-            None => return RestingColour::Skipped,
-            Some(_) => {}
-        }
-        GlyphInstance::with_rgba(dst_rect, slot.texel, slot.kind.uses_color_page(), fill.rgba)
-            .with_affine(linear, pen)
-    } else {
-        let x = i64::from(placed.x) + i64::from(slot.left);
-        let y = i64::from(placed.y) - i64::from(slot.top);
-        if outside_scissor(cull, x, y, i64::from(slot.size[0]), i64::from(slot.size[1])) {
-            return RestingColour::Skipped;
-        }
-        GlyphInstance::with_rgba(
-            [x as f32, y as f32, size[0], size[1]],
+    debug_assert_eq!(
+        (slot.left, slot.top, slot.size),
+        (left, top, image.size),
+        "BUG: the rasterizer places a colour image where `color_image` said it would"
+    );
+    let page = GlyphPage::new(GlyphPageKind::Color);
+    RestingColor::Drawn(match quad {
+        GlyphQuad::Grid([x, y, w, h]) => GlyphInstance::with_rgba(
+            [x as f32, y as f32, w as f32, h as f32],
             slot.texel,
-            slot.kind.uses_color_page(),
+            page,
             fill.rgba,
-        )
+        ),
+        GlyphQuad::Magnified { linear, dst_rect } => {
+            GlyphInstance::with_rgba(dst_rect, slot.texel, page, fill.rgba).with_affine(linear, pen)
+        }
+    })
+}
+
+/// Where a resting colour glyph's image lands.
+#[derive(Clone, Copy)]
+enum GlyphQuad {
+    /// `[x, y, w, h]` device pixels, at the device size.
+    Grid([i64; 4]),
+    /// `dst_rect`, about the pen, mapped by `linear`: a smaller size's
+    /// image magnified to the device size.
+    Magnified {
+        linear: [f32; 4],
+        dst_rect: [f32; 4],
+    },
+}
+
+/// A colour image's box: its top-left `offset` (`left`, and `top` up from
+/// the baseline) and its `size`, in pixels.
+#[derive(Clone, Copy)]
+struct ColorBox {
+    offset: [i32; 2],
+    size: [u32; 2],
+}
+
+/// The key a colour glyph placed at `placed` is rasterized at, and its
+/// image's box: `placed` up to [`COLOR_MAX_DEVICE_SIZE`], that size above
+/// it, and a smaller size where the image there is wider than the
+/// compositor draws. `None` where no such size draws a colour image.
+fn color_raster(atlas: &mut TextAtlas, placed: GlyphKey) -> Option<(GlyphKey, ColorBox)> {
+    let at_size = |size: f32| {
+        GlyphKey::new(placed.face(), placed.glyph_id(), size, SubpixelBin::Zero)
+            .with_variation(placed.variation())
+            .with_synthesis(placed.synthesis())
     };
-    RestingColour::Drawn {
-        instance,
-        kind: slot.kind,
+    let mut key = if placed.size() > COLOR_MAX_DEVICE_SIZE {
+        at_size(COLOR_MAX_DEVICE_SIZE)
+    } else {
+        placed
+    };
+    for _ in 0..OVERSIZED_ASKS {
+        match atlas.rasterizer_mut().color_image(key)? {
+            ColorImage::Image {
+                left,
+                top,
+                width,
+                height,
+            } => {
+                let image = ColorBox {
+                    offset: [left, top],
+                    size: [width, height],
+                };
+                return Some((key, image));
+            }
+            ColorImage::Oversized {
+                width,
+                height,
+                max_axis,
+            } => {
+                let fit = max_axis.saturating_sub(2) as f32 / width.max(height) as f32;
+                key = at_size(key.size() * fit);
+            }
+            _ => return None,
+        }
     }
+    None
+}
+
+/// The page a slot of `kind` is sampled as.
+const fn slot_page(kind: GlyphSlotKind) -> GlyphPage {
+    GlyphPage::new(match kind {
+        GlyphSlotKind::Mask => GlyphPageKind::Mask,
+        GlyphSlotKind::Color => GlyphPageKind::Color,
+        GlyphSlotKind::Msdf => GlyphPageKind::Msdf,
+    })
+}
+
+/// Records `instance` in the segment's glyph batch, as a silhouette under
+/// [`GlyphInk::Silhouette`] and clipped by `clip_id` (`0` for none).
+fn record_glyph(
+    target: &mut RecordTarget<'_>,
+    mut instance: GlyphInstance,
+    ink: GlyphInk,
+    clip_id: u32,
+) {
+    if ink == GlyphInk::Silhouette {
+        instance = instance.silhouette();
+    }
+    if clip_id != 0 {
+        instance = instance.with_clip_id(clip_id);
+    }
+    // The batch reports that it is full; the segment's budget, not this
+    // batch, decides what a full batch costs.
+    let _ = target
+        .segment
+        .glyph_batch
+        .add_budgeted(&mut target.segment.budget, instance);
 }
 
 #[inline]

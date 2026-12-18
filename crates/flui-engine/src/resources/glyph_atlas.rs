@@ -21,7 +21,10 @@
 //! fragment shader tints, and `Rgba8Unorm` for colour emoji / `COLRv1` bitmaps
 //! and 3-channel MSDF distance fields. Every non-oversized allocation reserves
 //! a 1-texel transparent gutter around the glyph so bilinear and MSDF sampling
-//! never bleed across neighbours.
+//! never bleed across neighbours. Beside the two pages the bind group carries
+//! the coverage table (`glyph_coverage`), the 256 × 8 `R8Unorm` texture the
+//! glyph shaders correct a mask's and a distance field's coverage through
+//! for the blend of text (ADR-0471 §1).
 //!
 //! # Lifetime of a slot
 //!
@@ -588,8 +591,8 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     coverage_view: wgpu::TextureView,
     /// Colour glyphs drawn at rest whose device-size image the atlas could
     /// not place, which drew their field image instead (ADR-0471 §2), since
-    /// [`Self::take_colour_glyphs_unplaced`] last read them.
-    colour_glyphs_unplaced: u64,
+    /// [`Self::take_color_glyphs_unplaced`] last read them.
+    color_glyphs_unplaced: u64,
     /// The current frame; slots used this frame are immune to eviction.
     frame: u64,
     /// Whether a glyph was dropped this frame because a page could not grow.
@@ -670,7 +673,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         Self {
             coverage_table,
             coverage_view,
-            colour_glyphs_unplaced: 0,
+            color_glyphs_unplaced: 0,
             device,
             queue,
             rasterizer,
@@ -707,7 +710,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         &mut self.rasterizer
     }
 
-    /// The bind group the glyph pipeline samples the two pages through.
+    /// The bind group the glyph pipeline samples the two pages and the
+    /// coverage table through.
     ///
     /// Valid for the frame it is read in: a grow rebuilds it, so a render
     /// pass must take it after the frame's recording is complete — which is
@@ -982,14 +986,14 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
 
     /// Counts `glyphs` colour glyphs drawn at rest whose device-size image
     /// could not be placed, so they drew their field image (ADR-0471 §2).
-    pub(crate) fn count_colour_glyphs_unplaced(&mut self, glyphs: u64) {
-        self.colour_glyphs_unplaced = self.colour_glyphs_unplaced.saturating_add(glyphs);
+    pub(crate) fn count_color_glyphs_unplaced(&mut self, glyphs: u64) {
+        self.color_glyphs_unplaced = self.color_glyphs_unplaced.saturating_add(glyphs);
     }
 
-    /// The colour glyphs [`Self::count_colour_glyphs_unplaced`] counted since
+    /// The colour glyphs [`Self::count_color_glyphs_unplaced`] counted since
     /// the last call, which starts the count again.
-    pub(crate) fn take_colour_glyphs_unplaced(&mut self) -> u64 {
-        std::mem::take(&mut self.colour_glyphs_unplaced)
+    pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
+        std::mem::take(&mut self.color_glyphs_unplaced)
     }
 
     /// Replaces the coverage table the glyph shaders read, so a test draws

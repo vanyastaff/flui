@@ -447,14 +447,14 @@ impl FramePainter {
         }
         // The count is the painter's work since its last report, which the
         // replaced atlas must not take with it.
-        let unplaced = self.glyph_atlas.take_colour_glyphs_unplaced();
+        let unplaced = self.glyph_atlas.take_color_glyphs_unplaced();
         self.glyph_atlas = GlyphAtlas::new(
             Arc::clone(&self.device),
             Arc::clone(&self.queue),
             &self.pipelines.current().glyph_atlas_bind_group_layout,
             source.rasterizer(),
         );
-        self.glyph_atlas.count_colour_glyphs_unplaced(unplaced);
+        self.glyph_atlas.count_color_glyphs_unplaced(unplaced);
         self.font_source = source;
         // A new atlas packs from its first texel: a kept recording names
         // texels of the old one.
@@ -1476,8 +1476,8 @@ impl FramePainter {
 
     /// The colour glyphs drawn at rest whose device-size image the glyph
     /// atlas could not place since the last call (ADR-0471 §2).
-    pub(crate) fn take_colour_glyphs_unplaced(&mut self) -> u64 {
-        self.glyph_atlas.take_colour_glyphs_unplaced()
+    pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
+        self.glyph_atlas.take_color_glyphs_unplaced()
     }
 
     /// The IR recorded so far this frame, as bytes a test compares.

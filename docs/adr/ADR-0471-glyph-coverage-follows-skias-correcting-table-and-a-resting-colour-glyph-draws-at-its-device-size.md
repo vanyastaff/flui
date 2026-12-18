@@ -10,8 +10,9 @@
   [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md) §3 and
   [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
   (blending in sRGB encoding; `Color` channels may lie outside `0.0..=1.0`)
-- **Revised:** 2026-12-18: accepted with its code; the record states the row lookup, the
-  silhouette's page bit, the pre-raster cull and the counter as built.
+- **Revised:** 2026-12-18: accepted with its code; the record states the row lookup, the typed
+  page, the pre-raster cull by the image's own box, the size an oversized image is drawn at and
+  the counter as built.
 
 ## Context and problem statement
 
@@ -99,35 +100,47 @@ load takes no derivative.
 
 Both routes apply it, in both pipelines: a mask's coverage, and a distance field's coverage after
 its ramp. It does not apply to a colour glyph's texels, or to a silhouette drawn for a text
-shadow, whose blur and colour come later: `GlyphInstance::silhouette` adds
-`GLYPH_PAGE_UNCORRECTED` (4) to the instance's page, and the shaders read the page kind from its
-low two bits. The luminance is the instance's recorded colour; a colour filter or mask above the
-text changes the final colour after the correction, and the correction does not follow it.
+shadow, whose blur and colour come later. The instance's page is a `GlyphPage`, a kind (mask,
+colour, colour silhouette, distance field) and whether its coverage is drawn uncorrected, written
+to its lane as the kind in bits 0 and 1 and bit 2 for uncorrected; `GlyphPage::silhouette` sets
+that bit, and the shaders read `page & 3u` and `page & 4u`. The luminance is the instance's
+recorded colour; a colour filter or mask above the text changes the final colour after the
+correction, and the correction does not follow it.
 
 ### §2. A colour glyph at rest draws at its device size, up to 256 px
 
-A colour glyph in a run at rest whose `Ctm` has a `Direct` grid with agreeing scales (ADR-0430
-§1's grid conditions apart from the size) draws on the grid at its device size, whatever its run's
-route. On the grid route it already does; on the field route the recorder places the run as the
-grid route would (`ShapedRun::grid_placement`, `GridPlacement::place`) and asks the face whether
-the glyph draws in colour (`FontRegistry::colour_glyph`) before any key, so a resting colour glyph
-leaves no 48 px field entry:
+A colour glyph in a run whose `Ctm` has a `Direct` grid with agreeing scales (ADR-0430 §1's grid
+conditions apart from the size) draws on the grid at its device size, whatever its run's route.
+A `Direct` grid is at rest up to a translation carried in whole pixels, so a glyph whose
+translation moves (a slide, a scroll) draws this way too, at the same keys on every frame. On the
+grid route it already does; on the field route the recorder places the run as the grid route
+would (`ShapedRun::grid_placement`, `GridPlacement::place`) and asks the face whether the glyph
+draws in colour (`FontRegistry::is_color_glyph`) before any key, so a resting colour glyph leaves
+no 48 px field entry:
 
-- up to `COLOUR_MAX_DEVICE_SIZE`, 256 px, it is rasterised at its device size into the colour
+- up to `COLOR_MAX_DEVICE_SIZE`, 256 px, it is rasterised at its device size into the colour
   atlas page, keyed like a grid glyph;
-- above 256 px it draws its 256 px image scaled up about its pen, the one case of magnification;
+- above 256 px it draws its 256 px image scaled up about its pen;
+- where the image at that size is wider or taller than the 512 pixels the `COLR` compositor draws,
+  the rasteriser would draw the glyph's outline as a mask in the text colour; the recorder asks
+  instead for the largest size whose image fits and magnifies it, and a glyph no size fits draws
+  its field image. A colour glyph is never drawn as a mask;
 - a bitmap strike is taken from the smallest strike at or above the size and area-filtered down;
   above its largest strike it is magnified;
-- before it is rasterised its ink box, stated by the face (a `COLRv1` clip box, else the `head`
-  box; a bitmap's strike metrics), padded by a pixel, is tested against the scissor: a glyph
-  outside it costs no raster and no instance;
-- a glyph the atlas cannot place draws its field-route 48 px image and is counted in
-  `RasterCounters::colour_glyphs_unplaced`, a count of the GPU context like `pipeline_builds`.
+- before it is rasterised it is tested against the scissor by the box the rasteriser will place
+  its image at: `FontRasterizer::color_image` reads it from the same strike, `COLR` paint,
+  variation location, synthetic skew and subpixel offset the raster uses, without compositing it,
+  and keeps the answer per key. A glyph whose image misses the scissor costs no raster and no
+  instance;
+- a glyph the atlas cannot place draws its field-route 48 px image, and once that image is
+  recorded it is counted in `RasterCounters::color_glyphs_unplaced`, a count of the GPU context
+  like `pipeline_builds`. A glyph whose field image the atlas cannot place either is drawn nowhere
+  and not counted.
 
-In motion, and under rotation, skew or non-uniform scale, a colour glyph keeps ADR-0430's field
-image, so a zoom changes no key. Both routes key a colour glyph's foreground as ADR-0413 §2 states:
-the text's colour made opaque, only for a glyph whose `COLR` paint reads it, and none for a
-shadow.
+Under a moving scale or rotation, and under a rotation, skew or non-uniform scale, a colour glyph
+keeps ADR-0430's field image, so a zoom changes no key. Both routes key a colour glyph's
+foreground as ADR-0413 §2 states: the text's colour made opaque, only for a glyph whose `COLR`
+paint reads it, and none for a shadow.
 
 ### Consequences
 
@@ -149,21 +162,35 @@ shadow.
 - `coverage_table_is_identity_at_its_ends`: every row maps 0 to 0 and 255 to 255.
 - `extended_text_colour_clamps_its_luminance`: the shader's answer for a Display P3 green reads
   row 4, a P3 white brighter than sRGB's row 7, an sRGB grey its own row.
+- `coverage_between_entries_reads_between_them`: a coverage a quarter and a half of the way
+  between two entries reads that share of their difference, within a tenth of a code.
 - `text_ink_gap_between_light_and_dark_narrows`: one string black on white and white on black,
   on the grid and under a rotation, ink measured in linear light; the gap between the two is less
   than half the uncorrected gap.
 - `both_glyph_pipelines_apply_one_correction`: one string through the instanced and the
   compact-Z pipelines reads within one code, and the compact one reads the table.
 - `a_text_shadow_silhouette_is_not_corrected`: on the grid and under a rotation.
-- `a_resting_colour_glyph_draws_at_its_device_size`: a 128 px `COLR` glyph at rest is rasterised
-  once at 128 px and drawn on the grid from the colour page; at 320 px it is the 256 px image
-  scaled by 1.25; in a zoom and under a rotation it is the 48 px field image.
+- `a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow`: the compact-Z shader's
+  shadow is the instanced shader's within one code and reads no table.
+- `a_compact_glyph_is_axis_aligned_and_keeps_no_edge_bias` and
+  `a_glyph_page_reads_back_from_its_lane` (`replay/flush/early_z.rs`).
+- `a_resting_colour_glyph_draws_at_its_device_size`: a 128 px `COLR` glyph at rest, and under a
+  moving translation, is rasterised once at 128 px and drawn on the grid from the colour page; at
+  320 px it is the 256 px image scaled by 1.25 about the pen its quarter-pixel bin places, its
+  quad the image's box; in a zoom and under a rotation it is the 48 px field image.
+- `an_oversized_colour_glyph_draws_the_largest_image_that_fits`: at 600 px a glyph whose 256 px
+  image is wider than 512 pixels draws a smaller size's colour image, magnified.
+- `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`: a `COLR` glyph, the same under
+  synthetic italic, a variation instance and a face of two bitmap strikes are each drawn by a
+  scissor showing two columns of the image's edge and neither drawn nor rasterised a pixel past it.
 - `a_resting_colour_glyph_outside_the_scissor_is_not_rasterized`.
 - `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place` holds with a `COLR`
   glyph ending its string, whose edge sets the ink box.
 - `an_unplaced_colour_glyph_draws_its_field_image`: pixel for pixel the moving frame's image, with
-  `colour_glyphs_unplaced` at 1.
-- `the_face_names_its_colour_glyphs_and_the_box_their_image_inks` (`flui-painting`).
+  `color_glyphs_unplaced` at 1; `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`
+  and `an_unplaced_count_outlives_the_atlas_a_font_source_replaces`.
+- `the_face_names_its_color_glyphs` and `a_color_image_lies_where_its_raster_lies`
+  (`flui-painting`).
 
 ## Pros and cons of the options
 

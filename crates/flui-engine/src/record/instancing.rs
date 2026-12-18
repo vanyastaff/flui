@@ -791,6 +791,104 @@ impl TextureInstance {
     }
 }
 
+/// What a glyph quad samples and how its coverage is drawn: lane 2 of
+/// [`GlyphInstance::atlas`], which the glyph shaders read as an integer
+/// (`include/glyph_coverage.wgsl`), the [`GlyphPageKind`] in bits 0 and 1
+/// and bit 2 set for coverage drawn as the atlas holds it, without the
+/// correction for the blend of text (ADR-0471 §1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GlyphPage {
+    kind: GlyphPageKind,
+    uncorrected: bool,
+}
+
+/// The texels a glyph quad samples: bits 0 and 1 of its [`GlyphPage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlyphPageKind {
+    /// A coverage mask, tinted by the instance colour.
+    Mask,
+    /// A colour image, drawn as the atlas holds it.
+    Color,
+    /// A colour image's alpha, tinted by the instance colour.
+    ColorSilhouette,
+    /// A 3-channel distance field, tinted by the instance colour.
+    Msdf,
+}
+
+impl GlyphPage {
+    /// Every page a constructor writes, for [`Self::from_lane`].
+    const ALL: [Self; 6] = [
+        Self::new(GlyphPageKind::Mask),
+        Self::new(GlyphPageKind::Color),
+        Self::new(GlyphPageKind::ColorSilhouette),
+        Self::new(GlyphPageKind::Msdf),
+        Self {
+            kind: GlyphPageKind::Mask,
+            uncorrected: true,
+        },
+        Self {
+            kind: GlyphPageKind::Msdf,
+            uncorrected: true,
+        },
+    ];
+
+    /// `kind`, its coverage corrected where it has coverage.
+    #[must_use]
+    pub(crate) const fn new(kind: GlyphPageKind) -> Self {
+        Self {
+            kind,
+            uncorrected: false,
+        }
+    }
+
+    /// The texels the quad samples.
+    #[must_use]
+    pub(crate) const fn kind(self) -> GlyphPageKind {
+        self.kind
+    }
+
+    /// The page drawn as a silhouette (ADR-0309 §3): a colour image's
+    /// alpha tinted by the instance colour, as a text shadow inks an emoji;
+    /// a mask or a distance field already tints by the colour and draws its
+    /// coverage uncorrected, since a shadow's blur and colour come after its
+    /// silhouette is drawn. A silhouette's silhouette is itself.
+    #[must_use]
+    pub(crate) const fn silhouette(self) -> Self {
+        match self.kind {
+            GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => {
+                Self::new(GlyphPageKind::ColorSilhouette)
+            }
+            GlyphPageKind::Mask | GlyphPageKind::Msdf => Self {
+                kind: self.kind,
+                uncorrected: true,
+            },
+        }
+    }
+
+    /// The bits the shaders read.
+    const fn bits(self) -> u8 {
+        let kind = match self.kind {
+            GlyphPageKind::Mask => 0,
+            GlyphPageKind::Color => 1,
+            GlyphPageKind::ColorSilhouette => 2,
+            GlyphPageKind::Msdf => 3,
+        };
+        if self.uncorrected { kind | 4 } else { kind }
+    }
+
+    /// The page as lane 2 of [`GlyphInstance::atlas`].
+    #[must_use]
+    pub(crate) fn lane(self) -> f32 {
+        f32::from(self.bits())
+    }
+
+    /// The page `lane` holds; `None` for a value [`Self::lane`] never writes.
+    #[must_use]
+    pub(crate) fn from_lane(lane: f32) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.lane() == lane)
+    }
+}
+
 /// One rasterised glyph quad, sampled from the glyph atlas.
 ///
 /// The atlas texel rectangle is carried in texels rather than normalised
@@ -804,22 +902,16 @@ impl TextureInstance {
 /// `rect` is the device rectangle; under a rotated or anisotropic CTM `rect`
 /// is in the paragraph's raster space and `transform` is the CTM's linear
 /// part divided by the raster scale.
-/// Added to a mask or MSDF glyph's page mode: its coverage is drawn as the
-/// atlas holds it, without the correction for the blend of text
-/// (`include/glyph_coverage.wgsl`), bit 2 of the page the glyph shaders read.
-pub(crate) const GLYPH_PAGE_UNCORRECTED: f32 = 4.0;
-
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct GlyphInstance {
     /// Quad rectangle `[x, y, width, height]` in the space `transform` maps
     /// from.
     pub dst_rect: [f32; 4],
-    /// Atlas texel origin `[u, v]`, page mode in lane 2 (`0` mask, `1` colour,
-    /// `2` colour silhouette, `3` MSDF, a mask or MSDF plus
-    /// [`GLYPH_PAGE_UNCORRECTED`] for a silhouette), and in lane 3 an MSDF glyph's edge
-    /// bias: the texels its outline grows by on each side in the field's
-    /// canonical size, `0.0` for every other page.
+    /// Atlas texel origin `[u, v]`, the [`GlyphPage`] in lane 2
+    /// ([`GlyphPage::lane`]), and in lane 3 an MSDF glyph's edge bias: the
+    /// texels its outline grows by on each side in the field's canonical
+    /// size, `0.0` for every other page.
     pub atlas: [f32; 4],
     /// Straight-alpha colour `[r, g, b, a]`, opacity already folded into
     /// `a`. A colour-page glyph uses only `a`.
@@ -834,14 +926,14 @@ pub(crate) struct GlyphInstance {
 }
 
 impl GlyphInstance {
-    /// A glyph quad covering `dst_rect` in device pixels, sampled from the
-    /// page named by `color_page` at texel `(u, v)`.
+    /// A glyph quad covering `dst_rect` in device pixels, sampled from a
+    /// mask or colour `page` at texel `(u, v)`.
     #[must_use]
     #[inline]
     pub(crate) fn with_rgba(
         dst_rect: [f32; 4],
         atlas_texel: [u32; 2],
-        color_page: bool,
+        page: GlyphPage,
         color: [f32; 4],
     ) -> Self {
         Self {
@@ -849,7 +941,7 @@ impl GlyphInstance {
             atlas: [
                 atlas_texel[0] as f32,
                 atlas_texel[1] as f32,
-                if color_page { 1.0 } else { 0.0 },
+                page.lane(),
                 0.0,
             ],
             color,
@@ -859,9 +951,9 @@ impl GlyphInstance {
         }
     }
 
-    /// A glyph quad sampled from an MSDF slot (`page = 3`) on the `Rgba8Unorm`
-    /// atlas page, its outline grown by `edge_bias` canonical texels on each
-    /// side: the synthetic bold the glyph's own size adds over what the slot's
+    /// A glyph quad sampled from an MSDF slot on the `Rgba8Unorm` atlas page,
+    /// its outline grown by `edge_bias` canonical texels on each side: the
+    /// synthetic bold the glyph's own size adds over what the slot's
     /// canonical size drew.
     #[must_use]
     #[inline]
@@ -873,7 +965,12 @@ impl GlyphInstance {
     ) -> Self {
         Self {
             dst_rect,
-            atlas: [atlas_texel[0] as f32, atlas_texel[1] as f32, 3.0, edge_bias],
+            atlas: [
+                atlas_texel[0] as f32,
+                atlas_texel[1] as f32,
+                GlyphPage::new(GlyphPageKind::Msdf).lane(),
+                edge_bias,
+            ],
             color,
             transform: [1.0, 0.0, 0.0, 1.0],
             origin: [0.0; 3],
@@ -881,18 +978,17 @@ impl GlyphInstance {
         }
     }
 
-    /// The quad drawn as a silhouette (ADR-0309 §3): a colour-page glyph's
-    /// coverage, its alpha, tinted by the instance colour (page kind `2`),
-    /// as a text shadow inks an emoji. Mask (`0`) and MSDF (`3`) glyphs already
-    /// tint by `color`, and take [`GLYPH_PAGE_UNCORRECTED`]: a shadow's blur
-    /// and colour come after its silhouette is drawn, so the coverage
-    /// correction for the blend of text (ADR-0471 §1) does not apply to it.
+    /// The page this quad samples; `None` for a lane no constructor wrote.
     #[must_use]
-    pub(crate) fn silhouette(mut self, is_color_bitmap: bool) -> Self {
-        if is_color_bitmap {
-            self.atlas[2] = 2.0;
-        } else {
-            self.atlas[2] += GLYPH_PAGE_UNCORRECTED;
+    pub(crate) fn page(&self) -> Option<GlyphPage> {
+        GlyphPage::from_lane(self.atlas[2])
+    }
+
+    /// The quad drawn as a silhouette ([`GlyphPage::silhouette`]).
+    #[must_use]
+    pub(crate) fn silhouette(mut self) -> Self {
+        if let Some(page) = self.page() {
+            self.atlas[2] = page.silhouette().lane();
         }
         self
     }
