@@ -20,7 +20,7 @@
 //! `draw_inset_shadow`. Each takes `(&mut RecordTarget, &GpuStateStack, ...)`
 //! through the same seam. `draw_path` owns the tessellation-cache hit and miss
 //! logic; `draw_vertices` owns the per-vertex colour and uv assembly and the
-//! u16→u32 index conversion.
+//! expansion of a strip or a fan into its triangle list.
 //!
 //! # Invariants
 //!
@@ -215,7 +215,8 @@ pub(crate) struct DrawBatcher {
     /// Reusable scratch buffer for gradient-shaded mesh vertex positions.
     pub(super) scratch_positions: Vec<[f32; 2]>,
 
-    /// Reusable scratch buffer for `u16 -> u32` widened vertex indices.
+    /// Reusable scratch buffer for a vertex mesh's triangle list: a list's whole
+    /// triangles, or the triangles a strip or a fan expands to.
     pub(super) scratch_indices: Vec<u32>,
 
     /// Reusable deduplication map for 3D live `DisplayList` surfaces.

@@ -131,9 +131,12 @@ pub(super) struct GpuReplay {
     /// Shared unit-quad index buffer (two triangles: 0,1,2 and 0,2,3).
     unit_quad_index_buffer: wgpu::Buffer,
 
-    /// Default texture sampler (linear filtering, clamp-to-edge).
-    pub(super) default_sampler: wgpu::Sampler,
-    nearest_sampler: wgpu::Sampler,
+    /// Linear sampler of composited layers, offscreen reads and 3D cards
+    /// (`samplers::LINEAR`, no anisotropy).
+    pub(super) default_sampler: crate::pipelines::samplers::ReplaySampler,
+    /// A decoded image's trilinear sampler, anisotropic (`samplers::TRILINEAR_IMAGE`).
+    pub(super) image_sampler: crate::pipelines::samplers::ReplaySampler,
+    nearest_sampler: crate::pipelines::samplers::ReplaySampler,
     external_linear_sampler: wgpu::Sampler,
     // Frame-local strong leases prevent pointer reuse while bindings are cached.
     external_bindings: rustc_hash::FxHashMap<
@@ -213,21 +216,10 @@ impl GpuReplay {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        // ── Default texture sampler ───────────────────────────────────────────
-        let default_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Default Texture Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 100.0,
-            compare: None,
-            anisotropy_clamp: 1,
-            border_color: None,
-        });
+        let default_sampler = crate::pipelines::samplers::ReplaySampler::new(
+            device,
+            &crate::pipelines::samplers::LINEAR,
+        );
 
         let identity_clip_entries = [crate::record::clip_table::GpuClipEntry::NONE;
             crate::record::clip_table::MAX_SEGMENT_CLIPS];
@@ -260,22 +252,16 @@ impl GpuReplay {
             unit_quad_buffer,
             unit_quad_index_buffer,
             default_sampler,
-            nearest_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Nearest Sampler"),
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                lod_max_clamp: 0.0,
-                ..Default::default()
-            }),
-            external_linear_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("External Linear Mip-zero Sampler"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                lod_max_clamp: 0.0,
-                ..Default::default()
-            }),
+            image_sampler: crate::pipelines::samplers::ReplaySampler::new(
+                device,
+                &crate::pipelines::samplers::TRILINEAR_IMAGE,
+            ),
+            nearest_sampler: crate::pipelines::samplers::ReplaySampler::new(
+                device,
+                &crate::pipelines::samplers::NEAREST,
+            ),
+            external_linear_sampler: device
+                .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
             external_bindings: rustc_hash::FxHashMap::default(),
             yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
@@ -512,14 +498,15 @@ impl GpuReplay {
         let needs_isolated_composite =
             op.blend.is_advanced() || crate::pipelines::variants::coverage_must_not_fold(op.blend);
 
-        let mesh_buffers = if let Some((ref positions, ref indices)) = op.mesh {
+        let mesh_buffers = if let Some(mesh) = &op.mesh {
+            let (vertices, indices) = mesh.buffers();
             let (vb, ib) = resources
                 .buffer_pool_mut()
                 .acquire_vertex_and_index_buffers_with_belt(
                     device,
                     encoder.untallied(),
                     "FLUI ShaderFill Mesh VB",
-                    cast_slice(positions),
+                    vertices,
                     "FLUI ShaderFill Mesh IB",
                     cast_slice(indices),
                 );
@@ -527,7 +514,15 @@ impl GpuReplay {
         } else {
             None
         };
+        let geometry = op.mesh.as_ref().map_or(
+            crate::pipelines::fragment_program::ShaderGeometryKind::Quad,
+            crate::record::command_ir::ShaderFillMesh::geometry,
+        );
         let is_mesh = mesh_buffers.is_some();
+        let vertex_blend = match &op.mesh {
+            Some(crate::record::command_ir::ShaderFillMesh::Textured { blend, .. }) => *blend,
+            _ => None,
+        };
 
         let encode_tile = |m: TileMode| -> u32 {
             match m {
@@ -558,7 +553,20 @@ impl GpuReplay {
                         entry.uv_rect.is_none(),
                         entry.range.clone(),
                     ),
-                    Err(_) => return Ok(()),
+                    // The cache warned once when it stored the refusal.
+                    Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => {
+                        return Ok(());
+                    }
+                    // An image larger than the texture side is tiled only by an
+                    // image draw; the shader samples one texture. Reported when the
+                    // frame is finished.
+                    Err(error) => {
+                        resources.texture_cache_mut().note_unsampled(
+                            crate::resources::texture_cache::WholeImageReader::ImageShader,
+                            error,
+                        );
+                        return Ok(());
+                    }
                 };
                 let range = range.unwrap_or_else(|| resources.texture_cache().sdr_range().clone());
                 resources
@@ -699,9 +707,15 @@ impl GpuReplay {
                         img_shader.filter_quality,
                         Some(FilterQuality::Medium | FilterQuality::High)
                     ) && mip_count > 1;
-                    let flag_bits = u32::from(use_mip_lod)
-                        | (u32::from(is_standalone) << 1)
-                        | (u32::from(is_mesh) << 2);
+                    let flag_bits = crate::pipelines::fragment_program::ImageShaderFlags {
+                        mip_lod: use_mip_lod,
+                        standalone: is_standalone,
+                        mesh: is_mesh,
+                        bicubic: img_shader.filter_quality == Some(FilterQuality::High),
+                        vertex_blend: vertex_blend
+                            .map(|blend| crate::shaders::blend_mode_number(blend.blend_mode())),
+                    }
+                    .bits();
                     let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
                     let u = crate::pipelines::fragment_program::ImageShaderUniforms {
                         bounds: op.bounds,
@@ -722,9 +736,9 @@ impl GpuReplay {
                     };
                     let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
                     let sampler = if use_nearest {
-                        &frag_pipes.nearest_sampler
+                        frag_pipes.nearest_sampler.bind()
                     } else {
-                        &frag_pipes.linear_sampler
+                        frag_pipes.image_sampler.bind()
                     };
                     let [range_map, range_uniform] = range.entries();
                     let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -748,7 +762,7 @@ impl GpuReplay {
                         ],
                     });
                     let render_pipe =
-                        frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, is_mesh);
+                        frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, geometry);
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("FLUI ImageShader Pass"),
                         color_attachments: &[Some(pass_target.color_attachment(pass_load))],
@@ -814,11 +828,18 @@ impl GpuReplay {
                             resource: u_slice.as_binding_resource(),
                         }],
                     });
+                    // Recording makes a textured mesh for an image shader only.
+                    let Some(program_geometry) = geometry.program() else {
+                        return Err(crate::error::Error::InvalidFragmentShader {
+                            label: frag.program().label().to_owned(),
+                            reason: "a fragment program draws no textured mesh".to_owned(),
+                        });
+                    };
                     let render_pipe = frag_pipes.ensure_fragment_program(
                         gpu_dev,
                         frag.program(),
                         draw_mode,
-                        is_mesh,
+                        program_geometry,
                     )?;
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("FLUI FragmentProgram Pass"),
@@ -984,7 +1005,7 @@ mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
 pub(crate) mod items;
-pub(crate) use flush::{TextureBatchDraw, first_pass_resolves_before_a_read};
+pub(crate) use flush::{BatchSampling, TextureBatchDraw, first_pass_resolves_before_a_read};
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 

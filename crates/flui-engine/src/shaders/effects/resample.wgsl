@@ -4,7 +4,8 @@
 // the output pixel whose centre is `p` (in output texels) shows the source at
 // `(X, Y) / Z` with `(X, Y, Z) = map · (p, 1)`, in source texels, read either
 // through the bound hardware sampler (nearest or bilinear) or through a
-// separable 16-tap Mitchell-Netravali bicubic filter. A point outside `decal`,
+// separable 16-tap Mitchell-Netravali bicubic filter, whose weights are those
+// of `cubic.wgsl`, shared with the image draws. A point outside `decal`,
 // or whose `Z` is not positive or whose camera depth `1 / Z` is below
 // `projective.w` (at or behind the camera plane, ADR-0437), reads transparent
 // black. An affine map has `Z = 1`, and its divide changes no bit.
@@ -29,6 +30,7 @@
 // | 56          | 4    | mode        | `0u` = hardware sampler, `1u` = 16-tap cubic   |
 // | 60          | 4    | pad         | Explicit alignment padding                     |
 // | 64          | 16   | projective  | `[zx, zy, z0]` the map's Z row, then `w_min`   |
+import package::cubic::{mitchell_weights, clamp_premultiplied};
 
 const RESAMPLE_MODE_SAMPLER: u32 = 0u;
 const RESAMPLE_MODE_CUBIC: u32 = 1u;
@@ -77,30 +79,6 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-fn mitchell_weights(t: f32, b: f32, c: f32) -> vec4<f32> {
-    let t2 = t * t;
-    let t3 = t2 * t;
-
-    let p0 = (12.0 - 9.0 * b - 6.0 * c);
-    let p2 = (-18.0 + 12.0 * b + 6.0 * c);
-    let p3 = (6.0 - 2.0 * b);
-
-    let q0 = (-b - 6.0 * c);
-    let q1 = (6.0 * b + 30.0 * c);
-    let q2 = (-12.0 * b - 48.0 * c);
-    let q3 = (8.0 * b + 24.0 * c);
-
-    // Distances for offsets (-1, 0, 1, 2) are (1 + t, t, 1 - t, 2 - t).
-    let d0 = 1.0 + t;
-    let w0 = (q0 * d0 * d0 * d0 + q1 * d0 * d0 + q2 * d0 + q3) * (1.0 / 6.0);
-    let w1 = (p0 * t3 + p2 * t2 + p3) * (1.0 / 6.0);
-    let d2 = 1.0 - t;
-    let w2 = (p0 * d2 * d2 * d2 + p2 * d2 * d2 + p3) * (1.0 / 6.0);
-    let d3 = 2.0 - t;
-    let w3 = (q0 * d3 * d3 * d3 + q1 * d3 * d3 + q2 * d3 + q3) * (1.0 / 6.0);
-    return vec4<f32>(w0, w1, w2, w3);
-}
-
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The fragment position is the output pixel's centre, in output texels.
@@ -139,9 +117,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             }
             acc = acc + row * wy[j];
         }
-        let alpha = clamp(acc.a, 0.0, 1.0);
-        let rgb = clamp(acc.rgb, vec3<f32>(0.0), vec3<f32>(alpha));
-        return vec4<f32>(rgb, alpha);
+        return clamp_premultiplied(acc);
     }
 
     let texel = textureSampleLevel(src_texture, src_sampler, source / u.source_size, 0.0);

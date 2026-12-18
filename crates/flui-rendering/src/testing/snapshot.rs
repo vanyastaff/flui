@@ -341,13 +341,21 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
-        DrawOp::Vertices { mesh, paint } => DrawCommandSummary {
-            line: format!(
-                "DrawVertices verts={} {}",
-                cmd.payload(*mesh).vertices.len(),
-                summarize_paint(paint),
-            ),
-        },
+        DrawOp::Vertices {
+            mesh,
+            blend_mode,
+            paint,
+        } => {
+            let mesh = cmd.payload(*mesh);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawVertices mode={:?} blend={blend_mode:?} verts={} {}",
+                    mesh.mode,
+                    mesh.vertices.len(),
+                    summarize_paint(paint),
+                ),
+            }
+        }
 
         // ── Text ─────────────────────────────────────────────────────────────
         DrawOp::Paragraph {
