@@ -252,6 +252,59 @@ fn an_upload_that_runs_out_of_memory_settles_as_out_of_memory() {
     );
 }
 
+/// A `KTX2` image decoded for its upload (the no-op device has no block
+/// compression) is uploaded while the frame records, on the frame's thread
+/// inside its error window, so an error its allocation raises fails the
+/// frame on each path. The painter goes with its texture cache, and the
+/// next frame uploads the image again and presents.
+///
+/// Red-check: raise the fault from a thread of its own in
+/// `TextureCache::upload_ktx2_texture`, as an upload made off the frame's
+/// thread or outside its window would, and both rows present.
+#[test]
+fn a_decoded_ktx2_upload_the_device_refuses_fails_its_frame_on_each_path() {
+    use flui_painting::paint::Ktx2Format;
+
+    use crate::tests::support::{BC1_BLACK, two_level_ktx2};
+
+    let mut rig = Rig::new();
+    for path in [Path::Window, Path::Offscreen] {
+        // A new image, so the frame uploads it rather than finding it cached.
+        let image = two_level_ktx2(Ktx2Format::Bc1RgbUnorm, &BC1_BLACK);
+        let mut canvas = flui_painting::Canvas::new();
+        canvas.draw_image(
+            image,
+            flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            None,
+        );
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        rig.scene = builder.build();
+        let errors = Arc::clone(rig.context.domain.frame_errors());
+        rig.context
+            .painter
+            .as_mut()
+            .expect("the painter is kept between frames")
+            .texture_cache_mut()
+            .fault_next_decoded_upload(errors, GpuFault::Validation);
+
+        let answered = rig.frame(path);
+        assert_eq!(
+            fault_of(&answered),
+            Some(GpuFault::Validation),
+            "{path:?}: {answered:?}"
+        );
+        assert_eq!(rig.context.kept_recordings(), None, "{path:?}: let go");
+
+        let answered = rig.frame(path);
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{path:?}: the next frame draws: {answered:?}"
+        );
+        assert_eq!(rig.device_refusals(), 0, "{path:?}");
+    }
+}
+
 /// A frame out of GPU memory gives back what `Critical` pressure does once
 /// its painter is let go, the presentation blitter's pipelines included,
 /// whether it returned the fault or unwound after it; a frame with another

@@ -1445,6 +1445,12 @@ impl FramePainter {
         self.recording_cache.take_counts()
     }
 
+    /// The `KTX2` levels the texture cache decoded and the images it refused
+    /// since this was last asked.
+    pub(crate) fn take_ktx2_work(&mut self) -> crate::resources::texture_cache::Ktx2Work {
+        self.resources.texture_cache_mut().take_ktx2_work()
+    }
+
     /// The IR recorded so far this frame, as bytes a test compares.
     #[cfg(test)]
     pub(crate) fn recorded_ir(&self) -> Vec<u8> {

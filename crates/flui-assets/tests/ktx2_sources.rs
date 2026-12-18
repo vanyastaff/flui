@@ -1,12 +1,13 @@
 //! A `KTX 2.0` asset loads through the cache like any encoded image (ADR-0431): read on the IO
-//! lane, decoded on the compute lane, kept at its own size with its blocks for the GPU, and
-//! with the `ktx2-software-decode` feature its `BC7`, `ETC2` and `ASTC 4x4` pixels decoded too.
+//! lane, parsed on the compute lane, kept at its own size as its blocks for the GPU and no
+//! pixels (ADR-0474); with the `ktx2-software-decode` feature its `BC7`, `ETC2` and `ASTC 4x4`
+//! levels decode on the CPU when a reader asks.
 
 use std::sync::Arc;
 use std::task::Poll;
 
 use flui_assets::{ImageCache, ImageCacheConfig, ImageSource};
-use flui_painting::paint::{ImageRequest, Ktx2Format, Ktx2Image};
+use flui_painting::paint::{ImageContent, ImageRequest, Ktx2Format, Ktx2Image};
 use flui_platform::assets::{AssetBundle, AssetFuture, AssetKey, AssetSource};
 
 use crate::image_load::poll;
@@ -77,13 +78,12 @@ fn ktx2_assets_decode_on_the_lanes_at_their_own_size() {
             (4, 4),
             "{name}"
         );
-        assert_eq!(
-            decoded.pixels.ktx2().map(Ktx2Image::format),
-            Some(format),
-            "{name}: the blocks are kept for the GPU"
-        );
+        let ImageContent::Ktx2(ktx2) = decoded.pixels.content() else {
+            panic!("{name}: the image holds its blocks for the GPU, not pixels");
+        };
+        assert_eq!(ktx2.format(), format, "{name}");
         if cfg!(feature = "ktx2-software-decode") {
-            assert_eq!(decoded.pixels.data(), texel.repeat(16), "{name}");
+            assert_eq!(ktx2.decode_level_rgba8(0), Ok(texel.repeat(16)), "{name}");
         }
         assert!(
             cache.get(&source, &ImageRequest::full()).is_some(),
