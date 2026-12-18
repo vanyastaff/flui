@@ -1081,7 +1081,8 @@ and a glyph run is a primitive family of the segment.
   (`a_composed_length_is_held_to_the_lone_filters_rule`). On both paths a kernel the device axes
   do not hold under that map and a chain past 16 steps or 8 nested compositions are refused, a
   layer's as a recording error and a backdrop's as `Error::UnsupportedBackdropFilter`, as is a
-  backdrop target outside RGBA8, BGRA8 and Rgba16Float
+  backdrop target outside RGBA8, BGRA8 and Rgba16Float, and each leaves its layer out of the
+  frame (ADR-0463 §2)
   (`quarter_turn_backdrops_match_baked_axes`,
   `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
   `a_kernel_under_a_shear_is_refused`,

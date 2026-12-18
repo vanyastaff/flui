@@ -87,7 +87,8 @@ pub(crate) fn lower<A: smallvec::Array<Item = ImageFilterPass>>(
   `RecordError`. A backdrop refuses a stated length, a turned kernel, a sampling, the limits
   and a surface format outside RGBA8, BGRA8 and Rgba16Float with
   `UnsupportedBackdropFilter`, and an unrepresentable device length with
-  `GeometryError::Unrepresentable`. Each is decided at recording, before any rect is planned.
+  `GeometryError::Unrepresentable`. Each is decided at recording, before any rect is planned,
+  and leaves its layer out of a frame that otherwise draws (ADR-0463 §2).
 
 ### §2. Where the chain is planned
 

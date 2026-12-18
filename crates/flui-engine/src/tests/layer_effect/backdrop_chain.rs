@@ -118,13 +118,17 @@ pub(super) fn a_blur_after_a_magnifier_blurs_by_the_magnified_sigma(renderer: &H
 }
 
 /// A morphology under a turn has no axis to run along: refused as a blur
-/// under one is, and the renderer draws the next frame.
+/// under one is, which leaves the backdrop out of a frame that otherwise
+/// draws (ADR-0463 §2), pixel for pixel the frame without it.
 pub(super) fn a_backdrop_morphology_under_a_turn_is_refused_like_a_blur(
     renderer: &HeadlessRenderer,
 ) {
     let turned = Matrix4::translation(32.0, 32.0, 0.0)
         * Matrix4::rotation_z(0.3)
         * Matrix4::translation(-32.0, -32.0, 0.0);
+    let mut without = LayerTree::new(Layer::from(TransformLayer::at_rest(turned)));
+    without.push_child(without.root(), bands());
+    let without = capture(renderer, &without);
     for filter in [
         ImageFilter::Dilate { radius: 2.0 },
         ImageFilter::Erode { radius: 2.0 },
@@ -140,20 +144,12 @@ pub(super) fn a_backdrop_morphology_under_a_turn_is_refused_like_a_blur(
                 Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
             )),
         );
+        let left_out = renderer
+            .render_layer_tree(&tree, (SIDE, SIDE))
+            .unwrap_or_else(|error| panic!("{filter:?} under a turn: the frame draws: {error}"));
         assert!(
-            matches!(
-                renderer.render_layer_tree(&tree, (SIDE, SIDE)),
-                Err(crate::Error::UnsupportedBackdropFilter { .. })
-            ),
-            "{filter:?} under a turn"
-        );
-        expect_pixel(
-            &capture(
-                renderer,
-                &LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN)),
-            ),
-            (16, 16),
-            [0, 255, 0, 255],
+            left_out == without,
+            "{filter:?} under a turn is left out, not drawn axis-snapped"
         );
     }
     // A quarter turn keeps the axes, so its morphology runs, along the
@@ -178,8 +174,10 @@ pub(super) fn a_backdrop_morphology_under_a_turn_is_refused_like_a_blur(
 
 /// A chain past its step or nesting limit, and one whose magnified sigma
 /// leaves the finite range, are refused as they lower, before any rect is
-/// planned, and the renderer draws the next frame. The planner's own bound
-/// is `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`.
+/// planned, which leaves the backdrop out of a frame that otherwise draws
+/// (ADR-0463 §2), pixel for pixel the frame without it. The planner's own
+/// bound, which fails the frame, is
+/// `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`.
 pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
     renderer: &HeadlessRenderer,
 ) {
@@ -197,23 +195,14 @@ pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
         },
         ImageFilter::blur(1e10),
     ]);
+    let mut without = LayerTree::new(Layer::from(OffsetLayer::zero()));
+    without.push_child(without.root(), bands());
+    let without = capture(renderer, &without);
     for (case, filter) in [("long", long), ("deep", deep), ("growing", growing)] {
-        assert!(
-            matches!(
-                renderer.render_layer_tree(&as_backdrop(filter), (SIDE, SIDE)),
-                Err(crate::Error::UnsupportedBackdropFilter { .. }
-                    | crate::Error::InvalidGeometry(_))
-            ),
-            "{case} chain"
-        );
-        expect_pixel(
-            &capture(
-                renderer,
-                &LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN)),
-            ),
-            (16, 16),
-            [0, 255, 0, 255],
-        );
+        let left_out = renderer
+            .render_layer_tree(&as_backdrop(filter), (SIDE, SIDE))
+            .unwrap_or_else(|error| panic!("{case} chain: the frame draws: {error}"));
+        assert!(left_out == without, "{case} chain is left out");
     }
     // Sixteen steps in eight nested compositions are within both limits.
     let mut nested = ImageFilter::Compose(vec![identity(); 15]);
