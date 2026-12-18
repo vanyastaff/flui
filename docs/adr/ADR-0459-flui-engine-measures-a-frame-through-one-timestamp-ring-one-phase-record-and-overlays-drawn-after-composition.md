@@ -97,8 +97,9 @@ instead of reporting 0.
 The executor creates a `PhaseClock` (row 1, `web_time::Instant`) before `RasterBackend::render`
 and reads it after, beside `raster_cpu_us`; the frame's code marks each boundary on it, the
 present included. The clock belongs to the frame, not to `FramePainter`, so a lent frame's
-phases never carry into the next report. Until the offscreen path joins the frame sequence (T25),
-`render_slot_at` reports `plan`, `blit` and `present` as `NotRun`.
+phases never carry into the next report. An offscreen slot's frame runs the same sequence with a
+direct plan it is handed, not one `plan_frame` computes, and nothing to blit or present, so it
+reports `plan`, `blit` and `present` as `NotRun`.
 
 At the same seams the engine opens `info`-level spans on `flui.raster`, one per phase and one per
 frame carrying the slot and epoch, so a release build (ADR-0398's `release-max-level-info`) keeps

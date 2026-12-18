@@ -58,7 +58,7 @@ fn draw_tick(context: &mut GpuContext) -> u64 {
 /// `finish_frame`; it is still a draw, and its memory pass runs, so an idle
 /// layer texture ages out over frames that each answer `NoDamage`.
 ///
-/// Red-check: drop the memory pass `GpuContext::draw_window` runs for a frame
+/// Red-check: drop the memory pass `GpuContext::draw_slot` runs for a frame
 /// that did not present, and the texture stays in the pool.
 #[test]
 fn a_window_whose_frames_end_with_no_damage_still_ages_its_entries() {

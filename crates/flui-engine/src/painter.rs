@@ -126,6 +126,11 @@ pub struct FramePainter {
     /// rather than running at each frame's end (ADR-0461).
     memory_pass_deferred: bool,
 
+    /// Whether a frame of the current draw ran its frame-end memory work
+    /// (`end_frame_memory`): a draw that ended before its content still owes
+    /// it, and one whose frame ran it owes nothing more.
+    draw_memory_closed: bool,
+
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
     current_segment: Box<DrawSegment>,
@@ -166,6 +171,46 @@ pub struct FramePainter {
     /// outlives the dispatcher of one pass, and cleared when a frame begins,
     /// so a frame that failed or unwound leaves nothing for the next.
     walk_scopes: Vec<walk_scope::WalkScope>,
+    /// The faults a test armed for the next submissions, lent by the context
+    /// for the frame it draws.
+    #[cfg(test)]
+    submit_faults: SubmitFaults,
+}
+
+/// A fault a test injects into a frame at its submission, after the frame
+/// recorded and encoded its content.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubmitFault {
+    /// The frame panics.
+    Panic,
+    /// The frame fails, as a refused submission does.
+    Error,
+}
+
+/// The submission faults a test armed: the context keeps them between
+/// frames and lends them to the painter for each frame it draws, and only a
+/// submission consumes one, so a frame that ends before it submits leaves
+/// them armed for the next.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SubmitFaults {
+    /// Submissions ahead that panic, met before `fail_next`.
+    pub(crate) panics_ahead: u32,
+    /// Whether the submission after them fails.
+    pub(crate) fail_next: bool,
+}
+
+#[cfg(test)]
+impl SubmitFaults {
+    /// The fault the next submission meets, consumed.
+    pub(crate) fn take(&mut self) -> Option<SubmitFault> {
+        if self.panics_ahead > 0 {
+            self.panics_ahead -= 1;
+            return Some(SubmitFault::Panic);
+        }
+        std::mem::take(&mut self.fail_next).then_some(SubmitFault::Error)
+    }
 }
 
 impl std::fmt::Debug for FramePainter {
@@ -190,7 +235,10 @@ impl FramePainter {
     /// Start a caller-owned frame before recording any drawing commands.
     ///
     /// After success, record draws, encode them with [`Self::render_to_view`],
-    /// submit with `submit_encoder`, then call [`Self::finish_frame`].
+    /// submit the encoder, then call [`Self::finish_frame`]. Inside the crate
+    /// a frame submits through the painter's managed submission
+    /// (`submit_frame_encoder`); a caller outside it submits to the queue
+    /// itself, outside the admission and quota below.
     /// Intermediate flushes and submissions share the same cumulative frame quota.
     /// If encoding or submission fails, discard any unsubmitted encoders and
     /// still finish the frame. A failed begin does not start a frame; do not finish
@@ -448,6 +496,7 @@ impl FramePainter {
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
             memory_pass_deferred: false,
+            draw_memory_closed: false,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             background_clears: Vec::new(),
@@ -457,6 +506,8 @@ impl FramePainter {
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             walk_scopes: Vec::new(),
+            #[cfg(test)]
+            submit_faults: SubmitFaults::default(),
         }
     }
 
@@ -494,6 +545,12 @@ impl FramePainter {
         // A new atlas packs from its first texel: a kept recording names
         // texels of the old one.
         self.recording_cache.advance_epoch();
+    }
+
+    /// The namespace of font blob ids the painter serves now.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn font_source(&self) -> crate::frame::protocol::FontSource {
+        self.font_source
     }
 
     /// Draw the next frames into targets of `format`.
@@ -824,7 +881,8 @@ impl FramePainter {
     ///
     /// This encodes work; it neither submits nor finishes the frame. Begin with
     /// [`Self::begin_frame`] before recording, submit every encoder containing
-    /// prepared draws through `submit_encoder`, then finish with
+    /// prepared draws (inside the crate through the managed
+    /// `submit_frame_encoder`), then finish with
     /// [`Self::finish_frame`]. Multiple flushes may share one encoder. On error,
     /// discard that encoder and finish the frame; do not submit its partial work.
     /// Direct queue submission bypasses the painter's submission admission and
@@ -1384,6 +1442,7 @@ impl FramePainter {
     }
 
     /// Submit the encoder containing this painter's prepared draws.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
@@ -1391,11 +1450,32 @@ impl FramePainter {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
+    /// Lends the painter the submission faults a test armed, for the frame
+    /// it draws next.
+    #[cfg(test)]
+    pub(crate) fn lend_submit_faults(&mut self, faults: SubmitFaults) {
+        self.submit_faults = faults;
+    }
+
+    /// The submission faults the painter's frames have not met, given back.
+    #[cfg(test)]
+    pub(crate) fn take_submit_faults(&mut self) -> SubmitFaults {
+        std::mem::take(&mut self.submit_faults)
+    }
+
     pub(crate) fn submit_frame_encoder(
         &mut self,
         mut encoder: crate::frame::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
+        #[cfg(test)]
+        match self.submit_faults.take() {
+            Some(SubmitFault::Panic) => {
+                panic!("injected panic between a slot's encoding and its submission")
+            }
+            Some(SubmitFault::Error) => return Err(crate::error::Error::Timeout),
+            None => {}
+        }
         self.domain.poll()?;
         self.resources
             .pass_profiler_mut()

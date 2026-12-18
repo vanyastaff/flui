@@ -144,7 +144,7 @@ impl SharedAtlas {
     fn draw(&mut self, window: &mut Window, scene: &Scene, damage: DamageRegion) -> GlyphChurn {
         let before = self.churn();
         window.frame.epoch = window.frame.epoch.next();
-        let answered = self.context.render_window(
+        let answered = self.context.render(
             window.slot,
             window.frame,
             scene,

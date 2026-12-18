@@ -83,7 +83,7 @@ no state beyond the page's recency list.
 The atlas frame counter advances in `GlyphAtlas::end_frame`, which `FramePainter::memory_pass`
 calls once per frame of any slot: a window frame, each pass of a window frame that presents
 twice, an offscreen slot's frame, a headless capture, and a window frame that ends before it
-draws (`GpuContext::draw_window` runs the pass for it). The counter only separates the
+draws (`GpuContext::draw_slot` runs the pass for it). The counter only separates the
 frame being recorded from frames already submitted; no age is measured with it. A slot an earlier
 frame drew can be evicted: its texels are rewritten by `queue.write_texture`, which wgpu runs at
 the next submit, after every submission that read them.
@@ -125,7 +125,7 @@ the next submit, after every submission that read them.
 
 ### Confirmation
 
-- `gpu_context::shared_glyph_atlas_tests` on wgpu's no-op backend, through `GpuContext::render_window`:
+- `gpu_context::shared_glyph_atlas_tests` on wgpu's no-op backend, through the window frames of `RasterBackend::render`:
   - `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`:
     the first frame that needs room grows the page and evicts nothing; with option 2 it evicts.
   - `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`:

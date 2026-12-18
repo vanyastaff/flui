@@ -172,7 +172,7 @@ for the case with no draws, and tests drive ticks without a clock. The cost: the
 second at 120 Hz and four at 30 Hz.
 
 A window frame that ends before its content (no damage, occluded, refused) never reaches
-`FramePainter::finish_frame`; `GpuContext::draw_window` closes its frame's memory for it, so it
+`FramePainter::finish_frame`; `GpuContext::draw_slot` closes its frame's memory for it, so it
 ages the entries as a drawn frame does. A hidden window's frame does not reach the backend at all
 (`Undrawn::Hidden`); the frames other windows draw and the idle release age what it left.
 

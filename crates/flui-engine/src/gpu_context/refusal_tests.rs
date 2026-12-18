@@ -21,7 +21,7 @@ use crate::error::Error;
 use crate::executor::{PresentOutcome, RasterBackend, SlotId};
 use crate::testing::{RefusedCalls, ScriptedAcquire};
 
-fn fault_of<T: std::fmt::Debug>(answered: &crate::error::Result<T>) -> Option<GpuFault> {
+pub(super) fn fault_of<T: std::fmt::Debug>(answered: &crate::error::Result<T>) -> Option<GpuFault> {
     match answered {
         Err(Error::Gpu { fault, .. }) => Some(*fault),
         _ => None,
@@ -30,7 +30,7 @@ fn fault_of<T: std::fmt::Debug>(answered: &crate::error::Result<T>) -> Option<Gp
 
 /// Which of a context's frame paths a row drives.
 #[derive(Clone, Copy, Debug)]
-enum Path {
+pub(super) enum Path {
     Window,
     Offscreen,
 }
@@ -38,19 +38,19 @@ enum Path {
 /// A no-op context with a window slot and an offscreen slot of 32 by 32,
 /// each of which drew one frame of one external texture: the painter is
 /// back and the presentation blitter holds its pipelines.
-struct Rig {
-    context: GpuContext,
-    window: SlotId,
-    offscreen: SlotId,
+pub(super) struct Rig {
+    pub(super) context: GpuContext,
+    pub(super) window: SlotId,
+    pub(super) offscreen: SlotId,
     refused: RefusedCalls,
     textures: TextureRegistry,
     texture: flui_layer::TextureRegistration,
-    scene: Scene,
+    pub(super) scene: Scene,
     frame: flui_foundation::FrameStamp,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (mut context, window, _shown, refused) =
             noop_context_with_a_scripted_window(ScriptedAcquire::Success);
         // The window's id is a fresh mint's first.
@@ -90,7 +90,7 @@ impl Rig {
         rig
     }
 
-    fn slot(&self, path: Path) -> SlotId {
+    pub(super) fn slot(&self, path: Path) -> SlotId {
         match path {
             Path::Window => self.window,
             Path::Offscreen => self.offscreen,
@@ -98,7 +98,7 @@ impl Rig {
     }
 
     /// Gives both slots a new image of the texture, waiting for the device.
-    fn submit_image(&mut self, shade: u8) {
+    pub(super) fn submit_image(&mut self, shade: u8) {
         self.texture
             .submit_frame(Image::from_rgba8(2, 2, [shade, 0, 0, 255].repeat(4)));
         let updates: TextureUpdates = self.textures.take_updates();
@@ -110,23 +110,47 @@ impl Rig {
         }
     }
 
-    fn frame(&mut self, path: Path) -> crate::error::Result<PresentOutcome> {
+    pub(super) fn frame(&mut self, path: Path) -> crate::error::Result<PresentOutcome> {
+        self.reported_frame(path).0
+    }
+
+    /// A frame on `path`: what it answered, and the counters it left for the
+    /// executor.
+    pub(super) fn reported_frame(
+        &mut self,
+        path: Path,
+    ) -> (
+        crate::error::Result<PresentOutcome>,
+        Option<crate::frame::protocol::RasterCounters>,
+    ) {
+        self.damaged_frame(path, DamageRegion::Full(FullReason::FirstFrame))
+    }
+
+    /// A frame on `path` that owes `damage`: what it answered, and the
+    /// counters it left for the executor.
+    pub(super) fn damaged_frame(
+        &mut self,
+        path: Path,
+        damage: DamageRegion,
+    ) -> (
+        crate::error::Result<PresentOutcome>,
+        Option<crate::frame::protocol::RasterCounters>,
+    ) {
         self.frame = frame_after(self.frame);
         let slot = self.slot(path);
         let answered = self.context.render(
             slot,
             self.frame,
             &self.scene,
-            DamageRegion::Full(FullReason::FirstFrame),
+            damage,
             flui_layer::TrackTime::REST,
         );
-        let _counters = self.context.take_last_counters(slot);
-        answered
+        (answered, self.context.take_last_counters(slot))
     }
 
     /// Whether the slot's textures are on the device, so its next frame
     /// writes no image.
-    fn textures_on_device(&self, path: Path) -> bool {
+    pub(super) fn textures_on_device(&self, path: Path) -> bool {
         let kept = self
             .context
             .slots
@@ -151,7 +175,7 @@ impl Rig {
     }
 
     /// Runs a frame on `path` that unwinds, and answers its panic's text.
-    fn unwound_frame(&mut self, path: Path) -> String {
+    pub(super) fn unwound_frame(&mut self, path: Path) -> String {
         let mut unwound = FirstPanic::new();
         let returned = unwound.contain(|| self.frame(path));
         assert!(returned.is_none(), "the frame unwound: {returned:?}");
@@ -162,14 +186,13 @@ impl Rig {
     }
 }
 
-/// An upload wgpu refuses fails its frame with the refusal: the window
-/// slot's uploads run under an error window of their own, before the frame
-/// protocol opens the frame's, and the offscreen slot's under the frame's.
-/// The slot's textures leave the device and the next frame uploads them
-/// again.
+/// An upload wgpu refuses fails its frame with the refusal: a slot's
+/// uploads run under an error window of their own, before the frame
+/// protocol opens the frame's, on either kind of slot. The slot's textures
+/// leave the device and the next frame uploads them again.
 ///
 /// Red-check: put `prepare_textures` ahead of the window `open` in
-/// `GpuContext::prepare_window_frame` and the window row presents.
+/// `GpuContext::prepare_frame` and both rows present.
 #[test]
 fn an_upload_the_device_refuses_fails_its_frame_on_each_path() {
     let mut rig = Rig::new();
@@ -203,9 +226,8 @@ fn an_upload_the_device_refuses_fails_its_frame_on_each_path() {
 /// an upload can: a window frame's setup runs under the same error window
 /// as its uploads, so the frame fails with the refusal before it draws.
 ///
-/// Red-check: take the painter in `GpuContext::draw_window` after
-/// `prepare_window_frame` returns, outside its window, and the frame
-/// presents.
+/// Red-check: take the painter in `GpuContext::draw_slot` after
+/// `prepare_frame` returns, outside its window, and the frame presents.
 #[test]
 fn a_painter_setup_the_device_refuses_fails_the_window_frame() {
     let mut rig = Rig::new();
@@ -344,7 +366,7 @@ fn an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit() {
 /// panicked first, that panic is the one resumed.
 ///
 /// Red-check: resume `caught` in place of `GpuContext::resume_refused` in
-/// `draw_window` or `render_slot_at` and that path's row takes no fault.
+/// `draw_slot` and the rows whose frame returned its fault take none.
 #[test]
 fn a_fault_read_before_a_panic_in_its_cleanup_is_kept() {
     const CLEANUP: &str = "injected panic dropping a torn painter";
@@ -353,6 +375,7 @@ fn a_fault_read_before_a_panic_in_its_cleanup_is_kept() {
     for (path, frame_panics, first) in [
         (Path::Window, false, CLEANUP),
         (Path::Offscreen, false, CLEANUP),
+        (Path::Window, true, FRAME),
         (Path::Offscreen, true, FRAME),
     ] {
         rig.context.fault_next_frame(GpuFault::Validation);
@@ -376,8 +399,8 @@ fn a_fault_read_before_a_panic_in_its_cleanup_is_kept() {
 /// textures go, and its fault stays for the executor, on each path.
 ///
 /// Red-check: drop `after_unwound_fault` from the unwound branch of
-/// `GpuContext::prepare_window_frame` or of `render_slot_at` and that path's
-/// textures stay on the device.
+/// `GpuContext::prepare_frame` and the textures of both paths stay on the
+/// device.
 #[test]
 fn an_upload_that_panics_after_its_refusal_lets_the_textures_go() {
     let mut rig = Rig::new();
@@ -403,7 +426,7 @@ fn an_upload_that_panics_after_its_refusal_lets_the_textures_go() {
 /// is unchanged, repaints the whole window with a new painter.
 ///
 /// Red-check: put the painter back after `Error::Gpu` in
-/// `GpuContext::draw_window` and it keeps its recordings; present after the
+/// `GpuContext::draw_slot` and it keeps its recordings; present after the
 /// fault in `WindowSlot::present` and the window announces the frame.
 #[test]
 fn a_faulted_window_frame_is_neither_presented_nor_committed() {

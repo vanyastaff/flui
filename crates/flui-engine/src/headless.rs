@@ -217,7 +217,7 @@ impl HeadlessRenderer {
     /// when the readback's copy does not finish in time; otherwise [`Error`]
     /// when the render pass fails.
     pub fn render_scene(&self, scene: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(scene.version(), size)
+        self.render_content(scene, size)
     }
 
     /// [`render_scene`](Self::render_scene) for a tree the caller keeps, made
@@ -226,7 +226,10 @@ impl HeadlessRenderer {
     /// # Errors
     /// As [`render_scene`](Self::render_scene).
     pub fn render_layer_tree(&self, tree: &LayerTree, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(&flui_layer::SceneVersion::from_tree(tree), size)
+        self.render_content(
+            &flui_layer::Scene::from_version(flui_layer::SceneVersion::from_tree(tree)),
+            size,
+        )
     }
 
     /// The adapter this renderer draws on, as wgpu reports it: its name and
@@ -361,12 +364,7 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, wgpu::TextureFormat::Rgba16Float)?;
                 *hdr_slot.insert(id)
             };
-            context.render_slot(
-                slot,
-                scene.version(),
-                crate::record::cache::CachePolicy::Enabled,
-                None,
-            )?;
+            context.render_slot(slot, scene)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
             for px in raw.as_chunks::<8>().0 {
@@ -385,11 +383,7 @@ impl HeadlessRenderer {
         Ok(pixels)
     }
 
-    fn render_content(
-        &self,
-        content: &flui_layer::SceneVersion,
-        size: (u32, u32),
-    ) -> Result<Vec<u8>> {
+    fn render_content(&self, content: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -411,12 +405,7 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
-            context.render_slot(
-                slot,
-                content,
-                crate::record::cache::CachePolicy::Enabled,
-                None,
-            )?;
+            context.render_slot(slot, content)?;
             context.read_slot(slot)
         })();
         // A capture is synchronous, so it returns once its work has retired,
@@ -993,7 +982,7 @@ impl RetainedCapture {
         let result =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
         self.frame.end_unmanaged();
-        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Lent, &result);
         result
     }
 
@@ -1011,7 +1000,7 @@ impl RetainedCapture {
             reset_fonts,
         );
         self.frame.end_unmanaged();
-        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Lent, &result);
         result
     }
 
@@ -1026,10 +1015,7 @@ impl RetainedCapture {
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
         );
-        self.report_frame(
-            crate::frame::painter_reports::WindowFrame::Managed,
-            &rendered,
-        );
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Managed, &rendered);
         rendered
     }
 
@@ -1047,12 +1033,12 @@ impl RetainedCapture {
         self.render_frame_inner(scene)
     }
 
-    /// The report of the frame just run, decided as `GpuContext::draw_window`
-    /// decides a window frame's (`WindowReport::of`); a frame that failed, a
+    /// The report of the frame just run, decided as `GpuContext::draw_slot`
+    /// decides a slot's (`SlotReport::of`); a frame that failed, a
     /// withheld report included, shows zero.
     fn report_frame(
         &mut self,
-        drawn: crate::frame::painter_reports::WindowFrame,
+        drawn: crate::frame::painter_reports::SlotFrame,
         rendered: &Result<crate::executor::PresentOutcome, Error>,
     ) {
         let counters = self.frame.counters();
@@ -1060,7 +1046,7 @@ impl RetainedCapture {
             .as_ref()
             .ok()
             .and_then(|&outcome| {
-                let decided = crate::frame::painter_reports::WindowReport::of(
+                let decided = crate::frame::painter_reports::SlotReport::of(
                     drawn,
                     outcome,
                     counters.as_ref(),
@@ -1318,10 +1304,7 @@ impl RetainedCapture {
     ) -> Result<crate::executor::PresentOutcome, Error> {
         let rendered =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
-        self.report_frame(
-            crate::frame::painter_reports::WindowFrame::Managed,
-            &rendered,
-        );
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Managed, &rendered);
         rendered
     }
 
