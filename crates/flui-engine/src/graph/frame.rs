@@ -24,10 +24,10 @@ use super::{
 };
 use crate::{
     filters::blur::BlurTerminal,
-    painter::{BackdropGeometry, BackdropPlan},
+    painter::backdrop,
     pixel_space::AttachmentOrigin,
     record::command_ir::{
-        AdvancedShapeOp, BackdropOp, DrawItem, FilterOp, ImageFilterPass, LayerFilter,
+        AdvancedShapeOp, BackdropOp, DrawItem, FilterFrame, FilterOp, ImageFilterPass, LayerFilter,
         LayerFilterChain, PathShadowOp, PendingOpacityLayer,
     },
     replay::{GpuReplay, path_shadow::ShadowTile},
@@ -463,7 +463,7 @@ impl FrameGraphBuilder<'_> {
     /// replay refuses or skips before its capture point declares nothing.
     fn backdrop(&mut self, op: &mut BackdropOp, context: LowerContext) {
         op.stage = None;
-        let Ok(BackdropPlan::Planned(geometry)) = BackdropGeometry::plan(
+        let Ok(backdrop::Plan::Planned(geometry)) = backdrop::Geometry::plan(
             op,
             context.origin,
             context.size,
@@ -808,6 +808,83 @@ pub(crate) fn pass_target_sizes(
             smallvec::smallvec![next_dim]
         }
     }
+}
+
+/// What a filter chain's steps ask of a frame: the one model a layer
+/// filter's admission and a backdrop's charge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChainCost {
+    /// Texture fetches.
+    pub(crate) work: usize,
+    /// Render passes.
+    pub(crate) subpasses: usize,
+    /// Texels of the largest set of targets one step writes
+    /// ([`pass_target_sizes`]): the graph aliases a step's targets onto the
+    /// slots an earlier step released, so the steps' sets do not add up.
+    pub(crate) targets: usize,
+}
+
+/// The cost of `steps`, each a pass with the frame it reads, the frame it
+/// writes and the resolution a blur's last pass writes. The match has no `_`
+/// arm: a new pass kind fails to compile until it has a cost.
+pub(crate) fn chain_cost<'a>(
+    steps: impl IntoIterator<Item = (&'a ImageFilterPass, FilterFrame, FilterFrame, BlurTerminal)>,
+) -> crate::error::Result<ChainCost> {
+    let overflow = || crate::error::Error::PreparedResourceOverflow;
+    let area = |(width, height): (u32, u32)| {
+        (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(overflow)
+    };
+    let mut total = ChainCost::default();
+    for (pass, input, output, terminal) in steps {
+        let read = area(input.dim)?;
+        let written = area(output.dim)?;
+        let (rx, ry) = pass.support_radius()?;
+        let (work, subpasses) = match pass {
+            ImageFilterPass::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => crate::filters::blur::blur_sampling_work_with_terminal(
+                *sigma_x, *sigma_y, *tile_mode, input.dim, terminal,
+            )
+            .ok_or_else(overflow)?,
+            ImageFilterPass::Morph { .. } => {
+                let taps = (rx as usize)
+                    .checked_add(ry as usize)
+                    .and_then(|radii| radii.checked_mul(2))
+                    .and_then(|taps| taps.checked_add(2))
+                    .ok_or_else(overflow)?;
+                (read.checked_mul(taps).ok_or_else(overflow)?, 2)
+            }
+            ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (read, 1),
+            ImageFilterPass::Resample { filter, .. } => {
+                (written.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
+            }
+            ImageFilterPass::Projective(projective) => (
+                written
+                    .checked_mul(projective.filter.taps())
+                    .ok_or_else(overflow)?,
+                1,
+            ),
+            ImageFilterPass::Identity => (0, 0),
+        };
+        let targets = pass_target_sizes(pass, input.dim, output.dim, terminal)
+            .into_iter()
+            .try_fold(0_usize, |sum, size| {
+                sum.checked_add(area(size)?).ok_or_else(overflow)
+            })?;
+        total = ChainCost {
+            work: total.work.checked_add(work).ok_or_else(overflow)?,
+            subpasses: total
+                .subpasses
+                .checked_add(subpasses)
+                .ok_or_else(overflow)?,
+            targets: total.targets.max(targets),
+        };
+    }
+    Ok(total)
 }
 
 /// Bytes of the transient textures a compiled graph declares, each in its own

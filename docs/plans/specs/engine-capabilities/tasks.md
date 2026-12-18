@@ -45,7 +45,7 @@
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
-| T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `lower_filter_chain`, `BackdropGeometry::plan` по цепочке, `apply_chain_step`, `pass_target_sizes`; проверка в разделе задачи | T29 |
+| T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `filter_chain::lower`, `backdrop::Geometry::plan` по цепочке, `chain::apply`, `pass_target_sizes`, `chain_cost`; проверка в разделе задачи | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
@@ -723,7 +723,7 @@
 
 ### T16. Цепочка фильтров фона
 
-- **Что:** код ADR-0468: фон принимает любой `ImageFilter` слоя; `BackdropGeometry::plan` при
+- **Что:** код ADR-0468: фон принимает любой `ImageFilter` слоя; `backdrop::Geometry::plan` при
   понижении и воспроизведении идёт по цепочке назад через `required_input` каждого шага и режет
   по `min(viewport, backing)`, копия одна; каждый шаг есть стадия `Filter`; шаг `Transform` меняет
   отображение следующих шагов на фоне и в `flatten_compose`; `BackdropEffect`, `blur_effect` и
@@ -767,22 +767,33 @@
     → `a_backdrop_chain_records_one_copy` (счёт копий `GpuWork`).
 - **Проверка:** раздел Confirmation ADR-0468; фильтр с отрицательными лепестками держит альфу в
   0..=1; золотой кадр каждого нового варианта (тест T15).
-- **Сделано:** `record::filter_chain::lower_filter_chain` понижает цепочку для слоя и фона
-  (`flatten_compose`, `BackdropEffect`, `blur_effect`, `resample_effect` удалены); у морфологии
+- **Сделано:** `record::filter_chain::lower` понижает цепочку для слоя и фона
+  (`flatten_compose`, `BackdropEffect`, `blur_effect`, `resample_effect` удалены), длину шага
+  проверяет `filter_chain::stated_length`, правило одиночного фильтра слоя; у морфологии
   радиус по осям (`ImageFilterPass::Morph { radius: [f32; 2] }`); `painter/backdrop/plan.rs`
-  планирует копию и кадры шагов; `filters::chain::apply_chain_step` и
-  `graph::frame::pass_target_sizes` общие у слоя и фона; замыкание повреждения `flui-layer`
-  (`backdrop_reach`, `footprint`, `device_spread`) берёт длины после шагов `Transform`.
+  планирует копию и кадры шагов; `filters::chain::apply`, `graph::frame::pass_target_sizes` и
+  `graph::frame::chain_cost` общие у слоя и фона; замыкание повреждения `flui-layer`
+  (`backdrop_reach`, `footprint`, `device_spread`) берёт длины после шагов `Transform`, у
+  размытия и у морфологии.
   Тесты: `a_backdrop_chain_equals_the_layer_chain`, `a_backdrop_chain_records_one_copy`,
   `a_backdrop_chain_matches_its_f64_oracle` (тождество, `scale(2, 0.5)`, поворот с равным
-  масштабом; матрица с отрицательными лепестками, альфа зажата в 0..=1 с обеих сторон),
+  масштабом, морфология с неравными радиусами под `scale(2, 0.5)` и под четвертью оборота
+  `scale(3, 1)`; матрица с отрицательными лепестками, альфа зажата в 0..=1 с обеих сторон),
+  `moving_steps_draw_on_the_backdrop_as_on_the_layer`,
+  `a_flooding_step_after_an_empty_transform_still_draws`,
+  `a_backdrop_chain_reduces_only_its_last_blur`,
+  `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
   `a_blur_after_a_magnifier_blurs_by_the_magnified_sigma` (оба пути),
   `compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path`,
+  `transform_steps_compose_lengths_in_their_order`,
   `a_kernel_takes_each_axis_of_its_lengths_map`,
+  `a_kernel_after_a_magnifier_spreads_by_the_magnified_lengths` (`flui-layer`),
   `a_blur_after_a_rotating_transform_step_is_refused_not_axis_snapped`,
-  `a_morphology_under_a_turn_is_refused_like_a_blur`,
+  `a_morphology_under_a_turn_is_refused_like_a_blur`, `a_kernel_under_a_shear_is_refused`,
   `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
   `a_chain_past_its_bounds_or_with_a_nonfinite_length_is_refused`,
+  `a_composed_length_is_held_to_the_lone_filters_rule`,
+  `a_device_length_packing_loses_is_refused`,
   `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`,
   `backdrop_resize_attachment_coordinates` (лишняя цепочка `Compose(Matrix, Blur)`),
   `competing_effect_errors_and_limits_recover` (неконечная сигма),

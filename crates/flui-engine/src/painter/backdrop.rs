@@ -14,24 +14,21 @@ use super::FramePainter;
 use crate::{
     device::domain::PreparedCost,
     error::{Error, Result},
-    filters::{
-        blur::blur_ends_reduced,
-        chain::{ChainGpu, ChainStep, apply_chain_step},
-    },
+    filters::{blur::blur_ends_reduced, chain},
     frame::RenderTarget,
     graph::{PassTarget, frame::pass_target_sizes},
     pipelines::set::PipelineSet,
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
-    record::filter_chain::{ChainRefusal, lower_filter_chain},
+    record::filter_chain,
     replay::GpuReplay,
     resources::GpuResources,
 };
 
 mod plan;
 
-pub(crate) use plan::{BackdropDraw, BackdropGeometry, BackdropPlan};
+pub(crate) use plan::{Draw, Geometry, Plan};
 
 impl FramePainter {
     /// Record a backdrop read at this position, before recording its children.
@@ -97,8 +94,8 @@ impl FramePainter {
         // step reads is planned at lowering and replay, against the backing.
         let lengths = glam::DMat2::from_cols_array(&[matrix[0], matrix[1], matrix[4], matrix[5]]);
         let mut steps: SmallVec<[ImageFilterPass; 1]> = SmallVec::new();
-        lower_filter_chain(filter, lengths, &matrix, &mut steps)
-            .map_err(ChainRefusal::into_backdrop_error)?;
+        filter_chain::lower(filter, lengths, &matrix, &mut steps)
+            .map_err(filter_chain::Refusal::into_backdrop_error)?;
         for step in &steps {
             step.support_radius()?;
         }
@@ -174,7 +171,7 @@ pub(crate) fn backdrop_backing(
     Ok(backing)
 }
 
-impl BackdropDraw {
+impl Draw {
     /// The sizes of the textures each step of `chain` writes after the copy,
     /// in order; the composite reads the last, or the copy when no step
     /// writes.
@@ -210,7 +207,7 @@ impl GpuReplay {
         target: RenderTarget<'_>,
     ) -> Result<()> {
         let backing = backdrop_backing(target, surface_format);
-        let geometry = match BackdropGeometry::plan(
+        let geometry = match Geometry::plan(
             op,
             self.attachment_origin,
             viewport_size,
@@ -220,9 +217,9 @@ impl GpuReplay {
                 .map(|texture| (texture.width(), texture.height())),
             device.limits().max_texture_dimension_2d,
         )? {
-            BackdropPlan::Skip => return Ok(()),
-            BackdropPlan::Unbacked => return backing.map(|_| ()),
-            BackdropPlan::Planned(geometry) => geometry,
+            Plan::Skip => return Ok(()),
+            Plan::Unbacked => return backing.map(|_| ()),
+            Plan::Planned(geometry) => geometry,
         };
         let backing = backing?;
         let attachment_size = (backing.width(), backing.height());
@@ -249,14 +246,16 @@ impl GpuReplay {
         };
         Self::admit_backdrop(op, &draw, surface_format, resources)?;
 
-        let (left, top) = draw.read_origin;
-        let pad = draw.pad(self.attachment_origin);
+        let pad = draw
+            .read
+            .map(|read| read.pad(draw.copy, self.attachment_origin));
         let steps =
             steps.expect("BUG: the frame lowering declares the copy of a backdrop that writes");
         let source = resources.frame_graph().target(steps.copy);
-        if pad.iter().any(|&texels| texels > 0) {
-            // The halo outside the copied rect reads transparent: the copy's
-            // first write clears it before the copy fills the rest.
+        if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
+            // The halo outside the copied rect reads transparent, and all of
+            // a copy that reads nothing: the copy's first write clears it
+            // before the copy fills the rest.
             let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Backdrop Resample Halo Clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -271,35 +270,37 @@ impl GpuReplay {
                 multiview_mask: None,
             });
         }
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: snapshot
-                    .as_ref()
-                    .map_or(backing, |snapshot| &snapshot.texture),
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: left,
-                    y: top,
-                    z: 0,
+        if let (Some(read), Some(pad)) = (draw.read, pad) {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: snapshot
+                        .as_ref()
+                        .map_or(backing, |snapshot| &snapshot.texture),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: read.origin.0,
+                        y: read.origin.1,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &source.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: pad[0],
-                    y: pad[1],
-                    z: 0,
+                wgpu::TexelCopyTextureInfo {
+                    texture: &source.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: pad[0],
+                        y: pad[1],
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: draw.dimensions.0,
-                height: draw.dimensions.1,
-                depth_or_array_layers: 1,
-            },
-        );
+                wgpu::Extent3d {
+                    width: read.dimensions.0,
+                    height: read.dimensions.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         // Each step reads the texture the one before it wrote, the first the
         // copy, into the targets the lowering declared for it in order.
         let mut current = source;
@@ -315,8 +316,8 @@ impl GpuReplay {
                     .collect()
             };
             next += count;
-            apply_chain_step(
-                ChainStep {
+            chain::apply(
+                chain::Step {
                     pass,
                     source: &current.view,
                     support: step.support,
@@ -325,7 +326,7 @@ impl GpuReplay {
                     targets: &targets,
                     terminal: step.terminal,
                 },
-                ChainGpu {
+                chain::Gpu {
                     pipelines,
                     resources,
                     device,
@@ -395,104 +396,24 @@ impl GpuReplay {
         )
     }
 
-    /// Charges the chain's work and the textures of `draw` to the frame: the
-    /// copy, and what each step writes.
+    /// Charges the chain of `draw` to the frame by the model a layer filter's
+    /// chain is charged by, with the copy held beside its targets.
     fn admit_backdrop(
         op: &BackdropOp,
-        draw: &BackdropDraw,
+        draw: &Draw,
         surface_format: wgpu::TextureFormat,
         resources: &mut GpuResources,
     ) -> Result<()> {
-        let overflow = || Error::PreparedResourceOverflow;
-        let area = |(width, height): (u32, u32)| {
-            (width as usize)
-                .checked_mul(height as usize)
-                .ok_or_else(overflow)
-        };
-        let mut texels = area(draw.copy.dim)?;
-        let mut work = 0_usize;
-        let mut subpasses = 0_usize;
-        for (pass, step) in op.chain.iter().zip(&draw.steps) {
-            let pixels = area(step.input.dim)?;
-            // The work, its passes, and the texels it writes: a kernel's two
-            // passes over its frame, a colour step's one, a resample's frame.
-            let (pass_work, count, written) = match pass {
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => {
-                    let (blur_work, count) =
-                        crate::filters::blur::blur_sampling_work_with_terminal(
-                            *sigma_x,
-                            *sigma_y,
-                            *tile_mode,
-                            step.input.dim,
-                            step.terminal,
-                        )
-                        .ok_or_else(overflow)?;
-                    (
-                        blur_work,
-                        count,
-                        pixels.checked_mul(2).ok_or_else(overflow)?,
-                    )
-                }
-                ImageFilterPass::Morph { .. } => {
-                    let (rx, ry) = pass.support_radius()?;
-                    let taps = (rx as usize)
-                        .checked_add(ry as usize)
-                        .and_then(|radii| radii.checked_mul(2))
-                        .and_then(|taps| taps.checked_add(2))
-                        .ok_or_else(overflow)?;
-                    (
-                        pixels.checked_mul(taps).ok_or_else(overflow)?,
-                        2,
-                        pixels.checked_mul(2).ok_or_else(overflow)?,
-                    )
-                }
-                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pixels, 1, pixels),
-                ImageFilterPass::Resample { filter, .. } => {
-                    let covered = area(step.output.dim)?;
-                    (
-                        covered.checked_mul(filter.taps()).ok_or_else(overflow)?,
-                        1,
-                        covered,
-                    )
-                }
-                ImageFilterPass::Projective(projective) => {
-                    let covered = area(step.output.dim)?;
-                    (
-                        covered
-                            .checked_mul(projective.filter.taps())
-                            .ok_or_else(overflow)?,
-                        1,
-                        covered,
-                    )
-                }
-                ImageFilterPass::Identity => (0, 0, 0),
-            };
-            work = work.checked_add(pass_work).ok_or_else(overflow)?;
-            subpasses = subpasses.checked_add(count).ok_or_else(overflow)?;
-            texels = texels.checked_add(written).ok_or_else(overflow)?;
-        }
-        resources.admit_effect_work(work)?;
-        let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
-        let bytes = texels
-            .checked_mul(bpp)
-            .and_then(|bytes| bytes.checked_add(64))
-            .ok_or_else(overflow)?;
-        // Textures and views, the immutable uniforms, samplers, bindings and
-        // the generated per-pass bind-group layouts.
-        let objects = subpasses
-            .checked_mul(6)
-            .and_then(|objects| objects.checked_add(4))
-            .ok_or_else(overflow)?
-            .max(14);
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: 0,
-            objects,
-        })
+        let cost = crate::graph::frame::chain_cost(
+            op.chain
+                .iter()
+                .zip(&draw.steps)
+                .map(|(pass, step)| (pass, step.input, step.output, step.terminal)),
+        )?;
+        let copy = (draw.copy.dim.0 as usize)
+            .checked_mul(draw.copy.dim.1 as usize)
+            .ok_or(Error::PreparedResourceOverflow)?;
+        resources.admit_filter_chain(cost, surface_format, copy)
     }
 }
 

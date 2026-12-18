@@ -187,19 +187,8 @@ pub(crate) fn blur_ends_reduced(
 /// across `1/4^l` mip targets (`O(pixels)` fetches independent of `sigma`);
 /// a Gaussian executes `2r + 1` fetches per pixel and axis at the resolution
 /// it runs at, at most [`MAX_BLUR_RADIUS`](flui_painting::paint::MAX_BLUR_RADIUS) for `r`, and one fetch per pixel
-/// of each halving and of the upsampling.
-#[must_use]
-pub(crate) fn blur_sampling_work(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-) -> Option<(usize, usize)> {
-    blur_sampling_work_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, BlurTerminal::FullRes)
-}
-
-/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur_with_terminal`]
-/// over `fb_dim`, or `None` on arithmetic overflow.
+/// of each halving and of the upsampling, the last at the resolution
+/// `terminal` names.
 #[must_use]
 pub(crate) fn blur_sampling_work_with_terminal(
     sigma_x: f32,

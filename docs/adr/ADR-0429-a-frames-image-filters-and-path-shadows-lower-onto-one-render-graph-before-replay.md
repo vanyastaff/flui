@@ -85,7 +85,7 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
 A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer or advanced shape
 whose bounds miss the attachment, declare nothing, since replay refuses or skips them before it
-reads a stage. A backdrop's sizes and its capture point come from `BackdropGeometry::plan`, which
+reads a stage. A backdrop's sizes and its capture point come from `backdrop::Geometry::plan`, which
 the lowering and `replay_backdrop` both call; a read the plan skips or refuses declares nothing.
 Group snapshots are keyed by group and region pass and scoped to the attachment being lowered, as
 replay scopes them: a group inside a layer captures the layer's content afresh.

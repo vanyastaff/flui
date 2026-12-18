@@ -1072,9 +1072,11 @@ Six limits of `flui-engine`, each stated where the code holds it:
 - a clip mask is not reused across frames: each takes a layer-pool texture and is resolved again by the frame that draws under its clip, and no atlas packs them. The device domain's prepared-resource budget bounds them: a mask's bytes are admitted before it is made and held until the GPU has run the submission that drew it, and a mask over the budget fails the frame with `PreparedResourceLimit`;
 - no cap covers the engine's whole memory: `DrawItem` metadata is admitted by no budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
-- a blur under a non-uniform affine transform is not directional, so a backdrop kernel the
-  device axes do not hold under its transform is refused (ADR-0468 §1, until ADR-0447 §5's
-  bounding kernel is built), and a filter's foreground input is not read outside the viewport;
+- a blur under a non-uniform affine transform is not directional, so a kernel the device axes do
+  not hold under its lengths map is refused: a backdrop's under its transform, and on both paths
+  one after a turning or shearing `Transform` step of a `Compose` (ADR-0468 §1, until ADR-0447
+  §5's bounding kernel is built), and a filter's foreground input is not read outside the
+  viewport;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
 ### Image sampling limits ADR-0457 leaves

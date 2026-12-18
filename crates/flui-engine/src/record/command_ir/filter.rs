@@ -203,7 +203,7 @@ pub(crate) enum ImageFilterSpec {
     /// 1D or 3D RGBA8 color lookup table filter.
     Lut(flui_painting::paint::ColorLut),
     /// A pre-flattened ordered chain of [`ImageFilterPass`]es produced by
-    /// `record::filter_chain::lower_filter_chain` for `ImageFilter::Compose`
+    /// `record::filter_chain::lower` for `ImageFilter::Compose`
     /// and `ImageFilter::Transform`.
     ///
     /// The passes are already in execution order (index 0 = innermost = applied
@@ -237,9 +237,10 @@ impl ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires a match arm in `apply_chain_step`
-/// (`filters/chain.rs`) and in `pass_target_sizes` (`graph/frame.rs`), which
-/// declares its targets; neither has a `_` arm.
+/// Adding a new variant requires a match arm in `filters::chain::apply`,
+/// which encodes it, and in `pass_target_sizes` and `chain_cost`
+/// (`graph/frame.rs`), which declare its targets and charge it; none has a
+/// `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Passthrough: render the input segment and copy it through unchanged.
@@ -247,7 +248,7 @@ pub(crate) enum ImageFilterPass {
     /// Exercises the `DrawItem::Filter` seam end-to-end with zero filter math
     /// and grows `FilterOp::output_support` by 0 pixels.
     // Its only producer is the debug-only overflow indicator inside a
-    // filter chain (`record::filter_chain::lower_filter_chain`).
+    // filter chain (`record::filter_chain::lower`).
     #[cfg_attr(
         not(debug_assertions),
         expect(
@@ -312,7 +313,7 @@ pub(crate) enum ImageFilterPass {
     /// A standalone `ImageFilter::Matrix`/`ColorAdjust` on a layer (not inside
     /// a `Compose`) still routes to the `LayerFilter::ColorMatrix` seam. A
     /// layer's `Compose` and every backdrop filter produce this variant: the
-    /// lowering at record time (`record::filter_chain::lower_filter_chain`)
+    /// lowering at record time (`record::filter_chain::lower`)
     /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
     /// ordered fold can interleave them with growing passes. Both routes call
     /// `apply_color_matrix` underneath, so the pixel output is identical.

@@ -16,7 +16,7 @@ use super::{ClipFrame, LayerDispatcher, clip_is_disabled, validate_image_filter_
 use crate::record::command_ir::{
     GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp,
 };
-use crate::record::filter_chain::lower_filter_chain;
+use crate::record::filter_chain;
 
 // Layer scopes operate on the ambient CTM. Each push and pop flushes the
 // command override before changing a scope, leaving captured command clips
@@ -365,7 +365,7 @@ impl LayerDispatcher<'_> {
                 // its base lengths map is the identity.
                 let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
                 if let Err(refusal) =
-                    lower_filter_chain(filter, glam::DMat2::IDENTITY, &matrix, &mut passes)
+                    filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes)
                 {
                     self.painter
                         .reject_image_filter(refusal.into_record_error());
@@ -392,7 +392,7 @@ impl LayerDispatcher<'_> {
             }
             ImageFilter::Transform { .. } => {
                 let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-                match lower_filter_chain(filter, glam::DMat2::IDENTITY, &matrix, &mut passes) {
+                match filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes) {
                     Ok(()) => self
                         .painter
                         .save_layer_with_image_filter(ImageFilterSpec::Chain(passes)),

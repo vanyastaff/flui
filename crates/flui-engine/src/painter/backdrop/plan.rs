@@ -1,7 +1,7 @@
 //! Where a backdrop read copies and what each step of its filter chain reads
 //! and writes, decided against the attachment's live backing (ADR-0468 §2).
 //!
-//! The frame lowering and replay both call [`BackdropGeometry::plan`], so the
+//! The frame lowering and replay both call [`Geometry::plan`], so the
 //! textures the one declares are the ones the other encodes into (ADR-0429).
 //! Recording does not know the backing, which can lag the viewport while a
 //! surface resizes, so no read rect is planned before them.
@@ -17,45 +17,45 @@ use crate::{
 };
 
 /// What a backdrop read does on its attachment.
-pub(crate) enum BackdropPlan {
+pub(crate) enum Plan {
     /// The read writes nothing and captures no group snapshot.
     Skip,
     /// The read would write pixels, but its attachment cannot back a copy.
     Unbacked,
     /// The read captures its group's snapshot, and writes when `draw` is set.
-    Planned(BackdropGeometry),
+    Planned(Geometry),
 }
 
 /// Where a backdrop read captures and writes, in texels of its attachment.
 #[derive(Clone, Debug)]
-pub(crate) struct BackdropGeometry {
+pub(crate) struct Geometry {
     /// The texels `0..extent` of the attachment a group snapshot holds.
     pub(crate) snapshot_extent: (u32, u32),
     /// What the read writes; `None` when it only captures its group's
     /// snapshot.
-    pub(crate) draw: Option<BackdropDraw>,
+    pub(crate) draw: Option<Draw>,
 }
 
 /// The one copy, the chain's steps and the composite of a backdrop read that
 /// writes pixels.
 #[derive(Clone, Debug)]
-pub(crate) struct BackdropDraw {
+pub(crate) struct Draw {
     /// Device pixels the composite writes.
     pub(crate) output: Rect<f64>,
-    /// The first attachment texel the copy reads.
-    pub(crate) read_origin: (u32, u32),
-    /// Texels the copy reads.
-    pub(crate) dimensions: (u32, u32),
+    /// The attachment texels the copy reads; `None` when the chain's demand
+    /// lies wholly past the readable attachment and a later step fills the
+    /// transparency the copy then holds.
+    pub(crate) read: Option<CopyRead>,
     /// The frame the copy fills, in root pixels: the read, and the
     /// transparent texels a resample reads past the attachment.
     pub(crate) copy: FilterFrame,
     /// One plan per step of the chain, in order.
-    pub(crate) steps: SmallVec<[StepPlan; 1]>,
+    pub(crate) steps: SmallVec<[Step; 1]>,
 }
 
 /// What one step of a backdrop's chain reads and writes, in root pixels.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct StepPlan {
+pub(crate) struct Step {
     /// Where the step's input holds content: a kernel's tile mode addresses
     /// its edge, and a resample reads transparency past it.
     pub(crate) support: Rect<f64>,
@@ -68,23 +68,34 @@ pub(crate) struct StepPlan {
     pub(crate) terminal: BlurTerminal,
 }
 
-impl BackdropDraw {
-    /// Transparent texels the copy keeps past the read: left, top, right,
+/// The attachment texels a backdrop's copy reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CopyRead {
+    /// The first attachment texel read.
+    pub(crate) origin: (u32, u32),
+    /// Texels read, neither of them zero.
+    pub(crate) dimensions: (u32, u32),
+}
+
+impl CopyRead {
+    /// Transparent texels `copy` keeps past the read: left, top, right,
     /// bottom.
-    pub(crate) fn pad(&self, root: AttachmentOrigin) -> [u32; 4] {
-        let read_left = root.x + i64::from(self.read_origin.0);
-        let read_top = root.y + i64::from(self.read_origin.1);
-        let copy_right = self.copy.origin.x + i64::from(self.copy.dim.0);
-        let copy_bottom = self.copy.origin.y + i64::from(self.copy.dim.1);
+    pub(crate) fn pad(&self, copy: FilterFrame, root: AttachmentOrigin) -> [u32; 4] {
+        let read_left = root.x + i64::from(self.origin.0);
+        let read_top = root.y + i64::from(self.origin.1);
+        let copy_right = copy.origin.x + i64::from(copy.dim.0);
+        let copy_bottom = copy.origin.y + i64::from(copy.dim.1);
         [
-            read_left - self.copy.origin.x,
-            read_top - self.copy.origin.y,
+            read_left - copy.origin.x,
+            read_top - copy.origin.y,
             copy_right - (read_left + i64::from(self.dimensions.0)),
             copy_bottom - (read_top + i64::from(self.dimensions.1)),
         ]
         .map(|texels| u32::try_from(texels).expect("BUG: a backdrop's copy frame holds its read"))
     }
+}
 
+impl Draw {
     /// The frame the composite reads: the last step's, or the copy's for an
     /// empty chain.
     pub(crate) fn last_frame(&self) -> FilterFrame {
@@ -92,7 +103,7 @@ impl BackdropDraw {
     }
 }
 
-impl BackdropGeometry {
+impl Geometry {
     /// Plans `op` on an attachment of `viewport_size` at `origin`, whose
     /// texture is `backing` texels (`None` when it cannot back a copy), on a
     /// device whose textures are at most `max_extent` texels on a side.
@@ -102,7 +113,7 @@ impl BackdropGeometry {
         viewport_size: (u32, u32),
         backing: Option<(u32, u32)>,
         max_extent: u32,
-    ) -> Result<BackdropPlan> {
+    ) -> Result<Plan> {
         let (root_x, root_y) = (origin.x as f64, origin.y as f64);
         let viewport = Rect::from_xywh(
             root_x,
@@ -115,11 +126,11 @@ impl BackdropGeometry {
             .intersect(&viewport)
             .filter(|rect| !rect.is_empty())
         else {
-            return Ok(BackdropPlan::Skip);
+            return Ok(Plan::Skip);
         };
         if let Some(bound) = op.clip.chain.root_bounds()? {
             let Some(cropped) = output.intersect(&bound).filter(|rect| !rect.is_empty()) else {
-                return Ok(BackdropPlan::Skip);
+                return Ok(Plan::Skip);
             };
             output = cropped;
         }
@@ -127,19 +138,19 @@ impl BackdropGeometry {
         // that wrote nothing there captures nothing (ADR-0230).
         if let Some(bound) = op.layer_clip_bounds {
             let Some(cropped) = output.intersect(&bound).filter(|rect| !rect.is_empty()) else {
-                return Ok(BackdropPlan::Skip);
+                return Ok(Plan::Skip);
             };
             output = cropped;
         }
         if let Some(scissor) = op.scissor {
             let writes = scissor.bounds();
             let Some(cropped) = output.intersect(&writes).filter(|rect| !rect.is_empty()) else {
-                return Ok(BackdropPlan::Skip);
+                return Ok(Plan::Skip);
             };
             output = cropped;
         }
         let Some(attachment_size) = backing else {
-            return Ok(BackdropPlan::Unbacked);
+            return Ok(Plan::Unbacked);
         };
         // During resize the acquired image can still have the preceding extent.
         // Copy and output use attachment texels; never stretch their correspondence
@@ -162,7 +173,7 @@ impl BackdropGeometry {
             None => Some(attachment),
         })
         .filter(|rect| !rect.is_empty()) else {
-            return Ok(BackdropPlan::Skip);
+            return Ok(Plan::Skip);
         };
         // A grouped filter reads the backdrop its group captured on this
         // surface; the first member that gets here captures the whole
@@ -170,7 +181,7 @@ impl BackdropGeometry {
         // captures where a full one does because the damage closure keeps
         // every member of a group it meets inside one rect (ADR-0230).
         let draw = Self::draw(&op.chain, output, readable, origin, max_extent)?;
-        Ok(BackdropPlan::Planned(Self {
+        Ok(Plan::Planned(Self {
             snapshot_extent,
             draw,
         }))
@@ -192,56 +203,72 @@ impl BackdropGeometry {
         readable: Rect<f64>,
         root: AttachmentOrigin,
         max_extent: u32,
-    ) -> Result<Option<BackdropDraw>> {
+    ) -> Result<Option<Draw>> {
         let Some(output) = output.intersect(&readable).filter(|rect| !rect.is_empty()) else {
             return Ok(None);
         };
         // Output that no step can bring content to shows nothing, and the
         // composite leaves it alone: cut it to what the readable attachment
-        // reaches through the chain.
+        // reaches through the chain. An empty carry is not the end of the
+        // walk, since a later step that fills its demand brings content back.
         let first = demands(chain, output)?;
         let mut shown = readable;
         for (step, demand) in chain.iter().zip(&first[1..]) {
             shown = carried(step, shown, *demand)?;
-            if shown.is_empty() {
-                return Ok(None);
-            }
         }
         let Some(output) = output.intersect(&shown).filter(|rect| !rect.is_empty()) else {
             return Ok(None);
         };
         let demands = demands(chain, output)?;
-        let Some(read) = whole_pixels(demands[0])
+        let (copy, read, mut support) = if let Some(read) = whole_pixels(demands[0])
             .intersect(&readable)
             .filter(|rect| !rect.is_empty())
-        else {
-            return Ok(None);
+        {
+            // A resample that reads the copy takes transparent texels past
+            // the attachment, `ceil(reach)` and at least one, so every tap
+            // of its kernel blends toward transparency rather than repeating
+            // the edge.
+            let pad = chain
+                .iter()
+                .find_map(moved_reach)
+                .map_or(0.0, |reach| reach.ceil().max(1.0));
+            let Some(copy_rect) = whole_pixels(demands[0])
+                .intersect(&read.inflate(pad, pad))
+                .filter(|rect| !rect.is_empty())
+            else {
+                return Ok(None);
+            };
+            let copy = frame_of(copy_rect, max_extent, "backdrop copy dimension")?;
+            let copied = CopyRead {
+                origin: (
+                    texel(read.left() - root.x as f64)?,
+                    texel(read.top() - root.y as f64)?,
+                ),
+                dimensions: (texel(read.width())?, texel(read.height())?),
+            };
+            if copied.dimensions.0 == 0 || copied.dimensions.1 == 0 {
+                return Ok(None);
+            }
+            (copy, Some(copied), read)
+        } else {
+            // The chain reads nothing of the attachment, and a later step
+            // fills the transparency the first one gives: the copy is that
+            // transparency over the first step's demand, one texel when the
+            // first step resamples, since it reads none of it.
+            let demand = whole_pixels(demands[0]);
+            let rect = if chain.first().and_then(moved_reach).is_some() {
+                Rect::from_xywh(demand.left(), demand.top(), 1.0, 1.0)
+            } else {
+                demand
+            };
+            (
+                frame_of(rect, max_extent, "backdrop copy dimension")?,
+                None,
+                Rect::ZERO,
+            )
         };
-        // A resample that reads the copy takes transparent texels past the
-        // attachment, `ceil(reach)` and at least one, so every tap of its
-        // kernel blends toward transparency rather than repeating the edge.
-        let pad = chain
-            .iter()
-            .find_map(moved_reach)
-            .map_or(0.0, |reach| reach.ceil().max(1.0));
-        let Some(copy_rect) = whole_pixels(demands[0])
-            .intersect(&read.inflate(pad, pad))
-            .filter(|rect| !rect.is_empty())
-        else {
-            return Ok(None);
-        };
-        let copy = frame_of(copy_rect, max_extent, "backdrop copy dimension")?;
-        let read_origin = (
-            texel(read.left() - root.x as f64)?,
-            texel(read.top() - root.y as f64)?,
-        );
-        let dimensions = (texel(read.width())?, texel(read.height())?);
-        if dimensions.0 == 0 || dimensions.1 == 0 {
-            return Ok(None);
-        }
         let mut steps = SmallVec::with_capacity(chain.len());
         let mut frame = copy;
-        let mut support = read;
         for (index, step) in chain.iter().enumerate() {
             let demand = demands[index + 1];
             let reached = carried(step, support, demand)?;
@@ -253,7 +280,7 @@ impl BackdropGeometry {
             } else {
                 frame
             };
-            steps.push(StepPlan {
+            steps.push(Step {
                 support,
                 input: frame,
                 output: output_frame,
@@ -271,10 +298,9 @@ impl BackdropGeometry {
             };
             frame = output_frame;
         }
-        Ok(Some(BackdropDraw {
+        Ok(Some(Draw {
             output,
-            read_origin,
-            dimensions,
+            read,
             copy,
             steps,
         }))
@@ -295,10 +321,9 @@ fn demands(chain: &[ImageFilterPass], output: Rect<f64>) -> Result<SmallVec<[Rec
                 .iter()
                 .all(|edge| edge.abs() <= MAX_FRAME_EDGE)
         {
-            return Err(GeometryError::Unrepresentable {
+            return Err(Error::from(GeometryError::Unrepresentable {
                 context: "backdrop filter read",
-            }
-            .into());
+            }));
         }
         demands.push(demand);
     }
@@ -437,10 +462,9 @@ fn texel(value: f64) -> Result<u32> {
         )]
         Ok(value as u32)
     } else {
-        Err(GeometryError::Unrepresentable {
+        Err(Error::from(GeometryError::Unrepresentable {
             context: "backdrop filter frame",
-        }
-        .into())
+        }))
     }
 }
 
@@ -452,10 +476,9 @@ fn frame_of(rect: Rect<f64>, max_extent: u32, resource: &'static str) -> Result<
         .iter()
         .all(|edge| edge.is_finite() && edge.abs() <= MAX_FRAME_EDGE)
     {
-        return Err(GeometryError::Unrepresentable {
+        return Err(Error::from(GeometryError::Unrepresentable {
             context: "backdrop filter frame",
-        }
-        .into());
+        }));
     }
     let dim = (texel(rect.width())?, texel(rect.height())?);
     let longest = dim.0.max(dim.1);

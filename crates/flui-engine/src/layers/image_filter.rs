@@ -13,10 +13,7 @@ use flui_foundation::geometry::Rect;
 
 use crate::{
     error::Result,
-    filters::{
-        blur::BlurTerminal,
-        chain::{ChainGpu, ChainStep, apply_chain_step},
-    },
+    filters::{blur::BlurTerminal, chain},
     frame::RenderTarget,
     graph::PassTarget,
     pipelines::set::PipelineSet,
@@ -208,8 +205,8 @@ impl GpuReplay {
     ///   `texture_size` uniform of blur and morphology is the integer frame
     ///   size.
     ///
-    /// Each pass is encoded by `apply_chain_step`, which a backdrop's chain
-    /// shares.
+    /// Each pass is encoded by `filters::chain::apply`, which a backdrop's
+    /// chain shares.
     fn apply_image_filter_passes(
         op: &FilterOp,
         input: PassTarget,
@@ -236,8 +233,8 @@ impl GpuReplay {
                     .map(|&step| resources.frame_graph().target(step))
                     .collect()
             };
-            apply_chain_step(
-                ChainStep {
+            chain::apply(
+                chain::Step {
                     pass,
                     source: &acc.view,
                     support,
@@ -249,7 +246,7 @@ impl GpuReplay {
                     targets: &targets,
                     terminal: BlurTerminal::FullRes,
                 },
-                ChainGpu {
+                chain::Gpu {
                     pipelines,
                     resources,
                     device,

@@ -22,7 +22,7 @@ use crate::{
 
 /// What one pass of a chain reads and writes.
 #[derive(Clone, Copy)]
-pub(crate) struct ChainStep<'a> {
+pub(crate) struct Step<'a> {
     /// The pass.
     pub(crate) pass: &'a ImageFilterPass,
     /// The texture the pass before it wrote, over `input`.
@@ -42,7 +42,7 @@ pub(crate) struct ChainStep<'a> {
 }
 
 /// The GPU borrows a chain step encodes through.
-pub(crate) struct ChainGpu<'a> {
+pub(crate) struct Gpu<'a> {
     pub(crate) pipelines: &'a PipelineSet,
     pub(crate) resources: &'a mut GpuResources,
     pub(crate) device: &'a Arc<wgpu::Device>,
@@ -52,8 +52,8 @@ pub(crate) struct ChainGpu<'a> {
 
 /// Encodes `step`. The match has no `_` arm: a new pass kind fails to
 /// compile until it has an encoding.
-pub(crate) fn apply_chain_step(step: ChainStep<'_>, gpu: ChainGpu<'_>) {
-    let ChainStep {
+pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) {
+    let Step {
         pass,
         source,
         support,
@@ -62,7 +62,7 @@ pub(crate) fn apply_chain_step(step: ChainStep<'_>, gpu: ChainGpu<'_>) {
         targets,
         terminal,
     } = step;
-    let ChainGpu {
+    let Gpu {
         pipelines,
         resources,
         device,

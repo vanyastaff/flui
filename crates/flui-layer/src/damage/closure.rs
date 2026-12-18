@@ -601,10 +601,13 @@ fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: T
             reach
         }
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
-            if !radius.is_finite() {
+            // The engine maps the box's half side by the lengths per axis and
+            // caps the device radius (ADR-0468 §1).
+            let device = radius.abs() * col_x.max(col_y);
+            if !device.is_finite() {
                 return f64::INFINITY;
             }
-            radius.abs().min(MAX_MORPHOLOGY_RADIUS).ceil()
+            device.min(MAX_MORPHOLOGY_RADIUS).ceil()
         }
         ImageFilter::Compose(filters) => filters
             .iter()
@@ -754,26 +757,42 @@ mod tests {
     #[test]
     fn a_kernel_after_a_magnifier_spreads_by_the_magnified_lengths() {
         let input = Rect::from_ltrb(100.0, 100.0, 140.0, 140.0);
-        let blur = ImageFilter::blur(4.0);
-        let chain = ImageFilter::Compose(vec![
-            ImageFilter::try_magnify(Point::new(120.0, 120.0), 2.0).expect("valid 2x scale"),
-            blur.clone(),
-        ]);
         let doubled = Matrix4::scaling(2.0, 2.0, 1.0);
-        let magnified = device_reach(&blur, &doubled, TiledBlur::FillsTheDemand);
-        let stated = device_reach(&blur, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand);
-        assert!(magnified > stated + 4.0, "{magnified} against {stated}");
-        let shown = footprint(&chain, input, &Matrix4::IDENTITY).expect("a bounded footprint");
-        assert!(
-            shown.right() >= 160.0 + magnified,
-            "the footprint {shown:?} reaches the magnified kernel ({magnified})"
-        );
-        let growth = transform_renderer_growth(&blur, &doubled, TiledBlur::FillsTheDemand);
-        let spread = device_spread(&chain, 0.0);
-        assert!(
-            spread >= growth,
-            "the spread {spread} covers the magnified kernel's growth {growth}"
-        );
+        // The engine draws each kernel by the lengths the 2x magnifier leaves:
+        // a sigma of 8, a box of half side 8.
+        for kernel in [
+            ImageFilter::blur(4.0),
+            ImageFilter::dilate(4.0),
+            ImageFilter::erode(4.0),
+        ] {
+            let chain = ImageFilter::Compose(vec![
+                ImageFilter::try_magnify(Point::new(120.0, 120.0), 2.0).expect("valid 2x scale"),
+                kernel.clone(),
+            ]);
+            let magnified = device_reach(&kernel, &doubled, TiledBlur::FillsTheDemand);
+            let stated = device_reach(&kernel, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand);
+            assert!(
+                magnified > stated + 3.0,
+                "{kernel:?}: {magnified} against {stated}"
+            );
+            let shown = footprint(&chain, input, &Matrix4::IDENTITY).expect("a bounded footprint");
+            assert!(
+                shown.right() >= 160.0 + magnified,
+                "{kernel:?}: the footprint {shown:?} reaches the magnified kernel ({magnified})"
+            );
+            let growth = transform_renderer_growth(&kernel, &doubled, TiledBlur::FillsTheDemand);
+            let unmagnified =
+                transform_renderer_growth(&kernel, &Matrix4::IDENTITY, TiledBlur::FillsTheDemand);
+            assert!(
+                growth >= 2.0 * unmagnified - 1.0,
+                "{kernel:?}: growth {growth} under 2x against {unmagnified}"
+            );
+            let spread = device_spread(&chain, 0.0);
+            assert!(
+                spread >= growth,
+                "{kernel:?}: the spread {spread} covers the magnified kernel's growth {growth}"
+            );
+        }
     }
 
     #[test]

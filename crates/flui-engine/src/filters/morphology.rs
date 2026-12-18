@@ -1,8 +1,9 @@
 //! Separable morphological filter: dilate (per-channel max) or erode (per-channel min).
 //!
-//! The only public entry point is `apply_morphology`, called by
-//! `apply_image_filter_passes` when an `ImageFilterPass::Morph` is in the
-//! pass chain.
+//! The only entry point is `apply_morphology`, which `filters::chain::apply`
+//! calls for an `ImageFilterPass::Morph` step of a layer filter's chain or a
+//! backdrop's. Its radius is per axis: the H pass takes `radius[0]`, the V
+//! pass `radius[1]`.
 //!
 //! ## Two-sub-pass design
 //!

@@ -176,8 +176,10 @@ pub(super) fn a_backdrop_morphology_under_a_turn_is_refused_like_a_blur(
         .expect("a morphology under a quarter turn runs");
 }
 
-/// A chain past its step or nesting limit is refused before any rect is
-/// planned, and the renderer draws the next frame.
+/// A chain past its step or nesting limit, and one whose magnified sigma
+/// leaves the finite range, are refused as they lower, before any rect is
+/// planned, and the renderer draws the next frame. The planner's own bound
+/// is `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`.
 pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
     renderer: &HeadlessRenderer,
 ) {
@@ -222,6 +224,178 @@ pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
     renderer
         .render_layer_tree(&as_backdrop(within), (SIDE, SIDE))
         .expect("a chain within its limits runs");
+}
+
+/// A chain of in-range steps whose composed reads leave the frame range is
+/// refused by the planner with a typed error, where each step alone plans:
+/// a shrink by 1000 reads 64 000 pixels for 64, and two of them 64 000 000,
+/// past the 2^24 a frame's edge may take. The renderer draws the next frame.
+pub(super) fn a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused(
+    renderer: &HeadlessRenderer,
+) {
+    let shrink = || ImageFilter::Transform {
+        transform: ImageTransform::try_new(1e-3, 0.0, 0.0, 1e-3, 0.0, 0.0)
+            .expect("an invertible shrink"),
+        sampling: ImageSampling::Linear,
+    };
+    renderer
+        .render_layer_tree(&as_backdrop(shrink()), (SIDE, SIDE))
+        .expect("one shrink by 1000 plans");
+    let composed = ImageFilter::Compose(vec![shrink(), shrink()]);
+    let refused = renderer.render_layer_tree(&as_backdrop(composed), (SIDE, SIDE));
+    assert!(
+        matches!(
+            refused,
+            Err(crate::Error::InvalidGeometry(
+                crate::error::GeometryError::Unrepresentable {
+                    context: "backdrop filter read"
+                }
+            ))
+        ),
+        "two shrinks by 1000 read past the frame range: {:?}",
+        refused.map(|bytes| bytes.len())
+    );
+    expect_pixel(
+        &capture(
+            renderer,
+            &LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN)),
+        ),
+        (16, 16),
+        [0, 255, 0, 255],
+    );
+}
+
+/// Swapping red and blue commutes with a blur, so a large blur before the
+/// swap draws what it draws after it. The blur is large enough to end at
+/// reduced resolution when it is last; before the swap it must end at full
+/// resolution, since the swap reads its frame texel for texel.
+pub(super) fn a_backdrop_chain_reduces_only_its_last_blur(renderer: &HeadlessRenderer) {
+    let swap = || {
+        ImageFilter::Matrix(ColorMatrix::new([
+            0.0, 0.0, 1.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, 0.0, //
+            1.0, 0.0, 0.0, 0.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0, 0.0,
+        ]))
+    };
+    let sigma = 30.0;
+    assert!(
+        crate::filters::blur::blur_ends_reduced(
+            sigma as f32,
+            sigma as f32,
+            TileMode::Decal,
+            (SIDE, SIDE),
+            crate::filters::blur::BlurTerminal::Reduced,
+        ),
+        "a blur of {sigma} over the surface takes the reduced route"
+    );
+    let last = capture(
+        renderer,
+        &as_backdrop(ImageFilter::Compose(vec![swap(), ImageFilter::blur(sigma)])),
+    );
+    let first = capture(
+        renderer,
+        &as_backdrop(ImageFilter::Compose(vec![ImageFilter::blur(sigma), swap()])),
+    );
+    let plain = capture(renderer, &as_backdrop(ImageFilter::blur(0.0)));
+    dump_named("backdrop-chain-reduced-last", &last);
+    dump_named("backdrop-chain-reduced-first", &first);
+    // The last blur ends reduced and the composite samples it bilinearly,
+    // the first ends at full resolution: the two differ by a few levels.
+    assert!(
+        interior_difference(&first, &last, 0) <= 12,
+        "a large blur before a swap differs from it after: {}",
+        interior_difference(&first, &last, 0)
+    );
+    assert!(
+        interior_difference(&first, &plain, 0) > 40,
+        "the blur changes the backdrop"
+    );
+}
+
+/// Chains with two moving steps, a moving step on each side of a kernel, and
+/// a moving step before a kernel of unequal axes draw on the backdrop what
+/// they draw as a layer filter over the same content.
+pub(super) fn moving_steps_draw_on_the_backdrop_as_on_the_layer(renderer: &HeadlessRenderer) {
+    let magnify = |scale| {
+        ImageFilter::try_magnify(Point::new(32.0, 32.0), scale).expect("a valid magnifier scale")
+    };
+    let cases = [
+        (
+            "two magnifiers",
+            ImageFilter::Compose(vec![magnify(2.0), magnify(1.5), ImageFilter::blur(2.0)]),
+        ),
+        (
+            "a blur between magnifiers",
+            ImageFilter::Compose(vec![magnify(2.0), ImageFilter::blur(2.0), magnify(1.25)]),
+        ),
+        (
+            "an unequal kernel after a magnifier",
+            ImageFilter::Compose(vec![magnify(2.0), ImageFilter::blur_directional(3.0, 0.5)]),
+        ),
+        (
+            "an unequal dilation after a magnifier",
+            ImageFilter::Compose(vec![magnify(1.5), ImageFilter::dilate(2.0)]),
+        ),
+    ];
+    let plain = capture(renderer, &as_backdrop(ImageFilter::blur(0.0)));
+    for (case, chain) in cases {
+        let backdrop = capture(renderer, &as_backdrop(chain.clone()));
+        let layer = capture(renderer, &as_layer(chain));
+        let difference = interior_difference(&backdrop, &layer, 12);
+        assert!(
+            difference <= 3,
+            "{case}: the backdrop chain is {difference} from the layer chain"
+        );
+        assert!(
+            interior_difference(&backdrop, &plain, 12) > 40,
+            "{case}: the chain changes the backdrop"
+        );
+    }
+}
+
+/// A transform step whose source lies wholly past the attachment carries
+/// nothing, and a colour step after it that colours transparency still
+/// draws over the whole output, on the backdrop as on the layer.
+pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &HeadlessRenderer) {
+    let away = || ImageFilter::Transform {
+        transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 1000.0, 1000.0)
+            .expect("an invertible translation"),
+        sampling: ImageSampling::Linear,
+    };
+    // Opaque red over transparency, whatever the input.
+    let flood = ColorMatrix::new([
+        0.0, 0.0, 0.0, 0.0, 1.0, //
+        0.0, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+    // Every channel value maps to opaque red, transparent black included.
+    let red_lut = {
+        let table: [u8; 1024] = std::array::from_fn(|at| [255, 0, 0, 255][at % 4]);
+        flui_painting::paint::ColorLut::try_from_1d_rgba8(table).expect("a 256-entry table")
+    };
+    for (case, step) in [
+        ("matrix", ImageFilter::Matrix(flood)),
+        ("lut", ImageFilter::ColorLut(red_lut)),
+    ] {
+        for (path, scene) in [
+            ("backdrop", as_backdrop as fn(ImageFilter) -> LayerTree),
+            ("layer", as_layer),
+        ] {
+            let drawn = capture(
+                renderer,
+                &scene(ImageFilter::Compose(vec![away(), step.clone()])),
+            );
+            for (x, y) in [(2, 2), (32, 32), (61, 40)] {
+                assert_eq!(
+                    pixel(&drawn, x, y),
+                    [255, 0, 0, 255],
+                    "{case} on the {path} at ({x}, {y})"
+                );
+            }
+        }
+    }
 }
 
 /// The f64 oracle of a backdrop chain over an attachment seeded with
@@ -342,15 +516,57 @@ pub(super) mod oracle {
         out
     }
 
-    /// The seed under the matrix step then a blur of `sigma` device pixels.
-    fn expected(values: &[f32; 20], sigma: (f64, f64)) -> Vec<[u8; 4]> {
-        let colored = matrix_step(&seed(), values);
-        blur_pass(&blur_pass(&colored, sigma.0, 0), sigma.1, 1)
+    /// One dilation pass of half side `radius` device pixels along `axis`:
+    /// the per-channel maximum of the texels `ceil(radius)` either side, with
+    /// transparency past the surface's edges.
+    fn dilate_pass(texels: &[[u8; 4]], radius: f64, axis: usize) -> Vec<[u8; 4]> {
+        let reach = radius.ceil() as i64;
+        let extent = i64::from(EXTENT);
+        let mut out = Vec::with_capacity(texels.len());
+        for y in 0..extent {
+            for x in 0..extent {
+                let mut most = [0_u8; 4];
+                for offset in -reach..=reach {
+                    let (sx, sy) = if axis == 0 {
+                        (x + offset, y)
+                    } else {
+                        (x, y + offset)
+                    };
+                    if (0..extent).contains(&sx) && (0..extent).contains(&sy) {
+                        let texel = texels[(sy * extent + sx) as usize];
+                        most = std::array::from_fn(|channel| most[channel].max(texel[channel]));
+                    }
+                }
+                out.push(most);
+            }
+        }
+        out
     }
 
-    fn render(matrix: Matrix4, filter: &ImageFilter) -> Option<Vec<[u8; 4]>> {
-        let (device, queue) =
-            crate::tests::support::try_test_device_and_queue("backdrop chain oracle")?;
+    /// A device step of the oracle, with its lengths in device pixels.
+    #[derive(Clone, Copy, Debug)]
+    enum Device {
+        Matrix,
+        Blur(f64, f64),
+        Dilate(f64, f64),
+    }
+
+    /// The seed under `steps`, the matrix step taking [`negative_lobes`].
+    fn expected(steps: &[Device]) -> Vec<[u8; 4]> {
+        let values = negative_lobes().values;
+        steps.iter().fold(seed(), |texels, step| match *step {
+            Device::Matrix => matrix_step(&texels, &values),
+            Device::Blur(x, y) => blur_pass(&blur_pass(&texels, x, 0), y, 1),
+            Device::Dilate(x, y) => dilate_pass(&dilate_pass(&texels, x, 0), y, 1),
+        })
+    }
+
+    fn render(
+        device: &Arc<wgpu::Device>,
+        queue: &Arc<wgpu::Queue>,
+        matrix: Matrix4,
+        filter: &ImageFilter,
+    ) -> Vec<[u8; 4]> {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("backdrop chain oracle target"),
             size: wgpu::Extent3d {
@@ -389,8 +605,8 @@ pub(super) mod oracle {
             },
         );
         let mut painter = crate::painter::FramePainter::with_shared_device(
-            Arc::clone(&device),
-            Arc::clone(&queue),
+            Arc::clone(device),
+            Arc::clone(queue),
             wgpu::TextureFormat::Rgba8Unorm,
             (EXTENT, EXTENT),
         );
@@ -407,7 +623,7 @@ pub(super) mod oracle {
             )
             .expect("record the backdrop chain");
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
         painter
             .render(
                 crate::frame::FrameDestination::sampleable(&view, &texture),
@@ -418,9 +634,8 @@ pub(super) mod oracle {
             .submit_encoder(encoder)
             .expect("submit the backdrop chain");
         painter.finish_frame();
-        let bytes =
-            crate::tests::support::readback_bytes(&device, &queue, &texture, EXTENT, EXTENT);
-        Some(bytes.as_chunks::<4>().0.to_vec())
+        let bytes = crate::tests::support::readback_bytes(device, queue, &texture, EXTENT, EXTENT);
+        bytes.as_chunks::<4>().0.to_vec()
     }
 
     #[test]
@@ -432,6 +647,12 @@ pub(super) mod oracle {
                 ImageFilter::blur_directional(sigma_x, sigma_y),
             ])
         };
+        let dilated = |radius| {
+            ImageFilter::Compose(vec![
+                ImageFilter::Matrix(negative_lobes()),
+                ImageFilter::dilate(radius),
+            ])
+        };
         let center = f64::from(EXTENT) / 2.0;
         let about_center = |linear: Matrix4| {
             Matrix4::translation(center, center, 0.0)
@@ -439,14 +660,19 @@ pub(super) mod oracle {
                 * Matrix4::translation(-center, -center, 0.0)
         };
         let cases = [
-            ("identity", Matrix4::IDENTITY, chain(3.0, 1.5), (3.0, 1.5)),
+            (
+                "identity",
+                Matrix4::IDENTITY,
+                chain(3.0, 1.5),
+                [Device::Matrix, Device::Blur(3.0, 1.5)],
+            ),
             // Lengths in the layer's space: 3 across a 2x axis is 6 device
             // pixels, 1.5 across a 0.5x axis is 0.75.
             (
                 "unequal scale",
                 about_center(Matrix4::scaling(2.0, 0.5, 1.0)),
                 chain(3.0, 1.5),
-                (6.0, 0.75),
+                [Device::Matrix, Device::Blur(6.0, 0.75)],
             ),
             // An equal-axis blur under a turn and a 1.5x scale is a blur of
             // 3 device pixels on both axes.
@@ -454,7 +680,26 @@ pub(super) mod oracle {
                 "turned",
                 about_center(Matrix4::rotation_z(0.5) * Matrix4::scaling(1.5, 1.5, 1.0)),
                 chain(2.0, 2.0),
-                (3.0, 3.0),
+                [Device::Matrix, Device::Blur(3.0, 3.0)],
+            ),
+            // A box of half side 2 is 4 device pixels across a 2x axis and
+            // 1 down a 0.5x one.
+            (
+                "unequal scale dilation",
+                about_center(Matrix4::scaling(2.0, 0.5, 1.0)),
+                dilated(2.0),
+                [Device::Matrix, Device::Dilate(4.0, 1.0)],
+            ),
+            // A quarter turn of a (3, 1) scale sends the layer's x axis, 3x,
+            // down the device and its y axis across: half sides 2 and 6.
+            (
+                "quarter-turned dilation",
+                about_center(
+                    Matrix4::rotation_z(std::f64::consts::FRAC_PI_2)
+                        * Matrix4::scaling(3.0, 1.0, 1.0),
+                ),
+                dilated(2.0),
+                [Device::Matrix, Device::Dilate(2.0, 6.0)],
             ),
         ];
         let seeded = matrix_step(&seed(), &values);
@@ -462,11 +707,16 @@ pub(super) mod oracle {
             seeded.iter().any(|texel| texel[3] == 0) && seeded.iter().any(|texel| texel[3] == 255),
             "the matrix's alpha lobe clamps at both ends"
         );
-        for (case, matrix, filter, sigma) in cases {
-            let Some(actual) = render(matrix, &filter) else {
-                return;
-            };
-            let expected = expected(&values, sigma);
+        // Without a device this skips as every readback does, and fails
+        // under `FLUI_REQUIRE_GPU`; with one, every case runs.
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("backdrop chain oracle")
+        else {
+            return;
+        };
+        for (case, matrix, filter, steps) in cases {
+            let actual = render(&device, &queue, matrix, &filter);
+            let expected = expected(&steps);
             let mismatch = actual
                 .iter()
                 .zip(&expected)

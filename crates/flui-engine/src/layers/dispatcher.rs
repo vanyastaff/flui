@@ -280,40 +280,23 @@ fn recorded_clip_op(op: flui_painting::paint::ClipOp) -> crate::record::clip_cha
     }
 }
 
-/// Reject nonfinite and lossy-to-zero parameters before narrowing to GPU values.
+/// Checks the lengths of a lone kernel filter by the rule every leaf of a
+/// lowered chain is held to (`filter_chain::stated_length`); a `Compose` or a
+/// `Transform` is checked as it lowers.
 fn validate_image_filter_parameters(
     filter: &flui_painting::paint::ImageFilter,
 ) -> Result<(), crate::error::GeometryError> {
-    use crate::error::GeometryError;
+    use crate::record::filter_chain::stated_length;
     use flui_painting::paint::ImageFilter;
-    let validate = |value: f64| {
-        if !value.is_finite() {
-            return Err(GeometryError::NonFinite {
-                context: "image filter parameter",
-            });
-        }
-        if value < 0.0 {
-            return Err(GeometryError::InvalidRadius);
-        }
-        if !(value as f32).is_finite() || (value > 0.0 && value as f32 == 0.0) {
-            return Err(GeometryError::Unrepresentable {
-                context: "image filter parameter",
-            });
-        }
-        Ok(())
-    };
     match filter {
         ImageFilter::Blur {
             sigma_x, sigma_y, ..
         } => {
-            validate(*sigma_x)?;
-            validate(*sigma_y)?;
+            stated_length(*sigma_x)?;
+            stated_length(*sigma_y)?;
         }
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => validate(*radius)?,
-        ImageFilter::Compose(filters) => {
-            for filter in filters {
-                validate_image_filter_parameters(filter)?;
-            }
+        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
+            stated_length(*radius)?;
         }
         _ => {}
     }
