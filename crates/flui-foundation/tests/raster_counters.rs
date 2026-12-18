@@ -44,6 +44,8 @@ fn counters(base: u64) -> RasterCounters {
         .draws(base + 16)
         .texture_copies(base + 17)
         .clip_masks(base + 18);
+    counters.ktx2_levels_decoded = base + 19;
+    counters.ktx2_images_refused = base + 20;
     counters
 }
 
@@ -73,6 +75,8 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
         .draws(116 + 16)
         .texture_copies(117 + 17)
         .clip_masks(118 + 18);
+    expected.ktx2_levels_decoded = 119 + 19;
+    expected.ktx2_images_refused = 120 + 20;
     assert_eq!(sum, expected);
 
     // The level is the higher of the two whichever side holds it.
@@ -85,6 +89,12 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     );
     assert_eq!(lower_first.glyph_atlas_occupancy_permille, 109);
     assert_eq!(lower_first.texture_atlas_occupancy_permille, 110);
+
+    // A later report that took no snapshot leaves the earlier one: a fold
+    // never publishes zeros for memory the ledger holds.
+    let mut unmeasured_later = counters(100);
+    unmeasured_later += RasterCounters::default();
+    assert_eq!(unmeasured_later.memory, memory(100));
 }
 
 #[test]
@@ -97,6 +107,8 @@ fn a_sum_saturates_every_count() {
     full.recording_cache_hits = u64::MAX;
     full.recording_cache_evictions = u64::MAX;
     full.pipeline_builds = u32::MAX;
+    full.ktx2_levels_decoded = u64::MAX;
+    full.ktx2_images_refused = u64::MAX;
     full.inbox_wait_us = u64::MAX;
     full.raster_cpu_us = u64::MAX;
     full.gpu = GpuWork::default()
@@ -115,6 +127,8 @@ fn a_sum_saturates_every_count() {
     assert_eq!(sum.recording_cache_hits, u64::MAX);
     assert_eq!(sum.recording_cache_evictions, u64::MAX);
     assert_eq!(sum.pipeline_builds, u32::MAX);
+    assert_eq!(sum.ktx2_levels_decoded, u64::MAX);
+    assert_eq!(sum.ktx2_images_refused, u64::MAX);
     assert_eq!(sum.inbox_wait_us, u64::MAX);
     assert_eq!(sum.raster_cpu_us, u64::MAX);
     assert_eq!(sum.gpu, full.gpu);

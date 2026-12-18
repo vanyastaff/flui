@@ -4148,14 +4148,7 @@ fn trim_evicts_image_textures_by_level() {
         painter.begin_draw();
         let cache = painter.resources.texture_cache_mut();
         for image in [&drawn, &hidden, &icon] {
-            cache
-                .load_from_rgba(
-                    TextureKey::from_image(image),
-                    image.width(),
-                    image.height(),
-                    image.data(),
-                )
-                .expect("texture uploads");
+            cache.load_image(image).expect("texture uploads");
         }
         // The last draw drew `drawn` and the icon, not `hidden`.
         painter.begin_draw();
@@ -4195,9 +4188,7 @@ fn trim_evicts_image_textures_by_level() {
             "{level:?}: the atlas texture is released under critical pressure only"
         );
         if level == MemoryPressureLevel::Critical {
-            cache
-                .load_from_rgba(TextureKey::from_image(&icon), 8, 8, icon.data())
-                .expect("the icon uploads again");
+            cache.load_image(&icon).expect("the icon uploads again");
             assert!(
                 cache.has_atlas_texture(),
                 "the next small atlas image allocates a fresh atlas"

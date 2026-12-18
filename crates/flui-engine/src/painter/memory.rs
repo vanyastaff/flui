@@ -170,6 +170,7 @@ impl FramePainter {
                 let _ = evict_class(ledger, holders, MemoryClass::Cache);
             });
             self.glyph_atlas.reset();
+            self.resources.texture_cache_mut().release_refusals();
             self.segment_pool.clear();
             self.pipelines.reclaim_fragment_programs();
             self.state.clear_clip_pool();

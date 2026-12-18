@@ -7,7 +7,7 @@ use super::{
     },
     DrawBatcher, RecordTarget,
 };
-use crate::resources::texture_cache::{TextureCache, TextureKey};
+use crate::resources::texture_cache::{TextureCache, TextureKey, TextureLoadError};
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::{
     paint::BlendMode,
@@ -209,14 +209,29 @@ struct LoadedImage {
 /// and `None` load a decoded image's one level, so an image never drawn above `Low` pays for
 /// no chain. A `KTX2` image keeps its own levels at every quality, and the sampling below
 /// decides whether they are read.
+///
+/// `None` draws nothing: an image the device cannot hold is logged as `what`
+/// at each draw, and a `KTX2` image the cache refused was warned once, when
+/// the cache stored the refusal.
 fn load_image(
     cache: &mut TextureCache,
     image: &Image,
     paint: Option<&Paint>,
-) -> Result<LoadedImage, String> {
+    what: &str,
+) -> Option<LoadedImage> {
     let quality = paint.map_or(FilterQuality::Low, |paint| paint.filter_quality);
     let mip_chain = matches!(quality, FilterQuality::Medium | FilterQuality::High);
-    let cached = cache.load_image_with_options(image, mip_chain)?;
+    let cached = match cache.load_image_with_options(image, mip_chain) {
+        Ok(cached) => cached,
+        Err(TextureLoadError::Refused(_)) => return None,
+        Err(error) => {
+            tracing::error!(
+                event = "image_load_failed",
+                "Failed to load {what}: {error}"
+            );
+            return None;
+        }
+    };
     // A `KTX2` image carries its own levels whatever the quality, so `Low`
     // reads level zero through the bilinear taps rather than the trilinear
     // sampler, as a decoded image's one level is read.
@@ -227,7 +242,7 @@ fn load_image(
         }
         _ => ImageSampling::Bilinear,
     };
-    Ok(LoadedImage {
+    Some(LoadedImage {
         key: TextureKey::with_options(image, mip_chain),
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         sampling,
@@ -382,16 +397,13 @@ impl DrawBatcher {
         };
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let tint = paint.map_or(Color::WHITE, |paint| paint.color);
-        let LoadedImage {
+        let Some(LoadedImage {
             key,
             atlas,
             sampling,
-        } = match load_image(cache, image, paint) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                tracing::error!("Failed to load image texture: {error}");
-                return;
-            }
+        }) = load_image(cache, image, paint, "image texture")
+        else {
+            return;
         };
         if !mode.is_advanced() {
             if repeat == ImageRepeat::NoRepeat {
@@ -740,16 +752,13 @@ impl DrawBatcher {
         }
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
         let tint = paint.map_or(Color::WHITE, |p| p.color);
-        let LoadedImage {
+        let Some(LoadedImage {
             key,
             atlas,
             sampling,
-        } = match load_image(cache, image, paint) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                tracing::error!("Failed to load slice texture: {error}");
-                return;
-            }
+        }) = load_image(cache, image, paint, "slice texture")
+        else {
+            return;
         };
         let xs = [0.0, centre.left(), centre.right(), f64::from(image.width())];
         let ys = [
@@ -863,16 +872,13 @@ impl DrawBatcher {
         {
             return;
         }
-        let LoadedImage {
+        let Some(LoadedImage {
             key,
             atlas,
             sampling,
-        } = match load_image(cache, image, paint) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                tracing::error!("Failed to load atlas image: {error}");
-                return;
-            }
+        }) = load_image(cache, image, paint, "atlas image")
+        else {
+            return;
         };
         if !mode.is_advanced() && !sprites.is_empty() {
             // Validate all sprite quads before mutating the open segment so an invalid

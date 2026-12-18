@@ -394,6 +394,34 @@ fn an_image_command_names_its_image_by_size_and_pixels() {
     );
 }
 
+/// A command that draws a `KTX 2.0` image names it by its size and a digest of its format and
+/// blocks: equal blocks in another allocation print the same line, and one changed block or
+/// the same blocks in another format print another.
+///
+/// Red-check: leave the blocks out of the digest and the changed block prints the same line;
+/// leave the format out and the other format does.
+#[test]
+fn a_ktx2_image_command_names_its_image_by_size_format_and_blocks() {
+    use flui_painting::paint::{Ktx2Format, Ktx2Image};
+
+    let image = |format: Ktx2Format, block: u8| {
+        let blocks = [block; 8].repeat(4);
+        let encoded = Ktx2Image::encode(format, 8, 8, &[blocks]).expect("encodes");
+        Image::from_ktx2_bytes(&encoded).expect("parses")
+    };
+    let lines = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaUnorm, 1)));
+    let again = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaUnorm, 1)));
+    let changed = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaUnorm, 2)));
+    let reformatted = command_lines(&image_list(&image(Ktx2Format::Bc1RgbaSrgb, 1)));
+    assert_eq!(lines.len(), 6, "a line a command");
+    assert_eq!(lines, again, "the same blocks are the same image");
+    for (index, line) in lines.iter().enumerate() {
+        assert!(line.contains("image: 8x8 #"), "{line}");
+        assert_ne!(line, &changed[index], "another block is another image");
+        assert_ne!(line, &reformatted[index], "another format is another image");
+    }
+}
+
 /// A list drawing the textures of these ids, in order.
 fn texture_list(ids: [u64; 3]) -> DisplayList {
     let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));

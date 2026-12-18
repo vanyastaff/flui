@@ -15,7 +15,7 @@ use flui_foundation::RenderId;
 use flui_foundation::inspect::{Link, SnapshotNode, SnapshotQuery, snapshot};
 use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
-use flui_painting::paint::Image;
+use flui_painting::paint::{Image, ImageContent};
 use flui_painting::{DrawCommand, DrawOp};
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -331,14 +331,24 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
     }
 }
 
-/// An image as a record names it: its size and a digest of its pixels.
+/// An image as a record names it: its size and a digest of its pixels, or of a
+/// `KTX 2.0` image's format and blocks.
 struct Pixels<'a>(&'a Image);
 
 impl std::fmt::Display for Pixels<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // `FxHasher` has no seed, so an image has one digest in every process of one target.
         let mut digest = FxHasher::default();
-        digest.write(self.0.data());
+        match self.0.content() {
+            ImageContent::Pixels { bytes, .. } => digest.write(bytes),
+            ImageContent::Ktx2(ktx2) => {
+                digest.write_u32(ktx2.format().vk_format());
+                for level in ktx2.levels() {
+                    digest.write(level.bytes());
+                }
+            }
+            _ => {}
+        }
         write!(
             f,
             "{}x{} #{:016x}",

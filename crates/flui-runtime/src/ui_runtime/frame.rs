@@ -1656,6 +1656,8 @@ impl UiRuntime {
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
+            ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
+            ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =
