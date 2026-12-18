@@ -399,6 +399,60 @@ fn bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds(
     );
 }
 
+/// An image shader at `FilterQuality::High` reads the same Mitchell taps where its image is
+/// magnified along both axes: a rectangle filled with the clamped image under the rotated,
+/// unevenly scaled placement matches the `f64` kernel, with `rgb <= alpha` at every pixel.
+///
+/// Red-check: drop the `bicubicImage` branch of `shadeFragment` in `image_shader.wgsl` and
+/// the comparison fails.
+#[test]
+fn image_shader_high_quality_matches_mitchell_weights() {
+    use flui_painting::paint::{ImageShader, Shader, TileMode};
+
+    let (device, queue) = test_device_and_queue();
+    let texels = steps();
+    let placement = magnified();
+    let image = texels.image();
+    let bounds = Rect::from_xywh(
+        0.0,
+        0.0,
+        f64::from(image.width()),
+        f64::from(image.height()),
+    );
+    let paint = Paint::fill(Color::WHITE).with_shader(Shader::image(
+        ImageShader::from_image(image, TileMode::Clamp, TileMode::Clamp)
+            .with_filter_quality(FilterQuality::High),
+    ));
+    let frame = render(
+        &mut painter(&device, &queue),
+        &device,
+        &queue,
+        wgpu::Color::TRANSPARENT,
+        |canvas| {
+            canvas.save();
+            canvas.transform(placement.matrix);
+            canvas.draw_rect(bounds, &paint);
+            canvas.restore();
+        },
+    );
+    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], |u, v| {
+        texels.mitchell(u, v, premultiplied)
+    });
+    assert!(compared > 2000, "the shader covers the target: {compared}");
+    assert!(
+        differing.is_empty(),
+        "{} of {compared} pixels miss the Mitchell oracle: {:?}",
+        differing.len(),
+        &differing[..differing.len().min(8)]
+    );
+    for pixel in frame.pixels.as_chunks::<4>().0 {
+        assert!(
+            pixel[..3].iter().all(|&c| c <= pixel[3]),
+            "premultiplied pixel {pixel:?} has a channel above its alpha"
+        );
+    }
+}
+
 /// Opaque white beside transparent red: the taps are premultiplied before they are
 /// weighed, so the red of a transparent texel never tints the white, over a transparent
 /// target and over an opaque white one. A read that weighed straight texels would leave
