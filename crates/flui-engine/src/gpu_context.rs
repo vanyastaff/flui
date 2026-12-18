@@ -357,7 +357,7 @@ impl GpuContext {
             &self.gpu(),
             surface,
             (config.surface_color, config.display_color),
-            config.frame_latency,
+            (config.frame_latency, config.swap_mode),
             config.may_show_material,
         )?;
         window.set_shown(config.visibility.is_shown());
@@ -968,6 +968,12 @@ impl GpuContext {
     }
 
     fn gpu(&self) -> SlotDevice<'_> {
+        #[cfg(test)]
+        return SlotDevice {
+            any_surface: self.faults.any_surface,
+            ..slot_device(&self.adapter, &self.domain)
+        };
+        #[cfg(not(test))]
         slot_device(&self.adapter, &self.domain)
     }
 
@@ -1011,6 +1017,8 @@ pub(super) fn slot_device<'a>(
         adapter,
         device: domain.device(),
         queue: domain.queue(),
+        #[cfg(test)]
+        any_surface: false,
     }
 }
 
@@ -1131,6 +1139,19 @@ impl RasterBackend for GpuContext {
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         if let Some((window, gpu)) = self.window_slot(slot) {
             window.set_frame_latency(&gpu, latency);
+        }
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
+        if let Some((window, gpu)) = self.window_slot(slot) {
+            window.set_swap_mode(&gpu, mode);
+        }
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<flui_foundation::PresentGrant> {
+        match &self.slots.get(slot)?.target {
+            ContextSlot::Window(window) => window.present_grant(),
+            ContextSlot::Offscreen(_) => None,
         }
     }
 
@@ -1329,6 +1350,8 @@ mod refusal_tests;
 mod sequence_tests;
 #[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod swap_mode_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

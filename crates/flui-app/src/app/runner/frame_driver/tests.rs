@@ -1197,6 +1197,23 @@ fn installed_frame_driver_contract() {
                 "a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present",
                 a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present as fn(),
             ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
+                "a_desktop_windows_grant_reaches_the_application_through_its_handle",
+                a_desktop_windows_grant_reaches_the_application_through_its_handle as fn(),
+            ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
+                "a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame",
+                a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
+                    as fn(),
+            ),
             #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
             (
                 "agent_notification_follows_live_native_initialization",
@@ -2006,6 +2023,194 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
         "a frame on the raster thread may still present"
     );
     assert!(told_after > 0, "the settled frame holds nothing back");
+}
+
+/// What a desktop window's presented frame was granted reaches the
+/// application through the window's handle (ADR-0462 §3): the host stamps
+/// the window's next frame request with its slot's grant, and the UI runtime
+/// hands the request's grant to the window's source. A surface that granted
+/// `Mailbox` for a `Tearing` request is read as such.
+///
+/// Red-check: drop the stamp from `dispatch_platform_frame`, or the hand-off
+/// from `UiRuntime::note_frame_request`, and the handle reads `None`.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
+    use flui_engine::{PresentGrant, PresentedMode, SwapMode, testing::ScriptedSlots};
+
+    use super::super::{
+        desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
+        first_reveal::FirstReveal,
+        frame_pacing::FallbackWake,
+        raster_host::{RasterFactory, RasterSlot, SharedRasterHost, tests::attach_a_window},
+    };
+    use crate::app::hot_reload::CodeReload;
+
+    let downgraded = PresentGrant::new(SwapMode::Tearing, PresentedMode::Mailbox, false);
+    let _clear = OwnerHostClearGuard::arm();
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        flui_engine::RasterPlacement::Inline,
+    );
+    let _previous = LoopRasterHost::swap_in(&shared);
+    let runtime = UiRuntime::for_test();
+    let source = flui_view::testing::windows::window_source();
+    let handle = source.handle();
+    assert!(runtime.install_window(runtime.presentation_id(), source));
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
+        .expect("the root attaches");
+    let window = crate::app::window_test_support::headless_test_window();
+    let reload =
+        CodeReload::from_config(&crate::app::AppConfig::new()).register_ui_runtime(&runtime);
+    let mut installation =
+        super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
+    let dispatcher = installation.dispatcher();
+    let _target = attach_a_window(&shared, dispatcher.address, 1);
+    let frame = installation
+        .frame_driver(FrameDriver::Desktop(DesktopFrameDriver {
+            deadlines: Rc::new(DesktopWakeDeadlines {
+                fallback: Rc::new(FallbackWake::new()),
+                first_reveal: Rc::new(FirstReveal::new()),
+            }),
+            raster: RasterSlot {
+                host: shared,
+                address: dispatcher.address,
+                size: (20, 30),
+                device: flui_engine::device::DeviceHealth::Healthy,
+                renderer_dead: false,
+            },
+            scene_plugin: reload.scene_plugin(),
+            code_reload: reload,
+            reveal_window: Rc::downgrade(&window),
+            device_retry: None,
+            first_mount: None,
+        }))
+        .expect("the desktop driver");
+    installation
+        .submit()
+        .outcome()
+        .expect("settled")
+        .expect("installed");
+
+    slots.answer_present_grant(Some(downgraded));
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    let before = handle.present_grant();
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    let after = handle.present_grant();
+
+    close_this_window(dispatcher);
+    teardown_platform_ui_runtime();
+
+    assert_eq!(
+        slots.renders().len(),
+        1,
+        "the first frame presented, and the second had nothing to draw"
+    );
+    assert_eq!(before, Ok(None), "the grant rides the next frame request");
+    assert_eq!(after, Ok(Some(downgraded)));
+}
+
+/// A desktop window whose present did not wait for the refresh (`Mailbox` on
+/// a surface the display paces, ADR-0462 §2) arms the refresh deadline only
+/// while it still wants a frame, so a still window runs no pump at that
+/// deadline; and it arms it before the first frame's reveal, so a reveal
+/// that panics leaves the next frame paced.
+///
+/// Red-check: arm in `DesktopFrameDriver::pace_unblocked_present` whatever
+/// the gate, and the still window is armed; pace after the reveal in
+/// `DesktopFrameDriver::after_presented`, and the reveal's panic leaves the
+/// window unarmed.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame() {
+    use flui_engine::{PresentGrant, PresentedMode, SwapMode};
+    use flui_foundation::panic::{FirstPanic, discard_payload};
+    use flui_platform::{
+        PlatformWindow,
+        testing::{MockWindow, WindowCall},
+    };
+
+    use super::super::{
+        desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
+        first_reveal::FirstReveal,
+        frame_pacing::{FallbackWake, keeps_frame_gate_open},
+        raster_host::tests::{window_frame, window_shown},
+    };
+    use crate::app::hot_reload::CodeReload;
+
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    slots.answer_present_grant(Some(PresentGrant::new(
+        SwapMode::Newest,
+        PresentedMode::Mailbox,
+        false,
+    )));
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    let presentation = slot.address.presentation_id;
+    let window: Rc<dyn PlatformWindow> = Rc::new(MockWindow::new().with_observer(|call| {
+        assert!(
+            !matches!(call, WindowCall::RevealAfterFirstFrame),
+            "scripted reveal failure"
+        );
+    }));
+    let reload =
+        CodeReload::from_config(&crate::app::AppConfig::new()).register_ui_runtime(&ui_runtime);
+    let driver = DesktopFrameDriver {
+        deadlines: Rc::new(DesktopWakeDeadlines {
+            fallback: Rc::new(FallbackWake::new()),
+            first_reveal: Rc::new(FirstReveal::new()),
+        }),
+        raster: slot,
+        scene_plugin: reload.scene_plugin(),
+        code_reload: reload,
+        reveal_window: Rc::downgrade(&window),
+        device_retry: None,
+        first_mount: None,
+    };
+    let period = ui_runtime.refresh_interval(presentation);
+    let armed = |driver: &DesktopFrameDriver| {
+        driver
+            .deadlines
+            .fallback
+            .next_wake(web_time::Instant::now(), period)
+            .is_some()
+    };
+    let wants_frame = |ui_runtime: &UiRuntime| {
+        keeps_frame_gate_open(
+            ui_runtime.needs_redraw(),
+            ui_runtime.scheduler().is_frame_scheduled(),
+            ui_runtime.has_pending_work(),
+        )
+    };
+
+    // The window wants a frame, and its first reveal panics.
+    ui_runtime.request_redraw();
+    assert!(wants_frame(&ui_runtime));
+    let mut caught = FirstPanic::new();
+    let revealed = caught.contain(|| {
+        driver.after_presented(web_time::Instant::now(), Some((&ui_runtime, presentation)));
+    });
+    assert!(revealed.is_none(), "the scripted reveal panicked");
+    if let Some(payload) = caught.into_payload() {
+        discard_payload(payload);
+    }
+    assert!(armed(&driver), "a wanted frame waits for the refresh");
+
+    // A still window.
+    ui_runtime.mark_rendered();
+    assert!(!wants_frame(&ui_runtime), "the window wants no frame");
+    driver.after_presented(web_time::Instant::now(), Some((&ui_runtime, presentation)));
+    assert!(!armed(&driver), "a still window arms no deadline");
 }
 
 fn unpublished_window_retires_native_resources_independently() {

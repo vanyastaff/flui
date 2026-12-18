@@ -188,6 +188,8 @@ pub mod geometry;
 mod id;
 mod key;
 pub mod memory;
+// What an application asks of a window's presentation and what it was granted (ADR-0462).
+mod present;
 mod text;
 // Input sequence identity and its owner-local mint (ADR-0207 §4)
 mod sequence;
@@ -260,6 +262,7 @@ pub use notifier::{
     ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
+pub use present::{PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
 };

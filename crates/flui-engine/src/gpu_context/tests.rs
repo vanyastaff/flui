@@ -2048,7 +2048,7 @@ pub(super) type WindowUnderTest = (
 
 /// A no-op context holding the window slot `configured` makes of a surface.
 #[cfg(feature = "testing")]
-fn noop_context_with_a_window(
+pub(super) fn noop_context_with_a_window(
     configured: impl FnOnce(crate::PendingSurface) -> crate::surface::slot::WindowSlot,
 ) -> WindowUnderTest {
     use std::sync::Arc;

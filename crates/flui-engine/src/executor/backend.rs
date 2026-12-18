@@ -1,6 +1,8 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
-use flui_foundation::{FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel};
+use flui_foundation::{
+    FrameStamp, PresentGrant, SwapMode, geometry::DeviceSize, memory::MemoryPressureLevel,
+};
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::DisplayColor;
 
@@ -63,6 +65,19 @@ pub trait RasterBackend {
 
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency);
+
+    /// Window slot `slot`'s frames reach the screen as `mode` asks from now
+    /// on, resolved against what its surface offers (ADR-0462 §1).
+    fn set_swap_mode(&mut self, slot: SlotId, mode: SwapMode);
+
+    /// What window slot `slot`'s frames present with now: the mode asked for
+    /// and the mode its surface is configured with (ADR-0462 §3). `None` for
+    /// an offscreen slot and a window slot holding no configured surface; a
+    /// backend without surfaces answers `None` for every slot.
+    fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
+        let _ = slot;
+        None
+    }
 
     /// Window slot `slot`'s visibility changed; a hidden slot releases its
     /// retained targets until shown again.
@@ -279,6 +294,14 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         (**self).set_frame_latency(slot, latency);
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: SwapMode) {
+        (**self).set_swap_mode(slot, mode);
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
+        (**self).present_grant(slot)
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {

@@ -124,6 +124,8 @@ pub(crate) struct InboxState {
     pub(crate) color: Option<DisplayColor>,
     /// The latest frame latency asked for and not applied yet.
     pub(crate) latency: Option<FrameLatency>,
+    /// The latest swap mode asked for and not applied yet.
+    pub(crate) swap_mode: Option<flui_foundation::SwapMode>,
     /// The slot's one surface-generation counter (ADR-0305 §6): a resize
     /// mints here, and so does the executor when the surface is lost.
     pub(crate) generation: SurfaceGeneration,
@@ -177,6 +179,7 @@ impl SlotInbox {
                 visibility: None,
                 color: None,
                 latency: None,
+                swap_mode: None,
                 generation,
                 in_flight: 0,
                 settlements: VecDeque::with_capacity(depth),
@@ -246,6 +249,7 @@ impl InboxState {
         status: FrameStatus,
         counters: Option<&crate::frame::protocol::RasterCounters>,
         fault: Option<flui_foundation::GpuFault>,
+        grant: Option<flui_foundation::PresentGrant>,
     ) {
         debug_assert!(self.in_flight > 0, "BUG: a settled frame was in flight");
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -258,6 +262,7 @@ impl InboxState {
             panicked: std::mem::take(&mut self.panicked),
             counters: counters.copied(),
             fault,
+            grant,
         });
     }
 

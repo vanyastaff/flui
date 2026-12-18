@@ -430,7 +430,7 @@ impl RasterSender {
                 }
                 let frame = state.frame.take().map(|(frame, _queued_at)| frame);
                 if let Some(frame) = frame {
-                    state.settle(&frame, super::FrameStatus::Failed, None, None);
+                    state.settle(&frame, super::FrameStatus::Failed, None, None, None);
                     drop(state);
                     failed.push((Arc::clone(&owned.inbox), frame));
                 }
@@ -765,6 +765,10 @@ impl RasterSender {
             }
             SlotChange::FrameLatency(latency) => {
                 state.latency = Some(latency);
+                SendOutcome::Accepted
+            }
+            SlotChange::SwapMode(mode) => {
+                state.swap_mode = Some(mode);
                 SendOutcome::Accepted
             }
             SlotChange::Visibility(visibility) => {

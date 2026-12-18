@@ -292,6 +292,17 @@ struct HostSlot {
     /// ([`in_flight_limit`]), by who paces the surface target, which says so
     /// once, when the slot is attached.
     in_flight_limit: NonZeroUsize,
+    /// Who paces the window's surface, as its target said when the slot was
+    /// attached: with the grant, whether the host paces the window's frames
+    /// by the refresh period (`RasterHost::paces_by_refresh`).
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "only the desktop loop paces by the refresh deadline; a mobile display link and a browser's animation frame come once a refresh"
+        )
+    )]
+    pacing: flui_platform::FramePacing,
     /// The frames a raster thread holds for the slot, oldest first: what the
     /// verdict of each needs once it settles (ADR-0305 §4).
     pending: Vec<PendingFrame>,
@@ -305,6 +316,10 @@ struct HostSlot {
     /// What the GPU refused of the last inline frame settled on this slot,
     /// until `SlotFrame`'s `take_gpu_fault` takes it.
     last_fault: Option<flui_foundation::GpuFault>,
+    /// What the window's last presented frame was presented with (ADR-0462
+    /// §3), replaced by each settlement that presented, inline or from a
+    /// raster thread; `None` until the window presented a frame.
+    present_grant: Option<flui_engine::PresentGrant>,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.

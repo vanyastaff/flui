@@ -341,6 +341,8 @@ impl RasterBackend for StandInBackend {
 
     fn set_frame_latency(&mut self, _slot: SlotId, _latency: FrameLatency) {}
 
+    fn set_swap_mode(&mut self, _slot: SlotId, _mode: flui_engine::SwapMode) {}
+
     fn apply_textures(&mut self, _slot: SlotId, _updates: TextureUpdates) -> EngineResult<()> {
         Ok(())
     }
