@@ -4,7 +4,6 @@ use rustc_hash::FxHashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Arc;
 
-use super::colour_glyph::ColourGlyph;
 use super::key::{FaceKey, GlyphKey, VariationId};
 use crate::display_list::ShapedRun;
 use crate::error::RegisterFaceError;
@@ -89,9 +88,9 @@ pub(super) struct Face {
     /// Whether a glyph's `COLR` paint reads the foreground, per glyph asked
     /// about: at most one entry per glyph id of the face.
     paints_foreground: FxHashMap<u16, bool>,
-    /// Whether a glyph draws as a colour image, and its ink box, per glyph
-    /// asked about: at most one entry per glyph id of the face.
-    colour_glyphs: FxHashMap<u16, Option<ColourGlyph>>,
+    /// Whether a glyph draws as a colour image, per glyph asked about: at
+    /// most one entry per glyph id of the face.
+    color_glyphs: FxHashMap<u16, bool>,
 }
 
 impl Face {
@@ -204,7 +203,7 @@ impl FontRegistry {
                 has_colr,
                 has_bitmaps,
                 paints_foreground: FxHashMap::default(),
-                colour_glyphs: FxHashMap::default(),
+                color_glyphs: FxHashMap::default(),
             },
         );
         Ok(())
@@ -280,25 +279,28 @@ impl FontRegistry {
         }
     }
 
-    /// Glyph `glyph_id` of `face` when the face draws it as a colour image
-    /// (a `COLR` paint, or an embedded colour bitmap where it has none), with
-    /// the box that image can ink; `None` for a glyph drawn from its outline
-    /// and for a face this registry does not hold. Read from the face's
-    /// tables once per glyph and kept with the face, so a renderer can route
-    /// and cull a colour glyph before it rasterizes one.
+    /// Whether `face` draws glyph `glyph_id` as a colour image: it has a
+    /// `COLR` paint, or an embedded colour bitmap. `false` for a glyph drawn
+    /// from its outline and for a face this registry does not hold. Read from
+    /// the face's tables once per glyph and kept with the face, so a renderer
+    /// routes a colour glyph before it asks for any key of it; where the
+    /// image of one key lies is
+    /// [`FontRasterizer::color_image`](super::FontRasterizer::color_image).
     #[must_use]
-    pub fn colour_glyph(&mut self, face: FaceKey, glyph_id: u16) -> Option<ColourGlyph> {
-        let face = self.faces.get_mut(&face)?;
+    pub fn is_color_glyph(&mut self, face: FaceKey, glyph_id: u16) -> bool {
+        let Some(face) = self.faces.get_mut(&face) else {
+            return false;
+        };
         if !face.has_colr && !face.has_bitmaps {
-            return None;
+            return false;
         }
-        if let Some(known) = face.colour_glyphs.get(&glyph_id) {
+        if let Some(known) = face.color_glyphs.get(&glyph_id) {
             return *known;
         }
-        let found = face.font_ref().and_then(|font| {
-            super::colour_glyph::colour_glyph(&font, glyph_id, face.has_colr, face.has_bitmaps)
+        let found = face.font_ref().is_some_and(|font| {
+            super::color_glyph::is_color_glyph(&font, glyph_id, face.has_colr, face.has_bitmaps)
         });
-        face.colour_glyphs.insert(glyph_id, found);
+        face.color_glyphs.insert(glyph_id, found);
         found
     }
 

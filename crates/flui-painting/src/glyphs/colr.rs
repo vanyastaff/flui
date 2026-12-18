@@ -161,21 +161,38 @@ pub(super) struct ColrScratch<'a> {
     pub mask_buf: &'a mut Vec<u8>,
 }
 
-pub(super) fn rasterize_color_glyph(
-    font: &FontRef<'_>,
+/// The pixels a `COLR` glyph's image covers, as [`rasterize_color_glyph`]
+/// places it: `left`, and `top` up from the baseline, of its top-left, and
+/// its size. A paint that inks nothing is `0 × 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ColrBox {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ColrBox {
+    /// Whether the compositor draws an image this large: above
+    /// [`MAX_COLR_AXIS`] on an axis the glyph is drawn from its outline.
+    pub(super) const fn fits(self) -> bool {
+        self.width <= MAX_COLR_AXIS && self.height <= MAX_COLR_AXIS
+    }
+
+    /// The most pixels a side of the image the compositor draws can have.
+    pub(super) const MAX_AXIS: u32 = MAX_COLR_AXIS;
+}
+
+/// `glyph_id`'s `COLR` paint and the transform from its font units to
+/// pixels at `size`, through `skew` and moved by `offset`; `None` for a glyph
+/// without one or a face without a positive `unitsPerEm`.
+fn colr_paint<'a>(
+    font: &FontRef<'a>,
     glyph_id: GlyphId,
     size: f32,
-    location: LocationRef<'_>,
     offset: Vector,
     skew: Option<ZenoTransform>,
-    work: ColrScratch<'_>,
-) -> Option<GlyphImage> {
-    let ColrScratch {
-        foreground,
-        outline,
-        scratch,
-        mask_buf,
-    } = work;
+) -> Option<(skrifa::color::ColorGlyph<'a>, Affine2d)> {
     let color_glyph = font.color_glyphs().get(glyph_id)?;
     let upem = f32::from(font.head().ok()?.units_per_em());
     if upem <= 0.0 {
@@ -195,14 +212,21 @@ pub(super) fn rasterize_color_glyph(
             dy: offset.y,
         };
     }
+    Some((color_glyph, root_ctm))
+}
 
-    let outlines = font.outline_glyphs();
-    let palettes = font.color_palettes();
-    let palette = palettes.get(0);
-
-    // 1. Determine tight pixel bounding box via clip-box or dry-run traversal.
+/// The tight pixel box of `color_glyph`'s paint at `location` under
+/// `root_ctm`, from its clip box or a dry run of the paint; `None` when the
+/// paint fails or its box does not fit `i32`.
+fn colr_bounds<'a>(
+    color_glyph: &skrifa::color::ColorGlyph<'a>,
+    outlines: &OutlineGlyphCollection<'a>,
+    location: LocationRef<'a>,
+    root_ctm: Affine2d,
+    outline: &mut OutlineBuf,
+) -> Option<ColrBox> {
     let mut bounds_painter = BoundsPainter {
-        outlines: &outlines,
+        outlines,
         location,
         outline,
         ctm_stack: vec![root_ctm],
@@ -212,7 +236,12 @@ pub(super) fn rasterize_color_glyph(
     color_glyph.paint(location, &mut bounds_painter).ok()?;
     let aabb = bounds_painter.accumulated;
     if !aabb.is_valid() {
-        return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Color, Vec::new()).ok();
+        return Some(ColrBox {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+        });
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "finite pixel bounds")]
@@ -224,12 +253,68 @@ pub(super) fn rasterize_color_glyph(
     #[expect(clippy::cast_possible_truncation, reason = "finite pixel bounds")]
     let top = aabb.max_y.ceil() as i32;
 
-    let width = u32::try_from(right.saturating_sub(left)).ok()?;
-    let height = u32::try_from(top.saturating_sub(bottom)).ok()?;
+    Some(ColrBox {
+        left,
+        top,
+        width: u32::try_from(right.saturating_sub(left)).ok()?,
+        height: u32::try_from(top.saturating_sub(bottom)).ok()?,
+    })
+}
+
+/// The box [`rasterize_color_glyph`] places `glyph_id`'s image at, with the
+/// same arguments, without compositing it; `None` where it draws nothing in
+/// colour for a reason other than the image's size.
+pub(super) fn color_glyph_box(
+    font: &FontRef<'_>,
+    glyph_id: GlyphId,
+    size: f32,
+    location: LocationRef<'_>,
+    offset: Vector,
+    skew: Option<ZenoTransform>,
+    outline: &mut OutlineBuf,
+) -> Option<ColrBox> {
+    let (color_glyph, root_ctm) = colr_paint(font, glyph_id, size, offset, skew)?;
+    colr_bounds(
+        &color_glyph,
+        &font.outline_glyphs(),
+        location,
+        root_ctm,
+        outline,
+    )
+}
+
+pub(super) fn rasterize_color_glyph(
+    font: &FontRef<'_>,
+    glyph_id: GlyphId,
+    size: f32,
+    location: LocationRef<'_>,
+    offset: Vector,
+    skew: Option<ZenoTransform>,
+    work: ColrScratch<'_>,
+) -> Option<GlyphImage> {
+    let ColrScratch {
+        foreground,
+        outline,
+        scratch,
+        mask_buf,
+    } = work;
+    let (color_glyph, root_ctm) = colr_paint(font, glyph_id, size, offset, skew)?;
+    let outlines = font.outline_glyphs();
+    let palettes = font.color_palettes();
+    let palette = palettes.get(0);
+
+    // 1. Determine tight pixel bounding box via clip-box or dry-run traversal.
+    let bounds = colr_bounds(&color_glyph, &outlines, location, root_ctm, outline)?;
+    let ColrBox {
+        left,
+        top,
+        width,
+        height,
+    } = bounds;
     if width == 0 || height == 0 {
         return GlyphImage::try_new(left, top, 0, 0, GlyphContent::Color, Vec::new()).ok();
     }
-    if width > MAX_COLR_AXIS || height > MAX_COLR_AXIS {
+    if !bounds.fits() {
         return None;
     }
 

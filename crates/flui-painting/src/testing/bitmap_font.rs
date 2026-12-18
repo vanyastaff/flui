@@ -13,29 +13,79 @@ use super::font_file::{GLYPH_COUNT, be_i16, be_u16, be_u32, square_glyph_font};
 /// When `rgba` is not `width × height × 4` bytes.
 #[must_use]
 pub fn sbix_strike_font(ppem: u16, width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let png = png_rgba8(width, height, rgba);
+    sbix_strikes_font(&[SbixStrike {
+        ppem,
+        width,
+        height,
+        origin: (0, 0),
+        rgba,
+    }])
+}
 
-    // sbix: version 1, flags 1, one strike.
+/// One `sbix` strike of [`sbix_strikes_font`]'s `'A'`.
+#[derive(Clone, Copy, Debug)]
+pub struct SbixStrike<'a> {
+    /// The strike's pixels per em.
+    pub ppem: u16,
+    /// The image's width in texels.
+    pub width: u32,
+    /// The image's height in texels.
+    pub height: u32,
+    /// The glyph's `originOffsetX` and `originOffsetY` in this strike, in
+    /// texels.
+    pub origin: (i16, i16),
+    /// The `width × height` straight-alpha RGBA8 texels.
+    pub rgba: &'a [u8],
+}
+
+/// Builds a minimal spec-valid OpenType font whose `'A'` has one `sbix`
+/// strike per entry of `strikes`, each its own image placed by its own
+/// origin offset. Family name `SbixTest`. A consumer's tests read which
+/// strike a renderer draws at a size and where.
+///
+/// # Panics
+///
+/// When an entry's `rgba` is not `width × height × 4` bytes.
+#[must_use]
+pub fn sbix_strikes_font(strikes: &[SbixStrike<'_>]) -> Vec<u8> {
+    #[expect(
+        clippy::expect_used,
+        reason = "a test font that cannot be built fails its test where it is built"
+    )]
+    let count = u32::try_from(strikes.len()).expect("BUG: a test font has few strikes");
+    let pngs: Vec<Vec<u8>> = strikes
+        .iter()
+        .map(|strike| png_rgba8(strike.width, strike.height, strike.rgba))
+        .collect();
+    // Strike: ppem, ppi, then one glyph data offset per glyph and one past
+    // the last, from the strike's start; glyph 1's record follows.
+    let header = 4 + 4 * (u32::from(GLYPH_COUNT) + 1);
+    let strike_len = |png: &Vec<u8>| header + 8 + png.len() as u32;
+
+    // sbix: version 1, flags 1, the strikes.
     let mut sbix = Vec::new();
     be_u16(&mut sbix, 1); // version
     be_u16(&mut sbix, 1); // flags: bit 0 set as the format asks, outlines not drawn over
-    be_u32(&mut sbix, 1); // numStrikes
-    be_u32(&mut sbix, 12); // strikeOffsets[0]
-    // Strike: ppem, ppi, then one glyph data offset per glyph and one past
-    // the last, from the strike's start.
-    let header = 4 + 4 * (u32::from(GLYPH_COUNT) + 1);
-    let record = 8 + png.len() as u32;
-    be_u16(&mut sbix, ppem);
-    be_u16(&mut sbix, 72); // ppi
-    be_u32(&mut sbix, header); // glyph 0: no data
-    be_u32(&mut sbix, header); // glyph 1 starts
-    be_u32(&mut sbix, header + record); // glyph 2: no data
-    be_u32(&mut sbix, header + record); // past the last glyph
-    // Glyph 1's record: origin offset, graphic type, the PNG.
-    be_i16(&mut sbix, 0);
-    be_i16(&mut sbix, 0);
-    sbix.extend_from_slice(b"png ");
-    sbix.extend_from_slice(&png);
+    be_u32(&mut sbix, count); // numStrikes
+    let mut offset = 8 + 4 * count;
+    for png in &pngs {
+        be_u32(&mut sbix, offset); // strikeOffsets[i]
+        offset += strike_len(png);
+    }
+    for (strike, png) in strikes.iter().zip(&pngs) {
+        let record = 8 + png.len() as u32;
+        be_u16(&mut sbix, strike.ppem);
+        be_u16(&mut sbix, 72); // ppi
+        be_u32(&mut sbix, header); // glyph 0: no data
+        be_u32(&mut sbix, header); // glyph 1 starts
+        be_u32(&mut sbix, header + record); // glyph 2: no data
+        be_u32(&mut sbix, header + record); // past the last glyph
+        // Glyph 1's record: origin offset, graphic type, the PNG.
+        be_i16(&mut sbix, strike.origin.0);
+        be_i16(&mut sbix, strike.origin.1);
+        sbix.extend_from_slice(b"png ");
+        sbix.extend_from_slice(png);
+    }
 
     square_glyph_font("SbixTest", vec![(*b"sbix", sbix)])
 }

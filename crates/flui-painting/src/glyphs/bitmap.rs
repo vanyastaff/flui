@@ -55,6 +55,71 @@ pub(super) fn rasterize_color_bitmap(
         return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Color, Vec::new()).ok();
     }
 
+    let placed = place_bitmap(font, &bitmap, src_w, src_h, requested_size);
+    let final_rgba = if placed.width == src_w && placed.height == src_h {
+        src_rgba
+    } else {
+        resample(&src_rgba, src_w, src_h, placed.width, placed.height)
+    };
+
+    GlyphImage::try_new(
+        placed.left,
+        placed.top,
+        placed.width,
+        placed.height,
+        GlyphContent::Color,
+        final_rgba,
+    )
+    .ok()
+}
+
+/// The pixels a colour bitmap's image covers, as [`rasterize_color_bitmap`]
+/// places it: `left`, and `top` up from the baseline, of its top-left, and
+/// its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BitmapBox {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The box [`rasterize_color_bitmap`] places `glyph_id`'s image at, with the
+/// same arguments, without decoding it: the strike's image size is read from
+/// its PNG header or its stated size. `None` where it draws no colour image.
+pub(super) fn color_bitmap_box(
+    font: &FontRef<'_>,
+    glyph_id: GlyphId,
+    skrifa_size: Size,
+    requested_size: f32,
+) -> Option<BitmapBox> {
+    let bitmap = font.bitmap_strikes().glyph_for_size(skrifa_size, glyph_id)?;
+    let (src_w, src_h) = match bitmap.data {
+        BitmapData::Png(png_bytes) => png_size(png_bytes)?,
+        BitmapData::Bgra(_) => {
+            if bitmap.width == 0
+                || bitmap.height == 0
+                || bitmap.width > MAX_BITMAP_AXIS
+                || bitmap.height > MAX_BITMAP_AXIS
+            {
+                return None;
+            }
+            (bitmap.width, bitmap.height)
+        }
+        BitmapData::Mask(_) => return None,
+    };
+    Some(place_bitmap(font, &bitmap, src_w, src_h, requested_size))
+}
+
+/// Where a `src_w × src_h` strike image of `bitmap` lands at
+/// `requested_size` pixels per em, and its size there.
+fn place_bitmap(
+    font: &FontRef<'_>,
+    bitmap: &skrifa::bitmap::BitmapGlyph<'_>,
+    src_w: u32,
+    src_h: u32,
+    requested_size: f32,
+) -> BitmapBox {
     let upem = font
         .head()
         .ok()
@@ -105,14 +170,29 @@ pub(super) fn rasterize_color_bitmap(
         reason = "finite scaled bearings fit i32"
     )]
     let top = top_f.round() as i32;
+    BitmapBox {
+        left,
+        top,
+        width: dst_w,
+        height: dst_h,
+    }
+}
 
-    let final_rgba = if dst_w == src_w && dst_h == src_h {
-        src_rgba
-    } else {
-        resample(&src_rgba, src_w, src_h, dst_w, dst_h)
-    };
-
-    GlyphImage::try_new(left, top, dst_w, dst_h, GlyphContent::Color, final_rgba).ok()
+/// A PNG's size from its `IHDR`, refused as [`decode_png_rgba`] refuses it:
+/// a header that is not one, or a side of zero or above [`MAX_BITMAP_AXIS`].
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 33 || png[..8] != PNG_SIG {
+        return None;
+    }
+    if read_u32_be(png, 8)? != 13 || png.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let width = read_u32_be(png, 16)?;
+    let height = read_u32_be(png, 20)?;
+    if width == 0 || height == 0 || width > MAX_BITMAP_AXIS || height > MAX_BITMAP_AXIS {
+        return None;
+    }
+    Some((width, height))
 }
 
 #[inline]
@@ -274,17 +354,7 @@ fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
 
 /// Decodes a non-interlaced embedded PNG strike (`sbix` / `CBDT`) into straight RGBA8.
 fn decode_png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    if png.len() < 33 || png[..8] != PNG_SIG {
-        return None;
-    }
-    if read_u32_be(png, 8)? != 13 || png.get(12..16)? != b"IHDR" {
-        return None;
-    }
-    let width = read_u32_be(png, 16)?;
-    let height = read_u32_be(png, 20)?;
-    if width == 0 || height == 0 || width > MAX_BITMAP_AXIS || height > MAX_BITMAP_AXIS {
-        return None;
-    }
+    let (width, height) = png_size(png)?;
     let bit_depth = *png.get(24)?;
     let color_type = *png.get(25)?;
     let compression = *png.get(26)?;
