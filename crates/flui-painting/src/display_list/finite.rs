@@ -42,8 +42,7 @@ pub struct RefusedOps {
     pub perspective: usize,
     /// Draws the list kept whole whose paint's mask filter no engine route
     /// draws, so each draws sharp: an image, an atlas, a vertex mesh, an arc
-    /// or a double rounded rectangle ([`DrawOp::drops_mask_filter`],
-    /// ADR-0455 §2). None of them is refused. A paragraph holds no paint, so
+    /// or a double rounded rectangle (ADR-0455 §2). None of them is refused. A paragraph holds no paint, so
     /// no mask filter reaches text.
     pub dropped_mask_filters: usize,
 }
