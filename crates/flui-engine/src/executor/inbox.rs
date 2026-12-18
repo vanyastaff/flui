@@ -239,12 +239,13 @@ impl InboxState {
     /// Settle `frame` (the one the executor took): one fewer in flight. The
     /// settlement is marked when a panic of the slot was held since its last
     /// one: the owner tells the frame a slot's panic came with however late
-    /// it drains.
+    /// it drains. `fault` is the GPU fault the frame's work raised.
     pub(crate) fn settle(
         &mut self,
         frame: &SceneSnapshot,
         status: FrameStatus,
         counters: Option<crate::frame::protocol::RasterCounters>,
+        fault: Option<flui_foundation::GpuFault>,
     ) {
         debug_assert!(self.in_flight > 0, "BUG: a settled frame was in flight");
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -256,6 +257,7 @@ impl InboxState {
             status,
             panicked: std::mem::take(&mut self.panicked),
             counters,
+            fault,
         });
     }
 

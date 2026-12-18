@@ -1,12 +1,13 @@
 //! The GPU device the engine draws on: which backend and adapter it asks for,
 //! the probe that tries them and its report of the device it chose, the
-//! domain that admits and retires work against the device, the worker that
-//! requests it off the executor's thread, and the timestamps that time a
-//! frame on it.
+//! domain that admits and retires work against the device, the record of the
+//! errors a frame's work raised on it, the worker that requests it off the
+//! executor's thread, and the timestamps that time a frame on it.
 
 pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod domain;
+pub(crate) mod frame_errors;
 pub(crate) mod pass_profiler;
 pub(crate) mod probe;
 pub(crate) mod report;

@@ -908,13 +908,20 @@ record folds then, so a presentation keeps no more records pending than the sink
 The UI runtime then keeps a `PendingFrame` for the frame, captured when it was submitted: the
 tree revision it was painted from, its input regions, the layer reads parked for its scene, its
 haptic cut and its segment's span. The host later hands the raster side's
-`FrameSettlement { address, epoch, verdict, counters }` to `UiRuntime::settle_frame`, which
+`FrameSettlement { address, epoch, verdict, counters, fault }` to `UiRuntime::settle_frame`, which
 applies that verdict to the record its address and epoch name, by the same code an inline verdict
 runs, so the settlement commits the frame it names and not the tree as it is by then. Its
 `counters` are the raster counters the frame settled with (`FrameSettlement::counters`), which
 the runtime records on the frame's `FrameSnapshot::raster`; a sink that presents a frame inline
 hands them over through `FrameSink::take_raster_counters`, which the runtime asks once the
-sink answered the frame inline, and a sink that reports none keeps its default `None`. A frame
+sink answered the frame inline, and a sink that reports none keeps its default `None`. Its
+`fault` is the `GpuFault` the GPU refused the frame's work with (`FrameSettlement::fault`,
+ADR-0460 §2); an inline sink hands it over through `FrameSink::take_gpu_fault`, asked beside the
+counters. A verdict with a fault is reported as `FrameFailureKind::GpuFault` after the verdict's
+own consequences (its retry armed, its own report delivered), and the frame counts once into
+`consecutive_failures`: a frame its verdict counted (`Failed`, `DeviceLost`) is reported with the
+streak as it stands, a retried one is counted by the report
+(`each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count`). A frame
 the sink replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
 records still queued before a settled one fold into it (the raster side settles a slot's frames
 in order, except that a render still running when its executor dies settles after the inbox frame
