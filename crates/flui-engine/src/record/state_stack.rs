@@ -54,6 +54,28 @@ pub(crate) struct GpuStateStack {
     /// which is what the recording cache replays it under. A `restore` opens
     /// nothing; it returns to a state already seen.
     clip_opened: bool,
+
+    /// The depth a `restore` may not pop below: the depth an open chunk was
+    /// entered at, so a list with more restores than saves cannot pop the
+    /// walk's saves around it (ADR-0463 §1). `0` outside a chunk.
+    floor: usize,
+}
+
+/// The state a chunk or an effect's entry began in, which
+/// [`GpuStateStack::rewind`] reinstalls whatever the recording since did.
+#[derive(Debug, Clone)]
+pub(crate) struct StateMark {
+    saved: usize,
+    clip_groups: usize,
+    state: SavedState,
+    floor: usize,
+}
+
+impl StateMark {
+    /// The save depth at the mark.
+    pub(crate) fn depth(&self) -> usize {
+        self.saved
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -203,7 +225,49 @@ impl GpuStateStack {
             current_scissor: None,
             sdf_clip: ResolvedClip::NONE,
             clip_opened: false,
+            floor: 0,
         }
+    }
+
+    /// The state in force now, with the depths of both stacks: the entry of
+    /// a chunk or an effect.
+    pub(crate) fn mark(&self) -> StateMark {
+        StateMark {
+            saved: self.saved.len(),
+            clip_groups: self.clip_groups.len(),
+            state: SavedState {
+                clip_chain: self.current_clip_chain.clone(),
+                transform: self.ctm,
+                scissor: self.current_scissor,
+                sdf_clip: self.sdf_clip,
+            },
+            floor: self.floor,
+        }
+    }
+
+    /// Refuses a `restore` below `mark`'s depth until [`Self::rewind`] with
+    /// the same mark gives the floor back.
+    pub(crate) fn hold_floor(&mut self, mark: &StateMark) {
+        self.floor = mark.saved;
+    }
+
+    /// Reinstalls the state `mark` was taken in: both stacks back to their
+    /// depths there, the transform, scissor, SDF clip and clip chain as they
+    /// were, and the floor as it was. A stack below its depth at the mark
+    /// cannot be, since [`Self::hold_floor`] refuses the restore that would
+    /// get it there.
+    pub(crate) fn rewind(&mut self, mark: &StateMark) {
+        debug_assert!(
+            self.saved.len() >= mark.saved && self.clip_groups.len() >= mark.clip_groups,
+            "BUG: a recording popped below the state it was entered with"
+        );
+        self.saved.truncate(mark.saved);
+        self.clip_groups.truncate(mark.clip_groups);
+        self.current_clip_chain = mark.state.clip_chain.clone();
+        self.ctm = mark.state.transform;
+        self.current_scissor = mark.state.scissor;
+        self.sdf_clip = mark.state.sdf_clip;
+        self.floor = mark.floor;
     }
 
     // =========================================================================
@@ -223,6 +287,7 @@ impl GpuStateStack {
         // value so no cross-frame CTM leak can occur.
         self.ctm = Ctm::IDENTITY;
         self.saved.clear();
+        self.floor = 0;
     }
 
     // =========================================================================
@@ -281,13 +346,20 @@ impl GpuStateStack {
     /// Logs a warning on underflow (no matching `save()`) and returns early
     /// without mutating state.
     pub(crate) fn restore(&mut self) {
-        let Some(saved) = self.saved.pop() else {
+        if self.saved.len() <= self.floor {
             // Unconditional: an unbalanced `restore` is a caller bug whose
             // symptom (wrong transforms for the rest of the frame) is far
             // from its cause, and a release build is where it is seen.
-            tracing::warn!("GpuStateStack::restore: stack underflow");
+            tracing::warn!(
+                floor = self.floor,
+                "GpuStateStack::restore: no save above the floor"
+            );
             return;
-        };
+        }
+        let saved = self
+            .saved
+            .pop()
+            .expect("BUG: a stack above its floor holds a save");
 
         self.current_clip_chain = saved.clip_chain;
         self.ctm = saved.transform;
@@ -432,6 +504,29 @@ impl GpuStateStack {
         col_x.max(col_y)
     }
 
+    /// The device standard deviations, along x and along y, of a local
+    /// Gaussian of standard deviation 1: the norms of the rows of the CTM's
+    /// 2D linear part `M`.
+    ///
+    /// A local Gaussian of covariance `I` lands in device space with
+    /// covariance `M Mᵀ`, whose diagonal these are. A blur separable along the
+    /// device axes that uses them is exact under a uniform scale with any
+    /// rotation and under any scale along the axes; under a rotation with a
+    /// non-uniform scale it keeps each device axis's variance and drops the
+    /// covariance. Not finite when the CTM is not.
+    pub(crate) fn device_blur_scales(&self) -> [f64; 2] {
+        let m = &self.current_transform_matrix().m;
+        // Column-major: device x = m[0]·x + m[4]·y, device y = m[1]·x + m[5]·y.
+        let row = |a: f64, b: f64| {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else {
+                a.hypot(b)
+            }
+        };
+        [row(m[0], m[4]), row(m[1], m[5])]
+    }
+
     // =========================================================================
     // Scissor / SDF clip reads (Copy)
     // =========================================================================
@@ -442,6 +537,25 @@ impl GpuStateStack {
     #[inline]
     pub(crate) fn current_scissor(&self) -> crate::record::command_ir::ScissorRect {
         self.current_scissor
+    }
+
+    /// The pixels the scissors in force under the first `groups` open clip
+    /// groups admit together, the one in force now included when `groups`
+    /// reaches every open group; `None` when none of them sets one. A group
+    /// begins with no scissor of its own, so its parent's is in the group's
+    /// saved state.
+    pub(crate) fn scissor_through(&self, groups: usize) -> crate::record::command_ir::ScissorRect {
+        let current = if groups >= self.clip_groups.len() {
+            self.current_scissor
+        } else {
+            None
+        };
+        self.clip_groups
+            .iter()
+            .take(groups)
+            .filter_map(|group| group.scissor)
+            .chain(current)
+            .reduce(crate::pixel_space::RootRect::intersection)
     }
 
     // =========================================================================

@@ -35,7 +35,7 @@ enum LayerFilters {
 
 /// Whether `matrix` maps the plane projectively rather than affinely, so
 /// `Matrix4::transform_rect` does not bound the image of a rect.
-fn is_projective(matrix: &Matrix4) -> bool {
+pub(super) fn is_projective(matrix: &Matrix4) -> bool {
     let m = &matrix.m;
     m[3].abs() > f64::EPSILON || m[7].abs() > f64::EPSILON || (m[15] - 1.0).abs() > f64::EPSILON
 }
@@ -117,6 +117,38 @@ impl FramePainter {
             LayerFilters::Color(LayerFilterChain::new()),
             composite_clip,
         );
+    }
+
+    /// Opens an isolated layer that composites with `blend` over the device
+    /// image of `local_bounds`, cut by the clip bounds, and returns whether it
+    /// opened.
+    ///
+    /// The bounds size the offscreen only and add no clip, so a caller that
+    /// draws nothing past them composites no more than they cover, and bounds
+    /// past the clip's packed range ([`ValidatedClip`]) cannot refuse the draw.
+    /// At the nesting limit nothing opens: the limit is recorded as
+    /// [`Self::save_layer`] records it, and the caller draws without the layer.
+    pub(super) fn save_isolated_layer(
+        &mut self,
+        local_bounds: Rect<f64>,
+        blend: BlendMode,
+    ) -> bool {
+        let region = self.composite_region(Some(local_bounds));
+        let depth = self.compositor.depth();
+        self.save_layer_impl(
+            Some(region),
+            1.0,
+            blend,
+            LayerFilters::Color(LayerFilterChain::new()),
+            None,
+        );
+        if self.compositor.depth() > depth {
+            self.compositor.force_current_layer_isolation();
+            true
+        } else {
+            self.restore_layer();
+            false
+        }
     }
 
     /// Open an isolated group whose inherited coverage is applied at composite.
@@ -257,8 +289,20 @@ impl FramePainter {
     /// Close the current compositing layer and composite or splice its recorded
     /// content onto the parent.
     pub(crate) fn restore_layer(&mut self) {
-        if self.suppressed_layer_depth != 0 {
+        let floor = self.compositor.floor();
+        if self.suppressed_layer_depth > floor.suppressed {
             self.suppressed_layer_depth -= 1;
+            return;
+        }
+        if self.suppressed_layer_depth != 0 || self.compositor.depth() <= floor.depth {
+            // A list with more restores than saves: closing a layer the walk
+            // opened around it would composite its siblings in the wrong
+            // layer (ADR-0463 §1).
+            tracing::warn!(
+                depth = self.compositor.depth(),
+                floor = floor.depth,
+                "FramePainter::restore_layer: no layer open above the floor"
+            );
             return;
         }
         let offscreen_final_segment = self.take_current_segment();

@@ -40,6 +40,19 @@ pub(crate) fn record_frame_content(
     reads: crate::record::cache::CachePolicy,
     clear: crate::frame::clear::ClearColor,
 ) -> Result<RasterCounters> {
+    let recorded = record_passes(painter, scene, partial, reads, clear)?;
+    crate::layers::walk::report_left_out(&recorded);
+    Ok(recorded)
+}
+
+/// [`record_frame_content`]'s walks.
+fn record_passes(
+    painter: &mut crate::painter::FramePainter,
+    scene: &flui_layer::Scene,
+    partial: Option<&flui_layer::Region>,
+    reads: crate::record::cache::CachePolicy,
+    clear: crate::frame::clear::ClearColor,
+) -> Result<RasterCounters> {
     use crate::layers::dispatcher::LayerDispatcher;
 
     let Some(region) = partial else {
@@ -50,6 +63,8 @@ pub(crate) fn record_frame_content(
         return crate::layers::walk::record_scene(scene.version(), None, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
+    // A list two damage rects reach is one list left out of the frame.
+    let mut left_out = crate::layers::walk::LeftOutTally::default();
     for (pass, &rect) in (0_u32..).zip(region.rects()) {
         // A dispatcher per pass: its Drop calls flush_active_transform(),
         // which balances any deferred lazy-coalescing save left by
@@ -75,11 +90,17 @@ pub(crate) fn record_frame_content(
         // it, the retained target (created with it) otherwise. A
         // version's walk skips the boundaries and chunks this rect cannot
         // reach.
-        recorded +=
-            crate::layers::walk::record_scene(scene.version(), Some(redrawn), reads, &mut backend)?;
+        recorded += crate::layers::walk::record_pass(
+            scene.version(),
+            Some(redrawn),
+            reads,
+            &mut backend,
+            &mut left_out,
+        )?;
 
         recorded.region_passes = recorded.region_passes.saturating_add(1);
     }
+    left_out.write_into(&mut recorded);
     Ok(recorded)
 }
 

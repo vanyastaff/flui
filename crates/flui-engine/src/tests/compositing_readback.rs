@@ -753,13 +753,18 @@ fn shader_mask_external_texture_registrations_follow_parent() {
         }
         assert_eq!(pixel(8, 8), &[255, 255, 255, 255], "outside mask unchanged");
     }
-    let error = capture
+    // A missing external ID is a fault of the list that samples it, which
+    // is left out of its frame (ADR-0463 §1).
+    capture
         .render_unmanaged(&scene(48.0, TextureId::new(74)))
-        .expect_err("missing external ID fails");
-    assert!(matches!(
-        error,
-        crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown { id: 74 })
-    ));
+        .expect("a list sampling a missing external ID is left out");
+    let left_out = capture.read_rgba().expect("left-out readback");
+    let offset = (28 * 128 + 28) * 4;
+    assert_eq!(
+        &left_out[offset..offset + 4],
+        &[255, 255, 255, 255],
+        "nothing of the left-out list is drawn"
+    );
     capture
         .render_unmanaged(&scene(48.0, texture))
         .expect("mask painter recovers after failed lookup");

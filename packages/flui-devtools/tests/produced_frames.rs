@@ -504,6 +504,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     for (bytes, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
         counters.memory = counters.memory.with_holder(kind, bytes);
     }
+    counters.chunks_left_out = 98;
     counters.color_glyphs_unplaced = 99;
     counters.scene3d_viewports_clamped = 98;
 
@@ -559,6 +560,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
     }
+    assert_eq!(args["chunks_left_out"].as_u64(), Some(98), "{args}");
     assert_eq!(args["color_glyphs_unplaced"].as_u64(), Some(99), "{args}");
     assert_eq!(
         args["scene3d_viewports_clamped"].as_u64(),

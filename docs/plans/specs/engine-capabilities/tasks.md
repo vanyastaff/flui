@@ -63,13 +63,13 @@
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `AppHandle::device_report`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_the_adapter_and_limits_it_was_granted`, `the_handle_reports_the_device_the_windows_draw_on`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
-| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), предложен | не начата | нет |
+| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), принят | сделана, кроме долга внешней текстуры у реестра (§3), освобождения слотов глифов, одного преобразования `ImageFilter`, охранника `offscreen.rs` и теста в поверхности сетки: записи в `docs/gaps.md`; проверка в разделе задачи | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | не начата | T1 |
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
-| T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | не начата | T29 |
+| T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`; тесты в разделе T40, «Проверка») | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | в работе: заряд, порядок по такту и страницы атласа построены в T13; остались поколения §3 вместо эпохи | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
@@ -144,7 +144,7 @@
 | M15 | Цветовые фильтры | есть | 17 |
 | M16 | Фильтры изображения | есть | 18 |
 | M17 | Фильтры в трудных случаях | частично | 18 |
-| M18 | Размытие маски | частично: путь без шейдера; шейдер, текст, изображения теряют размытие (T40) | 18 |
+| M18 | Размытие маски | частично: есть у путей, линий и заливок форм, с шейдером тоже; изображения, атласы, сетки вершин, дуги и двойные скруглённые прямоугольники рисуются без размытия и считаются (`RefusedOps::dropped_mask_filters`); обводка формы без шейдера и заливка формы не в `SrcOver` размытие теряют ([gaps](../../../gaps.md#accepted-adr-sections-not-built-yet)) | 18 |
 | M19 | Тени | есть: тень фигуры есть её свёртка с гауссианом (ADR-0479) | 15 |
 | M20 | Фрагментные программы | частично | 17 |
 | M21 | Маска шейдером | частично | 17 |
@@ -1700,15 +1700,71 @@
     (`layers/dispatcher/state_stack.rs:212-280`), и это поведение меняется на пропуск слоя с
     предупреждением
     → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`;
-  - обе проверки дисбаланса недостижимы в отладочной сборке, где идёт nextest: `Canvas::finish`
-    держит `debug_assert!` на пустой стек (`flui-painting/src/canvas.rs:331`), так что через
-    публичный `Canvas` несбалансированного списка не получить, а `debug_assert!` на «pop без push»
-    (§5) паникует раньше утверждения; список строится руками, оба теста идут под
-    `#[cfg(not(debug_assertions))]`, и PR называет прогон, где они выполнены
-    → `an_unbalanced_list_closes_where_it_ends_in_a_release_build` и
+  - через публичный `Canvas` несбалансированного списка в отладочной сборке не получить
+    (`Canvas::finish` держит `debug_assert!` на пустой стек), поэтому закрытие и полы проверяются
+    на художнике, а «pop без push» предупреждает и ничего не меняет в любой сборке
+    → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
     `a_pop_without_a_push_leaves_the_save_depth_unchanged`.
 - **Проверка:** раздел Confirmation ADR-0463; тест полного кадра, где узел вне окна не входит в
   обход; счётный тест тёплого кадра без аллокаций диспетчера.
+- **Сделано:** `ChunkScope` (`painter/chunk_scope.rs`) на каждый список, картинку дерева и вход
+  эффекта; слот ошибок у `RecordingBudget` (`FaultSlot`); деление ошибок
+  (`record/fault.rs`); `DrawSegment::rewind`, `GpuStateStack::mark`/`rewind`/`hold_floor`,
+  `LayerFloor` и `LayerCompositor::abandon_top`; `RasterCounters::chunks_left_out`,
+  `first_left_out`, `LeftOut`, `LayerFault` во `flui-foundation`; одно предупреждение на кадр
+  (`walk::report_left_out`); стопка `WalkScope` в художнике вместо `clip_frames`,
+  `transform_scopes` и `followers`; полный кадр отсекается поверхностью. Ловушки:
+  - защёлка → `a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`
+    (`painter/tests/chunk_scope.rs`); второй путь, возврат из `Recorder`, классифицирует
+    `Recorder::refuse` в `layers/walk.rs`, а `record_backdrop_filter` пишет ошибку подложки в
+    слот через `record_error`;
+  - деление → `every_error_variant_is_classified_as_chunk_or_frame_by_one_total_match`
+    (`record/fault.rs`);
+  - неизвестный `ColorFilter` → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`,
+    который зовёт `LayerDispatcher::refuse_color_filter`, единственное тело ветви `_` в
+    `push_color_filter`;
+  - дисбаланс → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
+    `a_pop_without_a_push_leaves_the_save_depth_unchanged` (`painter/tests/chunk_scope.rs`);
+  - очистка кадра после раскрутки → `a_frame_begun_after_an_unwound_scope_starts_with_none_open`;
+  - откат после печати слоя и вина внутри слоя списка →
+    `content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made`,
+    `a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore`;
+  - заряды соседнего сегмента → `a_rewind_gives_back_what_a_kept_sibling_segment_charged`;
+  - границы в пикселях кадра (проективная группа, меш-поверхность, проективное преобразование) →
+    `left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others`;
+  - один счёт на список за кадр из нескольких проходов →
+    `a_list_two_damage_rects_reach_is_left_out_once` (`tests/layer_walk_readback.rs`);
+  - `break` после вины и предупреждение пути `record_frame_content` →
+    `a_list_records_nothing_after_its_fault`, `a_frame_that_left_a_list_out_warns_once`.
+- **Тесты:** `a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`,
+  `a_picture_layer_that_faults_is_left_out`, `an_effect_whose_input_is_refused_is_not_entered`,
+  `a_full_frame_does_not_enter_a_node_outside_the_window` (`tests/layer_walk_readback.rs`);
+  `a_fault_after_a_save_layer_takes_the_layer_back`,
+  `a_fault_after_a_seal_takes_the_marked_segment_back`,
+  `an_entered_effect_keeps_its_layer_and_closes_its_slot`,
+  `an_unbalanced_list_is_closed_by_its_scope` (`painter/tests/chunk_scope.rs`);
+  `a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`,
+  `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
+  `two_panics_in_a_walk_keep_the_first` (`gpu_context/layer_walk_tests.rs`);
+  `a_warm_walk_of_nested_clips_and_transforms_allocates_nothing`
+  (`tests/warm_frame_allocations.rs`); тёплые кадры `dashboard_grid_early_z_scaling_allocs_and_gpu_work`
+  и `warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing` держат ноль аллокаций
+  под отсечением полного кадра, для чего путь `SubtreeCull` держит восемь узлов на стеке.
+  Ожидания `layer_effects_capture_as_specified`, `a_frame_counts_the_chunks_it_records`,
+  `scroll_one_row_under_fixed_clip`, `twin_renderers_tear_down_without_blocking`,
+  `registry_frames_upload_replace_resize_and_retire`,
+  `save_layer_output_preserves_damage_and_recovers_after_invalid_clip`,
+  `clip_layers_read_back_as_the_clip_contract_specifies`,
+  `surface_selection_and_layer_compositing_read_back_as_specified`,
+  `foreground_filter_invalid_parameters_refuse_and_recover` и
+  `rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_radii` переведены
+  с ошибки кадра на исход «вне кадра» (кадр показан, список не нарисован) и на отсечение полного
+  кадра; ожидания `Limit`, маски без понижения и ошибки закрытия маски оставлены.
+- **Не сделано (в `docs/gaps.md`):** долг границ внешней текстуры у реестра (§3), освобождение
+  слотов глифов, одно преобразование `ImageFilter`, охранник `offscreen.rs`, тест ошибки в
+  поверхности сетки, `first_left_out` в событии телеметрии, путь отсечения глубже восьми узлов.
 
 ### T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра
 
@@ -1867,9 +1923,40 @@
   маски в `dispatch_shader` (`shapes.rs:176-187`); сигма маски под неравномерным масштабом идёт по
   осям (сейчас `max_scale` на обе, `paths.rs:1037`). Текст, изображения и вершины с фильтром маски
   ADR-0455 не покрывает: до своего ADR они рисуются без размытия, как сейчас, и считаются по
-  правилу ADR-0306 §4 (`finite.rs`), а не роняют кадр.
-- **Проверка:** readback пути с градиентом и размытием маски против эталона; круг с шейдером и
-  размытием размыт; текст с фильтром маски считается один раз.
+  правилу ADR-0306 §4 (`finite.rs`), а не роняют кадр. Текст краски не несёт (`DrawOp::Paragraph`
+  без `Paint`), поэтому фильтр маски до текста не доходит и счёта для текста нет.
+- **Проверка:** readback пути и формы с градиентом и размытием маски против свёртки
+  (`a_shaded_path_is_its_gradient_times_its_blurred_coverage`,
+  `a_shaded_shape_keeps_its_mask_blur`); обводки, овал, суперэллипс и линия с шейдером совпадают
+  со своим размытием без шейдера (`a_shaded_stroke_keeps_its_blur_past_its_miters`,
+  `a_shaded_oval_superellipse_and_line_keep_their_blur`); сигма линии и пути по осям, и при
+  грубом текселе (`a_blurred_line_takes_its_sigma_per_axis`,
+  `a_wide_path_blur_samples_each_axis_at_its_own_texel`, `each_axis_takes_its_own_sigma`);
+  альфа и режим краски, `uv` фрагментной программы, круг нулевого радиуса, отрицательная
+  обводка, почти вырожденное преобразование (`a_shaded_blur_keeps_its_paint_alpha_and_blend`,
+  `a_blurred_fragment_program_keeps_its_uv_on_its_box`,
+  `a_shaded_circle_of_no_radius_draws_as_without_its_blur`,
+  `a_shaded_blur_of_a_negative_stroke_is_a_hairline`,
+  `a_shaded_blur_under_a_nearly_singular_transform_renders`); каждое изображение, атлас, сетка
+  вершин, дуга и двойной скруглённый прямоугольник с фильтром маски сохраняются и считаются один
+  раз (`a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept`,
+  `an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once`); область повреждения
+  размытия (`a_mask_filter_extent_spreads_by_its_blur`).
+- **Сделано:** краска с шейдером и фильтром маски у пути, линии, прямоугольника, скруглённого
+  прямоугольника, скруглённого суперэллипса, круга и овала рисуется через
+  `FramePainter::draw_mask_blurred_shader` (`painter/mask_blur.rs`): размытое покрытие белым в
+  изолированный слой (`save_isolated_layer`: границы задают только размер слоя и не входят в
+  отсечение), поверх шейдер в `SrcIn`, у фрагментной программы `uv` на её собственном прямоугольнике
+  (`DrawBatcher::fill_past_box`), слой составляется режимом и альфой краски. Сигма размытия пути и
+  линии идёт по осям устройства, по нормам строк линейной части
+  (`GpuStateStack::device_blur_scales`, `ShadowTile` с сигмой, текселем и радиусом на ось).
+  Изображение, атлас, сетка вершин, дуга и двойной скруглённый прямоугольник с фильтром маски
+  сохраняются, рисуются без размытия и считаются в `RefusedOps::dropped_mask_filters`
+  (`DrawOp::drops_mask_filter`). Область повреждения формы, линии и пути с фильтром маски
+  растёт на три сигмы и пиксель (`mask_blurred` в `command_ops.rs`). Обводка формы без шейдера и
+  заливка формы не в `SrcOver` размытие теряют, а аналитическое размытие формы берёт одну сигму
+  по длиннейшему столбцу: запись `docs/gaps.md` «ADR-0455 §2, the shapes past the analytic
+  route».
 
 ### T42. Цвет фона окна
 

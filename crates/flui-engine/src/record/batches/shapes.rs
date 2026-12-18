@@ -173,7 +173,9 @@ impl DrawBatcher {
         // Advanced blend modes are handled inside dispatch_shader:
         // an isolated DrawSegment is pushed as DrawItem::AdvancedShape so the
         // replay loop can dst-read blend without coupling the gradient path to
-        // the tessellator funnel (add_tessellated_with_key).
+        // the tessellator funnel (add_tessellated_with_key). A shader paint
+        // with a mask filter never reaches here: the painter draws the shader
+        // through the blurred coverage (`draw_mask_blurred_shader`).
         if paint.style == PaintStyle::Fill
             && paint.has_shader()
             && Self::dispatch_shader(

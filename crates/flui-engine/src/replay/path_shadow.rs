@@ -207,40 +207,42 @@ impl PathShadowPipeline {
 }
 
 /// Where a path shadow's passes run and where its tile lands, in device pixels.
+///
+/// Each array holds the value along x, then along y: the blur's two axes are
+/// separate passes, so each runs at its own sigma and texel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShadowTile {
     /// The tile's top-left corner.
     pub(crate) origin: [f64; 2],
-    /// Device pixels per texel, a whole number of at least one.
-    pub(crate) texel: f64,
+    /// Device pixels per texel along each axis, a whole number of at least one.
+    pub(crate) texel: [f64; 2],
     /// The tile's size in texels.
     pub(crate) extent: (u32, u32),
     /// The part of the target the composite writes.
     pub(crate) output: Rect<f64>,
     /// The part of the tile shown at `output`, `[u0, v0, u1, v1]`.
     pub(crate) uv: [f32; 4],
-    /// The Gaussian's standard deviation in texels.
-    pub(crate) sigma_texels: f32,
-    /// Taps on each side of a blur pass's centre texel.
-    pub(crate) radius: i32,
+    /// The Gaussian's standard deviation along each axis, in texels.
+    pub(crate) sigma_texels: [f32; 2],
+    /// Taps on each side of a blur pass's centre texel along each axis.
+    pub(crate) radius: [i32; 2],
 }
 
 impl ShadowTile {
     /// The tile of a silhouette bounded by `silhouette`, blurred by `sigma`
-    /// and moved by `offset`, of which `visible` shows; `None` when no pixel
-    /// of it is visible or an input is not finite. No side of the tile
-    /// exceeds `max_extent` texels.
+    /// (along device x, then y) and moved by `offset`, of which `visible`
+    /// shows; `None` when no pixel of it is visible or an input is not
+    /// finite. No side of the tile exceeds `max_extent` texels.
     pub(crate) fn plan(
         silhouette: Rect<f64>,
-        sigma: f32,
+        sigma: [f32; 2],
         offset: [f32; 2],
         visible: Rect<f64>,
         max_extent: u32,
     ) -> Option<Self> {
-        let sigma = f64::from(sigma);
+        let sigma = sigma.map(f64::from);
         let [dx, dy] = offset.map(f64::from);
-        if !(sigma.is_finite()
-            && sigma > 0.0
+        if !(sigma.iter().all(|sigma| sigma.is_finite() && *sigma > 0.0)
             && dx.is_finite()
             && dy.is_finite()
             && silhouette.is_finite()
@@ -249,7 +251,15 @@ impl ShadowTile {
             return None;
         }
         // Three sigma and the pixel a tap's centre may straddle.
-        let reach = (3.0 * sigma).ceil() + 1.0;
+        let [reach_x, reach_y] = sigma.map(|sigma| (3.0 * sigma).ceil() + 1.0);
+        let grown = |rect: Rect<f64>, x: f64, y: f64| {
+            Rect::from_ltrb(
+                rect.left() - x,
+                rect.top() - y,
+                rect.right() + x,
+                rect.bottom() + y,
+            )
+        };
         let moved = |rect: Rect<f64>, x: f64, y: f64| {
             Rect::from_ltrb(
                 rect.left() + x,
@@ -258,39 +268,37 @@ impl ShadowTile {
                 rect.bottom() + y,
             )
         };
-        let output = moved(silhouette, dx, dy)
-            .expand(reach)
+        let output = grown(moved(silhouette, dx, dy), reach_x, reach_y)
             .intersect(&visible)
             .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)?;
         let source = moved(output, -dx, -dy);
-        let padded = source.expand(reach);
+        let padded = grown(source, reach_x, reach_y);
         let left = padded.left().floor();
         let top = padded.top().floor();
-        let width = padded.right().ceil() - left;
-        let height = padded.bottom().ceil() - top;
+        let size = [padded.right().ceil() - left, padded.bottom().ceil() - top];
         let limit = f64::from(max_extent.max(1));
-        let texel = (sigma / f64::from(MAX_SIGMA_TEXELS))
-            .ceil()
-            .max((width / limit).ceil())
-            .max((height / limit).ceil())
-            .max(1.0);
-        let columns = (width / texel).ceil().clamp(1.0, limit);
-        let rows = (height / texel).ceil().clamp(1.0, limit);
-        let (span_x, span_y) = (columns * texel, rows * texel);
-        let sigma_texels = sigma / texel;
+        let texel = [0, 1].map(|axis| {
+            (sigma[axis] / f64::from(MAX_SIGMA_TEXELS))
+                .ceil()
+                .max((size[axis] / limit).ceil())
+                .max(1.0)
+        });
+        let count = [0, 1].map(|axis| (size[axis] / texel[axis]).ceil().clamp(1.0, limit));
+        let span = [0, 1].map(|axis| count[axis] * texel[axis]);
+        let sigma_texels = [0, 1].map(|axis| sigma[axis] / texel[axis]);
         Some(Self {
             origin: [left, top],
             texel,
-            extent: (columns as u32, rows as u32),
+            extent: (count[0] as u32, count[1] as u32),
             output,
             uv: [
-                ((source.left() - left) / span_x) as f32,
-                ((source.top() - top) / span_y) as f32,
-                ((source.right() - left) / span_x) as f32,
-                ((source.bottom() - top) / span_y) as f32,
+                ((source.left() - left) / span[0]) as f32,
+                ((source.top() - top) / span[1]) as f32,
+                ((source.right() - left) / span[0]) as f32,
+                ((source.bottom() - top) / span[1]) as f32,
             ],
-            sigma_texels: sigma_texels as f32,
-            radius: ((3.0 * sigma_texels).ceil() as i32).max(1),
+            sigma_texels: sigma_texels.map(|sigma| sigma as f32),
+            radius: sigma_texels.map(|sigma| ((3.0 * sigma).ceil() as i32).max(1)),
         })
     }
 
@@ -316,17 +324,19 @@ impl ShadowTile {
         Self::plan(op.device_bounds, op.sigma, op.offset, visible, max_extent)
     }
 
-    fn blur(&self, step: [i32; 2], style: flui_painting::paint::BlurStyle) -> BlurUniforms {
+    /// The uniforms of the pass along `axis` (0 across, 1 down).
+    fn blur(&self, axis: usize, style: flui_painting::paint::BlurStyle) -> BlurUniforms {
         let blur_style = match style {
             flui_painting::paint::BlurStyle::Normal => 0,
             flui_painting::paint::BlurStyle::Solid => 1,
             flui_painting::paint::BlurStyle::Outer => 2,
             flui_painting::paint::BlurStyle::Inner => 3,
         };
+        let sigma = self.sigma_texels[axis];
         BlurUniforms {
-            step,
-            radius: self.radius,
-            inv_two_sigma_sq: 1.0 / (2.0 * self.sigma_texels * self.sigma_texels),
+            step: if axis == 0 { [1, 0] } else { [0, 1] },
+            radius: self.radius[axis],
+            inv_two_sigma_sq: 1.0 / (2.0 * sigma * sigma),
             blur_style,
             _pad: [0; 3],
         }
@@ -357,7 +367,12 @@ impl GpuReplay {
         if self.filter_attachment_depth != 0 {
             // The coverage pair and the tile.
             ctx.resources.admit_foreground_target((columns, rows), 3)?;
-            let taps = (2 * tile.radius.unsigned_abs() as usize + 1) * 2 + 1;
+            let taps = tile
+                .radius
+                .iter()
+                .map(|radius| 2 * radius.unsigned_abs() as usize + 1)
+                .sum::<usize>()
+                + 1;
             let work = (columns as usize)
                 .checked_mul(rows as usize)
                 .and_then(|texels| texels.checked_mul(taps))
@@ -396,8 +411,8 @@ impl GpuReplay {
 
         let index_count = op.indices.len() as u32;
         let span = [
-            tile.texel * f64::from(columns),
-            tile.texel * f64::from(rows),
+            tile.texel[0] * f64::from(columns),
+            tile.texel[1] * f64::from(rows),
         ];
         for (index, (pass_target, label)) in [&mask, &across, &down].into_iter().enumerate() {
             let (bind_group, render_pipeline) = if index == 0 {
@@ -415,17 +430,17 @@ impl GpuReplay {
                 });
                 (bind_group, &pipeline.mask)
             } else {
-                let (source, step, style, render_pipeline) = if index == 1 {
+                let (source, axis, style, render_pipeline) = if index == 1 {
                     (
                         &mask.0.view,
-                        [1, 0],
+                        0,
                         flui_painting::paint::BlurStyle::Normal,
                         &pipeline.blur_coverage,
                     )
                 } else {
-                    (&across.0.view, [0, 1], op.blur_style, &pipeline.blur_tile)
+                    (&across.0.view, 1, op.blur_style, &pipeline.blur_tile)
                 };
-                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(step, style)));
+                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(axis, style)));
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Blur Bind Group"),
                     layout: &pipeline.blur_layout,
@@ -504,15 +519,15 @@ mod tests {
     #[test]
     fn a_tile_pads_the_visible_shadow_by_the_blur_reach() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
-        let tile = ShadowTile::plan(silhouette, 4.0, [0.0, 2.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, [4.0, 4.0], [0.0, 2.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
         // reach = ceil(3 * 4) + 1 = 13
         assert_eq!(tile.output, Rect::from_ltrb(37.0, 49.0, 103.0, 115.0));
         assert_eq!(tile.origin, [24.0, 34.0]);
-        assert_eq!(tile.texel, 1.0);
+        assert_eq!(tile.texel, [1.0, 1.0]);
         assert_eq!(tile.extent, (92, 92));
-        assert_eq!(tile.radius, 12);
-        assert_eq!(tile.sigma_texels, 4.0);
+        assert_eq!(tile.radius, [12, 12]);
+        assert_eq!(tile.sigma_texels, [4.0, 4.0]);
         let source_left = (37.0 - 24.0) / 92.0;
         let source_top = (47.0 - 34.0) / 92.0;
         assert_eq!(
@@ -532,28 +547,44 @@ mod tests {
     #[test]
     fn a_tile_covers_only_what_shows() {
         let silhouette = Rect::from_ltrb(-50.0, 10.0, 20.0, 40.0);
-        let tile = ShadowTile::plan(silhouette, 2.0, [0.0, 0.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, [2.0, 2.0], [0.0, 0.0], VISIBLE, 8192)
             .expect("the right part shows");
         assert_eq!(tile.output.left(), 0.0);
         assert_eq!(tile.origin[0], -7.0);
 
         let outside = Rect::from_ltrb(300.0, 300.0, 340.0, 340.0);
         assert_eq!(
-            ShadowTile::plan(outside, 2.0, [0.0, 1.0], VISIBLE, 8192),
+            ShadowTile::plan(outside, [2.0, 2.0], [0.0, 1.0], VISIBLE, 8192),
             None
         );
+        for sigma in [[f32::NAN, 2.0], [2.0, f32::NAN], [0.0, 2.0], [2.0, 0.0]] {
+            assert_eq!(
+                ShadowTile::plan(silhouette, sigma, [0.0, 0.0], VISIBLE, 8192),
+                None,
+                "{sigma:?}"
+            );
+        }
         assert_eq!(
-            ShadowTile::plan(silhouette, f32::NAN, [0.0, 0.0], VISIBLE, 8192),
+            ShadowTile::plan(silhouette, [2.0, 2.0], [f32::INFINITY, 0.0], VISIBLE, 8192),
             None
         );
-        assert_eq!(
-            ShadowTile::plan(silhouette, 0.0, [0.0, 0.0], VISIBLE, 8192),
-            None
-        );
-        assert_eq!(
-            ShadowTile::plan(silhouette, 2.0, [f32::INFINITY, 0.0], VISIBLE, 8192),
-            None
-        );
+    }
+
+    /// Each axis pads by its own reach and blurs at its own sigma and texel:
+    /// a blur wide across and narrow down coarsens only the texel across.
+    #[test]
+    fn each_axis_takes_its_own_sigma() {
+        let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
+        let tile = ShadowTile::plan(silhouette, [40.0, 2.0], [0.0, 0.0], VISIBLE, 8192)
+            .expect("a visible shadow has a tile");
+        // reach across = ceil(3 * 40) + 1 = 121, down = ceil(3 * 2) + 1 = 7
+        assert_eq!(tile.output, Rect::from_ltrb(0.0, 53.0, 200.0, 107.0));
+        assert_eq!(tile.texel, [5.0, 1.0]);
+        assert_eq!(tile.sigma_texels, [MAX_SIGMA_TEXELS, 2.0]);
+        assert_eq!(tile.radius, [24, 6]);
+        // The padded source is 442 x 68 device pixels: 89 texels of 5 across.
+        assert_eq!(tile.origin, [-121.0, 46.0]);
+        assert_eq!(tile.extent, (89, 68));
     }
 
     /// A wide blur runs at a coarser texel so a pass takes at most
@@ -562,15 +593,15 @@ mod tests {
     #[test]
     fn a_wide_blur_or_a_large_tile_coarsens_the_texel() {
         let silhouette = Rect::from_ltrb(50.0, 50.0, 150.0, 150.0);
-        let tile = ShadowTile::plan(silhouette, 40.0, [0.0, 20.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, [40.0, 40.0], [0.0, 20.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
-        assert_eq!(tile.texel, 5.0);
-        assert_eq!(tile.sigma_texels, MAX_SIGMA_TEXELS);
-        assert_eq!(tile.radius, 24);
+        assert_eq!(tile.texel, [5.0, 5.0]);
+        assert_eq!(tile.sigma_texels, [MAX_SIGMA_TEXELS; 2]);
+        assert_eq!(tile.radius, [24, 24]);
 
-        let tile = ShadowTile::plan(silhouette, 1.0, [0.0, 0.0], VISIBLE, 64)
+        let tile = ShadowTile::plan(silhouette, [1.0, 1.0], [0.0, 0.0], VISIBLE, 64)
             .expect("a visible shadow has a tile");
         assert!(tile.extent.0 <= 64 && tile.extent.1 <= 64, "{tile:?}");
-        assert!(tile.texel > 1.0, "{tile:?}");
+        assert!(tile.texel[0] > 1.0 && tile.texel[1] > 1.0, "{tile:?}");
     }
 }

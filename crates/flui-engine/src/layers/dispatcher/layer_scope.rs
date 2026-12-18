@@ -8,14 +8,12 @@
 use flui_layer::{Layer, OffsetLayer, OpacityLayer};
 
 use super::LayerDispatcher;
-use crate::layers::routing::dispatch_commands;
 
 impl LayerDispatcher<'_> {
-    /// Record what `layer` opens before its children: its commands, or the
-    /// clip, transform or effect its subtree is drawn under.
+    /// Record what `layer` opens before its children: the clip, transform or
+    /// effect its subtree is drawn under.
     pub(crate) fn enter_layer(&mut self, layer: &Layer) {
         match layer {
-            Layer::Picture(layer) => dispatch_commands(layer.picture(), self),
             Layer::ClipRect(layer) => {
                 if layer.is_clipping() {
                     let rect = layer.clip_rect();
@@ -83,11 +81,13 @@ impl LayerDispatcher<'_> {
                 }
             }
             // Nothing to open here. An annotation is metadata only, and
-            // `walk::record_scene` records the others itself: a follower's
+            // `walk::record_scene` records the others itself: a picture's
+            // list inside a scope of its own (ADR-0463 §1), a follower's
             // resolved transform, a backdrop filter's ordered operation, a
             // shader mask's group and terminal draw, and a mesh surface's
             // diverted subtree.
-            Layer::AnnotatedRegion(_)
+            Layer::Picture(_)
+            | Layer::AnnotatedRegion(_)
             | Layer::Follower(_)
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)
@@ -151,9 +151,9 @@ impl LayerDispatcher<'_> {
                     self.pop_transform();
                 }
             }
-            // Nothing to close here: a picture records its commands inside a
-            // scope of their own (`dispatch_commands`), an annotation opens
-            // nothing, and `walk::record_scene` closes the others itself.
+            // Nothing to close here: a picture's scope closed with its list,
+            // an annotation opens nothing, and `walk::record_scene` closes
+            // the others itself.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
             | Layer::Follower(_)

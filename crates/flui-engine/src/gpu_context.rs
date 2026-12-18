@@ -532,7 +532,7 @@ impl GpuContext {
     }
 
     /// What `slot`'s last offscreen frame walk and recording did.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn slot_counters(&self, slot: SlotId) -> crate::frame::protocol::RasterCounters {
         self.slots
             .get(slot)
@@ -1331,6 +1331,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
 
 #[cfg(all(test, feature = "testing"))]
 mod ktx2_refusal_tests;
+#[cfg(all(test, feature = "testing"))]
+mod layer_walk_tests;
 #[cfg(all(test, feature = "testing"))]
 mod memory_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

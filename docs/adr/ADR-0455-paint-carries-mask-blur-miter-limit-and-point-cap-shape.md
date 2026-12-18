@@ -128,8 +128,11 @@ pub struct MaskFilter {
 ```
 
 `MaskFilter::blur(style: BlurStyle, sigma: f64) -> Option<Self>` returns `None` when
-`!sigma.is_finite() || sigma <= 0.0` (ADR-0447). `sigma` is in logical pixels (scaled by the
-active transform's device scale at record time, matching `dart:ui` `MaskFilter.blur`).
+`!sigma.is_finite() || sigma <= 0.0` (ADR-0447). `sigma` is in logical pixels, matching
+`dart:ui` `MaskFilter.blur`; the engine scales it to device pixels by the active transform at
+record time, by route (§2): a shape's analytic blur by the longest basis column on both axes, a
+path's, a line's and a shader fill's coverage blur along each device axis by that axis's row
+norm.
 
 `Paint` gains `pub mask_filter: Option<MaskFilter>` (default `None`) and builder
 `Paint::with_mask_filter(mut self, filter: MaskFilter) -> Self`. `display_list/fingerprint.rs`
@@ -155,6 +158,22 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
 - **Arbitrary paths, strokes, and shader fills**: the engine rasterizes the draw's coverage
   into an aliased render-graph transient (ADR-0429), blurs it with the existing separable
   Gaussian pass (at most 2 passes), and composites with the `BlurStyle` mask formula above.
+  The pass along each device axis takes the sigma times that axis's scale, the norm of its row
+  of the transform's linear part. A shader fill's coverage is blurred in opaque white into an
+  isolated layer, which adds an offscreen pass, the shader is drawn `SrcIn` over the layer's
+  extent, and the layer composites with the paint's blend mode and alpha. A fragment program's
+  `uv` spans the geometry's own box over that extent, clamped to the box's edge past it, as it
+  does without the blur. The layer's bounds size its offscreen and join no clip, and the extent is
+  cut to the clip's preimage, so a nearly singular transform cannot refuse the draw. At the layer
+  nesting limit the draw takes its route without the layer, and the recording fails on that limit
+  as any layer past it does.
+- **Images, atlases, vertex meshes, arcs and double rounded rectangles**: no route blurs them.
+  The op is recorded whole, draws sharp, and the list counts it in
+  `RefusedOps::dropped_mask_filters` (ADR-0306 §4), which is no refusal. A paragraph holds no
+  paint, so no mask filter reaches text.
+- **Damage**: a rectangle, an oval, a rounded rectangle or superellipse, a circle, a line or a
+  path whose paint holds a mask filter spreads its damage extent by three sigma and a pixel on
+  both axes of the target (`DrawOp::damage_bounds`).
 
 ### §3 `stroke_miter_limit` on `Paint`
 
@@ -212,6 +231,11 @@ continuous through the corners.
 | Extra render passes for SDF shape with `MaskFilter` | 0 | `mask_filter_readback_analytic_sdf` (pass counter) |
 | Extra render passes for path with `MaskFilter` | at most 2 | `mask_filter_readback_arbitrary_path` (pass counter) |
 | All four `BlurStyle` variants on SDF shape and path | exact coverage inside, outside, and on fringe | `mask_filter_readback_analytic_sdf`, `mask_filter_readback_arbitrary_path` |
+| A path's and a line's sigma per device axis | the convolution with a Gaussian of `sigma` local units on each local axis within 6 levels, under a scale of 2 by 0.5, 4 by 0.5 (two device pixels a texel across) and a turn of 30 degrees | `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_blurred_line_takes_its_sigma_per_axis`, `a_wide_path_blur_samples_each_axis_at_its_own_texel`, `each_axis_takes_its_own_sigma` |
+| A shader through a mask blur | the shader times the blurred coverage within 6 levels for a rectangle (also at 2 by 0.5), a rounded rectangle, a circle and a path; a stroked rectangle and an acute mitred path, an oval, a stroked oval, a rounded superellipse and a line as their plain blurred draw | `a_shaded_shape_keeps_its_mask_blur`, `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_shaded_stroke_keeps_its_blur_past_its_miters`, `a_shaded_oval_superellipse_and_line_keep_their_blur` |
+| A shaded mask blur's paint | half alpha, `Multiply` and both within 6 levels of the expected composite; a fragment program's `uv` on its own box within 6 levels; a circle of radius 0 or less as without the blur; a negative stroke as a hairline; a frame under a scale of 1 by 1e-5 renders | `a_shaded_blur_keeps_its_paint_alpha_and_blend`, `a_blurred_fragment_program_keeps_its_uv_on_its_box`, `a_shaded_circle_of_no_radius_draws_as_without_its_blur`, `a_shaded_blur_of_a_negative_stroke_is_a_hairline`, `a_shaded_blur_under_a_nearly_singular_transform_renders` |
+| A mask filter no route draws | each image op, an atlas, a vertex mesh, an arc and a double rounded rectangle kept whole, counted once, drawn sharp | `a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept`, `an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once` |
+| Damage of a mask blur | three sigma and a pixel past the ink, a spread on both target axes | `a_mask_filter_extent_spreads_by_its_blur` |
 | Miter limit at and past threshold | sharp miter below limit, bevel past limit, a right angle mitred at exactly √2 | `miter_limit_readback`, `a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join` |
 | Damage of a mitred stroke | covers the miter tip at limits 8 and 16, two widths under a limit of 4; an extent past the `f64` range is unbounded | `a_mitred_join_extent_reaches_its_miter_limit`, `an_extent_past_the_f64_range_is_unbounded` |
 | Square points under rotation | rotated square corners covered and outer corners empty | `square_points_readback` |

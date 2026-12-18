@@ -16,6 +16,7 @@ mod gradient_blend_readback;
 mod grid_seam_readback;
 mod layer_blend;
 mod layer_effect;
+mod layer_walk_readback;
 mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;

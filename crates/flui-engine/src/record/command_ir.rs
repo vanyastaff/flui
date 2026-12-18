@@ -459,7 +459,8 @@ impl DrawSegment {
     ///
     /// A sibling `record` keeps (`Some`) hands its budget back whole. A
     /// sibling it discards (`None`) hands back only its first failure, so a
-    /// refused or invalid draw still fails the frame while the content no one
+    /// refused or invalid draw still fails the frame, or its list's scope where
+    /// the fault is the list's own (ADR-0463 §2), while the content no one
     /// draws is not charged. The budget returns on every exit of `record`,
     /// which is why no other path branches a sibling off.
     pub(crate) fn try_record_sibling<T>(
@@ -685,7 +686,9 @@ impl DrawSegment {
         self.charged_footprint().0 > 0
     }
 
-    fn charged_footprint(&self) -> (usize, usize) {
+    /// The capacity bytes and live elements this segment's arenas have
+    /// charged.
+    pub(crate) fn charged_footprint(&self) -> (usize, usize) {
         let mut bytes = 0usize;
         let mut elems = 0usize;
         let mut add = |(b, e): (usize, usize)| {
@@ -1025,8 +1028,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) indices: crate::record::budget::BudgetVec<u32>,
     /// The axis-aligned bounds of `vertices`.
     pub(crate) device_bounds: Rect<f64>,
-    /// The Gaussian's standard deviation in device pixels, finite and positive.
-    pub(crate) sigma: f32,
+    /// The Gaussian's standard deviation along device x and y, in device
+    /// pixels, each finite and positive.
+    pub(crate) sigma: [f32; 2],
     /// Where the blurred silhouette lands relative to the path, in device pixels.
     pub(crate) offset: [f32; 2],
     /// The shadow's straight-alpha colour.

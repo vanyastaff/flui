@@ -279,7 +279,8 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
         "zoomed elliptical corner (4, 40) must exclude (0, 4), not collapse to circular (4, 4)"
     );
 
-    // `width = 1e40` at identity transform must record a typed geometry error instead of packing `f32::INFINITY`.
+    // `width = 1e40` at identity transform is a typed geometry error, not a packed `f32::INFINITY`:
+    // the list is left out of its frame (ADR-0463 §1), so nothing of it is drawn.
     let mut overflow_canvas = Canvas::new();
     overflow_canvas.draw_rsuperellipse(
         RSuperellipse::from_rect_and_radius(
@@ -290,10 +291,12 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     );
     let mut overflow_b = SceneBuilder::new();
     overflow_b.add_picture(overflow_canvas.finish());
-    assert!(
-        renderer
-            .render_scene(&overflow_b.build(), (64, 64))
-            .is_err(),
-        "f32-overflowing superellipse width=1e40 at identity transform must fail recording with GeometryError"
+    let overflow_bytes = renderer
+        .render_scene(&overflow_b.build(), (64, 64))
+        .expect("a list with an f32-overflowing superellipse is left out");
+    assert_eq!(
+        pixel_at(&overflow_bytes, 64, 32, 32),
+        [255, 255, 255, 255],
+        "f32-overflowing superellipse width=1e40 at identity transform draws nothing"
     );
 }

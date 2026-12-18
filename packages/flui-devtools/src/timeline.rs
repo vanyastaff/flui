@@ -805,6 +805,7 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["pipeline_builds"] = json!(raster.pipeline_builds);
         args["ktx2_levels_decoded"] = json!(raster.ktx2_levels_decoded);
         args["ktx2_images_refused"] = json!(raster.ktx2_images_refused);
+        args["chunks_left_out"] = json!(raster.chunks_left_out);
         args["color_glyphs_unplaced"] = json!(raster.color_glyphs_unplaced);
         args["scene3d_viewports_clamped"] = json!(raster.scene3d_viewports_clamped);
         args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);

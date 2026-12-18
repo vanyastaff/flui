@@ -18,7 +18,8 @@ use super::{
 /// blur, in device pixels.
 #[derive(Clone, Copy)]
 struct PathShadowStyle {
-    sigma: f32,
+    /// The Gaussian's standard deviation along device x and y.
+    sigma: [f32; 2],
     offset: [f32; 2],
     color: [f32; 4],
     blur_style: flui_painting::paint::BlurStyle,
@@ -61,8 +62,7 @@ impl DrawBatcher {
 
         if let Some(filter) = paint.mask_filter {
             self.prime_tessellator_scale(state);
-            let sigma = (filter.sigma() as f32) * state.max_scale();
-            if sigma.is_finite() && sigma > 0.0 {
+            if let Some(sigma) = device_mask_sigma(state, filter) {
                 match self.tessellator.tessellate_line(p1, p2, paint) {
                     Ok((vertices, indices)) => Self::divert_path_shadow(
                         target,
@@ -235,7 +235,7 @@ impl DrawBatcher {
                 vertices.iter().copied(),
                 indices,
                 PathShadowStyle {
-                    sigma,
+                    sigma: [sigma; 2],
                     offset,
                     color: shadow_color,
                     blur_style: flui_painting::paint::BlurStyle::Normal,
@@ -971,6 +971,9 @@ impl DrawBatcher {
         let max_scale = state.max_scale();
         self.tessellator.set_max_scale(max_scale);
 
+        // The blurred coverage takes `paint.color`: a shader paint with a mask
+        // filter reaches here as its coverage in white, from the painter's
+        // `draw_mask_blurred_shader`, which draws the shader through it.
         if let Some(filter) = paint.mask_filter {
             if paint.style == PaintStyle::Fill
                 && paint.blend_mode == BlendMode::SrcOver
@@ -1034,8 +1037,7 @@ impl DrawBatcher {
                 }
             }
 
-            let sigma = (filter.sigma() as f32) * max_scale;
-            if sigma.is_finite() && sigma > 0.0 {
+            if let Some(sigma) = device_mask_sigma(state, filter) {
                 let result = if paint.style == PaintStyle::Fill {
                     self.tessellator.tessellate_flui_path_fill(path, paint)
                 } else if let Some(ref dash) = paint.dash_pattern {
@@ -1274,8 +1276,9 @@ impl DrawBatcher {
     ///
     /// # Refusals
     ///
-    /// An index past the vertex count fails the frame with
-    /// `GeometryError::VertexIndexOutOfRange`, and a triangle list the recording
+    /// An index past the vertex count is a `GeometryError::VertexIndexOutOfRange`
+    /// fault of the list being recorded, which leaves that list out of the frame
+    /// (ADR-0463 §2), and a triangle list the recording
     /// budget cannot hold fails it with a `Limit` before the list is built. A
     /// colour or texture-coordinate count that differs from the vertex count, or a
     /// coordinate that is not finite, draws nothing; so does a mesh of fewer than
@@ -1578,6 +1581,24 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
     Rect::from_ltrb(left, top, right, bottom)
 }
 
+/// The device standard deviations, along x and y, of `filter`'s blur under
+/// the CTM: its logical sigma times each device axis's scale
+/// ([`GpuStateStack::device_blur_scales`]), so a scale of `(2, 0.5)` blurs
+/// four times wider across than down. `None` when either is not finite and
+/// positive.
+fn device_mask_sigma(
+    state: &GpuStateStack,
+    filter: flui_painting::paint::MaskFilter,
+) -> Option<[f32; 2]> {
+    let sigma = state
+        .device_blur_scales()
+        .map(|scale| (filter.sigma() * scale) as f32);
+    sigma
+        .iter()
+        .all(|sigma| sigma.is_finite() && *sigma > 0.0)
+        .then_some(sigma)
+}
+
 /// Compute the device-pixel² area of a path's axis-aligned bounding box,
 /// Widen a sub-pixel stroke (`0 < device_width < 1`) to 1 device pixel and
 /// modulate alpha by device width on `Absorbing`/`Saturating`/`Advanced` modes
@@ -1646,8 +1667,9 @@ mod tests {
         Point::new(0.0, 10.0),
     ];
 
-    /// An index past the vertex count fails the frame with a typed geometry error,
-    /// and nothing of the mesh is recorded.
+    /// An index past the vertex count is recorded as a typed geometry error, and
+    /// nothing of the mesh is recorded. With no scope open, as here, the error is
+    /// the frame's; inside a list's scope it is the list's fault (ADR-0463 §2).
     ///
     /// Red-check: drop the `record_error` of the index check in `draw_vertices` (or
     /// return before it) and the result stays `Ok`.
