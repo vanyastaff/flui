@@ -8,7 +8,9 @@ wire are gone.*
 
 - **Status:** Implemented (2026-09-18)
 - **Superseded-by:** [ADR-0122](ADR-0122-validated-glyph-image.md), only the
-  producer/atlas byte-layout validation boundary; other decisions remain in force.
+  producer/atlas byte-layout validation boundary;
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md), only the order a
+  full page makes room in (eviction before growth); other decisions remain in force.
 - **Amended by:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (`GlyphKey` names a font
   blob and face, and the atlas rasterizes through `FontRasterizer` behind `GlyphRasterizer`)
 - **Date:** 2026-09-18
@@ -109,7 +111,9 @@ outside shaping and without that font lock; it does not restore the old ambient 
   used in; on a full page every slot not used this frame is evicted, and
   only then does the page grow (doubling to the device limit), its texels
   copied from its CPU copy to the positions they hold. `end_frame` advances the
-  counter once per presented frame.
+  counter once per presented frame. The order a full page makes room in is superseded by
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md): the page grows first, and only at
+  the device limit evicts the least recently used slots an earlier frame drew.
 - `DrawBatcher::draw_paragraph` records a `GlyphInstance` per inked glyph
   into `DrawSegment::glyph_batch` under the active scissor run, the SDF clip
   (`active_clip` interned into `ClipTable`), matching every other instanced

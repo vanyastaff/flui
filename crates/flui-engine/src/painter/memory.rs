@@ -59,6 +59,11 @@ impl FramePainter {
     /// what each holder keeps, the entries past their age go, then the
     /// budget holds.
     pub(crate) fn memory_pass(&mut self) {
+        // Close the glyph atlas's frame: the slots this frame drew become
+        // evictable at a page's limit (ADR-0480). Once per frame and not per
+        // `render` pass: advancing mid-frame would let an earlier
+        // backdrop-filter pass's glyphs be evicted under a later pass.
+        self.glyph_atlas.end_frame();
         self.sweep_memory();
         let repacked = self.resources.texture_cache_mut().repack_atlas();
         let evicted = self.with_holders(|ledger, holders| {

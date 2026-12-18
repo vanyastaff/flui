@@ -240,6 +240,10 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`).
 - Bindings: `an_evicted_images_bind_group_does_not_keep_its_texture_alive`; float images at their
   own size: `a_float_image_is_charged_at_eight_bytes_a_pixel`.
+- The glyph atlas: its first pages pinned and its growth freed whole only after a draw that used
+  none of its glyphs (`a_grown_page_is_freed_whole_only_after_a_draw_that_uses_none_of_its_glyphs`),
+  its own frame counter closed by each frame's pass
+  (`a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`).
 - `rg` finds none of `DEFAULT_IDLE_BUDGET_BYTES`, `DEFAULT_BUDGET_BYTES`, `MAX_MESH_CACHE_BYTES`,
   `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode` or
   `recording_cache_bytes` in `crates/`.
