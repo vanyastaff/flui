@@ -10,8 +10,8 @@ use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::{DetachWait, ThreadLink};
 use super::{
-    Executor, HostSlot, Placed, RasterFactory, RasterHost, Redraws, RestorePace, WindowHandles,
-    damage_mode, in_flight_limit, refused, send_refusal,
+    DeviceReports, Executor, HostSlot, Placed, RasterFactory, RasterHost, Redraws, RestorePace,
+    WindowHandles, damage_mode, in_flight_limit, refused, send_refusal,
 };
 
 use flui_engine::{
@@ -34,6 +34,7 @@ impl RasterHost {
             factory,
             placement,
             placed: None,
+            device_reports: DeviceReports::default(),
             carried: rustc_hash::FxHashMap::default(),
             #[cfg(not(target_arch = "wasm32"))]
             detaching: Vec::new(),
@@ -187,6 +188,8 @@ impl RasterHost {
             SlotTarget::Window(placed.surfaces.create(Arc::clone(&surface_target))?)
         } else {
             let (placed, first) = self.place(Arc::clone(&surface_target), bootstrap)?;
+            self.device_reports
+                .place(placed.sender.device_report_reader());
             self.placed = Some(placed);
             first
         };
@@ -502,6 +505,7 @@ impl RasterHost {
         }
         #[cfg(not(target_arch = "wasm32"))]
         drop(std::mem::take(&mut *self.link.borrow_mut()));
+        self.device_reports.clear();
         let retired = self.placed.take();
         caught.contain(|| drop(retired));
         resume_unless_unwinding(caught);

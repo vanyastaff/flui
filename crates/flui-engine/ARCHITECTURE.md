@@ -1017,9 +1017,19 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in
   turn on an instance of its own (ADR-0244 §1): Vulkan then GLES 3.0, WebGPU then WebGL2 (with
   `webgl2`, [ADR-0404](../../docs/adr/ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md)),
-  Direct3D 12 then WARP, Metal alone. `Error::NoSupportedGpu` names each one tried, and
-  `WGPU_BACKEND` narrows the order. `lib.rs` refuses wasm32 with atomics under
-  `fragile-send-sync-non-atomic-wasm`.
+  Direct3D 12 then WARP, Metal alone. `Error::NoSupportedGpu` names each one tried with the
+  step that refused it (`BackendRefusal`: no adapter, no surface for the window, device refused)
+  and wgpu's words beside it, and `WGPU_BACKEND` narrows the order. The device chosen reports
+  itself (`GpuDevice::report`, `GpuContext::device_report`): the backend of the adapter that
+  answered (hardware Direct3D 12 answered by WARP reports WARP), its adapter, whether that
+  adapter is software (WARP, or a driver on the CPU such as lavapipe and llvmpipe) and each limit
+  the adapter lowered from what `device::adapter::negotiated_limits` asks for. The context reads
+  it from its adapter, so after a rebuild it names the adapter the rebuild got, and answers none
+  while its device is lost. The executor reads `RasterBackend::device_report` each time the
+  device's health moves or another device is installed, into the record its
+  `DeviceReportReader` reads from any thread; `AppHandle::device_report` is that reader. The
+  `gpu_device_installed` log runs once an install is committed. `lib.rs` refuses wasm32 with
+  atomics under `fragile-send-sync-non-atomic-wasm`.
 - **Colour is negotiated, then converted at presentation**
   ([ADR-0256](../../docs/adr/ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)).
   2D shaders blend in extended-range sRGB-encoded space. `SurfaceColor` negotiates `Hdr`, then

@@ -1331,7 +1331,10 @@ where
     });
     // A kept window is the main window already: nothing is opened at start.
     let opens_at_start = !keeps_window && startup == StartupWindow::Open;
-    let ingress = Ingress::new(proxy, opens_at_start);
+    // The loop's raster host is made before the application and kept, so
+    // its reports are the ones every window of this application places.
+    let device_reports = APP_RUNTIME.with(|slot| slot.borrow().raster_host.device_reports());
+    let ingress = Ingress::new(proxy, opens_at_start, device_reports);
     let handle = ingress.handle();
     APP_RUNTIME.with(|slot| {
         let mut runtime = slot.borrow_mut();
@@ -1546,7 +1549,8 @@ mod tests {
     ) -> AppHandle {
         let proxy = owner.proxy();
         install_owner_platform(owner);
-        let ingress = Ingress::new(proxy, false);
+        let device_reports = APP_RUNTIME.with(|slot| slot.borrow().raster_host.device_reports());
+        let ingress = Ingress::new(proxy, false, device_reports);
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();

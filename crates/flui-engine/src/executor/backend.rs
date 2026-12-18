@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     FrameLatency, PendingSurface,
-    device::GpuDevice,
+    device::{DeviceReport, GpuDevice},
     error::{Error, Result},
     executor::{FontReset, PresentOutcome},
 };
@@ -140,6 +140,14 @@ pub trait RasterBackend {
     /// [`Error::DeviceLost`] until a requested device is installed
     /// ([`install_requested_device`](Self::install_requested_device)).
     fn is_device_lost(&self) -> bool;
+
+    /// The device the backend draws on now, which the executor publishes
+    /// for the host ([`DeviceReportReader`](super::DeviceReportReader)) each
+    /// time the device's health moves. `None` while the device is lost, and
+    /// for a backend that draws on no GPU device of its own.
+    fn device_report(&self) -> Option<DeviceReport> {
+        None
+    }
 
     /// Start asking for a new device on the instance every surface was made
     /// on, off the executor's thread, under `request_id` (ADR-0305 §8). The
@@ -287,6 +295,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn is_device_lost(&self) -> bool {
         (**self).is_device_lost()
+    }
+
+    fn device_report(&self) -> Option<DeviceReport> {
+        (**self).device_report()
     }
 
     fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
