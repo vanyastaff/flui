@@ -658,8 +658,10 @@ opacity it is entered at is not in it, since a translucent layer records into a 
 and is composited at replay. The scissor, the SDF clip and the clip chain it is entered under are
 not in it either: ADR-0306 §2 records a chunk with none of them and applies the entry's where the recording
 is spliced, so a chunk scrolled by whole pixels under a fixed clip replays. A chunk under a
-projective transform is not cached. `ResourceEpoch` advances when texels a recording names move: a
-glyph-atlas or image-atlas reset or eviction, device recovery and a font-source switch. No kept recording reads the surface
+projective transform is not cached. `ResourceEpoch` advances when the texels of every recording go
+at once: a font-source switch, whose new glyph atlas packs from its first texel, and device
+recovery. A glyph or image evicted or placed again leaves it: a recording holds the generation of
+each glyph and image it names, and its splice misses when one changed (ADR-0461 §3). No kept recording reads the surface
 format (a backdrop, which does, is a draw item and is never kept), so a format change keeps them.
 A chunk's recording is captured only when the chunk is drawn under one key on a second frame:
 capture copies every arena the chunk appended, and a chunk drawn once (every chunk of a first
@@ -826,7 +828,7 @@ consecutive versions. The patch damage must cover the diff damage.
   `the_candidate_table_stays_bounded`, `stable_keys_are_admitted_under_churn`,
   `a_cached_chunk_replays_the_command_stream_it_recorded`
   (ADR-0006 §6), `a_chunk_moved_by_whole_pixels_hits_the_recording_cache`,
-  `an_atlas_reset_misses_every_cached_recording`, `the_renderer_kernel_stays_inside_read_closure`,
+  `an_atlas_reset_misses_the_recordings_that_name_its_texels`, `the_renderer_kernel_stays_inside_read_closure`,
   `a_base_mismatch_renders_full`,
   `a_raster_panic_renders_the_next_frame_in_full`, and the readback row
   `region_frames_match_a_full_frame`, whose two damaged rects sit in opposite corners with

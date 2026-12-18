@@ -208,9 +208,8 @@ the next submit, after every submission that read them.
   cursor does not age out every glyph between blinks; counted that way, a page whose text stopped
   drawing does not age while no text draws and keeps its memory. The compaction FLUI owes weighs
   that ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
-- The recording cache keys every kept recording by one resource epoch, so one eviction retires
-  all of them. A recording that checks the generation of each glyph slot it names, which ADR-0461
-  accepts after Skia's plot generations and which is not built yet, would let an eviction retire only the recordings that
-  name the evicted glyphs, and would make option 3's cost a rasterization alone.
+- A kept recording checks the generation of each glyph slot it names (ADR-0461 §3, after Skia's
+  plot generations), so an eviction retires only the recordings that name the evicted glyphs, and
+  option 3's cost is a rasterization and those recordings.
 - Revisit when a run shows two windows overflowing the largest page (option 7), or a device's
   memory where the 160 MiB worst case matters before a pressure notice arrives (compaction).

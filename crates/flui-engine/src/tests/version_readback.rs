@@ -2627,30 +2627,39 @@ fn a_frame_beside_the_chunks(capture: &mut RetainedCapture, version: &SceneVersi
     );
 }
 
-/// A kept recording names glyph and image texels, so each event that moves
-/// them misses every one (ADR-0304 §9, `ResourceEpoch`): after a critical
-/// reclaim, a switch of font source or an image-atlas reset, the next full
-/// frame records every chunk anew and draws what a fresh renderer draws. The
-/// first row, a frame between that moves nothing, replays every chunk.
+/// A kept recording names glyph and image texels, so an event that moves
+/// them misses the recordings that name them, and the next full frame draws
+/// what a fresh renderer draws. A critical reclaim drops every recording
+/// with the caches, and a switch of font source advances the recording
+/// epoch (ADR-0304 §9): every chunk records anew. An image-atlas repack
+/// places the image again under a new generation (ADR-0461 §3): its one
+/// chunk records anew and the other seven replay. The first row, a frame
+/// between that moves nothing, replays every chunk.
 #[test]
-fn an_atlas_reset_misses_every_cached_recording() {
+fn an_atlas_reset_misses_the_recordings_that_name_its_texels() {
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_layer::FullReason;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     // (row, what happens between the frames, whether the second frame and
-    // the fresh one draw through the plugin font source, whether it hits)
+    // the fresh one draw through the plugin font source, the chunks it
+    // records and replays)
     type Between = fn(&mut RetainedCapture, &SceneVersion);
-    let rows: [(&str, Between, bool, bool); 4] = [
-        ("a frame between", a_frame_beside_the_chunks, false, true),
+    let rows: [(&str, Between, bool, (u64, u64)); 4] = [
+        (
+            "a frame between",
+            a_frame_beside_the_chunks,
+            false,
+            (0, MIXED_CHUNKS),
+        ),
         (
             "a critical reclaim",
             |capture, _| capture.reclaim(MemoryPressureLevel::Critical),
             false,
-            false,
+            (MIXED_CHUNKS, 0),
         ),
-        ("a font-source switch", |_, _| {}, true, false),
+        ("a font-source switch", |_, _| {}, true, (MIXED_CHUNKS, 0)),
         (
             "an image-atlas reset",
             |capture, version| {
@@ -2658,7 +2667,7 @@ fn an_atlas_reset_misses_every_cached_recording() {
                 a_frame_beside_the_chunks(capture, version);
             },
             false,
-            false,
+            (1, MIXED_CHUNKS - 1),
         ),
     ];
     let version = mixed_scene();
@@ -2673,7 +2682,7 @@ fn an_atlas_reset_misses_every_cached_recording() {
         .expect("the second frame renders");
         drawn(capture)
     };
-    for (row, between, plugin, hits) in rows {
+    for (row, between, plugin, expected) in rows {
         let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
         capture.keep_recorded_ir();
         capture.require_intermediate();
@@ -2685,11 +2694,6 @@ fn an_atlas_reset_misses_every_cached_recording() {
         );
         between(&mut capture, &version);
         let second = second_frame(&mut capture, plugin);
-        let expected = if hits {
-            (0, MIXED_CHUNKS)
-        } else {
-            (MIXED_CHUNKS, 0)
-        };
         assert_eq!(
             (
                 second.counters.chunks_recorded,
