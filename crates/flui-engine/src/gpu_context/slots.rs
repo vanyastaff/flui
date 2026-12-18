@@ -5,39 +5,16 @@
 //! the slot's state, indexed by the [`SlotId`] minted by its owner.
 
 use crate::device::timer::FrameGpuTimer;
-use crate::error::{Error, Result};
+use crate::error::Error;
 use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
+use crate::gpu_context::offscreen::OffscreenSlot;
 use crate::resources::external_textures::KeptTextures;
 use crate::surface::slot::WindowSlot;
 
-/// An offscreen slot: a texture the executor reads back.
-pub(crate) struct OffscreenSlot {
-    /// `None` after a device rebuild that could not make it at the slot's
-    /// size: the slot renders nothing until a resize makes one.
-    pub(crate) texture: Option<wgpu::Texture>,
-    pub(crate) format: wgpu::TextureFormat,
-    pub(crate) size: (u32, u32),
-    pub(crate) shown: bool,
-}
-
-impl OffscreenSlot {
-    /// The slot's target.
-    ///
-    /// # Errors
-    /// [`Error::InvalidTargetSize`] while the device has no target of
-    /// the slot's size (a rebuilt device with a smaller limit).
-    pub(crate) fn target(&self) -> Result<&wgpu::Texture> {
-        self.texture.as_ref().ok_or(Error::InvalidTargetSize {
-            width: self.size.0,
-            height: self.size.1,
-        })
-    }
-}
-
 /// What one slot renders into.
 pub(crate) enum ContextSlot {
-    Offscreen(OffscreenSlot),
+    Offscreen(Box<OffscreenSlot>),
     Window(Box<WindowSlot>),
 }
 
@@ -53,6 +30,15 @@ impl ContextSlot {
         match self {
             Self::Offscreen(slot) => slot.shown = shown,
             Self::Window(slot) => slot.set_shown(shown),
+        }
+    }
+
+    /// What the passes of the slot's last frame that committed any did,
+    /// summed; `None` when none committed.
+    pub(crate) fn counters(&self) -> Option<RasterCounters> {
+        match self {
+            Self::Offscreen(slot) => slot.counters(),
+            Self::Window(slot) => slot.counters(),
         }
     }
 

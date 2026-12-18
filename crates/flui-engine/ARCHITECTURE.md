@@ -78,7 +78,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 
 | Concern | Files | What lives there |
 |---|---|---|
-| Entry points | `gpu_context.rs`, `gpu_context/`, `device/adapter.rs`, `device/probe.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1) and its `SlotTable`; `SurfaceFactory`, the owner thread's `!Send` maker of `PendingSurface`s; `WindowSlot`, a window's surface, configuration and frame protocol; the acquire and present path behind the `SurfaceAcquireBackend` seam; adapter and device negotiation (`GpuCapabilities`); `HeadlessRenderer`, a context with offscreen slots that rasterises a scene to bytes |
+| Entry points | `gpu_context.rs`, `gpu_context/`, `device/adapter.rs`, `device/probe.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1) and its `SlotTable`; `SurfaceFactory`, the owner thread's `!Send` maker of `PendingSurface`s; `WindowSlot`, a window's surface, configuration and frame protocol; `OffscreenSlot`, a read-back texture and its frame protocol; the acquire and present path behind the `SurfaceAcquireBackend` seam; adapter and device negotiation (`GpuCapabilities`); `HeadlessRenderer`, a context with offscreen slots that rasterises a scene to bytes |
 | Window ownership | `surface/target.rs`, `surface/lease.rs`, `surface/pacing.rs` | The owned `'static` handle source a surface is created over; the lease that drops the surface before its target; the present mode a pacing picks |
 | Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§8): slot ids, closed commands, per-slot inboxes and settlements, the inline step and the raster thread (`ExecutorHandle`), `RasterBackend`, `PresentOutcome`, `RasterCounters`, the device request a worker answers |
 | Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/routing.rs`, `layers/offscreen.rs`, `layers/compositor.rs`, `layers/image_filter.rs` | Iterative traversal; per-variant lowering of `Layer`; `DrawCommand` routing to the painter; offscreen layers and their composite |
@@ -89,7 +89,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
 | GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
 | GPU frame time and work | `device/timer.rs`, `device/pass_profiler.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `FrameGpuTimer` (ADR-0388); `GpuPassProfiler`; `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
-| Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs`, `frame/painter_reports.rs` | The damage tracker and `plan_frame`; the region's shape by predicted cost; the retained target; `FrameProtocol`, the plan-to-GPU sequence a window and the headless capture share; `PainterReports` |
+| Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs`, `frame/painter_reports.rs` | The damage tracker and `plan_frame`; the region's shape by predicted cost; the retained target; `FrameProtocol`, the plan-to-GPU sequence every frame of a window or offscreen slot runs; `PainterReports` |
 | Test support | `testing.rs`, `tests.rs`, `src/tests/`, `tests/` | The `testing` kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` for benches); the GPU readback suites; the integration targets; the `golden` target (`tests/golden/`) and its references (`tests/goldens/`) |
 
 `wgsl_bindgen` generates the filter shaders' uniform wrappers into `OUT_DIR` from `build.rs`;
@@ -217,6 +217,27 @@ worker records 3D scenes (ADR-0432).
   owes one too; a superseded frame's region folds into the frame that replaced it
   (`latest_frame_wins_and_superseded_damage_folds_into_the_survivor`), and the debt is cleared
   only when a frame or tick is presented.
+- **One sequence for every slot frame.** Every frame the context draws (a window's frame and
+  tick, a scene lent to a window, an offscreen slot's frame and tick, a headless capture) runs
+  `GpuContext::draw_slot`: a lost device, a slot not attached and a draw the slot does not take
+  are refused before any work; the ledger refuses before any texture write; the uploads and the
+  setup of the painter and the blitter run under an error window of their own (`prepare_frame`);
+  the draw begins on the memory ledger (`begin_draw`) under the same containment as the
+  painter's checkout; the slot draws through its `FrameProtocol::run`, whose cleanup finishes the
+  painter's frame on every exit; the draw closes its memory once (`close_draw_memory`), which a
+  frame that ended before its content leaves to it; and each exit leaves the context alike for
+  every kind of draw: a frame that unwound drops its kept recordings in that cleanup, and the
+  next report counts them, and a painter let go hands on a ledger that charges none of its
+  holders
+  (`every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`,
+  `a_slot_with_nothing_to_draw_into_answers_before_any_work`). An offscreen slot's plan is always
+  `FramePlan::Direct`; its damage owed across frames, a failed frame's `Full(DamageOff)`
+  included, is paid only by a frame that commits
+  (`an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits`); its frame serves
+  the ordinary fonts as a window's does
+  (`an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`). A capture owes its
+  whole target, samples tracks at rest, is not timed and may replay kept recordings
+  (`a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed`).
 - **The raster side owes what its tracker holds.** A slot's `DamageTracker` holds the
   rectangles and the full repaint (`Option<FullReason>`) its next frame must draw; planning a
   frame reads it. A frame takes the debt out as an `OwedDamage` and pays it only once the frame
@@ -232,8 +253,8 @@ worker records 3D scenes (ADR-0432).
   commits nothing, drops its retained target and spare, presents nothing, lets the painter and
   the slot's external textures go (and, out of memory, reclaims as under `Critical` pressure),
   and returns `Error::Gpu`; an unwound frame's fault, and one read before its cleanup panicked,
-  is kept for the executor (`RasterBackend::take_unwound_fault`). A window slot's uploads and
-  painter setup run under a window of their own (`GpuContext::prepare_window_frame`,
+  is kept for the executor (`RasterBackend::take_unwound_fault`). A slot's uploads and painter
+  setup run under a window of their own (`GpuContext::prepare_frame`,
   `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
   `a_painter_setup_the_device_refuses_fails_the_window_frame`; ADR-0460 §1). A device has one
   domain: a second one made on it takes the handler, and the first refuses its frames with
@@ -253,8 +274,8 @@ worker records 3D scenes (ADR-0432).
   new variant must
   stop compiling there rather than fall into a default that drops owed work.
 - **A frame's report.** The painter every slot shares keeps one `PainterReports` per context.
-  `WindowReport::of` decides what a window frame reports, for `GpuContext::draw_window` and the
-  headless capture alike: a committed frame whose counters the executor delivers
+  `SlotReport::of` decides what a slot's frame reports, for every frame `GpuContext::draw_slot`
+  runs and the crate's retained capture alike: a committed frame whose counters the executor delivers
   (`PresentOutcome::delivers_counters`) reports the difference since the last report and moves
   the baseline; a skipped frame reports zero and leaves it
   (`a_skipped_frame_leaves_the_painters_work_to_the_next_report`); a failed or unwound frame, an

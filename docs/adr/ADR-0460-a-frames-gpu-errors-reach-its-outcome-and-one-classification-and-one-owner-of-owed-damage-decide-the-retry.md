@@ -96,9 +96,9 @@ locked twice per frame and once per error.
   `Error::GpuErrorHandlerReplaced` (`Failed`), since its windows would read clean whatever the
   device refused. A second renderer on a device shares the first's domain
   (`SurfaceBlitter::beside`, a headless capture's limits through `DeviceDomain::sharing_errors`).
-- `DeviceDomain::begin_frame_scope`, which every frame path calls (`FrameProtocol::run`,
-  `GpuContext::render_slot_at`, `FramePainter::begin_frame`), opens the window and records the
-  current thread. The returned scope closes it on drop, an unwind included.
+- `DeviceDomain::begin_frame_scope`, which every frame path calls (`FrameProtocol::run`, which
+  every frame of a window or offscreen slot runs, and `FramePainter::begin_frame`), opens the
+  window and records the current thread. The returned scope closes it on drop, an unwind included.
 - The handler, on the thread with the window open, keeps the first error in time, with its kind
   (`GpuFault`: `OutOfMemory`, `Validation`, `Internal`) and wgpu's message. Later errors are
   counted, not kept. On any other thread, or with no window open, it logs as today. The message is
@@ -117,10 +117,10 @@ locked twice per frame and once per error.
   the panic stays the slot's held failure. A fault already read whose frame's cleanup then panics
   (the painter's drop, the slot's textures let go) is kept the same way
   (`GpuContext::resume_refused`).
-- A window slot uploads its external textures and checks out its painter, built when none is kept
-  with its glyph atlas and pipelines, before its frame protocol opens the frame's window; those
-  steps run under a window of their own (`GpuContext::prepare_window_frame`), and a fault there
-  fails the frame before it draws. An offscreen frame opens its window before the same steps.
+- A slot, a window's or an offscreen one, uploads its external textures and checks out its
+  painter, built when none is kept with its glyph atlas and pipelines, before its frame protocol
+  opens the frame's window; those steps run under a window of their own
+  (`GpuContext::prepare_frame`), and a fault there fails the frame before it draws.
 - Test calls `FrameErrors::arm(GpuFault)` (into the next frame's window as it opens) and
   `FrameErrors::inject(GpuFault)` (into an open window) record faults, so tests reach every row
   of §2; the kit's `RefusedCalls` reads the window's log instead of installing a second handler.

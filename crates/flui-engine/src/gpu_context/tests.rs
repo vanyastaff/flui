@@ -13,6 +13,8 @@ use flui_painting::{
 
 use super::{GpuContext, INSTANCES_CREATED};
 use crate::error::Error;
+#[cfg(feature = "testing")]
+use crate::executor::RasterBackend;
 use crate::executor::{
     FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotId, SlotTarget,
 };
@@ -457,7 +459,8 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
 /// epoch. A device without timestamp queries times no frame, and that is
 /// no error (ADR-0388).
 ///
-/// Red-check: skip `FrameGpuTimer::collect` in `render_slot` and no time
+/// Red-check: skip `FrameGpuTimer::collect` in the offscreen frame arm of
+/// `GpuContext::draw_slot` and no time
 /// arrives; publish the time under the frame being drawn instead of the
 /// entry's epoch and the epochs are off by one.
 #[test]
@@ -1245,14 +1248,14 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
 /// submission (here it panics; on a window, no damage and a surface not
 /// acquired end the same way) flushes the writes, since `write_texture`
 /// holds staging memory until a submission; a frame that submits flushes
-/// nothing more, and the next frame draws the newest image. The
-/// offscreen frame cleared its target, a submission of its own, before
-/// the injected panic, so the count pins the flush on the unwound exit,
-/// not memory a missing flush would have held; the window exits run the
-/// same call on wgpu's no-op backend only.
+/// nothing more, and the next frame draws the newest image. The injected
+/// panic stands in place of the frame's one submission, so nothing
+/// submitted the writes before it and the count pins the flush on the
+/// unwound exit; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
+/// holds the same flush on a window slot.
 ///
-/// Red-check: drop the flush from the unwound exit of `render_slot` and
-/// no flush is counted.
+/// Red-check: drop the flush from the unwound exit of
+/// `GpuContext::draw_slot` and no flush is counted.
 #[test]
 fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
     use flui_foundation::ManualClock;
@@ -1757,7 +1760,7 @@ fn a_failed_window_frame_keeps_the_shared_caches() {
     for _ in 0..2 {
         assert!(
             context
-                .render_window(
+                .render(
                     slot,
                     drawn_frame(),
                     &scene,
@@ -1782,8 +1785,8 @@ fn a_failed_window_frame_keeps_the_shared_caches() {
 /// texture would hold one more batch of staging memory.
 ///
 /// Red-check: drop the `admits_frame` check from
-/// `GpuContext::draw_window` and the window row counts a write and a
-/// refused flush on every frame.
+/// `GpuContext::draw_slot` and both rows count a write and a refused
+/// flush on every frame.
 #[cfg(feature = "testing")]
 #[test]
 fn a_frame_the_ledger_refuses_writes_no_texture_image() {
@@ -1839,7 +1842,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                 .expect("the update applies");
             let refused = if window {
                 context
-                    .render_window(
+                    .render(
                         slot,
                         drawn_frame(),
                         &scene,
@@ -1848,12 +1851,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                     )
                     .map(|_| ())
             } else {
-                context.render_slot(
-                    slot,
-                    scene.version(),
-                    crate::record::cache::CachePolicy::Enabled,
-                    None,
-                )
+                context.render_slot(slot, &scene)
             };
             assert_eq!(
                 (context.texture_writes(), context.texture_flushes()),
@@ -1873,7 +1871,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
 /// turned into a failed frame that owes a full redraw.
 ///
 /// Red-check: ask `admits_frame` for every window frame in
-/// `GpuContext::draw_window` and the frame answers the ledger's refusal
+/// `GpuContext::draw_slot` and the frame answers the ledger's refusal
 /// instead of `NotShown`.
 #[cfg(feature = "testing")]
 #[test]
@@ -1905,7 +1903,7 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
         let scene = square_and_glyph();
         format!(
             "{:?}",
-            context.render_window(
+            context.render(
                 slot,
                 drawn_frame(),
                 &scene,
@@ -1982,7 +1980,7 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             .expect("the slot's index is free");
         let scene = square_and_glyph();
         let mut frame = || {
-            let rendered = context.render_window(
+            let rendered = context.render(
                 slot,
                 drawn_frame(),
                 &scene,
@@ -2135,7 +2133,7 @@ pub(super) fn window_frame(
     crate::error::Result<crate::executor::PresentOutcome>,
     Option<crate::frame::protocol::RasterCounters>,
 ) {
-    let answered = context.render_window(slot, frame, scene, damage, flui_layer::TrackTime::REST);
+    let answered = context.render(slot, frame, scene, damage, flui_layer::TrackTime::REST);
     let counters = crate::executor::RasterBackend::take_last_counters(context, slot);
     (answered, counters)
 }
@@ -2926,7 +2924,7 @@ fn adopting_a_probed_device_drops_every_window_surface() {
     let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
     assert!(
         context
-            .render_window(
+            .render(
                 slot,
                 drawn_frame(),
                 &scene,
@@ -2946,7 +2944,7 @@ fn adopting_a_probed_device_drops_every_window_surface() {
     );
     assert!(
         matches!(
-            context.render_window(
+            context.render(
                 slot,
                 drawn_frame(),
                 &scene,
@@ -4113,12 +4111,11 @@ fn a_stale_slot_id_reaches_no_record() {
     use flui_foundation::generation::Generation;
 
     let offscreen = || {
-        super::ContextSlot::Offscreen(super::OffscreenSlot {
-            texture: None,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            size: (8, 8),
-            shown: true,
-        })
+        super::ContextSlot::Offscreen(Box::new(super::OffscreenSlot::new(
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+            (8, 8),
+        )))
     };
     let held = SlotId::new_gen(3, Generation::FIRST);
     let stale = SlotId::new_gen(
@@ -4302,7 +4299,7 @@ pub(super) fn draw_settled(
 /// failed frame settles as a retry and reports nothing.
 ///
 /// Red-check: drop the painter's pipeline count when a frame fails (on the
-/// `Err` arm of `GpuContext::render_slot`, or before `keep_pipelines` on its
+/// `Err` arm of `GpuContext::draw_slot`, or before `keep_pipelines` on its
 /// unwound path) and the other slot's report counts no build.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]

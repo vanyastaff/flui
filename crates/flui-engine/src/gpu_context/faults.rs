@@ -8,6 +8,7 @@ use crate::{
         GpuContext,
         rebuild::{DeviceRecipe, offscreen_device},
     },
+    painter::{SubmitFault, SubmitFaults},
 };
 
 /// What a context has built over its life, read by the tests that pin the
@@ -22,22 +23,14 @@ pub(crate) struct ContextBuilds {
     pub(crate) pipeline_sets: usize,
 }
 
-/// A fault a test injects into an offscreen frame after its recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InjectedFault {
-    /// The frame panics.
-    Panic,
-    /// The frame fails, as a refused submission does.
-    Error,
-}
-
 /// Consolidated test-only counters and fault-injection flags for [`GpuContext`].
 pub(super) struct ContextFaults {
     pub(super) builds: ContextBuilds,
     pub(super) texture_flushes: Cell<usize>,
     pub(super) texture_writes: usize,
-    panics_ahead: u32,
-    fail_next_frame: bool,
+    /// The submission faults armed for the next slot frames; lent to the
+    /// painter while a frame draws (`GpuContext::draw_slot`).
+    submits: SubmitFaults,
     panic_in_next_setup: bool,
     panic_in_next_draw_setup: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -69,8 +62,10 @@ impl ContextFaults {
             },
             texture_flushes: Cell::new(0),
             texture_writes: 0,
-            panics_ahead: 0,
-            fail_next_frame: false,
+            submits: SubmitFaults {
+                panics_ahead: 0,
+                fail_next: false,
+            },
             panic_in_next_setup: false,
             panic_in_next_draw_setup: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -99,14 +94,6 @@ impl ContextFaults {
 
     pub(super) fn take_upload_panic(&mut self) -> bool {
         std::mem::take(&mut self.panic_after_uploads)
-    }
-
-    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
-        if self.panics_ahead > 0 {
-            self.panics_ahead -= 1;
-            return Some(InjectedFault::Panic);
-        }
-        std::mem::take(&mut self.fail_next_frame).then_some(InjectedFault::Error)
     }
 
     pub(super) fn consume_failing_rebuild(&mut self) -> bool {
@@ -246,11 +233,11 @@ impl GpuContext {
     }
 
     pub(crate) fn panic_in_next_frames(&mut self, frames: u32) {
-        self.faults.panics_ahead = frames;
+        self.faults.submits.panics_ahead = frames;
     }
 
     pub(crate) fn fail_next_frame(&mut self) {
-        self.faults.fail_next_frame = true;
+        self.faults.submits.fail_next = true;
     }
 
     pub(crate) fn panic_in_next_setup(&mut self) {
@@ -352,14 +339,31 @@ impl GpuContext {
         }
     }
 
+    /// The namespace of font blob ids the context's painter serves; `None`
+    /// while no painter is kept.
+    #[cfg(feature = "testing")]
+    pub(crate) fn painter_font_source(&self) -> Option<crate::frame::protocol::FontSource> {
+        self.painter
+            .as_deref()
+            .map(crate::painter::FramePainter::font_source)
+    }
+
     pub(crate) fn kept_recordings(&mut self) -> Option<usize> {
         self.painter
             .as_mut()
             .map(|painter| painter.recording_cache_work().0)
     }
 
-    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
-        self.faults.injected_fault()
+    /// Lends `painter` the submission faults [`Self::panic_in_next_frames`]
+    /// and [`Self::fail_next_frame`] armed, for the frame it draws next.
+    pub(super) fn lend_submit_faults(&mut self, painter: &mut crate::painter::FramePainter) {
+        painter.lend_submit_faults(std::mem::take(&mut self.faults.submits));
+    }
+
+    /// Takes back from `painter` the submission faults its frame did not
+    /// meet, armed again for the next frame.
+    pub(super) fn take_back_submit_faults(&mut self, painter: &mut crate::painter::FramePainter) {
+        self.faults.submits = painter.take_submit_faults();
     }
 }
 
@@ -394,15 +398,15 @@ fn context_faults_counts_off_panics_errors_and_rebuilds() {
             pipeline_sets: 0,
         }
     );
-    assert_eq!(faults.injected_fault(), None);
+    assert_eq!(faults.submits.take(), None);
     assert!(!faults.consume_failing_rebuild());
 
-    faults.panics_ahead = 2;
-    faults.fail_next_frame = true;
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Error));
-    assert_eq!(faults.injected_fault(), None);
+    faults.submits.panics_ahead = 2;
+    faults.submits.fail_next = true;
+    assert_eq!(faults.submits.take(), Some(SubmitFault::Panic));
+    assert_eq!(faults.submits.take(), Some(SubmitFault::Panic));
+    assert_eq!(faults.submits.take(), Some(SubmitFault::Error));
+    assert_eq!(faults.submits.take(), None);
 
     faults.rebuilds_failing = 2;
     assert!(faults.consume_failing_rebuild());

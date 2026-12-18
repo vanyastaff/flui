@@ -47,6 +47,7 @@ impl FramePainter {
     /// draws at the turn's tick. A frame drawn alone advances; the executor
     /// advances once per turn, for all its windows.
     pub(crate) fn begin_draw_at(&mut self, advance: bool) {
+        self.draw_memory_closed = false;
         self.sweep_memory();
         self.with_holders(|ledger, holders| {
             if advance {
@@ -77,6 +78,7 @@ impl FramePainter {
     /// atlas closes its frame (ADR-0480), and the memory pass runs unless the
     /// turn runs it once for all its windows.
     pub(crate) fn end_frame_memory(&mut self) {
+        self.draw_memory_closed = true;
         // Once per frame and not per `render` pass: advancing mid-frame would
         // let an earlier backdrop-filter pass's glyphs be evicted under a
         // later pass.
@@ -85,6 +87,16 @@ impl FramePainter {
             self.sweep_memory();
         } else {
             self.memory_pass();
+        }
+    }
+
+    /// Runs the frame-end memory work of a draw no frame of which ran it: a
+    /// frame that ended before its content (no damage, occluded, refused)
+    /// never reached `finish_frame`, and is still a draw whose entries age.
+    /// A draw whose frame ran it closes no second atlas frame.
+    pub(crate) fn close_draw_memory(&mut self) {
+        if !self.draw_memory_closed {
+            self.end_frame_memory();
         }
     }
 
