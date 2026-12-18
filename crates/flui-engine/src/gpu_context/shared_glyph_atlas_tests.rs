@@ -1,6 +1,7 @@
-//! Windows that share one glyph atlas (ADR-0305 §1) and the rule a full
-//! page follows (ADR-0067): evict what aged out, else grow, and at the
-//! device limit evict any glyph an earlier frame drew.
+//! Windows that share one glyph atlas (ADR-0305 §1) and the order a page
+//! makes room in (ADR-0480): free space, else a grown page, else at the
+//! device limit the glyphs an earlier frame drew, least recently used first,
+//! else the glyph is dropped for the frame.
 //!
 //! The glyphs are drawn above the mask size, so each lands on the colour page
 //! as a distance field at one canonical size: the page starts 256 texels on a
@@ -23,7 +24,8 @@ use flui_painting::{
 use super::tests::drawn_frame;
 use super::{DeviceRecipe, GpuContext};
 use crate::executor::{PresentOutcome, SlotId, SlotMint};
-use crate::resources::glyph_atlas::{AGE_OUT_FRAMES, GlyphChurn};
+use crate::record::cache::admission::DRAWS_TO_ADMIT;
+use crate::resources::glyph_atlas::GlyphChurn;
 use crate::testing::{AcquireScript, FakeWindow, RefusedCalls, ScriptedAcquire};
 
 /// A font size past the mask route, so every glyph is a field on the colour page.
@@ -33,6 +35,14 @@ const FIELD_SIZE: f64 = 96.0;
 /// [`LOWER`].
 const UPPER: &str = "ABCDEFGHIJKLMNOPQRST";
 const LOWER: &str = "abcdefghijklmnopqrst";
+
+/// Ten glyphs neither [`UPPER`] nor [`LOWER`] draws.
+const DIGITS: &str = "0123456789";
+
+/// Frames a window stays idle while the other draws: more than the 128
+/// frames Skia lets an atlas go unused (`kAtlasRecentlyUsedCount`), an age
+/// past which a rule of age-out eviction would take the idle window's glyphs.
+const IDLE_FRAMES: u32 = 200;
 
 /// The side of each window, in pixels.
 const SIDE: u32 = 128;
@@ -184,6 +194,25 @@ impl SharedAtlas {
         }
     }
 
+    /// Draws `scene` in `window` until its frame replays a recording the
+    /// context keeps: the frames that admit it record it.
+    fn keep_a_recording(&mut self, window: &mut Window, scene: &Scene) {
+        for _ in 0..=DRAWS_TO_ADMIT {
+            let _ = self.draw(window, scene, full());
+            if self.recorded(window) == (0, 1) {
+                return;
+            }
+        }
+        panic!("the window's frame replays no recording");
+    }
+
+    /// The chunks `window`'s latest frame recorded, and the recordings it
+    /// replayed.
+    fn recorded(&self, window: &Window) -> (u64, u64) {
+        let counters = self.context.slot_counters(window.slot);
+        (counters.chunks_recorded, counters.recording_cache_hits)
+    }
+
     fn churn(&self) -> GlyphChurn {
         self.context.glyph_churn().unwrap_or_default()
     }
@@ -218,14 +247,13 @@ fn corner() -> DamageRegion {
 }
 
 /// Two windows alternate frames whose glyphs overflow the page together and
-/// fit it apart. Neither window's glyphs have aged out when the other's
-/// frame needs room, so the page grows once and no glyph is rasterized a
-/// second time.
+/// fit it apart. The first frame that needs room grows the page, so no glyph
+/// is evicted and none is rasterized a second time.
 ///
 /// Red-check: evict every glyph the current frame has not used before
-/// growing, as the rule before this one did, and B's first frame evicts A's
-/// glyphs instead of growing the page, and the later frames of either
-/// window rasterize the glyphs the other's frame evicted.
+/// growing, and B's first frame evicts A's glyphs instead of growing the
+/// page, and the later frames of either window rasterize the glyphs the
+/// other's frame evicted.
 #[test]
 fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once() {
     let mut atlas = SharedAtlas::new(GROWABLE);
@@ -266,55 +294,58 @@ fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_
     );
 }
 
-/// Window A draws its glyphs once and then stays idle while window B
-/// presents partial frames, then a frame whose glyphs need room. Below the
-/// age threshold A's glyphs stay and the page grows; one frame past it they
-/// have aged out, B's frame evicts them instead of growing the page, and A's
-/// next frame rasterizes them again.
+/// Each window keeps a recording of its glyphs, and the other window's
+/// frames that rasterize glyphs of their own do not take it: below the page
+/// limit a miss grows the page and evicts nothing, and only an eviction
+/// retires the recordings the context keeps. Window A stays idle for many
+/// of B's frames first, so a glyph's age plays no part either.
 ///
-/// Red-check: grow before evicting anything, as Skia's `addRect` alone does,
-/// and the page grows past the threshold too; evict every glyph the current
-/// frame has not used before growing, and A's glyphs go below it; count a
-/// partial frame as no frame, and the frames B closes fall short.
+/// Red-check: evict before growing every glyph that went unused for 128
+/// frames, and B's first frame of its own glyphs evicts A's, which retires
+/// A's recording, so A records its frame again and rasterizes its glyphs;
+/// evict every glyph the current frame has not used, and B's first frame
+/// does the same.
 #[test]
-fn an_idle_windows_glyphs_stay_through_the_other_windows_partial_frames_until_they_age_out() {
-    for (partial_frames, aged_out) in [(AGE_OUT_FRAMES - 1, false), (AGE_OUT_FRAMES, true)] {
-        let mut atlas = SharedAtlas::new(GROWABLE);
-        let mut a = atlas.window(ScriptedAcquire::Success);
-        let mut b = atlas.window(ScriptedAcquire::Success);
-        let upper = atlas.glyphs(UPPER);
-        let lower = atlas.glyphs(LOWER);
-        let blank = blank();
+fn the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit() {
+    let mut atlas = SharedAtlas::new(GROWABLE);
+    let mut a = atlas.window(ScriptedAcquire::Success);
+    let mut b = atlas.window(ScriptedAcquire::Success);
+    let upper = atlas.glyphs(UPPER);
+    let lower = atlas.glyphs(LOWER);
+    let digits = atlas.glyphs(DIGITS);
+    let blank = blank();
 
-        let _ = atlas.draw(&mut b, &blank, full());
-        assert_eq!(atlas.draw(&mut a, &upper, full()).misses, 20);
-        for frame in 0..partial_frames {
-            let partial = atlas.draw(&mut b, &blank, corner());
-            assert_eq!(
-                (partial.frames, partial.misses),
-                (1, 0),
-                "B's partial frame {frame} closes one atlas frame and draws no glyph"
-            );
-        }
-        let overflow = atlas.draw(&mut b, &lower, full());
-        assert_eq!(overflow.misses, 20, "{partial_frames} partial frames");
-        let again = atlas.draw(&mut a, &upper, full());
-        if aged_out {
-            assert_eq!(
-                overflow.color_grows, 0,
-                "A's glyphs aged out: B's frame evicts them instead of growing the page"
-            );
-            assert!(overflow.evictions > 0, "{overflow:?}");
-            assert!(again.misses > 0, "A rasterizes its evicted glyphs again");
-        } else {
-            assert_eq!(
-                (overflow.color_grows, overflow.evictions),
-                (1, 0),
-                "A's glyphs have not aged out: B's frame grows the page"
-            );
-            assert_eq!(again.misses, 0, "A's glyphs stayed placed");
-        }
+    atlas.keep_a_recording(&mut a, &upper);
+    let _ = atlas.draw(&mut b, &blank, full());
+    for _ in 0..IDLE_FRAMES {
+        let _ = atlas.draw(&mut b, &blank, corner());
     }
+    let overflow = atlas.draw(&mut b, &lower, full());
+    assert_eq!(
+        (overflow.misses, overflow.evictions, overflow.color_grows),
+        (20, 0, 1),
+        "B's glyphs grow the page and evict none of A's"
+    );
+    atlas.keep_a_recording(&mut b, &lower);
+
+    let replayed = atlas.draw(&mut a, &upper, full());
+    assert_eq!(
+        (atlas.recorded(&a), replayed.misses),
+        ((0, 1), 0),
+        "A replays the recording it kept before B's misses"
+    );
+    let missed = atlas.draw(&mut a, &digits, full());
+    assert_eq!(
+        (missed.misses, missed.evictions),
+        (10, 0),
+        "A's new glyphs evict none of B's"
+    );
+    let replayed = atlas.draw(&mut b, &lower, full());
+    assert_eq!(
+        (atlas.recorded(&b), replayed.misses),
+        ((0, 1), 0),
+        "B replays the recording it kept before A's misses"
+    );
 }
 
 /// On a device whose colour page cannot grow, B's frame needs room that A's
@@ -322,8 +353,8 @@ fn an_idle_windows_glyphs_stay_through_the_other_windows_partial_frames_until_th
 /// frame whose own glyphs overflow the page evicts none of them: it drops
 /// the glyphs that do not fit for that frame, and they are not cached.
 ///
-/// Red-check: at the limit evict only what aged out, and B's glyphs are
-/// dropped, so its next frame rasterizes them again; evict the current
+/// Red-check: drop a glyph at the limit instead of evicting, and B's glyphs
+/// are dropped, so its next frame rasterizes them again; evict the current
 /// frame's glyphs too, and the overflowing frame evicts the glyphs it drew.
 #[test]
 fn at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for()
@@ -365,14 +396,11 @@ fn at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_gly
 }
 
 /// A window frame whose suboptimal texture is presented, configured again
-/// and presented once more runs two passes, each its own atlas frame: the
-/// second rasterizes nothing, and the glyphs age from the pass that
-/// presented last. After one frame fewer than the threshold of B's frames,
-/// A's glyphs still stay when B's frame needs room.
+/// and presented once more runs two passes, each its own atlas frame, and
+/// the second rasterizes nothing.
 ///
 /// Red-check: close the atlas frame once per window frame instead of once
-/// per pass, and the frame closes one atlas frame; stamp the glyphs only in
-/// the first pass, and B's frame evicts them instead of growing the page.
+/// per pass, and the frame closes one atlas frame.
 #[test]
 fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
     let mut atlas = SharedAtlas::new(GROWABLE);
@@ -380,12 +408,8 @@ fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
         [ScriptedAcquire::Suboptimal],
         ScriptedAcquire::Success,
     ));
-    let mut b = atlas.window(ScriptedAcquire::Success);
     let upper = atlas.glyphs(UPPER);
-    let lower = atlas.glyphs(LOWER);
-    let blank = blank();
 
-    let _ = atlas.draw(&mut b, &blank, full());
     let twice = atlas.draw(&mut a, &upper, full());
     assert_eq!(
         a.shown.announced_presents().len(),
@@ -396,14 +420,5 @@ fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
         (twice.frames, twice.misses),
         (2, 20),
         "each pass closes an atlas frame, and the second rasterizes nothing"
-    );
-    for _ in 1..AGE_OUT_FRAMES {
-        let _ = atlas.draw(&mut b, &blank, corner());
-    }
-    let overflow = atlas.draw(&mut b, &lower, full());
-    assert_eq!(
-        (overflow.misses, overflow.evictions, overflow.color_grows),
-        (20, 0, 1),
-        "A's glyphs age from the second pass"
     );
 }
