@@ -87,3 +87,5 @@ mod sdf_line_readback;
 mod shape_shadow_readback;
 #[cfg(feature = "testing")]
 mod text_zoom_readback;
+#[cfg(feature = "testing")]
+mod texture_generations;

@@ -979,6 +979,13 @@ impl RetainedCapture {
         self.painter.memory_mut().set_explicit_budget(Some(budget));
     }
 
+    /// The capture's painter, for a test that reads or changes its caches
+    /// between frames.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn painter_mut(&mut self) -> &mut FramePainter {
+        &mut self.painter
+    }
+
     /// Renders `scene` as a window slot renders a lent scene: a frame no
     /// damage producer accounted for, which no report carries.
     ///

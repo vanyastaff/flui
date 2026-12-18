@@ -391,10 +391,12 @@ transient; a draw that cannot fit without its own entries runs over and reports
   what the current tick used, across every holder; it runs in `FramePainter::memory_pass` and at
   each chunk boundary (`FramePainter::hold_budget`,
   `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`).
-- **What follows an eviction.** An eviction of texels a recording may sample advances the
-  recording cache's epoch before the order goes on, and the replay's image bind groups follow the
-  texture cache's bind-group epoch in the same pass
-  (`an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
+- **What follows an eviction.** An eviction tells no other holder: a kept recording over an
+  evicted image or glyph misses at its next splice by the generation it holds (ADR-0461 §3), and
+  the others stay (`an_image_animated_over_a_full_budget_keeps_the_other_recordings`). The
+  replay's image bind groups whose placement went are dropped in the same pass
+  (`FramePainter::follow_eviction`,
+  `an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
 - **A torn painter.** A painter a panic or a refused frame lets go hands on
   `MemoryLedger::survivor`, which the context sweeps until the next painter takes it
   (`a_failed_or_unwound_frame_leaves_only_what_is_still_held`).
@@ -416,8 +418,8 @@ of the ledger with a target:
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
   pipelines and the image textures, so the next frame refills the pools and records nothing again
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
-  not a `Moderate` reclaim, which may evict images and so advance the recording epoch, making a
-  caret blink after an idle stretch record and upload the whole scene.
+  not a `Moderate` reclaim, which may evict images and so make the recordings over them record
+  again, making a caret blink after an idle stretch record and upload what the scene draws.
 - **A draw is one that reached the painter** (`Drawn::painted`): shown, panicked, or refused with
   its surface kept. A frame of a hidden slot or one the surface turned away is none
   (`a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter`).
@@ -517,12 +519,14 @@ chunk replays it instead of recording again.
   the recording's `GridExtent`, and charges the frame's `RecordingBudget`. One recording serves a
   chunk scrolled under a fixed clip (`scroll_one_row_under_fixed_clip`) and one drawn under two
   clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
-- **Invalidation.** Whatever moves texels a recording names (a glyph slot evicted, an atlas
-  reset, a font-source switch, an image evicted, a reclaim) advances the epoch, which drops every
-  entry, as a raster panic does (ADR-0304 §10). ADR-0461 §3's per-entry generations, which keep
-  the recordings an eviction does not touch, are not built yet. The target format is not an input: no recording
-  names a pipeline. A hit marks its glyphs used (`GlyphAtlas::retain`); a glyph gone since is a
-  miss. An admitted capture that is refused starts its key over.
+- **Invalidation.** A recording holds the generation of each glyph and image it placed
+  (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
+  `TextureCache::retain`); one evicted, or placed again since by an atlas reset, a repack or the
+  atlas's own LRU, is a miss, and the recording is made again
+  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`). The epoch advances only
+  for a font-source switch, whose new atlas packs from its first texel, and for a raster panic
+  (ADR-0304 §10); either drops every entry. The target format is not an input: no recording
+  names a pipeline. An admitted capture that is refused starts its key over.
 - **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
   entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,

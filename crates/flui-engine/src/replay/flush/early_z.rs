@@ -1032,10 +1032,7 @@ impl MemoryHolder for EarlyZState {
         self.depth_textures.retain(|_, att| att.last_used >= before);
         let bytes = held - self.depth_bytes();
         self.dropped.add(MemoryClass::Transient, bytes);
-        Evicted {
-            bytes,
-            invalidates: false,
-        }
+        Evicted { bytes }
     }
 }
 

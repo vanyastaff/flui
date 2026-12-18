@@ -648,6 +648,21 @@ impl FramePainter {
         self.resources.texture_cache_mut().mark_atlas_full();
     }
 
+    /// Gives back every glyph, as a `Critical` reclaim or the budget's order
+    /// does, and keeps the recordings: a kept recording over a glyph finds
+    /// it gone, or placed again under a new generation, at its splice.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reset_glyph_atlas(&mut self) {
+        self.glyph_atlas.reset();
+    }
+
+    /// How many atlas pages the replay keeps a shared bind group for.
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_atlas_page_bind_group_count(&self) -> usize {
+        self.replay.cached_atlas_page_bind_group_count()
+    }
+
     /// The glyph atlas's misses and evictions since it was made.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
@@ -1230,14 +1245,6 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// Advances the resource epoch when the glyph atlas freed a slot since
-    /// the last look: a key placed again may sit at other texels.
-    fn sync_resource_epoch(&mut self) {
-        if self.glyph_atlas.take_slots_lost() {
-            self.recording_cache.advance_epoch();
-        }
-    }
-
     /// Whether a paragraph recorded now leaves out the glyphs outside the
     /// active scissor: not while a chunk is captured, whose recording holds
     /// every glyph and is culled at each splice (ADR-0306 §2).

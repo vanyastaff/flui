@@ -109,7 +109,7 @@ impl DrawSegment {
             runs,
             clip,
             origin,
-            glyph_keys: _,
+            glyph_placements: _,
             glyph_extent,
             bytes: _,
         } = recording;

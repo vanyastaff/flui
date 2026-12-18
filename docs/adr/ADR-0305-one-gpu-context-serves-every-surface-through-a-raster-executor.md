@@ -161,7 +161,8 @@ pub struct GpuContext {
   glyph atlas, the image cache, the path caches and the chunk recordings derived from them
   (`crates/flui-engine/src/record/cache.rs`). A frame takes the painter, is lent its slot's
   external textures, and puts it back. Holding the caches and the recordings in one owner is
-  what keeps a recording from outliving the texels it names: whatever moves those texels
+  what keeps a recording from outliving the texels it names: a recording holds the generation of
+  each glyph and image it names and misses once one moved (ADR-0461 §3), a new glyph atlas
   advances the recording cache's `ResourceEpoch` (ADR-0304 §9), and a painter that is dropped
   takes its recordings with it. The headless renderer and the benches draw with a
   `FramePainter` of their own, so the caches keep one owning form.

@@ -116,10 +116,9 @@ impl FramePainter {
     /// reports the overrun.
     pub(crate) fn memory_pass(&mut self) {
         self.sweep_memory();
-        // A repack frees atlas slots a kept recording may sample.
-        if self.resources.texture_cache_mut().repack_atlas() {
-            self.recording_cache.follow_invalidation();
-        }
+        // A recording that samples a slot the repack freed misses at its next
+        // splice, by the generation it holds.
+        let _ = self.resources.texture_cache_mut().repack_atlas();
         self.with_holders(|ledger, holders| {
             let _ = evict_aged(ledger, holders);
             let budget = ledger.budget();
@@ -252,14 +251,16 @@ impl FramePainter {
     }
 
     /// What follows an eviction: a bind group over an evicted texture goes
-    /// now rather than at the next image draw, and a glyph slot freed by a
-    /// reset keys a new recording epoch. The recordings over an evicted
-    /// image or glyph went in the order's own step
-    /// ([`MemoryHolder::follow_invalidation`]).
+    /// now rather than at the next image draw, so it keeps no freed texture
+    /// alive. A kept recording over an evicted image or glyph stays in the
+    /// recording cache: its splice finds the generation it holds gone and
+    /// records again (ADR-0461 §3).
     fn follow_eviction(&mut self) {
-        self.replay
-            .sync_texture_bind_group_epoch(self.resources.texture_cache().bind_group_epoch());
-        self.sync_resource_epoch();
+        let cache = self.resources.texture_cache_mut();
+        if cache.take_placements_gone() {
+            self.replay
+                .retain_placed_image_bindings(self.resources.texture_cache());
+        }
     }
 }
 

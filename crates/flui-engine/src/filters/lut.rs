@@ -138,11 +138,7 @@ impl MemoryHolder for LutCache {
         }
         let bytes = held - self.bytes();
         self.dropped.add(MemoryClass::Cache, bytes);
-        // A LUT is bound per pass from this cache, never kept in a recording.
-        Evicted {
-            bytes,
-            invalidates: false,
-        }
+        Evicted { bytes }
     }
 }
 

@@ -9,10 +9,11 @@
   [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) the order a full page makes room in only
   (every slot the current frame has not used is evicted before the page grows).
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
-  §9 (the kept recordings an eviction retires);
+  §9 (the kept recordings and their key);
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (one memory ledger, which charges the pages' growth and frees it whole; a recording that
-  checks the generation of each glyph slot it names, accepted and not built yet); [ADR-0122](ADR-0122-validated-glyph-image.md) (what the atlas accepts from the
+  checks the generation of each glyph slot it names, so an eviction retires only the recordings
+  that name an evicted glyph); [ADR-0122](ADR-0122-validated-glyph-image.md) (what the atlas accepts from the
   rasterizer)
 - **Sources:** `google/skia@c496445d src/gpu/graphite/DrawAtlas.cpp` (`addRect` at lines
   237–321, `compact` at 330–473, `kPlotRecentlyUsedCount` at 231, `kAtlasRecentlyUsedCount` at
@@ -31,17 +32,18 @@ frame of any slot starts (`FramePainter::finish_frame`).
 
 ADR-0067 evicted every slot the current frame had not used before a full page grew. With one
 atlas for every window, two windows whose glyphs fit a page apart and overflow it together evict
-each other's glyphs on every frame. Every eviction also sets the atlas's `slots_lost`, which
-advances the painter's resource epoch and drops every kept recording of every window
-(`RecordingCache::advance_epoch`), so the same frames record every chunk again. ADR-0305 §1's
+each other's glyphs on every frame. Every eviction also retires the kept recordings, of any
+window, that name an evicted glyph: each holds the generation of every glyph slot it placed, and
+its splice misses once one was evicted (ADR-0461 §3), so the same frames record those chunks and
+rasterize those glyphs again. ADR-0305 §1's
 submission stamp, which was to keep each shown window's glyphs immune, was never built. In what
 order does a full page make room, so that windows sharing it neither evict each other's glyphs
 nor retire each other's recordings while the page can still grow?
 
 ## Decision drivers
 
-- An eviction costs every window its kept recordings, not one rasterization: room made without
-  an eviction keeps them.
+- An eviction costs a rasterization and every kept recording, of any window, that names the
+  evicted glyph: room made without an eviction keeps them.
 - FLUI draws on damage: a window's ordinary frame is partial and reaches only the glyphs inside
   its damage, and a window showing a still page draws nothing. A rule that needs each window's
   visible glyphs stamped every frame has no frame to stamp them in.
@@ -112,10 +114,11 @@ the next submit, after every submission that read them.
 - Bad, because at the limit eviction frees glyphs one at a time on a shelf allocator: shelves keep
   their heights while a later shelf holds a glyph the current frame drew, so evicting every
   earlier glyph can leave no shelf tall enough for a large one. The glyph is dropped, the
-  evictions stand, and every kept recording is retired. Skia evicts a whole plot, whose room is
-  one rectangle.
+  evictions stand, and every kept recording that names an evicted glyph is retired. Skia evicts
+  a whole plot, whose room is one rectangle.
 - Bad, because two windows whose glyphs overflow even the largest page evict each other's glyphs,
-  and with them every kept recording, on every frame (option 7 is deferred).
+  and with them the kept recordings that name those glyphs, on every frame (option 7 is
+  deferred).
 - Bad, because a font-source switch (`FramePainter::select_font_source`, ordinary text against a
   development scene plugin's lent scene) replaces the atlas for every window and retires every
   recording; a plugin window drawn beside ordinary windows does so on every alternation
@@ -154,14 +157,16 @@ the next submit, after every submission that read them.
 
 - Good, because a page grows only for one frame's glyphs.
 - Bad, because two windows whose glyphs overflow a page together evict each other's glyphs on
-  every frame, rasterize them again, and retire every kept recording on every frame.
+  every frame, rasterize them again, and retire every kept recording that names them on every
+  frame.
 
 ### 3. Evict what aged out (128 frames), else grow, else evict at the limit
 
 - Good, because a page grows only for glyphs drawn in the last 128 frames of any slot.
-- Bad, because any eviction retires every kept recording: once the page holds a glyph older than
-  the threshold, nearly every frame with a miss empties the recording cache, the drawing window's
-  included.
+- Bad, because an eviction retires every kept recording that names an aged glyph: once the page
+  holds glyphs older than the threshold, a frame with a miss evicts them, and a window that shows
+  them again after a pause records their chunks and rasterizes them again, where option 1 keeps
+  both until the page is at its limit.
 - Bad, because the threshold counts the frames of every slot: with k windows drawing at 120 Hz
   128 frames last 128 / (120 k) seconds, so a time bar holds for one window and no other.
 - Bad, because freeing aged glyphs one at a time can make no room on a shelf allocator, and the
@@ -208,9 +213,8 @@ the next submit, after every submission that read them.
   cursor does not age out every glyph between blinks; counted that way, a page whose text stopped
   drawing does not age while no text draws and keeps its memory. The compaction FLUI owes weighs
   that ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
-- The recording cache keys every kept recording by one resource epoch, so one eviction retires
-  all of them. A recording that checks the generation of each glyph slot it names, which ADR-0461
-  accepts after Skia's plot generations and which is not built yet, would let an eviction retire only the recordings that
-  name the evicted glyphs, and would make option 3's cost a rasterization alone.
+- A kept recording checks the generation of each glyph slot it names (ADR-0461 §3, after Skia's
+  plot generations), so an eviction retires only the recordings that name the evicted glyphs, and
+  option 3's cost is a rasterization and those recordings.
 - Revisit when a run shows two windows overflowing the largest page (option 7), or a device's
   memory where the 160 MiB worst case matters before a pressure notice arrives (compaction).
