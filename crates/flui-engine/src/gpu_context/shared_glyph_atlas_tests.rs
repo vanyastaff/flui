@@ -512,7 +512,11 @@ fn at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evic
     draw_offscreen(&mut alone, a, &upper);
     let reference = alone.read_slot(a).expect("A reads back");
     assert!(
-        reference.chunks_exact(4).any(|pixel| pixel[3] > 0),
+        reference
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] > 0),
         "precondition: A's frame draws its glyphs"
     );
 
