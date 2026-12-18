@@ -575,7 +575,7 @@ impl WindowSlot {
             scene,
             clear,
         };
-        let damage = self.frame.run(
+        let (damage, owed) = self.frame.run(
             plan,
             &domain,
             crate::frame::protocol::FrameTarget {
@@ -609,7 +609,7 @@ impl WindowSlot {
             event = "present_submitted",
             "surface frame submitted and presented"
         );
-        self.frame.presented();
+        owed.paid();
         // The presented frame settles what its acquisition left owed. A
         // configure owes a repaint nothing else asks for: present the same
         // scene again, at most once (the episode is answered). The second
@@ -1008,8 +1008,7 @@ impl WindowSlot {
 
     /// Pay the damage owed, as a presented frame does.
     pub(crate) fn settle_presented(&mut self) {
-        let _plan = self.frame.plan(self.needs_intermediate());
-        self.frame.presented();
+        self.frame.settle_owed();
     }
 
     /// Ask for `color` from the next configuration on.
@@ -1037,7 +1036,7 @@ impl WindowSlot {
     }
 
     /// Whether the next frame of an unchanged scene would render.
-    pub(crate) fn needs_frame(&mut self) -> bool {
+    pub(crate) fn needs_frame(&self) -> bool {
         self.frame.plan(self.needs_intermediate()) != crate::frame::damage::FramePlan::Skip
     }
 }

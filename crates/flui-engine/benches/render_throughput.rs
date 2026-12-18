@@ -533,7 +533,7 @@ fn damage_retained_target(c: &mut Criterion) {
         format,
         (width, height),
     );
-    let mut offscreen = SurfaceBlitter::new(Arc::clone(&device), Arc::clone(&queue));
+    let mut offscreen = SurfaceBlitter::beside(&painter);
 
     fn record(painter: &mut FramePainter, layers: u32, damage: Option<f64>, w: f64, h: f64) {
         painter.begin_frame().expect("benchmark frame begins");

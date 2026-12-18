@@ -1529,9 +1529,8 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         };
         let output = Rect::from_xywh(8.0, 8.0, 32.0, 32.0);
         let actual = render(&mut painter, &target(), output);
-        let mut reference = crate::painter::FramePainter::with_shared_device(
-            Arc::clone(&device),
-            Arc::clone(&queue),
+        let mut reference = crate::painter::FramePainter::beside(
+            &painter,
             wgpu::TextureFormat::Rgba8Unorm,
             (extent, extent),
         );

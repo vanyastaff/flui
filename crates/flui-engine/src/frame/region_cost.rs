@@ -214,7 +214,7 @@ mod tests {
             region.insert(rect);
         }
         let mut frame = FrameProtocol::new();
-        frame.presented();
+        frame.settle_owed();
         frame.apply_damage(DamageRegion::Region(region));
         frame.include_backdrop_dependencies(&Scene::from_version(version.clone()), (size, size));
         frame.owed_region().expect("a partial frame").rects().len()

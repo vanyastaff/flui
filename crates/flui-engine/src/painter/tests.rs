@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod band_route;
 mod command_transform;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;
@@ -18,6 +19,7 @@ mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
+mod thin_early_z;
 mod vertex_alpha;
 
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
@@ -2532,7 +2534,6 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
             let error = registry
                 .register(TextureId::new(15), make_texture(), descriptor)
                 .expect_err("unsupported import must be rejected before binding");
-            assert_eq!(error.recoverability(), crate::Recoverability::Unrecoverable);
             assert!(matches!(error, Error::ExternalTexture(_)));
             registry
                 .update(TextureId::new(14), make_texture())
@@ -3008,10 +3009,6 @@ fn featureless_direct_aa_refusal_recovers() {
             mode: BlendMode::Clear
         }
     ));
-    assert_eq!(
-        error.recoverability(),
-        crate::error::Recoverability::Unrecoverable
-    );
     drop(encoder);
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);

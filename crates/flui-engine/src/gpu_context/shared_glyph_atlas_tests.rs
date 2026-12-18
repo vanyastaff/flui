@@ -95,7 +95,7 @@ impl SharedAtlas {
             queue,
             DeviceRecipe::Offscreen(wgpu::Features::empty()),
         );
-        let refused = RefusedCalls::of(context.domain.device());
+        let refused = RefusedCalls::of(&context.domain);
         Self {
             context,
             factory: crate::SurfaceFactory::new(instance, display),
