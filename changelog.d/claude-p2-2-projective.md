@@ -5,4 +5,5 @@
   subtree draws offscreen and composites through a per-fragment projective resample, cut at the
   camera plane, so a `Transform3d` draws on every GPU host
   ([ADR-0437](/docs/adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)).
-  A canvas transform with a perspective row draws nothing under it instead of failing the frame.
+  An op a canvas records under a transform with a perspective row draws nothing instead of
+  failing the frame: the canvas refuses it at record.

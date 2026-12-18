@@ -225,7 +225,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
             &Paint::fill(Color::WHITE).with_shader(shader),
         );
         let list = canvas.finish();
-        assert_eq!(list.non_finite().geometry, 1);
+        assert_eq!(list.refused().geometry, 1);
         assert!(list.is_empty(), "the refused draw is absent");
     }
     // Finite but invalid values are the engine's typed refusal.

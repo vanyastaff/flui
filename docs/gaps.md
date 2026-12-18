@@ -936,15 +936,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - What it takes first: `flui-rendering` has no filter paint effect, so a render object cannot push either layer through its paint context. The effect, its ADR, the two render objects and their widgets are planned in the [render-object coverage spec](plans/specs/render-object-coverage/tasks.md).
 - The entry closes when a widget for each pushes its layer over its child, with a readback row per filter.
 
-### A canvas transform with a perspective row draws nothing
+### Nested 3D transforms flatten, and a projected layer is read through one tap
 
-> **Environments:** all · **Who it hurts:** Custom painters that call `Canvas::transform` with a camera matrix, and subtrees that rely on nested 3D transforms composing as one · **Parity:** none yet
+> **Environments:** all · **Who it hurts:** Subtrees that rely on nested 3D transforms composing as one, and content drawn steeply toward a camera · **Parity:** none yet
 
-- A transform layer with a perspective row draws its subtree offscreen and composites it through a projective resample ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2). A canvas command's own matrix is installed per command, outside any layer scope, so `FramePainter::transform` (`crates/flui-engine/src/painter/projective.rs`) collapses a matrix with a perspective row and the commands under it draw nothing, while the rest of the frame records (§3). An intersecting clip command under such a matrix clips to nothing until its scope's restore.
+- A transform layer with a perspective row draws its subtree offscreen and composites it through a projective resample ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2): it is the one way to draw under a camera. A canvas op recorded under a matrix with a perspective row is refused by its kind and counted in `DisplayList::refused().perspective` ([ADR-0465](adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) §2), which is the decided rule, not a gap.
 - Transforms with depth terms flatten at each layer (§1), as CSS's flat `transform-style` does: two nested turns about Y compose as two flattenings, not as one 4x4 matrix, so a subtree built for `preserve-3d` draws flattened.
 - The projected picture is read through one bilinear tap: content shrunk many times toward the plane's horizon aliases, as no mip chain of the offscreen is built, and content magnified past `MAX_SUPERSAMPLE` (2.0) softens.
-- What it takes: a canvas command with a perspective row lowered as its own image-filter group over the run of commands sharing its matrix, as `open_transform_layer` lowers a layer; a 3D rendering context that sorts and splits the planes of nested layers (Chrome's compositor splits them through a BSP tree) for `preserve-3d`; a mip chain or an anisotropic read for the pass.
-- The entry closes when a `Canvas::transform` with a camera draws its commands projected, with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`.
+- What it takes: a 3D rendering context that sorts and splits the planes of nested layers (Chrome's compositor splits them through a BSP tree) for `preserve-3d`; a mip chain or an anisotropic read for the pass.
+- The entry closes when two nested `Transform3d` layers turned about Y draw as one 4x4 matrix and a plane receding to its horizon reads through a filtered chain, each with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`.
 
 ### Crates still lock with raw `parking_lot` types
 
