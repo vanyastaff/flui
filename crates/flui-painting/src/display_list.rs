@@ -182,6 +182,7 @@ impl Inspect for DisplayList {
             out.field("refused_transform", &self.refused.transform);
             out.field("refused_geometry", &self.refused.geometry);
             out.field("refused_perspective", &self.refused.perspective);
+            out.field("refused_mask_filter", &self.refused.mask_filter);
         }
     }
 }
@@ -227,7 +228,9 @@ impl DisplayList {
     }
 
     /// The ops refused at record, by reason: a value that is not finite
-    /// (ADR-0306 §4) or a transform with a perspective row (ADR-0465 §2).
+    /// (ADR-0306 §4) or a transform with a perspective row (ADR-0465 §2);
+    /// and the draws kept without their paint's mask filter, which no engine
+    /// route blurs for an image, an atlas or a vertex mesh (ADR-0455 §2).
     ///
     /// A refused draw is absent from the list, a refused clip clips
     /// everything until its scope's restore, a refused save-layer opens
@@ -392,6 +395,9 @@ impl DisplayList {
         } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
             RefusalReason::Geometry
         } else {
+            if op.drops_mask_filter() {
+                self.refused.count_dropped_mask_filter();
+            }
             self.payloads.extend(payload);
             self.push(ctm, op);
             return;

@@ -355,7 +355,8 @@ impl Canvas {
                 transform = refused.transform,
                 geometry = refused.geometry,
                 perspective = refused.perspective,
-                "Canvas refused ops: non-finite values or a perspective row, which a Transform3d layer draws"
+                mask_filter = refused.mask_filter,
+                "Canvas refused ops or their mask filters: non-finite values, a perspective row (which a Transform3d layer draws), or a mask filter on an image, an atlas or a vertex mesh, drawn sharp"
             );
         }
 

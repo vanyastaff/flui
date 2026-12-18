@@ -164,6 +164,59 @@ fn mask_filter_readback_arbitrary_path() {
     assert_eq!(sample(&inner, 64, 105), 0);
 }
 
+/// An image and a vertex mesh drawn with a mask filter, which no route
+/// blurs, are counted once each under `RefusedOps::mask_filter`, and the
+/// frame renders them sharp: a pixel just inside each holds its colour and a
+/// pixel just outside the background.
+///
+/// Red-check: return `false` from the image arm of
+/// `DrawOp::drops_mask_filter` and the count is one.
+#[test]
+fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
+    use flui_painting::{
+        VertexMesh,
+        paint::{Image, VertexBlendMode, VertexMode},
+    };
+
+    let (device, queue) = test_device_and_queue();
+    let blurred = mask_filter_paint(BlurStyle::Normal, 6.0);
+    let mut recording = Canvas::new();
+    recording.draw_image(
+        Image::solid_color(4, 4, Color::GREEN),
+        Rect::from_xywh(16.0, 16.0, 32.0, 32.0),
+        Some(&Paint::fill(Color::WHITE).with_mask_filter(
+            MaskFilter::blur(BlurStyle::Normal, 6.0).expect("positive finite sigma"),
+        )),
+    );
+    recording.draw_vertices(
+        VertexMesh::new(
+            VertexMode::Triangles,
+            vec![
+                Point::new(72.0, 16.0),
+                Point::new(112.0, 16.0),
+                Point::new(72.0, 56.0),
+            ],
+            None,
+            None,
+            vec![0, 1, 2],
+        ),
+        VertexBlendMode::Modulate,
+        &blurred,
+    );
+    let list = recording.finish();
+    assert_eq!(list.refused().mask_filter, 2, "{:?}", list.refused());
+
+    let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+        crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
+    });
+    let pixel = |x: u32, y: u32| pixel_at(&rgba, SIZE, x, y);
+    assert_eq!(pixel(17, 32), [0, 255, 0, 255], "inside the image");
+    assert_eq!(pixel(14, 32), [0, 0, 0, 255], "beside the image, unblurred");
+    assert_eq!(pixel(74, 18), [255, 0, 0, 255], "inside the mesh");
+    assert_eq!(pixel(74, 13), [0, 0, 0, 255], "above the mesh, unblurred");
+}
+
 /// `Paint::stroke_miter_limit` controls the miter-to-bevel threshold on acute
 /// corners without colliding in the path tessellation cache.
 #[test]

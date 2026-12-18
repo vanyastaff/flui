@@ -2194,3 +2194,86 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
         "refused draw must be omitted from the display list"
     );
 }
+
+/// An image, an atlas and a vertex mesh drawn with a mask filter are kept and
+/// each counted once under `RefusedOps::mask_filter`; a shape with one, an
+/// image without one, a paragraph (which holds no paint) and an image refused
+/// for its transform add nothing there, and `append` sums the count.
+///
+/// Red-check: return `false` from the image arm of
+/// `DrawOp::drops_mask_filter`, or drop its call from `record_parts`, and the
+/// count stays below three.
+#[test]
+fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
+    use flui_painting::VertexMesh;
+    use flui_painting::paint::{
+        BlendMode, BlurStyle, Image, MaskFilter, VertexBlendMode, VertexMode,
+    };
+
+    let blurred = Paint::fill(Color::WHITE)
+        .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, 3.0).expect("positive finite sigma"));
+    let image = || Image::from_rgba8(1, 1, vec![255; 4]);
+    let dst = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+
+    let mut canvas = Canvas::new();
+    canvas.draw_image(image(), dst, Some(&blurred));
+    canvas.draw_atlas(
+        image(),
+        vec![Rect::from_xywh(0.0, 0.0, 1.0, 1.0)],
+        vec![Matrix4::IDENTITY],
+        None,
+        BlendMode::SrcOver,
+        Some(&blurred),
+    );
+    canvas.draw_vertices(
+        VertexMesh::new(
+            VertexMode::Triangles,
+            vec![
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(0.0, 10.0),
+            ],
+            None,
+            None,
+            vec![0, 1, 2],
+        ),
+        VertexBlendMode::Modulate,
+        &blurred,
+    );
+    canvas.draw_rect(dst, &blurred);
+    canvas.draw_image(image(), dst, None);
+    canvas.save();
+    canvas.translate(f64::NAN, 0.0);
+    canvas.draw_image(image(), dst, Some(&blurred));
+    canvas.restore();
+    let list = canvas.finish();
+
+    let refused = list.refused();
+    assert_eq!(refused.mask_filter, 3, "{refused:?}");
+    assert_eq!(refused.transform, 1, "{refused:?}");
+    assert_eq!(refused.geometry, 0, "{refused:?}");
+    assert!(!refused.is_empty());
+    assert_eq!(
+        refused.non_finite(),
+        1,
+        "a sharp draw is not a non-finite one"
+    );
+    let kept = list
+        .iter()
+        .filter(|command| {
+            matches!(
+                command.op,
+                DrawOp::Image { .. } | DrawOp::Atlas { .. } | DrawOp::Vertices { .. }
+            )
+        })
+        .count();
+    assert_eq!(
+        kept, 4,
+        "every finite draw is kept, its mask filter with it"
+    );
+
+    let mut combined = DisplayList::new();
+    combined.append_isolated(list.clone());
+    combined.append(list);
+    assert_eq!(combined.refused().mask_filter, 6);
+}

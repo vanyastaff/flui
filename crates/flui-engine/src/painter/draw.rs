@@ -38,6 +38,11 @@ impl super::FramePainter {
             rect,
             paint
         );
+        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+            painter.draw_path(&flui_painting::paint::Path::rectangle(rect), mask);
+        }) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -64,6 +69,16 @@ impl super::FramePainter {
         rrect: flui_foundation::geometry::RRect,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            rrect.bounding_rect(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| {
+                painter.draw_path(&flui_painting::paint::Path::from_rrect(rrect), mask);
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -79,6 +94,19 @@ impl super::FramePainter {
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            rsuperellipse.outer_rect(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| {
+                painter.draw_path(
+                    &flui_painting::paint::Path::from_rsuperellipse(rsuperellipse),
+                    mask,
+                );
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -108,6 +136,24 @@ impl super::FramePainter {
             radius,
             paint
         );
+        let r = f64::from(radius);
+        if r > 0.0
+            && self.draw_mask_blurred_shader(
+                flui_foundation::geometry::Rect::from_ltrb(
+                    center.x - r,
+                    center.y - r,
+                    center.x + r,
+                    center.y + r,
+                ),
+                is_stroke(paint),
+                paint,
+                |painter, mask| {
+                    painter.draw_path(&flui_painting::paint::Path::circle(center, r), mask);
+                },
+            )
+        {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -135,6 +181,11 @@ impl super::FramePainter {
             rect,
             paint
         );
+        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+            painter.draw_path(&flui_painting::paint::Path::oval(rect), mask);
+        }) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -240,6 +291,15 @@ impl super::FramePainter {
             p2,
             paint
         );
+        // A line is a stroke whatever the paint's style.
+        if self.draw_mask_blurred_shader(
+            flui_foundation::geometry::Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y),
+            true,
+            paint,
+            |painter, mask| painter.draw_line(p1, p2, mask),
+        ) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -352,11 +412,24 @@ impl super::FramePainter {
     ///
     /// Tessellation quality is governed by the current CTM scale (see
     /// `current_max_scale`).
+    ///
+    /// A paint with both a shader and a mask filter draws the shader through
+    /// the path's blurred coverage, as a rectangle, a rounded rectangle, a
+    /// rounded superellipse, a circle, an oval and a line do
+    /// (`draw_mask_blurred_shader`, ADR-0455 §2).
     pub fn draw_path(
         &mut self,
         path: &flui_painting::paint::Path,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            path.compute_bounds(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| painter.draw_path(path, mask),
+        ) {
+            return;
+        }
         // Material surfaces retain their exact rounded-rectangle source in
         // Path. Keep that geometry on the direct shape route, which draws it as
         // one instance, instead of a tessellated outline per card.
@@ -814,4 +887,9 @@ fn text_shadow_blur(
             None
         }
     }
+}
+
+/// Whether `paint` strokes the geometry it draws.
+fn is_stroke(paint: &flui_painting::paint::Paint) -> bool {
+    paint.style == flui_painting::paint::PaintStyle::Stroke
 }

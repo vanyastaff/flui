@@ -1,7 +1,9 @@
 //! GPU readback of the blur `shadow.wgsl` draws for rectangles, rounded
 //! rectangles with equal or unequal corners, rounded superellipses and ovals
 //! (ADR-0479), and of an inset shadow's hole, against the convolution of each
-//! shape with a Gaussian computed here.
+//! shape with a Gaussian computed here; and of a shape's and a path's mask
+//! blur drawn through a gradient (ADR-0455 §2), against the gradient times
+//! that convolution.
 
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 
@@ -724,6 +726,188 @@ fn a_quarter_turn_turns_the_shadow() {
         assert!(
             upright[side * 64 + 64] < 128,
             "precondition: the shape is drawn under its blur"
+        );
+    }
+}
+
+/// The RGBA pixels of `canvas`'s frame.
+fn rgba(canvas: Canvas) -> Vec<[u8; 4]> {
+    let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), (SIDE, SIDE))
+        .expect("render the blurred shape")
+        .as_chunks::<4>()
+        .0
+        .to_vec()
+}
+
+/// A rectangle, a rounded rectangle and a circle filled by a gradient,
+/// through `MaskFilter::blur(Normal)`, keep the blur: over white, a gradient
+/// from black to blue (whose red is zero everywhere) leaves a red channel of
+/// `255 * (1 - convolution)` at every pixel within [`TOLERANCE`], as the
+/// plain black shape's, and the middle of each shape is the gradient's
+/// middle, half blue.
+///
+/// Red-check: return `false` from `FramePainter::draw_mask_blurred_shader`
+/// and each shape's shader fill draws with a hard edge, past the tolerance
+/// on its fringe.
+#[test]
+fn a_shaded_shape_keeps_its_mask_blur() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let sigma = 6.0;
+    let gradient = flui_painting::paint::Shader::simple_linear(
+        Offset::new(-20.0, 0.0),
+        Offset::new(20.0, 0.0),
+        vec![Color::BLACK, Color::BLUE],
+    );
+    let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
+    // The paint's own colour is red: the shader supplies the colour.
+    let paint = Paint::fill(Color::RED)
+        .with_shader(gradient)
+        .with_mask_filter(filter);
+    let rect = Shape::new(40.0, 40.0, SHARP);
+    let rounded = Shape::new(40.0, 40.0, circular(10.0));
+    let circle = Shape::new(40.0, 40.0, circular(20.0));
+    let cases: [(&str, Shape, &dyn Fn(&mut Canvas)); 3] = [
+        ("rectangle", rect, &|canvas| {
+            canvas.draw_rect(rect.rect(), &paint)
+        }),
+        ("rounded rectangle", rounded, &|canvas| {
+            canvas.draw_rrect(rounded.rrect(), &paint);
+        }),
+        ("circle", circle, &|canvas| {
+            canvas.draw_circle(
+                flui_foundation::geometry::Point::new(0.0, 0.0),
+                20.0,
+                &paint,
+            );
+        }),
+    ];
+    let side = SIDE as usize;
+    for (name, shape, draw) in cases {
+        let mut canvas = white_canvas();
+        UPRIGHT.apply(&mut canvas);
+        draw(&mut canvas);
+        let pixels = rgba(canvas);
+        let red = pixels.iter().map(|pixel| pixel[0]).collect::<Vec<u8>>();
+        let far = blur_departures(&red, shape, sigma, UPRIGHT, TOLERANCE);
+        assert!(
+            far.is_empty(),
+            "{name}: {} pixels past the tolerance, first (x, y, drawn, convolution): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
+        );
+        let middle = pixels[side * 64 + 64];
+        assert!(
+            middle[0] < 4 && middle[2].abs_diff(128) <= 4,
+            "{name}: the middle is the gradient's middle, {middle:?}"
+        );
+    }
+}
+
+/// A path filled by a gradient through `MaskFilter::blur(Normal)` is the
+/// gradient times the path's convolution with a Gaussian of `sigma` local
+/// units, at every pixel within [`TOLERANCE`] on red and on blue: a 32 by 96
+/// box under a scale of 2 by 0.5, which blurs 8 device pixels across and 2
+/// down, and a 48 by 32 box turned 30 degrees. The box is drawn edge by edge,
+/// so it takes the path's coverage blur, not a shape's.
+///
+/// Red-check: the device sigma taken as `sigma * max_scale` on both axes
+/// blurs the scaled box 8 pixels down, and the blur composed with
+/// `paint.color` instead of the shader paints it white: each fails.
+#[test]
+fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let sigma = 4.0;
+    let scaled = Placement {
+        scale: (2.0, 0.5),
+        ..UPRIGHT
+    };
+    let turned = Placement {
+        turn: 30.0_f64.to_radians(),
+        ..UPRIGHT
+    };
+    for (placement, half_width, half_height) in [(scaled, 16.0, 48.0), (turned, 24.0, 16.0)] {
+        let mut black = Canvas::new();
+        black.draw_rect(
+            Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+            &Paint::fill(Color::BLACK),
+        );
+        let mut canvas = black;
+        placement.apply(&mut canvas);
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(flui_foundation::geometry::Point::new(
+            -half_width,
+            -half_height,
+        ));
+        path.line_to(flui_foundation::geometry::Point::new(
+            half_width,
+            -half_height,
+        ));
+        path.line_to(flui_foundation::geometry::Point::new(
+            half_width,
+            half_height,
+        ));
+        path.line_to(flui_foundation::geometry::Point::new(
+            -half_width,
+            half_height,
+        ));
+        path.close();
+        let gradient = flui_painting::paint::Shader::simple_linear(
+            Offset::new(-half_width, 0.0),
+            Offset::new(half_width, 0.0),
+            vec![Color::RED, Color::BLUE],
+        );
+        let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
+        canvas.draw_path(
+            &path,
+            &Paint::fill(Color::WHITE)
+                .with_shader(gradient)
+                .with_mask_filter(filter),
+        );
+        let pixels = rgba(canvas);
+
+        // The device pixel centre in the box's own units, and what lands there.
+        let (sx, sy) = placement.scale;
+        let expected = |x: usize, y: usize| {
+            let (qx, qy) = placement.unturned(x as f64, y as f64);
+            let (u, v) = (qx / sx, qy / sy);
+            let across =
+                normal_cdf((u + half_width) / sigma) - normal_cdf((u - half_width) / sigma);
+            let down =
+                normal_cdf((v + half_height) / sigma) - normal_cdf((v - half_height) / sigma);
+            let coverage = across * down;
+            let t = ((u + half_width) / (2.0 * half_width)).clamp(0.0, 1.0);
+            (255.0 * (1.0 - t) * coverage, 255.0 * t * coverage)
+        };
+        let side = SIDE as usize;
+        let far = (0..side * side)
+            .filter_map(|index| {
+                let (x, y) = (index % side, index / side);
+                let (red, blue) = expected(x, y);
+                let [r, g, b, _] = pixels[index];
+                ((f64::from(r) - red).abs() > TOLERANCE
+                    || (f64::from(b) - blue).abs() > TOLERANCE
+                    || f64::from(g) > TOLERANCE)
+                    .then_some((x, y, [r, g, b], [red.round(), blue.round()]))
+            })
+            .collect::<Vec<(usize, usize, [u8; 3], [f64; 2])>>();
+        assert!(
+            far.is_empty(),
+            "{placement:?}: {} pixels past the tolerance, first (x, y, drawn rgb, expected red and blue): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
+        );
+        let middle = pixels[side * 64 + 64];
+        assert!(
+            middle[0].abs_diff(128) <= 4 && middle[2].abs_diff(128) <= 4,
+            "{placement:?}: precondition: the middle is covered, {middle:?}"
         );
     }
 }

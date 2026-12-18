@@ -155,6 +155,13 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
 - **Arbitrary paths, strokes, and shader fills**: the engine rasterizes the draw's coverage
   into an aliased render-graph transient (ADR-0429), blurs it with the existing separable
   Gaussian pass (at most 2 passes), and composites with the `BlurStyle` mask formula above.
+  The pass along each device axis takes the sigma times that axis's scale, the norm of its row
+  of the transform's linear part. A shader fill's coverage is blurred in opaque white into an
+  isolated layer, the shader is drawn `SrcIn` over it, and the layer composites with the paint's
+  blend mode.
+- **Images, atlases and vertex meshes**: no route blurs them. The op draws sharp and the list
+  counts it in `RefusedOps::mask_filter` (ADR-0306 §4). A paragraph holds no paint, so no mask
+  filter reaches text.
 
 ### §3 `stroke_miter_limit` on `Paint`
 
