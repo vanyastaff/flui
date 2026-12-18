@@ -25,10 +25,10 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs`, `parley_text/shape/display.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (RGBA8 pixels or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3, Proposed, whose first step this is) |
-| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
+| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
@@ -761,10 +761,16 @@ divided by the mixed alpha (`from_premultiplied_oklab`), as CSS Color 4 does:
 red to transparent stays red, `(255, 0, 0, 128)`. When the mixed alpha is zero
 there is nothing to weight by and the components mix straight. `t = 0` and
 `t = 1` return the endpoints exactly (the round trip through Oklab and `u8` is
-not exact), out-of-gamut channels clamp, and a NaN `t` returns the beginning.
+not exact), each channel stays within the range its endpoints span and `0.0..=1.0` (a mix of
+two Display P3 colours stays wide, one of two sRGB colours stays in sRGB), and a NaN `t` returns
+the beginning.
 `Color::lerp` clamps `t`; `Lerp for Color` is the same path without the clamp.
 Everything that lerps a colour inherits it: `Tween<Color>`, border sides,
-shadows, decorations and gradient stops. Locked by
+shadows, decorations and gradient stops. A spring over a colour runs on the same
+Oklab vectors and converts back through `from_premultiplied_oklab`, which has no
+endpoints to bound by: it keeps a channel outside `0.0..=1.0` and lands one within
+half a code step of it in the range (`a_spring_keeps_a_display_p3_colour_wide`,
+`flui-animation`). Locked by
 `color_lerp_is_premultiplied_oklab` (`tests/main.rs`).
 
 ### 14. `TextPainter` measures through the context it is given
@@ -1243,8 +1249,9 @@ nearest stop.
 
 ### 20. Serialized paint values pass the constructor's admission rules
 
-`Image` deserialization uses `try_from_rgba8`: a serialized buffer must match
-the checked `width * height * 4` byte count, including zero-sized images.
+`Image` deserialization uses `try_from_pixels`: a serialized buffer must match
+the checked `width * height` times its `pixels`' bytes (`Rgba8` when the wire names none),
+including zero-sized images, and an `Rgba16Float` channel must be finite with its alpha in `0.0..=1.0`.
 Serialization preserves the existing dimensions and byte-array representation.
 `deserialized_images_validate_rgba_dimensions_and_data` in `value_contract`
 checks rejected lengths and dimensions followed by a valid round trip.
@@ -1474,7 +1481,7 @@ and replay contract; actual producer readbacks join the engine's existing
 
 ### Decoding at a size
 
-`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into pixels at the
 source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
 decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
 size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
@@ -1482,6 +1489,20 @@ size `size_for` answers for the source's size, each axis in `1..=source`: it red
 filter where both axes keep half or less and a triangle filter where either keeps more, where a
 box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
 the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+A decode reads the image's ICC profile through `image` and converts it with `moxcms` into the
+working encoding, extended-range sRGB (`paint/image_profile.rs`, ADR-0470 §3): into linear sRGB
+with extended range, then through the mirrored sRGB transfer, since `moxcms`' own extended curve
+continues the linear segment below zero. A profile that takes sRGB ramps and secondaries to
+themselves within half a code step converts nothing. The result stays RGBA8 where every channel
+lands within `1/510` of `0.0..=1.0`, and is otherwise written again as `Rgba16Float`, which
+`MAX_DECODED_IMAGE_BYTES` bounds at eight bytes a pixel before it is allocated. A 16-bit source
+converts from its own depth when it keeps its size, and a reduced one from its RGBA8 reduction. A
+grey profile converts the grey, which `moxcms` reads only as grey channels. A profile over 1 MiB, or one `moxcms`
+refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.painting`
+(`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
+`a_float_image_is_bounded_at_its_stored_depth`, `a_reduced_icc_tagged_png_converts_at_its_size`,
+`a_grey_profile_converts_at_decode`).
 
 `ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
 or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.

@@ -5,11 +5,14 @@ mod blend_mode;
 mod canvas;
 mod clipping;
 mod effects;
+pub(crate) mod half_float;
 mod image;
 #[cfg(feature = "decode")]
 mod image_decode;
 #[cfg(feature = "decode")]
 mod image_downscale;
+#[cfg(feature = "decode")]
+mod image_profile;
 mod image_request;
 pub(crate) mod ktx2;
 mod path;
@@ -28,7 +31,8 @@ pub use effects::{
     MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS,
 };
 pub use image::{
-    ColorFilter, Image, ImageContent, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES,
+    ColorFilter, Image, ImageContent, ImageDataError, ImagePixels, ImageRepeat,
+    MAX_ENCODED_IMAGE_BYTES,
 };
 #[cfg(feature = "decode")]
 pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};

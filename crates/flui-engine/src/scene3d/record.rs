@@ -12,7 +12,9 @@ use super::{IsolatedSurface, SpatialOp, SpatialPayload};
 /// Key identifying an identical `(DisplayList, width, height, background)` surface
 /// within one `Scene3d` or `CardScene3d` so shared `Arc<DisplayList>`s are recorded
 /// and rasterized once rather than `O(N^depth)` times.
-type SharedSurfaceKey = (usize, u32, u32, [u8; 4]);
+/// The background is the whole `Color`: an extended colour that clips to the same bytes
+/// as another paints a different surface (ADR-0470 §1).
+type SharedSurfaceKey = (usize, u32, u32, flui_painting::styling::Color);
 
 /// Records `DrawOp::Spatial` on [`crate::painter::FramePainter`], pre-recording
 /// any live 2D `DisplayList` textures or `Card3d` pictures into deduplicated
@@ -109,12 +111,7 @@ pub(crate) fn record_spatial_draw(
                     Some(SurfaceContent::Picture { list, background }) => {
                         let w = inst.material.surface_size.0.clamp(1, max_dim);
                         let h = inst.material.surface_size.1.clamp(1, max_dim);
-                        let key = (
-                            Arc::as_ptr(list.as_arc()) as usize,
-                            w,
-                            h,
-                            background.to_rgba8(),
-                        );
+                        let key = (Arc::as_ptr(list.as_arc()) as usize, w, h, *background);
                         if let Some(&existing) = dedup.get(&key) {
                             Some(existing)
                         } else if let Ok(idx) = u16::try_from(live_surfaces.len()) {
@@ -227,12 +224,7 @@ fn record_card_2d_surface(
 
     match (&card.content, &card.custom_shader) {
         (SurfaceContent::Picture { list, background }, None) => {
-            let key = (
-                Arc::as_ptr(list.as_arc()) as usize,
-                cw,
-                ch,
-                background.to_rgba8(),
-            );
+            let key = (Arc::as_ptr(list.as_arc()) as usize, cw, ch, *background);
             if let Some(&existing) = dedup.get(&key) {
                 return Some(existing);
             }

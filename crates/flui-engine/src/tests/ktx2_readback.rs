@@ -374,7 +374,6 @@ fn cache_with(features: wgpu::Features) -> TextureCache {
     let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
     let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
         crate::pipelines::PipelineDevice::uncached(&device),
-        crate::resources::texture_cache::IMAGE_TEXTURE_FORMAT,
     );
     TextureCache::new(device, queue, mipmaps)
 }

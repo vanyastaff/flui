@@ -456,6 +456,8 @@ impl<S: Sink> Fingerprint<S> {
         let content = image.content();
         self.tag(&content);
         match content {
+            // The size and the byte count `bytes` writes fix the depth: an
+            // `Rgba16Float` image takes twice the bytes of an RGBA8 one of its size.
             ImageContent::Pixels { bytes, .. } => self.bytes(bytes),
             ImageContent::Ktx2(ktx2) => {
                 ktx2.format().hash(&mut self.0);

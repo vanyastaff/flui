@@ -88,15 +88,17 @@ impl Ktx2Image {
 }
 ```
 
-- **An image's allocation is one enum,** RGBA8 pixels or a `Ktx2Image`, and `Image::from_ktx2`
-  decodes nothing. `Pixels` is `#[non_exhaustive]`, so ADR-0470's `ImagePixels` joins it as a
-  field without breaking a reader's match.
+- **An image's allocation is one enum,** decoded pixels with their `ImagePixels` format
+  (ADR-0470) or a `Ktx2Image`, and `Image::from_ktx2` decodes nothing. `content()` answers which,
+  and `Image::pixels` the format of the pixels: what `Pixels` holds, and `Rgba8` for a KTX2 image,
+  whose levels decode to RGBA8. `Pixels` is `#[non_exhaustive]`, so a field joins it without
+  breaking a reader's match.
 - **`Image::data()` and `Image::ktx2()` are removed** and every caller reads `content()`.
   - **The texture cache** uploads the blocks where the device has the format. Otherwise it decodes
     level 0, creates the texture, and writes each level as it decodes it, so one level's pixels
     live at a time and a format with no decoder is refused before a GPU object exists. A BC1 RGB
     image with a 3-colour block (ADR-0431 §3) takes this path too.
-  - **The external-texture upload** takes pixels only: a KTX2 frame is refused with
+  - **The external-texture upload** takes RGBA8 pixels only: a KTX2 frame is refused with
     `ExternalTextureError::Ktx2Frame` when the slot keeps it, as a frame of the wrong size is.
   - **The fingerprint** hashes the form, then the pixels, or the format, the levels and their
     blocks.
@@ -105,8 +107,9 @@ impl Ktx2Image {
   - **The image cache** charges a KTX2 entry the blocks of its levels.
   - **The pixel digest** of the rendering seam hashes the format and the blocks.
   - **`Serialize`** writes a KTX2 image as `ktx2`, its container without supercompression, and a
-    decoded one as `data`; `Deserialize` reads either and refuses both, neither, or a container
-    whose size is not the one written beside it.
+    decoded one as `data` with its format as `pixels`; `Deserialize` reads either and refuses
+    both, neither, `pixels` beside `ktx2`, or a container whose size is not the one written beside
+    it.
 - **A refusal is the texture cache's entry.** A level that does not decode stores a `Refusal` under
   the image's texture key, counts it in `RasterCounters::ktx2_images_refused` and warns once
   (`event = "ktx2_image_refused"`). Every draw that names the key gets

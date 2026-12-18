@@ -4,7 +4,8 @@
 
 use std::borrow::Cow;
 
-use crate::paint::{Image, ImageContent, Ktx2DecodeError};
+use crate::paint::{Image, ImageContent, ImagePixels, Ktx2DecodeError, half_float};
+use crate::styling::srgb_to_linear;
 
 /// The real SH basis constants of bands 0 to 2, in the order of
 /// [`RadianceSh9::coefficients`].
@@ -90,7 +91,8 @@ impl RadianceSh9 {
         Self { coefficients }
     }
 
-    /// Projects an equirectangular RGBA8 image, read as sRGB-encoded
+    /// Projects an equirectangular image (RGBA8, or `Rgba16Float` for one wider than
+    /// sRGB), read as sRGB-encoded
     /// radiance: its top row is `+Y`, its bottom row `-Y`, and its centre
     /// column looks along `-Z`, with `+X` a quarter of the width to its
     /// right. Each texel weighs by the solid angle it covers; alpha is
@@ -109,14 +111,26 @@ impl RadianceSh9 {
             .checked_mul(height)
             .filter(|&texels| texels > 0)
             .ok_or(EnvironmentMapError::Empty)?;
+        // A `KTX 2.0` image's level decodes to RGBA8, the format `pixels` names for it.
         let data: Cow<'_, [u8]> = match image.content() {
             ImageContent::Pixels { bytes, .. } => Cow::Borrowed(bytes),
             ImageContent::Ktx2(ktx2) => Cow::Owned(ktx2.decode_level_rgba8(0)?),
         };
-        if data.len() / 4 < texels {
+        let pixels = image.pixels();
+        let bytes_per_pixel = pixels.bytes_per_pixel();
+        if data.len() / bytes_per_pixel < texels {
             return Err(EnvironmentMapError::Empty);
         }
         let decode = srgb_decode_table();
+        // The linear radiance of channel `channel` of the pixel at byte `at`.
+        let linear = |at: usize, channel: usize| match pixels {
+            ImagePixels::Rgba8 => decode[usize::from(data[at + channel])],
+            ImagePixels::Rgba16Float => {
+                let offset = at + channel * 2;
+                let bits = u16::from_le_bytes([data[offset], data[offset + 1]]);
+                f64::from(srgb_to_linear(half_float::decode(bits)))
+            }
+        };
         let mut sums = [[0.0_f64; 3]; 9];
         let d_theta = std::f64::consts::PI / height as f64;
         let d_phi = std::f64::consts::TAU / width as f64;
@@ -128,10 +142,10 @@ impl RadianceSh9 {
                 let phi = ((column as f64 + 0.5) / width as f64 - 0.5) * std::f64::consts::TAU;
                 let (sin_phi, cos_phi) = phi.sin_cos();
                 let direction = [sin_theta * sin_phi, cos_theta, -sin_theta * cos_phi];
-                let at = (row * width + column) * 4;
+                let at = (row * width + column) * bytes_per_pixel;
                 let basis = basis_at(direction);
                 for channel in 0..3 {
-                    let radiance = decode[usize::from(data[at + channel])] * solid_angle;
+                    let radiance = linear(at, channel) * solid_angle;
                     for (sum, value) in sums.iter_mut().zip(basis) {
                         sum[channel] += radiance * value;
                     }

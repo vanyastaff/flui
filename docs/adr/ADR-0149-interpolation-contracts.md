@@ -6,6 +6,8 @@
   saying `Color::lerp` interpolates premultiplied components (in gamma-encoded sRGB). The rest
   of §7 stands, including the gradient defaults (Oklab, premultiplied), which `Color::lerp` now
   shares.
+- **Superseded-by:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md) for item 2 only in its clause
+  "Out-of-gamut results clamp per channel": a mix keeps the range its endpoints span.
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §2 (one `f64` scalar, narrowed
   once)
 
@@ -36,11 +38,13 @@ contract that was written down nowhere, and it had drifted:
 2. **Colour interpolates in Oklab with premultiplied alpha** (CSS Color 4, "Interpolating with
    Alpha"). Both endpoints become premultiplied Oklab vectors (`L`, `a`, `b` times alpha), mix,
    and are divided by the mixed alpha; with no alpha left the components mix straight.
-   Out-of-gamut results clamp per channel and alpha saturates. `t = 0` and `t = 1` return the
+   Each channel of a result is clipped to `0.0..=1.0` joined with the range its endpoints span,
+   so a mix of wide colours stays wide (ADR-0470 §1), and alpha saturates. `t = 0` and `t = 1` return the
    endpoints exactly. `Color::lerp` (which clamps `t`) and `Lerp for Color` (which extrapolates)
    share this one path; there is no other public colour interpolation. The conversion pair
    `Color::to_premultiplied_oklab` / `Color::from_premultiplied_oklab` is public so a
-   component-wise animator (a spring over a colour) runs in the same space.
+   component-wise animator (a spring over a colour) runs in the same space; converting back
+   keeps a channel outside `0.0..=1.0` and lands one within half a code step of it in the range.
 3. **`Matrix4::lerp` decomposes like CSS Transforms 2** ("Decomposing a 3D matrix") into
    perspective, translation, scale, skew and a rotation quaternion, interpolates each linearly
    and the quaternion by spherical interpolation along the shorter arc, and recomposes. An
