@@ -23,6 +23,29 @@ use crate::{
 };
 use flui_foundation::geometry::Rect;
 
+/// Group 0, binding 0, of every quad pipeline: the `Viewport` block of the
+/// shaders, `[width, height, origin x, origin y, headroom, 0, 0, 0]`. A shader
+/// that reads no headroom declares the first 16 bytes; the vertex stages of
+/// `texture_instanced.wgsl` and `image_shader.wgsl` read the headroom and hand it
+/// to their fragment stage as a flat varying, since the uniform is bound to the
+/// vertex stage alone (ADR-0477 §2).
+pub(super) fn viewport_uniform(
+    (width, height): (u32, u32),
+    origin: AttachmentOrigin,
+    headroom: f32,
+) -> [f32; 8] {
+    [
+        width as f32,
+        height as f32,
+        origin.x as f32,
+        origin.y as f32,
+        headroom,
+        0.0,
+        0.0,
+        0.0,
+    ]
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ClipBindingKey {
     // Strong clip identity prevents allocation-pointer ABA during replay.
@@ -38,7 +61,9 @@ struct ClipBindingKey {
 pub(crate) struct ClipReplayState {
     dummy_mask_view: wgpu::TextureView,
     disabled_clip_buffer: wgpu::Buffer,
-    unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin), wgpu::BindGroup, 8>,
+    /// Keyed by the uniform size, the attachment origin and the bits of the
+    /// output headroom: every input of [`viewport_uniform`].
+    unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin, u32), wgpu::BindGroup, 8>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops, and crops its interior holds
     // whole; a request reuses any whose crop contains its own and answers it
@@ -61,12 +86,8 @@ impl ClipReplayState {
     ) -> (Self, wgpu::BindGroup) {
         use wgpu::util::DeviceExt as _;
 
-        let viewport_data = [
-            initial_width as f32,
-            initial_height as f32,
-            0.0_f32,
-            0.0_f32,
-        ];
+        let viewport_data =
+            viewport_uniform((initial_width, initial_height), AttachmentOrigin::ROOT, 1.0);
         let viewport_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Viewport Uniform Buffer"),
             contents: bytemuck::cast_slice(&viewport_data),
@@ -357,7 +378,11 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
     ) -> Result<wgpu::BindGroup> {
-        let key = (self.uniform_size, self.attachment_origin);
+        let key = (
+            self.uniform_size,
+            self.attachment_origin,
+            self.output_headroom.to_bits(),
+        );
         let dummy_mask_view = &self.clips.dummy_mask_view;
         let disabled_clip_buffer = &self.clips.disabled_clip_buffer;
         self.clips
@@ -367,12 +392,7 @@ impl GpuReplay {
                 || key,
                 || -> Result<wgpu::BindGroup> {
                     resources.reserve_prepared(PreparedCost::objects(2))?;
-                    let viewport = [
-                        key.0.0 as f32,
-                        key.0.1 as f32,
-                        key.1.x as f32,
-                        key.1.y as f32,
-                    ];
+                    let viewport = viewport_uniform(key.0, key.1, f32::from_bits(key.2));
                     let viewport_buffer = {
                         use wgpu::util::DeviceExt as _;
                         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -414,12 +434,11 @@ impl GpuReplay {
         enabled: bool,
     ) -> Result<wgpu::BindGroup> {
         resources.reserve_prepared(PreparedCost::objects(3))?;
-        let viewport = [
-            self.uniform_size.0 as f32,
-            self.uniform_size.1 as f32,
-            self.attachment_origin.x as f32,
-            self.attachment_origin.y as f32,
-        ];
+        let viewport = viewport_uniform(
+            self.uniform_size,
+            self.attachment_origin,
+            self.output_headroom,
+        );
         let viewport_slice = resources
             .uniform_pool_mut()
             .alloc(bytemuck::cast_slice(&viewport));

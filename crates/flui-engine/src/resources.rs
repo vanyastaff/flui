@@ -39,6 +39,7 @@ pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
 pub(crate) mod memory;
+pub(crate) mod image_range;
 pub(crate) mod mipmap;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;

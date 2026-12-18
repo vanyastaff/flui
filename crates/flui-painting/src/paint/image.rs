@@ -1,11 +1,13 @@
 //! Image handling types for painting.
 
+use std::mem;
 use std::sync::Arc;
 
 use crate::{
     paint::{
         BlendMode,
         effects::ColorMatrix,
+        image_range::{ImageRange, InvalidGainMap},
         ktx2::{Ktx2Error, Ktx2Image},
     },
     styling::Color,
@@ -16,8 +18,15 @@ use flui_foundation::geometry::Size;
 /// (ADR-0474).
 #[derive(Debug)]
 enum ImageInner {
-    /// Pixels in `format`, `width * height * format.bytes_per_pixel()` bytes.
-    Pixels { data: Vec<u8>, format: ImagePixels },
+    /// Pixels in `format`, `width * height * format.bytes_per_pixel()` bytes, and
+    /// what they mean above SDR white, a gain map included: part of the image's
+    /// identity, since it lives in the allocation [`Image::data_ptr`] names. Only
+    /// decoded pixels carry a range (ADR-0477 §1).
+    Pixels {
+        data: Vec<u8>,
+        format: ImagePixels,
+        range: ImageRange,
+    },
     /// A `KTX 2.0` container's blocks and levels, decoded only for an upload
     /// to a device without their format.
     Ktx2(Ktx2Image),
@@ -99,6 +108,9 @@ impl ImagePixels {
     }
 }
 
+/// The range of an image that carries none of its own: a `KTX 2.0` container.
+static SDR_RANGE: ImageRange = ImageRange::Sdr;
+
 /// A handle to an image resource.
 ///
 /// This is an opaque handle that represents an image loaded into memory.
@@ -132,19 +144,24 @@ pub struct Image {
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        // The size, and `pixels` and `data` or `ktx2`: a format that writes
-        // the count (a CBOR map) takes the true one for each form.
+        // The size, and `pixels`, `data` and `range` or `ktx2`: a format that
+        // writes the count (a CBOR map) takes the true one for each form.
         let fields = match &*self.inner {
-            ImageInner::Pixels { .. } => 4,
+            ImageInner::Pixels { .. } => 5,
             ImageInner::Ktx2(_) => 3,
         };
         let mut s = serializer.serialize_struct("Image", fields)?;
         s.serialize_field("width", &self.width)?;
         s.serialize_field("height", &self.height)?;
         match &*self.inner {
-            ImageInner::Pixels { data, format } => {
+            ImageInner::Pixels {
+                data,
+                format,
+                range,
+            } => {
                 s.serialize_field("pixels", format)?;
                 s.serialize_field("data", data)?;
+                s.serialize_field("range", range)?;
             }
             ImageInner::Ktx2(ktx2) => {
                 let levels: Vec<&[u8]> = ktx2
@@ -174,16 +191,20 @@ impl<'de> serde::Deserialize<'de> for Image {
             #[serde(default)]
             data: Option<Vec<u8>>,
             #[serde(default)]
+            range: Option<ImageRange>,
+            #[serde(default)]
             ktx2: Option<Vec<u8>>,
         }
 
         let repr = <ImageRepr as serde::Deserialize>::deserialize(deserializer)?;
-        match (repr.data, repr.ktx2, repr.pixels) {
-            (Some(data), None, pixels) => {
+        match (repr.data, repr.ktx2, repr.pixels, repr.range) {
+            (Some(data), None, pixels, range) => {
                 Self::try_from_pixels(repr.width, repr.height, data, pixels.unwrap_or_default())
+                    .map_err(serde::de::Error::custom)?
+                    .try_with_range(range.unwrap_or_default())
                     .map_err(serde::de::Error::custom)
             }
-            (None, Some(container), None) => {
+            (None, Some(container), None, None) => {
                 let image = Self::from_ktx2_bytes(&container).map_err(serde::de::Error::custom)?;
                 if (image.width, image.height) != (repr.width, repr.height) {
                     return Err(serde::de::Error::custom(format_args!(
@@ -194,7 +215,8 @@ impl<'de> serde::Deserialize<'de> for Image {
                 Ok(image)
             }
             _ => Err(serde::de::Error::custom(
-                "an image holds exactly one of `data` and `ktx2`, and `pixels` only beside `data`",
+                "an image holds exactly one of `data` and `ktx2`, and `pixels` and `range` \
+                 only beside `data`",
             )),
         }
     }
@@ -254,6 +276,7 @@ impl Default for Image {
             inner: Arc::new(ImageInner::Pixels {
                 data: Vec::new(),
                 format: ImagePixels::Rgba8,
+                range: ImageRange::Sdr,
             }),
         }
     }
@@ -357,8 +380,148 @@ impl Image {
             inner: Arc::new(ImageInner::Pixels {
                 data,
                 format: pixels,
+                range: ImageRange::Sdr,
             }),
         })
+    }
+
+    /// This image's pixels read as `range` (ADR-0477): a decode of an HDR image or
+    /// a gain-mapped one builds its image here, and so can an image provider.
+    ///
+    /// The result is a new image, whose identity ([`data_ptr`](Self::data_ptr))
+    /// differs from this one's, even when this was the only handle; the pixels move
+    /// into it when no other handle shares them, and are copied otherwise.
+    ///
+    /// ```
+    /// use flui_painting::paint::{
+    ///     GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    /// };
+    /// use flui_painting::styling::Color;
+    ///
+    /// let map = GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![255])
+    ///     .expect("one sample");
+    /// let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 1.0))
+    ///     .expect("metadata in range");
+    /// let image = Image::solid_color(2, 2, Color::WHITE)
+    ///     .try_with_range(ImageRange::GainMapped(gain_map))
+    ///     .expect("the map is no larger than its base");
+    /// assert!(matches!(image.range(), ImageRange::GainMapped(_)));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidGainMap::LargerThanBase`] for a gain map wider or taller than this
+    /// image; [`InvalidGainMap::NotPixels`] for an image that holds a `KTX 2.0`
+    /// container, whose blocks carry no range.
+    pub fn try_with_range(self, range: ImageRange) -> Result<Self, InvalidGainMap> {
+        self.fits_range(&range)?;
+        Ok(self.with_fitting_range(range))
+    }
+
+    /// Why `range` cannot describe this image: the image is a `KTX 2.0`
+    /// container, or `range` holds a gain map wider or taller than it.
+    pub(super) fn fits_range(&self, range: &ImageRange) -> Result<(), InvalidGainMap> {
+        if let ImageInner::Ktx2(_) = &*self.inner {
+            return Err(InvalidGainMap::NotPixels);
+        }
+        if let ImageRange::GainMapped(gain_map) = range {
+            let map = gain_map.pixels();
+            if map.width() > self.width || map.height() > self.height {
+                return Err(InvalidGainMap::LargerThanBase {
+                    map_width: map.width(),
+                    map_height: map.height(),
+                    width: self.width,
+                    height: self.height,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// [`try_with_range`](Self::try_with_range) for a `range` that
+    /// [`fits_range`](Self::fits_range) accepted; a `KTX 2.0` image, which it
+    /// refuses, comes back as it is.
+    pub(super) fn with_fitting_range(self, range: ImageRange) -> Self {
+        let mut source = self.inner;
+        let (data, format) = match Arc::get_mut(&mut source) {
+            Some(ImageInner::Pixels { data, format, .. }) => (mem::take(data), *format),
+            _ => match &*source {
+                ImageInner::Pixels { data, format, .. } => (data.clone(), *format),
+                ImageInner::Ktx2(_) => {
+                    return Self {
+                        width: self.width,
+                        height: self.height,
+                        inner: source,
+                    };
+                }
+            },
+        };
+        // The new allocation is made while the source's is still held, so the
+        // allocator cannot hand the freed block back and `data_ptr` names a new
+        // identity even when the pixels moved.
+        let inner = Arc::new(ImageInner::Pixels {
+            data,
+            format,
+            range,
+        });
+        drop(source);
+        Self {
+            width: self.width,
+            height: self.height,
+            inner,
+        }
+    }
+
+    /// What the pixels mean above SDR white (ADR-0477): [`ImageRange::Sdr`] unless a
+    /// decode or [`try_with_range`](Self::try_with_range) made the image HDR or gave
+    /// it a gain map, and always for a `KTX 2.0` image.
+    /// [`ImageContent::Pixels`] holds the base's pixels either way.
+    #[inline]
+    #[must_use]
+    pub fn range(&self) -> &ImageRange {
+        match &*self.inner {
+            ImageInner::Pixels { range, .. } => range,
+            ImageInner::Ktx2(_) => &SDR_RANGE,
+        }
+    }
+
+    /// The bytes this image holds: its pixels and, for a gain-mapped image, its
+    /// map's samples, or a `KTX 2.0` image's blocks of every level. What a cache of
+    /// decoded images charges for it.
+    ///
+    /// ```
+    /// use flui_painting::paint::{
+    ///     GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    /// };
+    /// use flui_painting::styling::Color;
+    ///
+    /// let map = GainMapPixels::try_new(1, 1, GainMapChannels::Three, vec![255; 4])
+    ///     .expect("one sample");
+    /// let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 1.0))
+    ///     .expect("metadata in range");
+    /// let image = Image::solid_color(2, 2, Color::WHITE);
+    /// assert_eq!(image.held_bytes(), 16);
+    /// let image = image
+    ///     .try_with_range(ImageRange::GainMapped(gain_map))
+    ///     .expect("the map is no larger than its base");
+    /// assert_eq!(image.held_bytes(), 20);
+    /// ```
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        match &*self.inner {
+            ImageInner::Pixels { data, range, .. } => {
+                let map = match range {
+                    ImageRange::GainMapped(gain_map) => gain_map.pixels().data().len(),
+                    ImageRange::Sdr | ImageRange::Hdr => 0,
+                };
+                data.len().saturating_add(map)
+            }
+            ImageInner::Ktx2(ktx2) => ktx2
+                .levels()
+                .iter()
+                .map(|level| level.bytes().len())
+                .fold(0, usize::saturating_add),
+        }
     }
 
     /// Creates an [`Image`] that holds a parsed [`Ktx2Image`] (`BCn`, `ETC2`,

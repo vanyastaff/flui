@@ -1,0 +1,247 @@
+//! What `include/image_sample.wgsl` reads of an image's range (ADR-0477 §2):
+//! the gain map, uploaded beside the image's texture in its texture-cache entry,
+//! and the range's parameters.
+//!
+//! The parameters are a 6x1 `Rgba32Float` texture rather than a uniform buffer:
+//! the shaders that sample an image already bind two uniform buffers in their
+//! fragment stage, and the engine draws on a device whose
+//! `max_uniform_buffers_per_shader_stage` is two.
+//!
+//! The binding holds no headroom: the weight of a gain map is computed in the
+//! shader from the frame's headroom, so one binding serves every window.
+
+use bytemuck::{Pod, Zeroable};
+use flui_painting::paint::{GainMap, GainMapChannels, ImageRange};
+use wgpu::util::DeviceExt as _;
+
+/// The texels `image_range()` in `include/image_sample.wgsl` reads, in order:
+/// `[mode, headroom_base, headroom_alternate, 0]`, then `gain_min`, `gain_max`,
+/// `gamma`, `offset_base` and `offset_alternate`, each per channel in `xyz`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ImageRangeParams {
+    /// `mode` is 0 SDR, 1 HDR, 2 a one-channel gain map, 3 a gain map per channel.
+    head: [f32; 4],
+    gain_min: [f32; 4],
+    gain_max: [f32; 4],
+    gamma: [f32; 4],
+    offset_base: [f32; 4],
+    offset_alternate: [f32; 4],
+}
+
+/// The texels of [`ImageRangeParams`].
+const PARAMS_TEXELS: u32 = 6;
+
+const _: () = assert!(std::mem::size_of::<ImageRangeParams>() == 16 * PARAMS_TEXELS as usize);
+
+impl ImageRangeParams {
+    const SDR: Self = Self {
+        head: [0.0; 4],
+        gain_min: [0.0; 4],
+        gain_max: [0.0; 4],
+        gamma: [1.0; 4],
+        offset_base: [0.0; 4],
+        offset_alternate: [0.0; 4],
+    };
+
+    fn of(range: &ImageRange) -> Self {
+        let lane = |values: [f32; 3]| [values[0], values[1], values[2], 0.0];
+        match range {
+            ImageRange::Hdr => Self {
+                head: [1.0, 0.0, 0.0, 0.0],
+                ..Self::SDR
+            },
+            ImageRange::GainMapped(gain_map) => {
+                let metadata = gain_map.metadata();
+                let mode = match gain_map.pixels().channels() {
+                    GainMapChannels::Three => 3.0,
+                    _ => 2.0,
+                };
+                Self {
+                    head: [
+                        mode,
+                        metadata.headroom_base,
+                        metadata.headroom_alternate,
+                        0.0,
+                    ],
+                    gain_min: lane(metadata.gain_min),
+                    gain_max: lane(metadata.gain_max),
+                    gamma: lane(metadata.gamma),
+                    offset_base: lane(metadata.offset_base),
+                    offset_alternate: lane(metadata.offset_alternate),
+                }
+            }
+            _ => Self::SDR,
+        }
+    }
+}
+
+/// Group 1, bindings 3 and 4, of a shader that samples an image: the gain map
+/// and the range's parameters.
+#[derive(Debug, Clone)]
+pub(crate) struct ImageRangeBinding {
+    pub(crate) map: wgpu::TextureView,
+    pub(crate) params: wgpu::TextureView,
+}
+
+impl ImageRangeBinding {
+    /// The map's binding in the group a shader samples its image from.
+    pub(crate) const MAP_BINDING: u32 = 3;
+    /// The parameters' binding in that group.
+    pub(crate) const PARAMS_BINDING: u32 = 4;
+
+    /// The layout entries of the map and the parameters, for a bind group layout
+    /// whose shaders include `image_sample.wgsl`.
+    pub(crate) fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+        let texture = |binding, filterable| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        [
+            texture(Self::MAP_BINDING, true),
+            texture(Self::PARAMS_BINDING, false),
+        ]
+    }
+
+    /// The bind group entries of this binding, matching [`Self::layout_entries`].
+    pub(crate) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
+        [
+            wgpu::BindGroupEntry {
+                binding: Self::MAP_BINDING,
+                resource: wgpu::BindingResource::TextureView(&self.map),
+            },
+            wgpu::BindGroupEntry {
+                binding: Self::PARAMS_BINDING,
+                resource: wgpu::BindingResource::TextureView(&self.params),
+            },
+        ]
+    }
+
+    /// The binding of an SDR image, or of a texture that is not an image: the
+    /// shader returns the texel and never reads the one-texel map.
+    pub(crate) fn sdr(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let map = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("SDR image range map"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            map,
+            params: params(device, queue, &ImageRangeParams::SDR),
+        }
+    }
+
+    /// The binding of `range` with its map uploaded, and the bytes the map and
+    /// the parameters take on the device; `None` for an SDR image, which binds
+    /// `sdr`. An HDR image has no map and binds `sdr`'s.
+    pub(crate) fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        range: &ImageRange,
+        sdr: &Self,
+    ) -> Option<(Self, usize)> {
+        let (map, map_bytes) = match range {
+            ImageRange::Sdr => return None,
+            ImageRange::GainMapped(gain_map) => upload_map(device, queue, gain_map),
+            _ => (sdr.map.clone(), 0),
+        };
+        let binding = Self {
+            map,
+            params: params(device, queue, &ImageRangeParams::of(range)),
+        };
+        Some((binding, map_bytes + std::mem::size_of::<ImageRangeParams>()))
+    }
+}
+
+fn params(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    block: &ImageRangeParams,
+) -> wgpu::TextureView {
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("Image range parameters"),
+                size: wgpu::Extent3d {
+                    width: PARAMS_TEXELS,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::bytes_of(block),
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The map of `gain_map` as an `R8Unorm` or `Rgba8Unorm` texture, with its size
+/// in bytes.
+fn upload_map(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    gain_map: &GainMap,
+) -> (wgpu::TextureView, usize) {
+    let pixels = gain_map.pixels();
+    let format = match pixels.channels() {
+        GainMapChannels::Three => wgpu::TextureFormat::Rgba8Unorm,
+        _ => wgpu::TextureFormat::R8Unorm,
+    };
+    let size = wgpu::Extent3d {
+        width: pixels.width(),
+        height: pixels.height(),
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Gain map"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let bytes_per_pixel = u32::try_from(pixels.channels().bytes_per_pixel())
+        .expect("BUG: a gain map pixel takes at most four bytes");
+    queue.write_texture(
+        texture.as_image_copy(),
+        pixels.data(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_pixel * pixels.width()),
+            rows_per_image: Some(pixels.height()),
+        },
+        size,
+    );
+    (
+        texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        pixels.data().len(),
+    )
+}

@@ -215,6 +215,7 @@ impl GpuReplay {
                     mode,
                     target,
                     texture_view: texture,
+                    range: None,
                     sampling: foreground_sampling,
                     scissor,
                 },

@@ -160,8 +160,8 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
 ## Decoded images are kept, shared and cancelled by their cache
 
 Each cache keeps the decoded images of its loads in its own LRU, one entry per source, bounded by
-the bytes each entry holds (its pixels, the encoded bytes it keeps, and a memory source's key
-bytes) (`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an entry
+the bytes each entry holds (its pixels with a gain map's samples, `Image::held_bytes`, the encoded
+bytes it keeps, and a memory source's key bytes) (`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an entry
 whose pixels and key bytes alone pass the budget is handed to its waiters and not kept.
 `get` is the synchronous probe a frame makes before it starts a load: it answers the entry when
 the entry covers the request.
@@ -283,8 +283,8 @@ up on a connection and on a silent response after 30 seconds.
 Every image decode reads the header first and refuses an
 image whose pixels would pass 256 MiB (128 MiB on Android, iOS and the
 web) at their stored depth: four bytes a pixel as RGBA8, eight as the `Rgba16Float`
-copy of an image its profile makes wider than sRGB, which is refused before that copy
-is allocated. This is also the decoder's allocation limit: an image that compresses
+copy of an HDR image or one its profile makes wider than sRGB, which is refused before
+that copy is allocated; a JPEG's gain map is decoded only into what its base leaves. This is also the decoder's allocation limit: an image that compresses
 small but decodes huge fails with a typed error instead of allocating. With at
 most four decodes at once, their transient memory stays a few times that.
 `decoded_pixels_are_bounded_before_decoding` decodes a header that declares

@@ -327,6 +327,7 @@ impl GpuReplay {
                 mode: BlendMode::SrcOver,
                 target,
                 texture_view: resolved_1x.view(),
+                range: None,
                 sampling: wgpu::FilterMode::Linear,
                 scissor: op.scissor,
             },

@@ -222,18 +222,26 @@ mod host_faces_oracle;
 mod hue_lerp;
 #[path = "image_decode.rs"]
 mod image_decode;
+#[path = "image_gain_map.rs"]
+mod image_gain_map;
+#[path = "image_hdr.rs"]
+mod image_hdr;
 #[path = "image_placement.rs"]
 mod image_placement;
 #[path = "image_profile.rs"]
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "support/painting_warnings.rs"]
+mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
 #[path = "parley_oracle.rs"]
 mod parley_oracle;
 #[path = "path_geometry.rs"]
 mod path_geometry;
+#[path = "support/png_chunks.rs"]
+mod png_chunks;
 #[path = "recording.rs"]
 mod recording;
 #[path = "rich_text_example.rs"]
@@ -1315,6 +1323,10 @@ fn image_decode_contract() {
                 image_decode::each_format_decodes_to_its_pixels,
             ),
             (
+                "each_png_form_decodes_to_its_pixels",
+                image_decode::each_png_form_decodes_to_its_pixels,
+            ),
+            (
                 "a_header_past_the_limit_is_refused_before_decoding",
                 image_decode::a_header_past_the_limit_is_refused_before_decoding,
             ),
@@ -1413,6 +1425,60 @@ fn image_profile_contract() {
             (
                 "an_image_serde_form_carries_its_pixels",
                 image_profile::an_image_serde_form_carries_its_pixels,
+            ),
+        ],
+    );
+}
+
+/// A PQ or HLG image decodes scene-referred relative to 203-nit white, and a PNG's
+/// `cICP` names its colour before its profile does (ADR-0477 §1).
+#[test]
+fn image_hdr_contract() {
+    run_cases(
+        "image_hdr",
+        &[
+            (
+                "a_pq_image_decodes_relative_to_203_nits",
+                image_hdr::a_pq_image_decodes_relative_to_203_nits,
+            ),
+            (
+                "an_hlg_image_applies_its_ootf",
+                image_hdr::an_hlg_image_applies_its_ootf,
+            ),
+            (
+                "a_cicp_tagged_png_converts_at_decode",
+                image_hdr::a_cicp_tagged_png_converts_at_decode,
+            ),
+            (
+                "pq_and_hlg_convert_from_each_primaries",
+                image_hdr::pq_and_hlg_convert_from_each_primaries,
+            ),
+        ],
+    );
+}
+
+/// A JPEG's gain map is kept beside its base, and a refused one keeps the base
+/// (ADR-0477 §1).
+#[test]
+fn image_gain_map_contract() {
+    run_cases(
+        "image_gain_map",
+        &[
+            (
+                "a_gain_mapped_jpeg_keeps_its_map_and_metadata",
+                image_gain_map::a_gain_mapped_jpeg_keeps_its_map_and_metadata,
+            ),
+            (
+                "a_refused_gain_map_keeps_its_base",
+                image_gain_map::a_refused_gain_map_keeps_its_base,
+            ),
+            (
+                "a_gain_map_outside_its_ranges_is_refused",
+                image_gain_map::a_gain_map_outside_its_ranges_is_refused,
+            ),
+            (
+                "an_image_with_a_range_is_a_new_image_of_pixels",
+                image_gain_map::an_image_with_a_range_is_a_new_image_of_pixels,
             ),
         ],
     );

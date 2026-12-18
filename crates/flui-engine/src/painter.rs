@@ -244,6 +244,25 @@ impl FramePainter {
         self.track_time
     }
 
+    /// Samples the images of what is drawn from here on for a window whose
+    /// headroom over SDR white is `headroom` (ADR-0477 §2): the value its
+    /// presentation blit maps to. Every frame that takes the painter starts at
+    /// `1` (`GpuContext::take_painter`) and a window frame sets its window's, so
+    /// no frame reads the headroom of the window drawn before it.
+    pub(crate) fn sample_images_for(&mut self, headroom: f32) {
+        self.replay.output_headroom = if headroom.is_finite() {
+            headroom.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The headroom the frame's images are sampled for.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn sampled_image_headroom(&self) -> f32 {
+        self.replay.output_headroom
+    }
+
     /// Records what follows as pass `pass` of a partial frame. A grouped
     /// backdrop filter shares its group's snapshot only within its pass:
     /// each pass clears and redraws its own rect, so a snapshot an earlier
