@@ -388,10 +388,8 @@ impl MemoryHolder for TexturePool {
         if class != MemoryClass::Transient {
             return Evicted::default();
         }
-        let bytes = self.inventory.evict(before, need);
         Evicted {
-            bytes,
-            invalidates: false,
+            bytes: self.inventory.evict(before, need),
         }
     }
 

@@ -255,6 +255,7 @@ impl GpuReplay {
             for draw in &segment.cached_images[range.clone()] {
                 let crate::record::command_ir::CachedImageDraw {
                     key,
+                    generation,
                     instance,
                     scissor,
                     mode,
@@ -271,8 +272,10 @@ impl GpuReplay {
                 };
                 // The draw's own tile: a tiled image's entry holds one view per
                 // tile, and its `view` is the first tile's.
-                let Some((texture, range)) =
-                    resources.texture_cache_mut().get(key).and_then(|cached| {
+                let Some((texture, range)) = resources
+                    .texture_cache_mut()
+                    .get_at(key, *generation)
+                    .and_then(|cached| {
                         let view = cached.tile_view(key.tile())?.clone();
                         Some((view, cached.range.clone()))
                     })

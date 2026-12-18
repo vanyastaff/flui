@@ -7,6 +7,7 @@ use super::{
     },
     DrawBatcher, RecordTarget,
 };
+use crate::resources::generation::Generation;
 use crate::resources::texture_cache::{
     TILE_APRON, TextureCache, TextureKey, TextureLoadError, TileLayout,
 };
@@ -252,10 +253,12 @@ enum TexelRead {
     Hardware,
 }
 
-/// A loaded image draw: the texture's key, the image's UV rectangle within it, how its
-/// texels are read, and the tiles of an image larger than the texture side.
+/// A loaded image draw: the texture's key and the placement it was loaded at, the
+/// image's UV rectangle within it, how its texels are read, and the tiles of an image
+/// larger than the texture side.
 struct LoadedImage {
     key: TextureKey,
+    generation: Generation,
     atlas: [f32; 4],
     sampling: ImageSampling,
     tiles: Option<TileLayout>,
@@ -299,7 +302,7 @@ impl LoadedImage {
             };
             return append_image(
                 segment,
-                self.key.clone(),
+                (self.key.clone(), self.generation),
                 quad.instance(uv, self.atlas, tint, clip_id, self.sampling),
                 state,
                 mode,
@@ -347,7 +350,10 @@ impl LoadedImage {
                 ];
                 if !append_image(
                     segment,
-                    self.key.with_tile(layout.index(column, row)),
+                    (
+                        self.key.with_tile(layout.index(column, row)),
+                        self.generation,
+                    ),
                     piece.instance(uv, [0.0, 0.0, 1.0, 1.0], tint, clip_id, self.sampling),
                     state,
                     mode,
@@ -408,6 +414,7 @@ fn load_image(
     };
     Some(LoadedImage {
         key: TextureKey::with_options(image, mip_chain),
+        generation: cached.generation,
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         sampling: ImageSampling {
             read,
@@ -475,7 +482,7 @@ fn source_uv(src: Rect<f64>, image: &Image, atlas: [f32; 4]) -> Option<[f32; 4]>
 }
 fn append_image(
     segment: &mut DrawSegment,
-    key: TextureKey,
+    (key, generation): (TextureKey, Generation),
     instance: crate::record::instancing::TextureInstance,
     state: &GpuStateStack,
     mode: BlendMode,
@@ -485,6 +492,7 @@ fn append_image(
         &mut segment.budget,
         CachedImageDraw {
             key,
+            generation,
             instance,
             scissor: state.current_scissor(),
             mode: if mode.is_advanced() {

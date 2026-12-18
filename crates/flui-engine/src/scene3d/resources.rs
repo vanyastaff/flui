@@ -708,12 +708,7 @@ impl MemoryHolder for Scene3dResources {
             MemoryClass::Cache => self.evict_meshes(before.count(), need),
             _ => return Evicted::default(),
         };
-        // A prepared scene names its meshes and attachments only within the
-        // frame that drew it, and the draw's own entries are never evicted.
-        Evicted {
-            bytes,
-            invalidates: false,
-        }
+        Evicted { bytes }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {

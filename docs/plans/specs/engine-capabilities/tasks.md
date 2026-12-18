@@ -70,7 +70,7 @@
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`; тесты в разделе T40, «Проверка») | T29 |
-| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | в работе: заряд, порядок по такту и страницы атласа построены в T13; остались поколения §3 вместо эпохи | T13 |
+| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | сделана на ветке `engine/texture-cache-generations`: поколения §3 вместо эпохи при вытеснении, привязки изображений по ключу и поколению | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
@@ -113,7 +113,7 @@
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
-| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T30 и T41 не начаты | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
+| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T41 сделана на ветке `engine/texture-cache-generations`; T30 не начата | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
 | 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
@@ -606,7 +606,7 @@
   - бюджет на кэш и переходный класс: больше из 256 МиБ и `ш × в × b × 12` по показанным окнам,
     или `GpuContext::set_memory_budget` и `HeadlessRenderer::set_memory_budget`; вытеснение
     одним порядком `memory::evict_to` в проходе кадра и на границе куска для кэша путей, с
-    `Evicted { bytes, invalidates }` и пропуском держателя без прогресса;
+    `Evicted { bytes }` и пропуском держателя без прогресса;
   - один проход `FramePainter::memory_pass` из `finish_frame` и из `draw_slot` для кадра без
     покраски; `ReclaimMode`, `end_frame_maintenance`, `settle_recording_cache`,
     `reclaim_transient_pools` ушли; простой освобождает переходный класс, `Moderate` ещё кэш до
@@ -1174,8 +1174,8 @@
 - **Защита глифов:** общий атлас окон освобождает место в порядке `DrawAtlas::addRect` Skia
   (ADR-0480): свободное место страницы, иначе рост страницы, на пределе устройства самые давно
   использованные глифы прежних кадров, иначе глиф теряется на кадр. До предела ничего не
-  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи (любое
-  вытеснение сбрасывает эпоху и с ней все записи). ADR-0480 заменяет правило ADR-0067 и пункт
+  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи
+  (вытеснение глифа снимает записи, которые его называют, по поколению ADR-0461 §3). ADR-0480 заменяет правило ADR-0067 и пункт
   ADR-0305 §1 об атласе глифов и взвешивает отвергнутые: вытеснение до роста, вытеснение
   состарившихся до роста, порог по штампу старейшего показанного кадра, тот же порог с
   вытеснением на пределе, списки последнего кадра каждого слота и вторую страницу каждого вида
@@ -2036,6 +2036,35 @@
 - **Не здесь:** ключ без клона `Image` (пиксели CPU держит ключ) и загрузка больших изображений
   частями через кадры требуют решения о владельце пикселей и о том, что рисует кадр до конца
   загрузки; ни ADR-0461, ни ADR-0457 этого не решают.
+- **Сделано:** `Generation` (`resources/generation.rs`) у записи кэша текстур, страницы атласа
+  изображений и слота атласа глифов; запись кэша записей хранит поколение каждого изображения
+  (`CachedImageDraw::generation`) и глифа (`glyph_placements`), сращивание сверяет их через
+  `TextureCache::retain` и `GlyphAtlas::retain`. `MemoryHolder::follow_invalidation`,
+  `Evicted::invalidates`, `bind_group_epoch` и `take_slots_lost` ушли; эпоха записей растёт
+  только при смене источника шрифтов и панике растра. `ImageBindGroupCache` ключует привязку
+  ключом и поколением, страницу `PageGeneration` (свой тип, не спутать с поколением записи);
+  `FramePainter::follow_eviction` снимает привязки ушедших размещений. Исчерпанный счётчик
+  поколений отказывает `TextureLoadError::GenerationsSpent(IdExhausted)`. Тесты в
+  `tests/texture_generations.rs` идут через `RetainedCapture`:
+  - `an_image_animated_over_a_full_budget_keeps_the_other_recordings`: 60 кадров нового
+    изображения 300×300 при бюджете на полтора изображения, каждый кадр 8 попаданий и 1 запись,
+    число записей кэша неизменно, изображение прошлого кадра вытеснено;
+  - `the_image_not_drawn_longest_is_evicted_first`: из трёх изображений уходит второе, хотя
+    первое загружено раньше;
+  - `an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`: значок 8×8 заряжает
+    страницу 2048² целиком, заряд и общая группа привязки страницы уходят со страницей;
+  - `a_recording_over_an_image_placed_again_records_again_and_draws_it`: значок атласа, чьи
+    тексели занял другой значок, и отдельная текстура, загруженная заново, дают запись заново
+    и красный пиксель;
+  - `a_draw_of_another_placement_takes_no_texture`: `get_at` со старым поколением не отвечает;
+  - `a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`: текст в
+    кэше записей после сброса атласа глифов, с глифами, поставленными заново другим куском до
+    него, и без, записывается заново и рисует как свежий рендерер;
+  - `a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`;
+  - `image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation`,
+    `a_mint_never_hands_out_a_generation_twice`;
+  - `an_evicted_images_bind_group_does_not_keep_its_texture_alive` держит, что вытеснение не
+    двигает эпоху записей.
 
 ### T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа
 

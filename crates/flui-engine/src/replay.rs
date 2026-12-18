@@ -121,7 +121,9 @@ pub(super) struct GpuReplay {
     pub(super) early_z: flush::early_z::EarlyZState,
     /// Target clip-binding caches, coverage-mask lowering scratch, and frame mask textures.
     pub(super) clips: clip::ClipReplayState,
-    /// Epoch-synchronized cache of shared-atlas and standalone image bind groups.
+    /// The shared-atlas and standalone image bind groups, each keyed by the
+    /// generation of the texture it binds; the memory pass drops those whose
+    /// texture the texture cache evicted (`ImageBindGroupCache::retain_placed`).
     pub(super) image_bindings: flush::ImageBindGroupCache,
 
     /// Shared unit-quad vertex buffer (0,0 to 1,1) reused by all instanced
@@ -308,6 +310,12 @@ impl GpuReplay {
     #[must_use]
     pub(crate) fn cached_standalone_bind_group_count(&self) -> usize {
         self.image_bindings.entry_count()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_atlas_page_bind_group_count(&self) -> usize {
+        self.image_bindings.atlas_page_count()
     }
 
     /// Returns the frame's clip masks to `pool` and drops every binding and
