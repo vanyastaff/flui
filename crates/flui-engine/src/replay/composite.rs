@@ -219,6 +219,7 @@ impl GpuReplay {
                     mode,
                     target,
                     texture_view: texture,
+                    range: None,
                     sampling: crate::replay::BatchSampling::composite(foreground_sampling),
                     scissor,
                 },

@@ -2,11 +2,14 @@
 // triangles, or a textured mesh whose vertices name the point the image is
 // sampled at and a colour the sample is combined with (ADR-0457 §2).
 // Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`,
-// `include/coverage.wgsl`, `blend_math.wgsl` and `cubic.wgsl`.
+// `include/coverage.wgsl`, `blend_math.wgsl`, `cubic.wgsl` and
+// `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
 
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,
+    // The window's headroom over SDR white (`GpuReplay::output_headroom`).
+    headroom: f32,
 }
 
 @group(0) @binding(0)
@@ -44,10 +47,6 @@ const FLAG_VERTEX_COLORS: u32 = 8u;
 const FLAG_BICUBIC: u32 = 16u;
 const VERTEX_BLEND_SHIFT: u32 = 8u;
 
-// As `BICUBIC_FOOTPRINT` of `texture_instanced.wgsl`: a draw at one texel per
-// pixel keeps the bilinear read.
-const SHADER_BICUBIC_FOOTPRINT: f32 = 0.999;
-
 @group(1) @binding(0)
 var<uniform> img_u: ImageShaderUniforms;
 
@@ -68,6 +67,9 @@ struct VertexOutput {
     @location(2) shader_pos: vec2<f32>,
     // A textured mesh's interpolated vertex colour, premultiplied.
     @location(3) vertex_color: vec4<f32>,
+    // The viewport's headroom, handed on so the fragment stage binds no uniform
+    // buffer for it: a device may allow only two per stage.
+    @location(4) @interpolate(flat) headroom: f32,
 }
 
 fn tileCoord(t: f32, mode: u32) -> f32 {
@@ -92,6 +94,7 @@ fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     out.local_pos = local_pos;
     out.shader_pos = local_pos;
     out.vertex_color = vec4<f32>(1.0);
+    out.headroom = viewport.headroom;
     return out;
 }
 
@@ -145,9 +148,10 @@ fn tileTexel(index: i32, size: i32, mode: u32) -> i32 {
 }
 
 // The 4x4 Mitchell taps of level zero around image pixel `img_px`, each tiled
-// by the shader's tile modes, read in the image's rectangle of the texture and
-// premultiplied before it is weighed. Straight, as the sampler's read.
-fn bicubicImage(img_px: vec2<f32>, img_size: vec2<f32>) -> vec4<f32> {
+// by the shader's tile modes, read in the image's rectangle of the texture,
+// passed through the image's range and premultiplied before it is weighed.
+// Straight, as the sampler's read.
+fn bicubicImage(img_px: vec2<f32>, img_size: vec2<f32>, headroom: f32) -> vec4<f32> {
     let tex_size = vec2<f32>(textureDimensions(img_tex, 0));
     let origin = vec2<i32>(round(img_u.atlas_uv.xy * tex_size));
     let size = vec2<i32>(img_size);
@@ -164,7 +168,13 @@ fn bicubicImage(img_px: vec2<f32>, img_size: vec2<f32>) -> vec4<f32> {
         for (var i = 0; i < 4; i = i + 1) {
             let tx = tileTexel(base.x + i - 1, size.x, img_u.flags.x);
             if (tx >= 0 && ty >= 0) {
-                let texel = textureLoad(img_tex, origin + vec2<i32>(tx, ty), 0);
+                let coord = origin + vec2<i32>(tx, ty);
+                let texel = image_sample(
+                    textureLoad(img_tex, coord, 0),
+                    (vec2<f32>(coord) + vec2<f32>(0.5)) / tex_size,
+                    img_sampler,
+                    headroom,
+                );
                 row = row + vec4<f32>(texel.rgb * texel.a, texel.a) * wx[i];
             }
         }
@@ -224,23 +234,27 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clamp_hi = vec2<f32>(1.0) - clamp_lo;
     let mapped_uv = clamp(tiled_uv, clamp_lo, clamp_hi);
     let final_uv = mix(img_u.atlas_uv.xy, img_u.atlas_uv.zw, mapped_uv);
-    // The largest singular value of the pixel-to-texel map, as
-    // `largest_footprint` of `texture_instanced.wgsl`.
-    let xx = dot(dpx_dx, dpx_dx);
-    let yy = dot(dpx_dy, dpx_dy);
-    let xy = dot(dpx_dx, dpx_dy);
-    let largest = sqrt(max(0.5 * (xx + yy + sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy)), 0.0));
     var sampled: vec4<f32>;
-    if ((img_u.flags.w & FLAG_BICUBIC) != 0u && largest < SHADER_BICUBIC_FOOTPRINT) {
-        sampled = bicubicImage(img_px, img_size);
+    if ((img_u.flags.w & FLAG_BICUBIC) != 0u && magnifies_for_cubic(dpx_dx, dpx_dy)) {
+        sampled = bicubicImage(img_px, img_size, in.headroom);
     } else if (use_mip_lod) {
         // The gradients of the image's pixel before it is tiled, in the
         // texture's coordinates: a repeat's wrap is no step in the footprint,
         // and the sampler filters along it anisotropically.
         let to_texture = (img_u.atlas_uv.zw - img_u.atlas_uv.xy) / img_size;
-        sampled = textureSampleGrad(img_tex, img_sampler, final_uv, dpx_dx * to_texture, dpx_dy * to_texture);
+        sampled = image_sample(
+            textureSampleGrad(img_tex, img_sampler, final_uv, dpx_dx * to_texture, dpx_dy * to_texture),
+            final_uv,
+            img_sampler,
+            in.headroom,
+        );
     } else {
-        sampled = textureSampleLevel(img_tex, img_sampler, final_uv, 0.0);
+        sampled = image_sample(
+            textureSampleLevel(img_tex, img_sampler, final_uv, 0.0),
+            final_uv,
+            img_sampler,
+            in.headroom,
+        );
     }
 
     if ((img_u.flags.w & FLAG_VERTEX_COLORS) != 0u) {

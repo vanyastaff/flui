@@ -5,7 +5,10 @@
 //! Small uncompressed non-mipmapped RGBA8 images (`<= 256x256`) pack into a
 //! multi-page dynamic `etagere::AtlasAllocator` (`atlas_pages`) with individual
 //! slot deallocation on eviction; an `Rgba16Float` image never packs and gets a
-//! standalone texture of its format. A decoded image drawn at `FilterQuality::Medium`
+//! standalone texture of its format. Nor does an image with an `ImageRange` other
+//! than SDR: its entry also holds the range's parameters and, for a gain map, the
+//! map's texture ([`ImageRangeBinding`], ADR-0477 §2), charged to the entry's
+//! size. A decoded image drawn at `FilterQuality::Medium`
 //! or `High` gets a standalone texture whose mip chain [`GpuMipmapGenerator`]
 //! generates once, charged to the cache's budget at four thirds of its level
 //! zero; a cache rebuilt for a new device generates it again on the next such
@@ -31,7 +34,7 @@ use std::sync::Arc;
 
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_painting::paint::{
-    Image, ImageContent, ImagePixels, Ktx2DecodeError, Ktx2Format, Ktx2Image,
+    Image, ImageContent, ImagePixels, ImageRange, Ktx2DecodeError, Ktx2Format, Ktx2Image,
 };
 use rustc_hash::FxHashMap;
 use wgpu::{
@@ -39,6 +42,7 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
+use super::image_range::ImageRangeBinding;
 use super::mipmap::GpuMipmapGenerator;
 use super::small_lru::SmallLru;
 
@@ -230,6 +234,9 @@ pub(crate) struct CachedTexture {
     /// The tiles of an image larger than the device's texture side; `view` is then the
     /// first tile's.
     pub tiles: Option<Box<TileGrid>>,
+    /// The range of an HDR or gain-mapped image, with its map (ADR-0477 §2);
+    /// `None` for an SDR image, which binds [`TextureCache::sdr_range`].
+    pub range: Option<ImageRangeBinding>,
 }
 
 impl CachedTexture {
@@ -249,6 +256,7 @@ impl CachedTexture {
             mip_count,
             hardware_sampled,
             tiles: None,
+            range: None,
         }
     }
 
@@ -279,6 +287,7 @@ impl CachedTexture {
             mip_count: 1,
             hardware_sampled: false,
             tiles: None,
+            range: None,
         }
     }
 
@@ -386,10 +395,13 @@ pub(crate) struct TextureCache {
     /// The largest texture side the cache uploads, `max_texture_dimension_2d`
     /// unless a test lowers it to tile a small image.
     max_side: u32,
+    /// What a texture with no range binds: an SDR image, an atlas page, a
+    /// layer, an external texture.
+    sdr_range: ImageRangeBinding,
     /// A fault the next decoded `KTX2` upload raises on its thread as it
-    /// allocates, as wgpu raises a refusal of the allocation: only an error
-    /// window open on that thread keeps it.
-    #[cfg(test)]
+/// allocates, as wgpu raises a refusal of the allocation: only an error
+/// window open on that thread keeps it.
+#[cfg(test)]
     fault_next_decoded_upload: Option<(
         Arc<crate::device::frame_errors::FrameErrors>,
         flui_foundation::GpuFault,
@@ -404,25 +416,27 @@ impl TextureCache {
     ) -> Self {
         let mip_generator = Some(mip_generator);
         let max_side = device.limits().max_texture_dimension_2d;
+        let sdr_range = ImageRangeBinding::sdr(&device, &queue);
         Self {
-            max_side,
-            textures: FxHashMap::default(),
-            refused: SmallLru::new(),
-            ktx2_work: Ktx2Work::default(),
-            cache_hits: 0,
-            cache_misses: 0,
-            device,
-            queue,
-            max_memory_bytes: 100 * 1024 * 1024,
-            atlas_pages: Vec::new(),
-            atlas_full: false,
-            bind_group_epoch: 0,
-            mip_generator,
-            pending_mipmaps: Vec::new(),
-            mip_chains_encoded: 0,
-            #[cfg(test)]
-            fault_next_decoded_upload: None,
-        }
+        max_side,
+        sdr_range,
+        textures: FxHashMap::default(),
+        refused: SmallLru::new(),
+        ktx2_work: Ktx2Work::default(),
+        cache_hits: 0,
+        cache_misses: 0,
+        device,
+        queue,
+        max_memory_bytes: 100 * 1024 * 1024,
+        atlas_pages: Vec::new(),
+        atlas_full: false,
+        bind_group_epoch: 0,
+        mip_generator,
+        pending_mipmaps: Vec::new(),
+        mip_chains_encoded: 0,
+        #[cfg(test)]
+        fault_next_decoded_upload: None,
+    }
     }
 
     /// Encodes any pending mipmap downsample blit passes onto the frame's active
@@ -485,9 +499,13 @@ impl TextureCache {
     }
 
     /// Whether `image` is drawn in tiles: decoded pixels wider or taller than
-    /// the largest texture side. A `KTX2` image is never tiled.
+    /// the largest texture side. A `KTX2` image is never tiled, and neither is
+    /// one with a range: its map is sampled at the whole image's coordinates,
+    /// which a tile's do not give, so its upload is refused as too large
+    /// (ADR-0457 §3).
     pub(crate) fn needs_tiles(&self, image: &Image) -> bool {
         matches!(image.content(), ImageContent::Pixels { .. })
+            && matches!(image.range(), ImageRange::Sdr)
             && (image.width() > self.max_side || image.height() > self.max_side)
     }
 
@@ -679,6 +697,8 @@ impl TextureCache {
         }
 
         match image.content() {
+            // A `KTX2` image carries no range (`Image::try_with_range` refuses
+            // one): its entry is charged its blocks alone.
             ImageContent::Ktx2(ktx2) => {
                 if let Some(&mut error) = self.refused.get(&key) {
                     return Err(TextureLoadError::Refused(error));
@@ -703,14 +723,19 @@ impl TextureCache {
                     Err(error) => Err(error),
                 }
             }
-            // An image wider than sRGB is never packed into the RGBA8 atlas.
+            // An image wider than sRGB is never packed into the RGBA8 atlas, and
+            // neither is one with a range, whose map covers its own texture: its
+            // entry is charged its pixels, its map and its range's parameters.
             ImageContent::Pixels { bytes, .. }
-                if wants_mipmaps || image.pixels() != ImagePixels::Rgba8 =>
+                if wants_mipmaps
+                    || image.pixels() != ImagePixels::Rgba8
+                    || !matches!(image.range(), ImageRange::Sdr) =>
             {
                 self.cache_misses += 1;
                 let cached = self
                     .upload_standalone(image, bytes, wants_mipmaps)
                     .map_err(TextureLoadError::Invalid)?;
+                let cached = self.with_range(cached, image);
                 Ok(self.textures.entry(key).or_insert(cached))
             }
             ImageContent::Pixels { bytes, .. } => self
@@ -720,6 +745,23 @@ impl TextureCache {
                 "an image form this engine does not upload".to_string(),
             )),
         }
+    }
+
+    /// `cached` with the range of `image` uploaded beside it: the map is a
+    /// second plane of the entry, under its key and charged to its size.
+    fn with_range(&self, mut cached: CachedTexture, image: &Image) -> CachedTexture {
+        if let Some((range, map_bytes)) =
+            ImageRangeBinding::upload(&self.device, &self.queue, image.range(), &self.sdr_range)
+        {
+            cached.size_bytes = cached.size_bytes.saturating_add(map_bytes);
+            cached.range = Some(range);
+        }
+        cached
+    }
+
+    /// What a texture with no range binds at group 1, bindings 3 and 4.
+    pub(crate) fn sdr_range(&self) -> &ImageRangeBinding {
+        &self.sdr_range
     }
 
     #[cfg(all(test, feature = "testing"))]

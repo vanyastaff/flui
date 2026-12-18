@@ -41,6 +41,23 @@ fn mitchell_weights(t: f32, b: f32, c: f32) -> vec4<f32> {
     return vec4<f32>(w0, w1, w2, w3);
 }
 
+/// Whether a `FilterQuality::High` read takes the cubic: the larger singular
+/// value of the map from a pixel step (`texel_dx`, `texel_dy`, in texels) to a
+/// texel step is below `0.999`, so the draw magnifies along both axes. A map
+/// stretched along one axis and compressed along the other reads the
+/// minifying path, whose chain averages the compressed axis. A draw at one
+/// texel per pixel, whose derivatives round to either side of one, keeps the
+/// bilinear taps, which read a texel centre as that texel: the cubic weighs its
+/// neighbours by `1/18` there and would soften an unscaled image.
+fn magnifies_for_cubic(texel_dx: vec2<f32>, texel_dy: vec2<f32>) -> bool {
+    let xx = dot(texel_dx, texel_dx);
+    let yy = dot(texel_dy, texel_dy);
+    let xy = dot(texel_dx, texel_dy);
+    let spread = sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy);
+    let largest = sqrt(max(0.5 * (xx + yy + spread), 0.0));
+    return largest < 0.999;
+}
+
 /// A weighted sum of premultiplied taps made a premultiplied colour again: the
 /// negative lobes can push alpha out of `0..=1` and a channel past alpha or
 /// below zero. Alpha is clamped first, then each channel to it.

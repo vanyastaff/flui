@@ -132,6 +132,8 @@ impl FragmentProgramPipelines {
     ) -> Self {
         let device = gpu.device();
 
+        let [image_map, image_range] =
+            crate::resources::image_range::ImageRangeBinding::layout_entries();
         let image_shader_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("FLUI ImageShader Bind Group Layout"),
@@ -164,6 +166,8 @@ impl FragmentProgramPipelines {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    image_map,
+                    image_range,
                 ],
             });
 

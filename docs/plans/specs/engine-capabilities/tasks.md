@@ -39,7 +39,7 @@
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md), принят | сделана на ветке `engine/image-sampling`: бикубика Митчелла при `High` (`image_sampling.rs`), анизотропия 4 у сэмплера изображения (`samplers.rs`), `VertexMode`, `VertexBlendMode`, индексы `u32` и текстурированная сетка (`textured_vertices.rs`, `record/batches/paths.rs`), плитки с полем в два текселя; что не построено, в записи «Image sampling limits ADR-0457 leaves» `docs/gaps.md` | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
-| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | в работе: половина ADR-0470 построена (`Color::display_p3`, ICC через `moxcms`, `ImagePixels::Rgba16Float`, дизеринг градиентов, глубокая пара `WideGamut`, белый PQ из отчёта дисплея); осталась ADR-0477 | нет |
+| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), принят | построена: ADR-0470 и ADR-0477 (`cICP` через `png`, PQ и HLG, карты усиления JPEG, `image_sample` с запасом окна); остаются заряд изображений и карт в бюджет ADR-0461 (ждёт T13), чтение карты материалами 3D и карточками (`docs/gaps.md`), время GPU выборки с картой и прогоны на HDR-, P3- и Ultra HDR-устройствах | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
@@ -501,14 +501,15 @@
     `paint_fingerprint_distinguishes_extended_colours`;
   - обратная кривая до смешения ломает каждую операцию после рисования, поэтому рабочая цель
     хранит значения относительно белого → `a_translucent_gain_mapped_image_blends_scene_referred`;
-  - каждый читатель `Image` (текстуры, фильтры, шейдер изображения, материалы 3D) читает через
-    `image_sample` → комментарий в `shaders/include/image_sample.wgsl`;
+  - каждый читатель `Image` в 2D (текстуры, фильтры, шейдер изображения) читает через
+    `image_sample`, материалы 3D и карточки читают основу → комментарий в
+    `shaders/include/image_sample.wgsl` и запись ADR-0477 в `docs/gaps.md`;
   - `h` кадра и `h` блита одно значение слота → `a_change_of_headroom_drops_the_slots_copies`;
   - паника декодирования карты оставляет основу →
-    `a_refused_gain_map_keeps_its_base`.
+    `a_refused_gain_map_keeps_its_base_when_its_decode_panics`.
 - **Проверка:** тесты, названные в разделах подтверждения ADR-0470 и ADR-0477; строки паритета
   для HDR- и P3-дисплеев и устройства Android с Ultra HDR.
-- **Половина ADR-0470 построена.** Ловушки ADR-0470 держат: `color_extended_range_is_finite_and_hashable`
+- **Построена.** Ловушки ADR-0470 держат: `color_extended_range_is_finite_and_hashable`
   (`color_contract`), `paint_fingerprint_distinguishes_extended_colours` (`recording_contract`),
   `an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
   `a_float_image_is_bounded_at_its_stored_depth`, `a_float_image_refuses_a_channel_that_is_not_finite`,
@@ -521,8 +522,18 @@
   `the_presentation_blit_places_pq_white_at_the_display_white` (`surface/color.rs`),
   `a_float_frame_is_refused_and_keeps_the_previous_image` (`resources/external_textures.rs`),
   `a_spring_keeps_a_display_p3_colour_wide` (`flui-animation`, `animated_value`); комментарий у `paint/image_decode.rs:decode_at` и запись про AVIF, HEIF и
-  JPEG XL в `docs/gaps.md`. `cICP` PNG не читается: `image` его не отдаёт, и PNG пойдёт через `png`
-  с ADR-0477 §1. T10 остаётся открытой для ADR-0477.
+  JPEG XL в `docs/gaps.md`. ADR-0477 держат: `a_pq_image_decodes_relative_to_203_nits`,
+  `an_hlg_image_applies_its_ootf`, `a_cicp_tagged_png_converts_at_decode` (`image_hdr_contract`),
+  `a_gain_mapped_jpeg_keeps_its_map_and_metadata`, `a_refused_gain_map_keeps_its_base`
+  (`image_gain_map_contract`), `a_refused_gain_map_keeps_its_base_when_its_decode_panics`,
+  `a_gain_map_past_the_budget_is_refused_before_its_decode` (`paint/image_gain_map.rs`),
+  `an_hdr_image_keeps_its_hue_on_an_sdr_window`, `a_gain_map_is_weighted_by_the_headroom`,
+  `a_translucent_gain_mapped_image_blends_scene_referred` (`tests/image_range_readback.rs`),
+  `a_change_of_headroom_drops_the_slots_copies` (`gpu_context/tests.rs`); `iCCP` раздувает сам
+  декодер с пределом 1 МиБ (`a_refused_profile_decodes_as_srgb`). Остаются: заряд изображений и
+  карт в бюджет ADR-0461, который ждёт T13; чтение карты и `Hdr` материалами 3D и карточками; время
+  GPU выборки с картой против простой, которое ни один сценарий не измеряет; строки паритета для
+  HDR- и P3-дисплеев и устройства Android с Ultra HDR. Всё это записано в `docs/gaps.md`.
 
 ### T11. Нативные поверхности на каждой платформе
 

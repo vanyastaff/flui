@@ -327,6 +327,7 @@ impl GpuReplay {
                 mode: BlendMode::SrcOver,
                 target,
                 texture_view: resolved_1x.view(),
+                range: None,
                 sampling: crate::replay::BatchSampling::Linear,
                 scissor: op.scissor,
             },

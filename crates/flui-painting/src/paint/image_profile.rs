@@ -5,12 +5,14 @@
 use std::sync::Arc;
 
 use moxcms::{
-    ColorProfile, DataColorSpace, Layout, ToneReprCurve, TransformF32Executor, TransformOptions,
+    CicpColorPrimaries, CicpProfile, ColorProfile, DataColorSpace, Layout, MatrixCoefficients,
+    ToneReprCurve, TransferCharacteristics, TransformF32Executor, TransformOptions,
 };
 
 use super::ImageDecodeError;
 use super::half_float;
 use super::image::{Image, ImagePixels};
+use super::image_hdr::Cicp;
 use crate::styling::linear_to_srgb;
 
 /// The largest ICC profile a decode parses: 1 MiB. A larger one decodes as sRGB.
@@ -28,32 +30,119 @@ pub(super) struct WorkingConversion {
     source: Layout,
 }
 
-impl WorkingConversion {
-    /// The conversion `icc` asks for, or `None` where the image decodes as sRGB: no
-    /// profile, a profile that converts sRGB to itself within half a code step, and a
-    /// profile refused for its size or by `moxcms`, which logs `image_profile_refused`
-    /// at `warn` on `flui.painting`.
-    pub(super) fn of(icc: Option<Vec<u8>>) -> Option<Self> {
-        let icc = icc?;
-        let refused = |reason: &dyn std::fmt::Display| {
-            tracing::warn!(target: "flui.painting", %reason, "image_profile_refused");
-        };
-        // `png` has already inflated the profile by now; the bound keeps `moxcms`
-        // from parsing it (docs/gaps.md, "Images decode on the UI thread").
-        if icc.len() > MAX_COLOUR_PROFILE_BYTES {
-            refused(&format_args!(
-                "the profile takes {} bytes, more than the {MAX_COLOUR_PROFILE_BYTES} a decode parses",
-                icc.len()
-            ));
-            return None;
+/// Logs that a decode met a colour profile or code points it does not convert, and
+/// decodes the image as sRGB: `image_profile_refused` at `warn` on `flui.painting`.
+pub(super) fn refuse_profile(reason: &dyn std::fmt::Display) {
+    tracing::warn!(target: "flui.painting", %reason, "image_profile_refused");
+}
+
+/// The profile `icc` holds, or `None`, logged by [`refuse_profile`], for one over
+/// [`MAX_COLOUR_PROFILE_BYTES`] or one `moxcms` cannot read.
+///
+/// A PNG's `iCCP` reaches here inflated by [`inflate_profile`] under the same bound;
+/// a JPEG's APP2 chunks are each under 64 KiB, and the bound keeps `moxcms` from
+/// parsing the profile they join into past it.
+pub(super) fn parse_profile(icc: &[u8]) -> Option<ColorProfile> {
+    if icc.len() > MAX_COLOUR_PROFILE_BYTES {
+        refuse_profile(&format_args!(
+            "the profile takes {} bytes, more than the {MAX_COLOUR_PROFILE_BYTES} a decode parses",
+            icc.len()
+        ));
+        return None;
+    }
+    match ColorProfile::new_from_slice(icc) {
+        Ok(profile) => Some(profile),
+        Err(error) => {
+            refuse_profile(&error);
+            None
         }
-        let profile = match ColorProfile::new_from_slice(&icc) {
-            Ok(profile) => profile,
-            Err(error) => {
-                refused(&error);
-                return None;
-            }
-        };
+    }
+}
+
+/// A PNG `iCCP` chunk's profile inflated, or `None`, logged by [`refuse_profile`],
+/// for a chunk that is not a named zlib stream or one that inflates past
+/// [`MAX_COLOUR_PROFILE_BYTES`]. The inflation stops at that bound, so a small chunk
+/// that would inflate large allocates no more than twice it.
+pub(super) fn inflate_profile(chunk: &[u8]) -> Option<Vec<u8>> {
+    // A name of 1 to 79 Latin-1 bytes, its NUL, then the compression method 0.
+    let name_end = chunk.iter().take(80).position(|&byte| byte == 0);
+    let Some(stream) = name_end
+        .filter(|&end| end > 0)
+        .and_then(|end| match chunk.get(end + 1) {
+            Some(0) => chunk.get(end + 2..),
+            _ => None,
+        })
+    else {
+        refuse_profile(&"the iCCP chunk is not a named deflate stream");
+        return None;
+    };
+    match fdeflate::decompress_to_vec_bounded(stream, MAX_COLOUR_PROFILE_BYTES) {
+        Ok(profile) => Some(profile),
+        Err(fdeflate::BoundedDecompressionError::OutputTooLarge { .. }) => {
+            refuse_profile(&format_args!(
+                "the profile inflates past the {MAX_COLOUR_PROFILE_BYTES} bytes a decode parses"
+            ));
+            None
+        }
+        Err(fdeflate::BoundedDecompressionError::DecompressionError { inner }) => {
+            refuse_profile(&format_args!("the iCCP stream does not inflate: {inner:?}"));
+            None
+        }
+    }
+}
+
+/// The code points an ICC profile's `cicp` tag names, its matrix and range as the
+/// tag states them. ICC's `cicp` tag holds an RGB profile's matrix at zero and lets
+/// its range be narrow, which a decode does not expand, so a tag with another matrix
+/// or a narrow range is not read as HDR (`moxcms` writes a BT.709 matrix and a
+/// narrow range into its own PQ and HLG profiles, which then decode through their
+/// curves).
+pub(super) fn profile_cicp(profile: &ColorProfile) -> Option<Cicp> {
+    profile.cicp.map(|cicp| Cicp {
+        primaries: cicp.color_primaries as u8,
+        transfer: cicp.transfer_characteristics as u8,
+        matrix: cicp.matrix_coefficients as u8,
+        full_range: cicp.full_range,
+    })
+}
+
+/// The profile `cicp` names, for code points that are not PQ or HLG: `None`, logged
+/// by [`refuse_profile`], for a matrix other than RGB's, a narrow range, or a
+/// primaries or transfer `moxcms` has no curve or chromaticities for.
+pub(super) fn cicp_profile(cicp: Cicp) -> Option<ColorProfile> {
+    let refused = |what: &str| {
+        refuse_profile(&format_args!(
+            "the cICP {what} is not one a decode converts: {cicp:?}"
+        ));
+        None
+    };
+    if cicp.matrix != 0 || !cicp.full_range {
+        return refused("matrix or range");
+    }
+    let (Ok(color_primaries), Ok(transfer_characteristics)) = (
+        CicpColorPrimaries::try_from(cicp.primaries),
+        TransferCharacteristics::try_from(cicp.transfer),
+    ) else {
+        return refused("code point");
+    };
+    let profile = ColorProfile::new_from_cicp(CicpProfile {
+        color_primaries,
+        transfer_characteristics,
+        matrix_coefficients: MatrixCoefficients::Identity,
+        full_range: true,
+    });
+    if profile.red_trc.is_none() {
+        return refused("primaries or transfer");
+    }
+    Some(profile)
+}
+
+impl WorkingConversion {
+    /// The conversion `profile` asks for, or `None` where the image decodes as sRGB: a
+    /// profile that converts sRGB to itself within half a code step, and one `moxcms`
+    /// refuses, which logs `image_profile_refused` at `warn` on `flui.painting`.
+    pub(super) fn of(profile: &ColorProfile) -> Option<Self> {
+        let refused = refuse_profile;
         let options = TransformOptions {
             allow_extended_range_rgb_xyz: true,
             ..TransformOptions::default()
@@ -225,7 +314,7 @@ pub(super) enum SourcePixels {
 }
 
 impl SourcePixels {
-    fn size(&self) -> (u32, u32) {
+    pub(super) fn size(&self) -> (u32, u32) {
         match self {
             Self::Rgba8(pixels) => pixels.dimensions(),
             Self::Rgba16(pixels) => pixels.dimensions(),
@@ -233,7 +322,7 @@ impl SourcePixels {
     }
 
     /// Row `y` as channels in `0.0..=1.0`.
-    fn read_row(&self, y: u32, row: &mut [f32]) {
+    pub(super) fn read_row(&self, y: u32, row: &mut [f32]) {
         match self {
             Self::Rgba8(pixels) => {
                 let width = pixels.width() as usize * 4;

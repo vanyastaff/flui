@@ -309,6 +309,8 @@ impl GpuContext {
         let sets_before = painter.pipeline_sets_built();
         painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
+        // A window frame sets its window's headroom; any other frame has none.
+        painter.sample_images_for(1.0);
         #[cfg(test)]
         {
             self.faults.builds.pipeline_sets += painter.pipeline_sets_built() - sets_before;
