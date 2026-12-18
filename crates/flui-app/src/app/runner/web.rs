@@ -183,7 +183,7 @@ where
             textures,
             gpu_loss,
             owner_wake: wake,
-            surface_request: super::raster_host::slot_lifecycle::SurfaceRequest::of(config),
+            surface_request: super::raster_host::slot_lifecycle::SurfaceRequest::of(&config),
         }))?;
 
         tracing::info!("Web platform initialized with callbacks");

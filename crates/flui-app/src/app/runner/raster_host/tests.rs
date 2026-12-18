@@ -3606,6 +3606,11 @@ fn app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps()
 /// for every settlement and the frame that showed nothing clears it; drop
 /// the pacing from `paces_by_refresh` and the compositor-paced window is
 /// paced by the refresh.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
 #[test]
 fn a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing() {
     use flui_engine::{PresentGrant, PresentedMode, SwapMode};
