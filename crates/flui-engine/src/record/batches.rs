@@ -49,6 +49,7 @@ use crate::{
 
 mod bands;
 pub(crate) mod corners;
+mod elliptical_rings;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;

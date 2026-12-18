@@ -58,8 +58,8 @@ fn gradientStopCount(word: u32) -> u32 {
 }
 
 /// The primitive's own edge coverage: the rounded box's for a quad, full for
-/// a mesh. `box_alpha` is evaluated by the caller in uniform control flow,
-/// because `sdfToAlpha` takes derivatives.
+/// a mesh. The caller evaluates `box_alpha` from screen derivatives it took
+/// in uniform control flow (`ScreenDerivatives`).
 fn gradientEdgeCoverage(word: u32, box_alpha: f32) -> f32 {
     return select(box_alpha, 1.0, (word & GRADIENT_MESH_BIT) != 0u);
 }

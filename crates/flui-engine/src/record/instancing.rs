@@ -74,7 +74,16 @@ pub(crate) const RECT_FLAG_SUPERELLIPSE: u32 = 2;
 
 const _: () = assert!(std::mem::size_of::<RectInstance>() == 84);
 
-const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 96);
+/// Bit 2 of [`EllipticalRectInstance::shape_flags`]: the instance draws its box less the box
+/// [`EllipticalRectInstance::inner_insets`] cuts from it.
+pub(crate) const ELLIPTICAL_FLAG_RING: u32 = 4;
+
+const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 148);
+// Location 8 reads `clip_id` and `shape_flags` as one `Uint32x2`.
+const _: () = assert!(
+    std::mem::offset_of!(EllipticalRectInstance, shape_flags)
+        == std::mem::offset_of!(EllipticalRectInstance, clip_id) + 4
+);
 
 const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
 
@@ -281,10 +290,13 @@ impl FittedPlacement {
 /// variant beside [`RectInstance`] (ADR-0427 §1), so that a box with circular
 /// corners keeps its 84 bytes and its one-radius field. `rect_elliptical.wgsl`
 /// intersects the box with each corner's ellipse wherever a point lies in that
-/// corner's radius box.
+/// corner's radius box, and draws the box's fill, a stroke centred on its
+/// contour ([`Self::stroked`]) or the ring between it and a box nested in it
+/// ([`Self::with_hole`]).
 ///
 /// The placement is [`RectInstance`]'s: `bounds` in local units under the
-/// affine `device = M * local + t`.
+/// affine `device = M * local + t`. `bounds` is the ink's box in every form,
+/// so whatever reads an instance's extent reads `bounds` alone.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct EllipticalRectInstance {
@@ -310,8 +322,30 @@ pub(crate) struct EllipticalRectInstance {
     /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
 
-    /// [`RECT_FLAG_ALIASED`] or zero.
+    /// [`RECT_FLAG_ALIASED`], [`ELLIPTICAL_FLAG_RING`] or zero.
     pub shape_flags: u32,
+
+    /// With [`ELLIPTICAL_FLAG_RING`], the hole: the box nested in `bounds` whose sides lie
+    /// `[left, top, right, bottom]` inside it, in the units of `bounds`.
+    pub inner_insets: [f32; 4],
+
+    /// The horizontal semi-axis of each corner of the hole, in the order and units of
+    /// `radii_x`.
+    pub inner_radii_x: [f32; 4],
+
+    /// The vertical semi-axis of each corner of the hole.
+    pub inner_radii_y: [f32; 4],
+
+    /// The width of a stroke centred on the contour, in the units of `bounds`: it covers
+    /// every point within half the width of the contour, which lies half the width inside
+    /// `bounds`. Zero fills.
+    pub stroke_width: f32,
+}
+
+/// Corner semi-axes in recorded units, taken to the units of an instance's bounds by
+/// `radius_scale` and each cut to `side`, the extent of the box along that axis.
+fn scaled_radii(radii: [f64; 4], radius_scale: f64, side: f32) -> [f32; 4] {
+    radii.map(|radius| ((radius * radius_scale) as f32).min(side))
 }
 
 impl EllipticalRectInstance {
@@ -330,13 +364,47 @@ impl EllipticalRectInstance {
         Self {
             bounds: placed.bounds,
             color: placed.color,
-            radii_x: x.map(|radius| ((radius * radius_scale) as f32).min(width)),
-            radii_y: y.map(|radius| ((radius * radius_scale) as f32).min(height)),
+            radii_x: scaled_radii(x, radius_scale, width),
+            radii_y: scaled_radii(y, radius_scale, height),
             transform: placed.transform,
             transform_translate: placed.transform_translate,
             clip_id: placed.clip_id,
             shape_flags: placed.shape_flags & RECT_FLAG_ALIASED,
+            inner_insets: [0.0; 4],
+            inner_radii_x: [0.0; 4],
+            inner_radii_y: [0.0; 4],
+            stroke_width: 0.0,
         }
+    }
+
+    /// Draws the stroke of `width` units of `bounds` centred on the contour of the box
+    /// `bounds` deflated by half the width, whose corners are this instance's radii,
+    /// instead of filling `bounds`.
+    #[must_use]
+    pub(crate) const fn stroked(mut self, width: f32) -> Self {
+        self.stroke_width = width;
+        self
+    }
+
+    /// Draws `bounds` less the box whose sides lie `insets` (`[left, top, right, bottom]`,
+    /// in the units of `bounds`) inside it, whose corners are `x` and `y` in recorded
+    /// units, scaled by `radius_scale` and each cut to its side. The hole must nest in the
+    /// box: the shader takes the hole's coverage from the box's.
+    #[must_use]
+    pub(crate) fn with_hole(
+        mut self,
+        insets: [f64; 4],
+        radius_scale: f64,
+        x: [f64; 4],
+        y: [f64; 4],
+    ) -> Self {
+        let [left, top, right, bottom] = insets;
+        let [_, _, width, height] = self.bounds;
+        self.inner_insets = insets.map(|inset| inset as f32);
+        self.inner_radii_x = scaled_radii(x, radius_scale, width - (left + right) as f32);
+        self.inner_radii_y = scaled_radii(y, radius_scale, height - (top + bottom) as f32);
+        self.shape_flags |= ELLIPTICAL_FLAG_RING;
+        self
     }
 
     /// Attaches a segment `ClipTable` slot index (`0` = unclipped).
@@ -346,7 +414,7 @@ impl EllipticalRectInstance {
         self
     }
 
-    /// Get wgpu vertex buffer layout for instance data (96 bytes).
+    /// Get wgpu vertex buffer layout for instance data (148 bytes).
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
@@ -356,8 +424,15 @@ impl EllipticalRectInstance {
             5 => Float32x4,
             6 => Float32x4,
             7 => Float32x2,
-            8 => Uint32,
-            9 => Uint32,
+            // `clip_id` and `shape_flags` in one location, so that every
+            // location stays under 13: the pipeline builds on a device whose
+            // `max_vertex_attributes` is 13, which the painter's test
+            // `limited_fragment_uniforms_clip_refusal_recovers` requests.
+            8 => Uint32x2,
+            9 => Float32x4,
+            10 => Float32x4,
+            11 => Float32x4,
+            12 => Float32,
         ];
 
         wgpu::VertexBufferLayout {

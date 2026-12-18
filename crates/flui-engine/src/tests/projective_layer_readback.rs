@@ -212,7 +212,8 @@ fn a_card_crossing_the_camera_plane_draws_its_front_part() {
 }
 
 /// A canvas transform with a perspective row draws nothing under it, and the
-/// draws around it and the rest of the frame still record.
+/// draws around it and the rest of the frame still record: the canvas refuses
+/// the draw under it at record (ADR-0465 §2).
 #[test]
 fn a_canvas_transform_with_a_perspective_row_drops_only_its_draws() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -246,4 +247,37 @@ fn a_canvas_transform_with_a_perspective_row_drops_only_its_draws() {
         &[0, 0, 255],
         "the draw beside it records"
     );
+}
+
+/// A save layer recorded under a perspective row opens unbounded, so its
+/// region is the whole clip; it composites transparent `SrcOver` in place of
+/// its `Src` mode, and the pixels under it keep what was drawn there
+/// (ADR-0465 §2).
+#[test]
+fn a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT)),
+        &Paint::fill(Color::RED),
+    );
+    canvas.save();
+    canvas.transform(turned(
+        Matrix4::rotation_y(55.0_f64.to_radians()),
+        Some(800.0),
+        200.0,
+        100.0,
+    ));
+    canvas.save_layer_blend(None, flui_painting::paint::BlendMode::Src);
+    canvas.restore();
+    canvas.restore();
+    assert_eq!(canvas.display_list().refused().perspective, 1);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let pixels = render(&renderer, &builder.build());
+    for (x, y) in [(10, 10), (200, 150), (390, 290)] {
+        assert!(is_red(&pixels, x, y), "({x}, {y}) keeps the red fill");
+    }
 }

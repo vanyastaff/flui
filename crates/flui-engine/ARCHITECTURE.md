@@ -563,7 +563,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 | Gradient and image-shader fill of a rectangle or rounded rectangle | `fit_edges` on the box; the shader's points stay as recorded | a mesh, a fragment program's box |
 | Image, image region, texture | `fit_edges` on the destination | an atlas sprite |
 | Repeated image, nine-slice | `fit_edges` on each tile or slice | a tile or slice thinner than a pixel |
-| Ring (`DrawOp::DRRect`) and stroke of a rectangle | `fit_ring` | the corner curves; a dash, a bevel, a stroke as wide as its rectangle |
+| Ring (`DrawOp::DRRect`) and stroke of a rectangle or rounded rectangle | `fit_ring` | the corner curves; a dash, a bevel, a stroke as wide as its rectangle |
 | Axis-parallel line with a width, butt or square caps | `fit_edges`, a rectangle instance | an oblique line, round caps |
 | Axis-parallel hairline, butt or square caps | `fit_hairline` | an oblique line, round caps |
 | Hard and anti-aliased rectangle clip | `fit_edges` for scissor and link | off `Direct`: the bounding box is covered |
@@ -745,7 +745,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   rounded rectangle this way. `draw_path` takes a rounded-rectangle path whose radii it needs
   not fit (`BoxCorners::of_unbuilt`: each nonnegative, a corner zero on one axis zero on both,
   the radii along each side no longer than it), and a superellipse path whose corners are
-  circular and at most half the shorter side (`is_direct_circular_box`). Other paths, strokes
+  circular and at most half the shorter side (`is_direct_circular_box`). A solid `SrcOver`
+  stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a concentric band on
+  circular corners a `RectInstance` (`bands.rs`), any other stroke on corners all rounded or
+  under a round join, and any other ring whose inner shape nests in the outer one, an
+  `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
+  (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Other paths, strokes
   and paints keep tessellation
   (`rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
