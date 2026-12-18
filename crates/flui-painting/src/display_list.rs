@@ -146,7 +146,7 @@ pub struct DisplayList {
     /// [`Self::volatile_extent`].
     pub(crate) volatile: Option<DamageExtent>,
 
-    /// The ops refused at record — see [`Self::refused`].
+    /// The ops refused at record, which [`Self::refused`] reports.
     pub(crate) refused: RefusedOps,
 }
 
