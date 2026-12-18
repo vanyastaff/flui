@@ -190,8 +190,8 @@ fn a_scene_under_a_device_scale_composites_pixel_exact_at_rest() {
 /// moves it by whole pixels, 10, 8, and it composites texel for texel, sharp in every
 /// frame of the slide.
 ///
-/// Red-check: fit the quad only at rest in `record_spatial_draw` and the sliding scene
-/// is resampled at its fractional offset.
+/// Red-check: take the grid off under a moving translation in `Ctm::concat`, and the
+/// sliding scene is resampled at its fractional offset.
 #[test]
 fn a_sliding_scene_composites_pixel_exact() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

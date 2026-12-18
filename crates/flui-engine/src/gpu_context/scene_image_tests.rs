@@ -23,6 +23,7 @@ use flui_painting::{
 
 use super::tests::{drawn_frame, frame_after, noop_context, noop_context_with_a_scripted_window};
 use super::{GpuContext, scene_images};
+use crate::device::domain::SubmissionSerial;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::resources::memory::{MemoryClass, MemoryHolder};
 use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
@@ -687,11 +688,11 @@ fn an_idle_image_ages_out_and_one_in_use_stays() {
     );
 }
 
-/// The images of a slot that detaches retire through the painter's ledger, whether the
-/// slot goes between frames or while its cache is lent to the painter.
+/// The images of a slot that detaches retire through the ledger, whether the slot goes
+/// between frames, while its cache is lent to the painter, or while no painter exists.
 ///
-/// Red-check: drop a detached cache without handing its bytes to the holder, in
-/// `detach` or in the take-back, and the holder retires nothing.
+/// Red-check: drop a detached cache without handing its bytes to the ledger, in
+/// `detach`, in the take-back or in `retire_unlent_cache`, and nothing retires.
 #[test]
 fn a_detached_slots_images_retire_through_the_ledger() {
     let (mut context, slots) = offscreen_slots::<2>();
@@ -725,6 +726,28 @@ fn a_detached_slots_images_retire_through_the_ledger() {
         scene_images::take_back(table, painter);
     }
     assert_eq!(unreported(&mut context), IMAGE_BYTES, "while lent");
+
+    let (mut context, [slot]) = offscreen_slots();
+    let mut frame = drawn_frame();
+    keep(&mut context, slot, &mut frame, &scenes[0]);
+    context.panic_in_next_frame();
+    frame = frame_after(frame);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        context.render(slot, frame, &scenes[0], FULL, TrackTime::REST)
+    }));
+    assert!(unwound.is_err(), "the injected panic unwinds the frame");
+    // Work the device has not finished may still read the image.
+    context
+        .kept_memory
+        .as_mut()
+        .expect("the unwind kept the torn painter's ledger")
+        .sweep(SubmissionSerial::new(0), SubmissionSerial::new(1 << 40));
+    assert!(context.detach(slot), "the slot was attached");
+    assert_eq!(
+        counted_bytes(&mut context),
+        IMAGE_BYTES,
+        "with no painter, retiring until that work completes"
+    );
 }
 
 /// A new device drops every kept image: a texture of the device that was replaced is
