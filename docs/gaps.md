@@ -1087,6 +1087,9 @@ The limits of `flui-engine`, each stated where the code holds it:
   (ADR-0458);
 - a list or an effect inside a mesh surface's subtree is left out through the same scope as
   anywhere else, but no test draws a fault inside a surface yet;
+- a full frame's cull allocates its path of folded chains once per frame on a scene more than
+  eight boundaries deep (`SubtreeCull` keeps eight inline): the chains borrow the scene version,
+  so a scratch kept across frames needs a path type that borrows nothing;
 - the frame's `frame telemetry` event names `chunks_left_out` but not `first_left_out`, so a
   development capture shows how many lists a frame left out and not which region: the event
   carries flat numbers, and the first one is a kind and a rectangle;

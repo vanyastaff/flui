@@ -311,7 +311,7 @@ impl FramePainter {
             // clip table, a shader fill, a draw item of the scope's own.
             let marked = self.draw_order[entry.items..].iter().position(|item| {
                 matches!(item, DrawItem::Segment(sealed)
-                    if std::ptr::eq::<DrawSegment>(&**sealed, entry.segment))
+                    if std::ptr::eq::<DrawSegment>(&raw const **sealed, entry.segment))
             });
             if let Some(at) = marked {
                 let DrawItem::Segment(sealed) = self.draw_order.remove(entry.items + at) else {
@@ -329,7 +329,7 @@ impl FramePainter {
             }
         }
         debug_assert!(
-            std::ptr::eq::<DrawSegment>(&*self.current_segment, entry.segment),
+            std::ptr::eq::<DrawSegment>(&raw const *self.current_segment, entry.segment),
             "BUG: the segment a scope began in is open again after its rewind"
         );
         self.current_segment.rewind(&entry.mark);

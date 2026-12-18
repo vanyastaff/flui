@@ -1334,9 +1334,21 @@ fn registry_frames_upload_replace_resize_and_retire() {
         None,
     );
     capture.mark_full_repaint();
+    // A retired texture is no longer drawable: the list that samples it is
+    // left out of the frame, and the frame counts it (ADR-0463 §1).
+    capture
+        .render_scene(&tree)
+        .expect("a list sampling a retired texture is left out");
+    let counters = capture.counters();
+    assert_eq!(counters.chunks_left_out, 1);
+    assert_eq!(
+        counters.first_left_out.map(|left_out| left_out.kind),
+        Some(flui_foundation::LayerFault::External)
+    );
+    let shown = px(&capture.read_rgba().expect("readback"), 56, 56);
     assert!(
-        capture.render_scene(&tree).is_err(),
-        "a retired texture is no longer drawable"
+        !near(shown, GREEN, 2),
+        "the retired texture's last frame is not drawn: {shown:?}"
     );
 }
 

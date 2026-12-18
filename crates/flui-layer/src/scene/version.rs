@@ -540,7 +540,7 @@ impl SceneVersion {
         SubtreeCull {
             version: self,
             rect,
-            path: Vec::new(),
+            path: SmallVec::new(),
             scratch: Links::new(),
             tests: 0,
             met: None,
@@ -602,8 +602,10 @@ pub struct SubtreeCull<'v> {
     version: &'v SceneVersion,
     rect: Rect<f64>,
     /// The folded chain of each node from the root down to the last one
-    /// whose subtree met the rect.
-    path: Vec<Folded<'v>>,
+    /// whose subtree met the rect. The first eight are inline: every frame,
+    /// a full one too, walks under a cull, and a scene of that depth culls
+    /// asking the heap for nothing.
+    path: SmallVec<[Folded<'v>; 8]>,
     scratch: Links<'v>,
     /// The reaches tested against the rect.
     tests: u64,

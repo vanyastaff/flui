@@ -48,9 +48,10 @@ impl FramePainter {
             Some(top) if closes(top) => self.walk_scopes.pop(),
             top => {
                 let top = top.copied();
-                if cfg!(debug_assertions) {
-                    panic!("BUG: the layer walk closed a scope it did not open; innermost {top:?}");
-                }
+                debug_assert!(
+                    false,
+                    "BUG: the layer walk closed a scope it did not open; innermost {top:?}"
+                );
                 tracing::warn!(
                     ?top,
                     "the layer walk closed a scope it did not open; the painter is left as it is"

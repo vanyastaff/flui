@@ -166,6 +166,8 @@ scope's save.
 
 A full frame walks with the surface as its cull, as a partial frame walks with its damage: a
 slot or a chunk nothing of which lands on the surface, under the clips above it, is not entered.
+The cull's path of folded chains (`flui_layer::SubtreeCull`) holds its first eight nodes inline,
+so the cull a warm full frame now takes asks the heap for nothing on a scene of that depth.
 
 ### Consequences
 

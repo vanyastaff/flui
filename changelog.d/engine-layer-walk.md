@@ -2,7 +2,8 @@
 
 - `RasterCounters::chunks_left_out` and `RasterCounters::first_left_out`, with
   `flui_foundation::LeftOut` and `LayerFault`: the display lists and effect layers a frame left
-  out for a fault of their own, and the kind and device pixels of the first (ADR-0463).
+  out for a fault of their own, and the kind and device pixels of the first (ADR-0463). The
+  `frame telemetry` event and the devtools timeline carry `chunks_left_out`.
 
 ### Changed
 

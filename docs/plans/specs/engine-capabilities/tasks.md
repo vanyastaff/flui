@@ -1568,13 +1568,22 @@
   `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
   `two_panics_in_a_walk_keep_the_first` (`gpu_context/layer_walk_tests.rs`);
   `a_warm_walk_of_nested_clips_and_transforms_allocates_nothing`
-  (`tests/warm_frame_allocations.rs`). Ожидания
-  `layer_effects_capture_as_specified`, `a_frame_counts_the_chunks_it_records` и
-  `scroll_one_row_under_fixed_clip` переведены на исход «вне кадра» и отсечение полного кадра;
-  ожидания `Limit`, маски без понижения и ошибки закрытия маски оставлены.
+  (`tests/warm_frame_allocations.rs`); тёплые кадры `dashboard_grid_early_z_scaling_allocs_and_gpu_work`
+  и `warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing` держат ноль аллокаций
+  под отсечением полного кадра, для чего путь `SubtreeCull` держит восемь узлов на стеке.
+  Ожидания `layer_effects_capture_as_specified`, `a_frame_counts_the_chunks_it_records`,
+  `scroll_one_row_under_fixed_clip`, `twin_renderers_tear_down_without_blocking`,
+  `registry_frames_upload_replace_resize_and_retire`,
+  `save_layer_output_preserves_damage_and_recovers_after_invalid_clip`,
+  `clip_layers_read_back_as_the_clip_contract_specifies`,
+  `surface_selection_and_layer_compositing_read_back_as_specified`,
+  `foreground_filter_invalid_parameters_refuse_and_recover` и
+  `rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_radii` переведены
+  с ошибки кадра на исход «вне кадра» (кадр показан, список не нарисован) и на отсечение полного
+  кадра; ожидания `Limit`, маски без понижения и ошибки закрытия маски оставлены.
 - **Не сделано (в `docs/gaps.md`):** долг границ внешней текстуры у реестра (§3), освобождение
   слотов глифов, одно преобразование `ImageFilter`, охранник `offscreen.rs`, тест ошибки в
-  поверхности сетки.
+  поверхности сетки, `first_left_out` в событии телеметрии, путь отсечения глубже восьми узлов.
 
 ### T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра
 
