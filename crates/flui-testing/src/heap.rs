@@ -19,7 +19,7 @@
 pub mod sites;
 
 pub use flui_foundation::testing::heap::{
-    CountingAllocator, HeapCounts, largest_allocation_during,
+    CountingAllocator, HeapCounts, largest_allocation_during, peak_live_bytes_during,
 };
 
 /// Rounds [`assert_rounds_plateau`] runs before it starts comparing: the first ones fill what a

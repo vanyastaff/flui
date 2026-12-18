@@ -225,7 +225,13 @@ fn two_level_ktx2() -> Image {
         Ktx2Format::Rgba8Unorm,
         SOURCE,
         SOURCE,
-        &[level_zero.data().to_vec(), level_one],
+        &[
+            level_zero
+                .content()
+                .pixel_bytes()
+                .expect("the stripes are pixels"),
+            &level_one[..],
+        ],
     )
     .expect("a two-level RGBA8 KTX2 encodes");
     Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses")

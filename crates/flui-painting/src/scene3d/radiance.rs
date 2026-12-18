@@ -2,7 +2,9 @@
 //! (bands 0 to 2), from which the engine shades diffuse and rough specular
 //! image-based lighting (ADR-0435 §3; Ramamoorthi and Hanrahan 2001).
 
-use crate::paint::{Image, ImagePixels, half_float};
+use std::borrow::Cow;
+
+use crate::paint::{Image, ImageContent, ImagePixels, Ktx2DecodeError, half_float};
 use crate::styling::srgb_to_linear;
 
 /// The real SH basis constants of bands 0 to 2, in the order of
@@ -41,6 +43,10 @@ pub enum EnvironmentMapError {
     /// The image has no pixels, or fewer bytes than its size names.
     #[error("environment map has no RGBA8 pixels")]
     Empty,
+    /// The image holds `KTX 2.0` blocks whose first level does not decode
+    /// on the CPU.
+    #[error("environment map: {0}")]
+    Undecodable(#[from] Ktx2DecodeError),
 }
 
 /// Linear RGB radiance arriving from every direction, projected onto the
@@ -92,22 +98,32 @@ impl RadianceSh9 {
     /// right. Each texel weighs by the solid angle it covers; alpha is
     /// ignored.
     ///
+    /// A `KTX 2.0` image's first level is decoded for the projection and
+    /// dropped after it.
+    ///
     /// # Errors
-    /// Returns [`EnvironmentMapError::Empty`] when the image has no pixels.
+    /// Returns [`EnvironmentMapError::Empty`] when the image has no pixels, and
+    /// [`EnvironmentMapError::Undecodable`] for `KTX 2.0` blocks this build
+    /// cannot decode.
     pub fn try_from_equirect(image: &Image) -> Result<Self, EnvironmentMapError> {
         let (width, height) = (image.width() as usize, image.height() as usize);
         let texels = width
             .checked_mul(height)
             .filter(|&texels| texels > 0)
             .ok_or(EnvironmentMapError::Empty)?;
-        let data = image.data();
-        let bytes_per_pixel = image.pixels().bytes_per_pixel();
+        // A `KTX 2.0` image's level decodes to RGBA8, the format `pixels` names for it.
+        let data: Cow<'_, [u8]> = match image.content() {
+            ImageContent::Pixels { bytes, .. } => Cow::Borrowed(bytes),
+            ImageContent::Ktx2(ktx2) => Cow::Owned(ktx2.decode_level_rgba8(0)?),
+        };
+        let pixels = image.pixels();
+        let bytes_per_pixel = pixels.bytes_per_pixel();
         if data.len() / bytes_per_pixel < texels {
             return Err(EnvironmentMapError::Empty);
         }
         let decode = srgb_decode_table();
         // The linear radiance of channel `channel` of the pixel at byte `at`.
-        let linear = |at: usize, channel: usize| match image.pixels() {
+        let linear = |at: usize, channel: usize| match pixels {
             ImagePixels::Rgba8 => decode[usize::from(data[at + channel])],
             ImagePixels::Rgba16Float => {
                 let offset = at + channel * 2;
@@ -233,5 +249,42 @@ mod tests {
             RadianceSh9::try_from_equirect(&Image::from_rgba8(0, 0, Vec::new())),
             Err(EnvironmentMapError::Empty)
         );
+    }
+
+    /// A `KTX 2.0` equirect projects as its decoded first level does, and one
+    /// this build cannot decode answers why.
+    #[test]
+    fn a_ktx2_equirect_projects_its_decoded_first_level() {
+        use crate::paint::{Ktx2Format, Ktx2Image};
+
+        let (width, height) = (8_u32, 4_u32);
+        let pixels: Vec<u8> = (0..width * height * 4)
+            .map(|index| u8::try_from(index % 251).expect("below 251"))
+            .collect();
+        let container = Ktx2Image::encode(Ktx2Format::Rgba8Unorm, width, height, &[&pixels])
+            .expect("an RGBA8 level encodes");
+        let ktx2 = Image::from_ktx2_bytes(&container).expect("the container parses");
+        assert_eq!(
+            RadianceSh9::try_from_equirect(&ktx2),
+            RadianceSh9::try_from_equirect(&Image::from_rgba8(width, height, pixels)),
+        );
+
+        let bc7 = Ktx2Image::encode(Ktx2Format::Bc7RgbaUnorm, 4, 4, &[[0_u8; 16]])
+            .expect("a BC7 block encodes");
+        let answer = RadianceSh9::try_from_equirect(
+            &Image::from_ktx2_bytes(&bc7).expect("the container parses"),
+        );
+        if cfg!(feature = "ktx2-software-decode") {
+            assert!(answer.is_ok(), "{answer:?}");
+        } else {
+            assert_eq!(
+                answer,
+                Err(EnvironmentMapError::Undecodable(
+                    Ktx2DecodeError::NoDecoder {
+                        format: Ktx2Format::Bc7RgbaUnorm
+                    }
+                ))
+            );
+        }
     }
 }

@@ -11,8 +11,11 @@
 //! zero; a cache rebuilt for a new device generates it again on the next such
 //! draw. `KTX 2.0` images upload their own levels, native
 //! `BC1`/`BC3`/`BC5`/`BC7`/`ETC2`/`ASTC 4x4` blocks directly to VRAM when the
-//! device advertises the corresponding compression feature, falling back to
-//! decoded `RGBA8` mips otherwise.
+//! device advertises the corresponding compression feature. Otherwise each level
+//! decodes to `RGBA8` for the upload and is dropped after it (ADR-0474); an image
+//! whose levels do not decode is refused once, and the refusal stays among the
+//! [`MAX_REFUSALS`] most recently drawn of them, whichever slot of the context
+//! draws (`TextureCache::refused`).
 //!
 //! Over its byte budget the cache evicts by size, not by age: at a frame's end it
 //! drops the textures that frame did not draw, the largest first, until the
@@ -21,7 +24,9 @@
 use std::sync::Arc;
 
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_painting::paint::{Image, ImagePixels, Ktx2Format, Ktx2Image};
+use flui_painting::paint::{
+    Image, ImageContent, ImagePixels, Ktx2DecodeError, Ktx2Format, Ktx2Image,
+};
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo,
@@ -29,6 +34,7 @@ use wgpu::{
 };
 
 use super::mipmap::GpuMipmapGenerator;
+use super::small_lru::SmallLru;
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
 pub(crate) const IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -72,9 +78,12 @@ impl TextureKey {
     pub(crate) fn with_options(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
-            mipmapped: match image.ktx2() {
-                Some(ktx2) => ktx2.levels().len() > 1,
-                None => mip_chain,
+            mipmapped: match image.content() {
+                // `mip_chain` is not read: a `KTX2` image builds no chain, so a
+                // draw at any quality names this one key, and the refusal the
+                // cache stores under it (`TextureCache::refused`) answers them all.
+                ImageContent::Ktx2(ktx2) => ktx2.levels().len() > 1,
+                _ => mip_chain,
             },
         }
     }
@@ -163,8 +172,57 @@ pub(crate) struct FrameMaintenance {
     pub atlas_reset: bool,
 }
 
+/// Why the cache gave no texture for an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TextureLoadError {
+    /// The image cannot become a texture on this device: an empty or
+    /// oversized extent, or a buffer of the wrong length. Its caller reports it.
+    Invalid(String),
+    /// A `KTX2` image whose levels do not decode for this device, which has
+    /// not their format. The cache warned when it stored the refusal and
+    /// answers this, without decoding again, while frames draw the image.
+    Refused(Ktx2DecodeError),
+}
+
+impl std::fmt::Display for TextureLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(reason) => f.write_str(reason),
+            Self::Refused(error) => write!(f, "KTX2 image refused: {error}"),
+        }
+    }
+}
+
+/// The `KTX2` work the cache did since it was last asked: what a frame report
+/// counts as `RasterCounters::ktx2_levels_decoded` and `ktx2_images_refused`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Ktx2Work {
+    /// Levels decoded to `RGBA8` for an upload to a device without their format.
+    pub levels_decoded: u64,
+    /// Images refused because a level did not decode.
+    pub images_refused: u64,
+}
+
+/// The refusals a cache keeps: the `KTX2` images most recently drawn among
+/// those it refused.
+///
+/// A refusal's key holds a handle on its image, so the blocks of a refused
+/// image the application has dropped stay alive until a newer refusal evicts
+/// it or a `Critical` reclaim clears them all; the cap bounds what is kept
+/// so. A refused image is a broken or unsupported asset, and 32 is more of
+/// them than the frames of a context's slots name together in practice, so
+/// each is refused and warned about once. Past 32, the least recently drawn
+/// refusal goes, and that image is tried and warned about again when drawn.
+pub(crate) const MAX_REFUSALS: usize = 32;
+
 pub(crate) struct TextureCache {
     textures: FxHashMap<TextureKey, CachedTexture>,
+    /// The refusals of the `KTX2` images whose levels did not decode for this
+    /// device, the most recently drawn first. The cache serves every slot of
+    /// its context, so no slot's frame end drops one: a refusal goes only by
+    /// the cap or a `Critical` reclaim, and holds no device memory.
+    refused: SmallLru<TextureKey, Ktx2DecodeError, MAX_REFUSALS>,
+    ktx2_work: Ktx2Work,
     cache_hits: usize,
     cache_misses: usize,
     device: Arc<Device>,
@@ -177,6 +235,14 @@ pub(crate) struct TextureCache {
     pending_mipmaps: Vec<(wgpu::Texture, u32)>,
     /// Mip chains encoded since the cache was built: one per chained texture.
     mip_chains_encoded: usize,
+    /// A fault the next decoded `KTX2` upload raises on its thread as it
+    /// allocates, as wgpu raises a refusal of the allocation: only an error
+    /// window open on that thread keeps it.
+    #[cfg(test)]
+    fault_next_decoded_upload: Option<(
+        Arc<crate::device::frame_errors::FrameErrors>,
+        flui_foundation::GpuFault,
+    )>,
 }
 
 impl TextureCache {
@@ -188,6 +254,8 @@ impl TextureCache {
         let mip_generator = Some(mip_generator);
         Self {
             textures: FxHashMap::default(),
+            refused: SmallLru::new(),
+            ktx2_work: Ktx2Work::default(),
             cache_hits: 0,
             cache_misses: 0,
             device,
@@ -199,6 +267,8 @@ impl TextureCache {
             mip_generator,
             pending_mipmaps: Vec::new(),
             mip_chains_encoded: 0,
+            #[cfg(test)]
+            fault_next_decoded_upload: None,
         }
     }
 
@@ -248,6 +318,22 @@ impl TextureCache {
         self.textures.contains_key(id)
     }
 
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn refusals_kept(&self) -> usize {
+        self.refused.len()
+    }
+
+    /// The next `KTX2` image decoded for its upload raises `fault` into
+    /// `errors` as its texture is allocated.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn fault_next_decoded_upload(
+        &mut self,
+        errors: Arc<crate::device::frame_errors::FrameErrors>,
+        fault: flui_foundation::GpuFault,
+    ) {
+        self.fault_next_decoded_upload = Some((errors, fault));
+    }
+
     /// Loads `image` into the GPU texture cache: a `KTX2` image with its own
     /// levels, a decoded one as one level or, when `mip_chain` asks for it, as
     /// a standalone texture whose chain [`Self::encode_pending_mipmaps`]
@@ -255,11 +341,17 @@ impl TextureCache {
     /// entry ([`TextureKey::with_options`]), so an image drawn only without the
     /// chain never pays for it, and both can coexist within one frame and across
     /// `RecordingCache`.
+    ///
+    /// A `KTX2` image whose levels do not decode for this device is refused
+    /// once: the refusal is stored under its key, warned and counted, and the
+    /// draws that name the image, from any slot, answer
+    /// [`TextureLoadError::Refused`] while it stays among the
+    /// [`MAX_REFUSALS`] most recently drawn refusals.
     pub(crate) fn load_image_with_options(
         &mut self,
         image: &Image,
         mip_chain: bool,
-    ) -> Result<&CachedTexture, String> {
+    ) -> Result<&CachedTexture, TextureLoadError> {
         let key = TextureKey::with_options(image, mip_chain);
         let wants_mipmaps = key.mipmapped;
 
@@ -273,25 +365,59 @@ impl TextureCache {
             return Ok(entry);
         }
 
-        if let Some(ktx2) = image.ktx2() {
-            self.cache_misses += 1;
-            let cached = self.upload_ktx2_texture(ktx2)?;
-            return Ok(self.textures.entry(key).or_insert(cached));
+        match image.content() {
+            ImageContent::Ktx2(ktx2) => {
+                if let Some(&mut error) = self.refused.get(&key) {
+                    return Err(TextureLoadError::Refused(error));
+                }
+                self.cache_misses += 1;
+                match self.upload_ktx2_texture(ktx2) {
+                    Ok(cached) => Ok(self.textures.entry(key).or_insert(cached)),
+                    Err(TextureLoadError::Refused(error)) => {
+                        self.ktx2_work.images_refused =
+                            self.ktx2_work.images_refused.saturating_add(1);
+                        self.refused.insert(key, error);
+                        // Last: the refusal stands if a subscriber panics.
+                        tracing::warn!(
+                            event = "ktx2_image_refused",
+                            width = ktx2.width(),
+                            height = ktx2.height(),
+                            %error,
+                            "a KTX2 image draws nothing on this device"
+                        );
+                        Err(TextureLoadError::Refused(error))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            // An image wider than sRGB is never packed into the RGBA8 atlas.
+            ImageContent::Pixels { bytes, .. }
+                if wants_mipmaps || image.pixels() != ImagePixels::Rgba8 =>
+            {
+                self.cache_misses += 1;
+                let cached = self
+                    .upload_standalone(image, bytes, wants_mipmaps)
+                    .map_err(TextureLoadError::Invalid)?;
+                Ok(self.textures.entry(key).or_insert(cached))
+            }
+            ImageContent::Pixels { bytes, .. } => self
+                .load_from_rgba(key, image.width(), image.height(), bytes)
+                .map_err(TextureLoadError::Invalid),
+            _ => Err(TextureLoadError::Invalid(
+                "an image form this engine does not upload".to_string(),
+            )),
         }
-
-        // An image wider than sRGB is never packed into the RGBA8 atlas.
-        if wants_mipmaps || image.pixels() != ImagePixels::Rgba8 {
-            self.cache_misses += 1;
-            let cached = self.upload_standalone(image, wants_mipmaps)?;
-            return Ok(self.textures.entry(key).or_insert(cached));
-        }
-
-        self.load_from_rgba(key, image.width(), image.height(), image.data())
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn load_image(&mut self, image: &Image) -> Result<&CachedTexture, String> {
+    pub(crate) fn load_image(&mut self, image: &Image) -> Result<&CachedTexture, TextureLoadError> {
         self.load_image_with_options(image, false)
+    }
+
+    /// The `KTX2` work done since the last call: levels decoded for an upload
+    /// and images refused.
+    pub(crate) fn take_ktx2_work(&mut self) -> Ktx2Work {
+        std::mem::take(&mut self.ktx2_work)
     }
 
     fn validate_rgba_extent(
@@ -447,14 +573,16 @@ impl TextureCache {
         }
     }
 
-    /// Uploads `image` as a texture of its own, outside the atlas: in the texture
-    /// format of its pixels, with a generated mip chain when `mip_chain` asks.
+    /// Uploads `image`'s pixels `data` as a texture of its own, outside the atlas:
+    /// in the texture format of its pixels, with a generated mip chain when
+    /// `mip_chain` asks.
     fn upload_standalone(
         &mut self,
         image: &Image,
+        data: &[u8],
         mip_chain: bool,
     ) -> Result<CachedTexture, String> {
-        let (width, height, data) = (image.width(), image.height(), image.data());
+        let (width, height) = (image.width(), image.height());
         let pixels = image.pixels();
         let format = match pixels {
             ImagePixels::Rgba8 => IMAGE_TEXTURE_FORMAT,
@@ -527,13 +655,21 @@ impl TextureCache {
         ))
     }
 
-    fn upload_ktx2_texture(&self, ktx2: &Ktx2Image) -> Result<CachedTexture, String> {
+    /// Uploads `ktx2`'s blocks where the device has their format, and
+    /// otherwise each level decoded to `RGBA8`, one at a time, each dropped
+    /// once it is written. The extent is checked against the device before
+    /// anything is decoded.
+    fn upload_ktx2_texture(&mut self, ktx2: &Ktx2Image) -> Result<CachedTexture, TextureLoadError> {
         if ktx2.width() == 0 || ktx2.height() == 0 || ktx2.levels().is_empty() {
-            return Err("invalid empty KTX2 dimensions or mip chain".to_string());
+            return Err(TextureLoadError::Invalid(
+                "invalid empty KTX2 dimensions or mip chain".to_string(),
+            ));
         }
         let max_dim = self.device.limits().max_texture_dimension_2d;
         if ktx2.width() > max_dim || ktx2.height() > max_dim {
-            return Err("KTX2 dimensions exceed device max_texture_dimension_2d".to_string());
+            return Err(TextureLoadError::Invalid(
+                "KTX2 dimensions exceed device max_texture_dimension_2d".to_string(),
+            ));
         }
 
         let native_format = ktx2_native_format(ktx2, self.device.features());
@@ -604,19 +740,12 @@ impl TextureCache {
             ));
         }
 
-        // Software fallback for adapters lacking hardware block compression:
-        // decode every mip level to RGBA8 before creating the GPU texture so an
-        // unsupported format fails cleanly without allocating a GPU object.
+        // Software fallback for adapters lacking hardware block compression.
+        // Level zero decodes before the texture is created, so a format this
+        // build has no decoder for is refused without a GPU object; each
+        // level's pixels live only until `write_texture` has copied them.
         let levels = ktx2.levels();
-        let mut decoded_levels = Vec::with_capacity(levels.len());
-        let mut total_bytes = 0usize;
-        for mip_idx in 0..levels.len() {
-            let rgba = ktx2
-                .decode_level_rgba8(mip_idx)
-                .ok_or_else(|| format!("failed to decode KTX2 mip {mip_idx}"))?;
-            total_bytes = total_bytes.saturating_add(rgba.len());
-            decoded_levels.push(rgba);
-        }
+        let first = self.decode_ktx2_level(ktx2, 0)?;
         let mip_count = levels.len() as u32;
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached KTX2 Decoded Fallback Texture"),
@@ -633,8 +762,18 @@ impl TextureCache {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        #[cfg(test)]
+        if let Some((errors, fault)) = self.fault_next_decoded_upload.take() {
+            let _kept = errors.inject(fault);
+        }
 
-        for ((mip_idx, level), rgba) in levels.iter().enumerate().zip(&decoded_levels) {
+        let mut first = Some(first);
+        let mut total_bytes = 0usize;
+        for (mip_idx, level) in levels.iter().enumerate() {
+            let rgba = match first.take() {
+                Some(rgba) => rgba,
+                None => self.decode_ktx2_level(ktx2, mip_idx)?,
+            };
             self.queue.write_texture(
                 TexelCopyTextureInfo {
                     texture: &texture,
@@ -642,7 +781,7 @@ impl TextureCache {
                     origin: Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                rgba,
+                &rgba,
                 TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * level.width()),
@@ -654,6 +793,7 @@ impl TextureCache {
                     depth_or_array_layers: 1,
                 },
             );
+            total_bytes = total_bytes.saturating_add(rgba.len());
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -663,6 +803,19 @@ impl TextureCache {
             mip_count,
             mip_count > 1,
         ))
+    }
+
+    /// `ktx2`'s level `level` as `RGBA8`, counted in [`Ktx2Work::levels_decoded`].
+    fn decode_ktx2_level(
+        &mut self,
+        ktx2: &Ktx2Image,
+        level: usize,
+    ) -> Result<Vec<u8>, TextureLoadError> {
+        let rgba = ktx2
+            .decode_level_rgba8(level)
+            .map_err(TextureLoadError::Refused)?;
+        self.ktx2_work.levels_decoded = self.ktx2_work.levels_decoded.saturating_add(1);
+        Ok(rgba)
     }
 
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
@@ -751,6 +904,8 @@ impl TextureCache {
         } else {
             self.textures.clear();
             self.textures.shrink_to_fit();
+            // Each refusal's key holds its image's blocks.
+            self.refused.clear();
             self.atlas_pages.clear();
             self.atlas_pages.shrink_to_fit();
             self.pending_mipmaps.clear();

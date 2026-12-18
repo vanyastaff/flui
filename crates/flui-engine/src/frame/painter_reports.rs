@@ -1,5 +1,6 @@
 //! What a committed frame reports of the painter's context-wide work: the
-//! pipelines compiled on the frame path and the recordings the cache evicted.
+//! pipelines compiled on the frame path, the recordings the cache evicted,
+//! and the `KTX2` levels the texture cache decoded and the images it refused.
 //!
 //! That work belongs to the painter every slot of a context shares, not to the
 //! frame that happened to run when it was done, so one record per context
@@ -66,6 +67,8 @@ impl SlotReport {
 struct PainterCounts {
     pipeline_builds: u64,
     recording_cache_evictions: u64,
+    ktx2_levels_decoded: u64,
+    ktx2_images_refused: u64,
 }
 
 impl PainterCounts {
@@ -76,6 +79,12 @@ impl PainterCounts {
             recording_cache_evictions: self
                 .recording_cache_evictions
                 .saturating_sub(earlier.recording_cache_evictions),
+            ktx2_levels_decoded: self
+                .ktx2_levels_decoded
+                .saturating_sub(earlier.ktx2_levels_decoded),
+            ktx2_images_refused: self
+                .ktx2_images_refused
+                .saturating_sub(earlier.ktx2_images_refused),
         }
     }
 }
@@ -103,6 +112,7 @@ impl PainterReports {
     pub(crate) fn gather(&mut self, painter: &mut FramePainter) -> u64 {
         let pipeline_builds = painter.take_pipeline_builds();
         let (evictions, bytes) = painter.take_recording_cache_counts();
+        let ktx2 = painter.take_ktx2_work();
         self.totals.pipeline_builds = self
             .totals
             .pipeline_builds
@@ -111,6 +121,14 @@ impl PainterReports {
             .totals
             .recording_cache_evictions
             .saturating_add(evictions);
+        self.totals.ktx2_levels_decoded = self
+            .totals
+            .ktx2_levels_decoded
+            .saturating_add(ktx2.levels_decoded);
+        self.totals.ktx2_images_refused = self
+            .totals
+            .ktx2_images_refused
+            .saturating_add(ktx2.images_refused);
         bytes
     }
 
@@ -137,6 +155,8 @@ impl PainterReports {
         let since = self.totals.since(self.reported);
         recorded.pipeline_builds = u32::try_from(since.pipeline_builds).unwrap_or(u32::MAX);
         recorded.recording_cache_evictions = since.recording_cache_evictions;
+        recorded.ktx2_levels_decoded = since.ktx2_levels_decoded;
+        recorded.ktx2_images_refused = since.ktx2_images_refused;
         recorded.recording_cache_bytes = bytes;
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;

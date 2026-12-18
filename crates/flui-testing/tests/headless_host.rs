@@ -529,7 +529,10 @@ fn each_window_takes_its_own_texture_frames() {
         .textures()
         .frames
         .iter()
-        .map(|(id, image)| (*id, image.data()[0]))
+        .map(|(id, image)| {
+            let pixels = image.content().pixel_bytes().expect("a frame is pixels");
+            (*id, pixels[0])
+        })
         .collect();
     assert_eq!(
         taken,
