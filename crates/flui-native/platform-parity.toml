@@ -522,6 +522,13 @@ note = "Where the adapter has `TIMESTAMP_QUERY`, each window and offscreen slot 
 evidence = "`gpu_context::tests::a_slot_frame_is_timed_on_the_gpu_under_its_epoch` on lavapipe reads back a nonzero time for each frame under its epoch; `gpu_timer::frame_tests::frames_that_never_submit_give_their_entries_back` times the frames after ones that failed or unwound before their submission."
 
 [[group.section.row]]
+id = "gpu-errors-reach-the-frame"
+feature = "A frame's GPU errors reach its outcome"
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "yes" }
+note = "Every frame's submission scope opens its device's error window; the first out-of-memory, validation or internal error wgpu raises on the frame's thread while it is open fails the frame before it commits: nothing is presented, the painter is let go and the frame returns `Error::Gpu`, and a slot's run of such frames settles `Retry`, `Failed`, then `DeviceLost` (ADR-0460). Metal does not report a command buffer's execution errors (wgpu 9545), so on macOS and iOS such an error reaches no frame (`FaultReach::Unobserved`). The browser calls the handler after the frame has settled, and the error scopes that would correct the frame are not built ([gaps](gaps.md#accepted-adr-sections-not-built-yet)). Owed: on each native host, a window whose frame the GPU refuses, read in its frame report and its failure report."
+evidence = "`a_refused_call_fails_the_frame_only_on_the_frames_thread` (`crates/flui-engine/src/tests/frame_fault_readback.rs`) has wgpu refuse a copy encoded on the frame's thread and a texture made on another thread during the frame, on a Windows development machine's GPU (2026-12-17) and in CI's headless suite; the window path ran on wgpu's no-op backend (`crates/flui-engine/src/gpu_context/refusal_tests.rs`)."
+
+[[group.section.row]]
 id = "presentation-feedback-when-each-frame-reached-the-screen"
 feature = 'Presentation feedback: when each frame reached the screen'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "na", ios = "missing", android = "missing", web = "na", headless = "yes" }

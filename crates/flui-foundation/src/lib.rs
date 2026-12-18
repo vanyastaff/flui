@@ -175,6 +175,7 @@ mod epoch;
 // the raster boundary — see the module doc for why it exists as its own
 // builder-constructed type instead of positional constructor arguments.
 mod frame_stamp;
+mod gpu_fault;
 mod gpu_frame_time;
 mod raster_counters;
 // A slot's typed generation, and the one generation bookkeeping (`GenSlots`)
@@ -248,6 +249,7 @@ pub use clock::{ManualClock, MonotonicClock, SystemClock, event_epoch};
 pub use creation_site::CreationSite;
 pub use epoch::{FrameEpoch, SurfaceGeneration};
 pub use frame_stamp::FrameStamp;
+pub use gpu_fault::GpuFault;
 pub use gpu_frame_time::GpuFrameTime;
 pub use id::{
     DataTransferId, ElementId, GenId, Id, Identifier, LayerId, Marker, PresentationAddress,

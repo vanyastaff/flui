@@ -36,6 +36,7 @@ impl RasterHost {
         };
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = None;
+            slot.last_fault = None;
         }
         // A dead executor takes no frame (ADR-0305 §9): the frame is finished
         // as far as the window can tell, and commits, so input and the agent
@@ -141,6 +142,7 @@ impl RasterHost {
             .find(|settlement| settlement.epoch == epoch);
         let settled = settled_outcome.map(|settlement| settlement.status);
         let counters = settled_outcome.and_then(|settlement| settlement.counters);
+        let fault = settled_outcome.and_then(|settlement| settlement.fault);
         let Some(verdict) = Self::settle_one(placed, address, frame, settled, turned) else {
             let slot = placed
                 .slots
@@ -153,6 +155,7 @@ impl RasterHost {
         };
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = counters;
+            slot.last_fault = fault;
         }
         verdict
     }
@@ -388,7 +391,8 @@ impl RasterHost {
             };
             into.push(
                 flui_runtime::sink::FrameSettlement::new(address, settlement.epoch, verdict)
-                    .counters(settlement.counters),
+                    .counters(settlement.counters)
+                    .fault(settlement.fault),
             );
         }
         // A dead executor's frames still held never settle, or settle only
@@ -456,6 +460,19 @@ impl RasterHost {
             .slots
             .get_mut(&address)?
             .last_counters
+            .take()
+    }
+
+    /// What the GPU refused of `address`'s last inline frame, taken once.
+    pub(super) fn take_last_fault(
+        &mut self,
+        address: PresentationAddress,
+    ) -> Option<flui_foundation::GpuFault> {
+        self.placed
+            .as_mut()?
+            .slots
+            .get_mut(&address)?
+            .last_fault
             .take()
     }
 

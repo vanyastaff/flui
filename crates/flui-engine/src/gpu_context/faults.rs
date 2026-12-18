@@ -49,6 +49,12 @@ pub(super) struct ContextFaults {
     rebuilds_failing: u32,
     #[cfg(not(target_arch = "wasm32"))]
     request_hold: Option<std::sync::mpsc::Receiver<()>>,
+    /// A fault the next window slot's uploads raise, as the device's handler
+    /// records one.
+    upload_fault: Option<flui_foundation::GpuFault>,
+    /// How often a frame out of GPU memory gave back what `Critical`
+    /// pressure does.
+    pub(super) critical_reclaims: usize,
 }
 
 impl ContextFaults {
@@ -74,7 +80,13 @@ impl ContextFaults {
             rebuilds_failing: 0,
             #[cfg(not(target_arch = "wasm32"))]
             request_hold: None,
+            upload_fault: None,
+            critical_reclaims: 0,
         }
+    }
+
+    pub(super) fn take_upload_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        self.upload_fault.take()
     }
 
     pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
@@ -257,6 +269,23 @@ impl GpuContext {
 
     pub(crate) fn lose_device(&self) {
         self.domain.mark_lost();
+    }
+
+    /// The next frame's error window records `fault` as it opens, as the
+    /// device's handler records an error of the frame's work.
+    pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
+        self.domain.frame_errors().arm(fault);
+    }
+
+    /// The next window slot's uploads raise `fault`.
+    pub(crate) fn fault_next_upload(&mut self, fault: flui_foundation::GpuFault) {
+        self.faults.upload_fault = Some(fault);
+    }
+
+    /// How often a frame out of GPU memory gave back what `Critical`
+    /// pressure does.
+    pub(crate) fn critical_reclaims(&self) -> usize {
+        self.faults.critical_reclaims
     }
 
     pub(crate) fn fail_next_rebuilds(&mut self, rebuilds: u32) {

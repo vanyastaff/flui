@@ -282,6 +282,7 @@ impl UiRuntime {
             epoch,
             verdict,
             counters,
+            fault,
         } = settlement;
         let stale = |why: &'static str| {
             tracing::trace!(
@@ -327,7 +328,7 @@ impl UiRuntime {
         for superseded in superseded {
             held.contain(|| Self::abandon_pending_frame(producer, superseded));
         }
-        let tail = self.settle_pending_frame(producer, frame, verdict, counters, held);
+        let tail = self.settle_pending_frame(producer, frame, verdict, counters, fault, held);
         // The settlement discharged the frame in flight, and no owner turn follows it: a wait
         // that reads settledness is answered here on a host that composes no half of its own,
         // behind the settlement's own tail and its failure.
@@ -400,6 +401,7 @@ impl UiRuntime {
         frame: PendingFrame,
         render_verdict: SubmitVerdict,
         raster_counters: Option<flui_foundation::RasterCounters>,
+        gpu_fault: Option<flui_foundation::GpuFault>,
         mut held: FirstPanic,
     ) -> VerdictTail {
         let PendingFrame {
@@ -777,6 +779,13 @@ impl UiRuntime {
                 }
             }
         });
+        // The GPU refused the frame's work (ADR-0460 §2): reported for every settlement that
+        // carries a fault, after the verdict's retry is armed, since the handler is user code.
+        if let Some(fault) = gpu_fault {
+            post_submit.contain(|| {
+                self.deliver_failure_report(self.gpu_fault_report(producer, fault));
+            });
+        }
         // What the log held drops here, after the replies and the commit, with no borrow
         // held, beside the first panic of the work above; what nobody else holds goes back
         // to the scene's owner.

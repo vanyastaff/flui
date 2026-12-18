@@ -292,6 +292,7 @@ impl RasterHost {
                 pending: Vec::with_capacity(self.placement.depth().get()),
                 painters: placed.sender.device().painter_epoch,
                 last_counters: None,
+                last_fault: None,
             },
         );
         placed.redraws.follow(&placed.slots);

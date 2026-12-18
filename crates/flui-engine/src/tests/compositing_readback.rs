@@ -36,10 +36,6 @@ fn sdr_surface_selection_rejects_incompatible_pairs() {
     ] {
         let error = crate::surface::color::select_sdr(&surface_caps(&pairs))
             .expect_err("unsupported color contract");
-        assert_eq!(
-            error.recoverability(),
-            crate::error::Recoverability::Unrecoverable
-        );
         assert!(
             matches!(error, Error::UnsupportedSurfaceColorConfiguration { supported } if supported.len() == pairs.len())
         );

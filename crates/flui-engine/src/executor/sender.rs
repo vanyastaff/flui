@@ -388,7 +388,7 @@ impl RasterSender {
                 }
                 let frame = state.frame.take().map(|(frame, _queued_at)| frame);
                 if let Some(frame) = frame {
-                    state.settle(&frame, super::FrameStatus::Failed, None);
+                    state.settle(&frame, super::FrameStatus::Failed, None, None);
                     drop(state);
                     failed.push((Arc::clone(&owned.inbox), frame));
                 }

@@ -63,6 +63,7 @@ thread_local! {
 #[cfg(test)]
 mod faults;
 mod rebuild;
+mod refusal;
 mod slots;
 mod textures;
 mod warmup;
@@ -471,7 +472,8 @@ impl GpuContext {
             let entry = self.offscreen_slot(slot)?;
             (entry.target()?.clone(), entry.format, entry.size)
         };
-        let submission_scope = self.domain.begin_frame_scope()?;
+        // The frame's error window covers its uploads too.
+        let mut submission_scope = self.domain.begin_frame_scope()?;
         let wrote = self.prepare_textures(slot);
         let mut painter = self.after_uploads(wrote, |this| {
             this.take_painter(format, size, WarmupScope::FirstFrame)
@@ -539,18 +541,35 @@ impl GpuContext {
                 timer.collect();
             }
             painter.finish_frame();
+            // The verdict precedes the report, whatever the work answered:
+            // the first error in time names the cause (ADR-0460 §1).
+            if let Some(captured) = submission_scope.fault() {
+                return Err(Error::from(captured));
+            }
             drawn.map(|counters| painter_reports.report(&mut painter, counters))
         });
         self.take_back_textures(slot, &mut painter, own_textures);
-        drop(submission_scope);
         let Some(drawn) = drawn else {
+            submission_scope.unwound();
+            drop(submission_scope);
             self.keep_pipelines(painter, &mut caught);
+            self.after_unwound_fault(slot, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
             }
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
+        drop(submission_scope);
+        if let Err(Error::Gpu { fault, .. }) = &drawn {
+            let fault = *fault;
+            self.reset_faulted_painter(slot, painter, &mut caught, fault);
+            if wrote {
+                let _flushed = caught.contain(|| self.flush_texture_writes());
+            }
+            caught.resume();
+            return drawn.map(drop);
+        }
         self.painter = Some(painter);
         if wrote && drawn.is_err() {
             self.flush_texture_writes();
@@ -611,7 +630,7 @@ impl GpuContext {
         {
             self.domain.admits_frame()?;
         }
-        let wrote = self.prepare_textures(slot);
+        let wrote = self.prepare_textures_watched(slot)?;
         let (mut painter, mut blit) = self.after_uploads(wrote, |this| {
             let painter = this.take_painter(format, size, WarmupScope::EveryKey);
             let blit = this.blit.take().unwrap_or_else(|| {
@@ -676,12 +695,22 @@ impl GpuContext {
         self.take_back_textures(slot, &mut painter, own_textures);
         let Some(rendered) = rendered else {
             self.keep_pipelines(painter, &mut caught);
+            self.after_unwound_fault(slot, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
             }
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
+        if let Err(Error::Gpu { fault, .. }) = &rendered {
+            let fault = *fault;
+            self.reset_faulted_painter(slot, painter, &mut caught, fault);
+            if wrote {
+                let _flushed = caught.contain(|| self.flush_texture_writes());
+            }
+            caught.resume();
+            return rendered.map(|(outcome, _)| outcome);
+        }
         self.painter = Some(painter);
         if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
             self.flush_texture_writes();
@@ -988,6 +1017,14 @@ impl RasterBackend for GpuContext {
         self.rebuilding || self.domain.is_lost()
     }
 
+    fn lose_device(&mut self) {
+        self.domain.mark_lost();
+    }
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        self.domain.frame_errors().take_unwound()
+    }
+
     fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
         self.request(request_id, waker)
     }
@@ -1047,6 +1084,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
     }
 }
 
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod refusal_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

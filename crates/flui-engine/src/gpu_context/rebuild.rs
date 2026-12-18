@@ -109,12 +109,13 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
     Err(Error::GpuUnavailable)
 }
 
-/// Route the device's faults through `tracing`, and mark the domain lost when
-/// the driver reports the device gone, so the next window frame answers
-/// [`Error::DeviceLost`] instead of failing blind.
+/// Mark the domain lost when the driver reports the device gone, so the next
+/// window frame answers [`Error::DeviceLost`] instead of failing blind. The
+/// device's other errors go to the record the domain installed when it was
+/// made (`device::frame_errors`, ADR-0460 §1).
 ///
-/// wgpu calls both closures from inside its own calls (a submit, a poll,
-/// `Device::destroy`), so each is an entry from outside the crate: the log (a
+/// wgpu calls the closure from inside its own calls (a submit, a poll,
+/// `Device::destroy`), so it is an entry from outside the crate: the log (a
 /// subscriber is user code), the owner's `loss_wake` and the release of the
 /// domain run contained, and the domain is marked lost before any
 /// of them, so a panic in one still leaves the loss recorded and never unwinds
@@ -125,14 +126,6 @@ pub(super) fn install_device_diagnostics(
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let device = domain.device();
-    device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-        contain_os_entry("wgpu uncaptured error", || {
-            tracing::error!(
-                %error,
-                "wgpu uncaptured error (validation / out-of-memory / internal)",
-            );
-        });
-    }));
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
         let domain = lost.upgrade();

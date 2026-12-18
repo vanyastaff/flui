@@ -11,7 +11,8 @@ use flui_foundation::{MonotonicClock, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSettled, TrackTime};
 
 use super::{
-    ExecutorHealth, ExecutorSlot, RESET, RasterBackend, RasterExecutor, SlotFailure,
+    ExecutorHealth, ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor,
+    SlotFailure,
     draw::{Drawn, draw},
     hold, retire, surface_lost,
 };
@@ -152,16 +153,33 @@ impl<B: RasterBackend> RasterExecutor<B> {
             return Ticked::default();
         };
         let damage = DamageRegion::Full(slot.full_redraw.unwrap_or(FullReason::TrackSampled));
-        let drawn = draw(backend, slot, shared, |backend, id| {
+        let (drawn, after) = draw(backend, slot, shared, |backend, id| {
             let outcome =
                 backend.render(id, tracked.frame.stamp, &tracked.frame.scene, damage, at)?;
             // A tick settles nothing, so no record takes its counters.
             Ok((outcome, None))
         });
         let rendered = drawn.painted();
+        // The draw's own failure is held first, a later backend call's after it.
+        let ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
+        if let Some(payload) = after {
+            hold(&slot.inbox, SlotFailure::Panicked(payload), first);
+        }
+        ticked
+    }
+
+    /// What a tick's draw did to its slot and its tracked scene.
+    fn settle_tick(
+        slot: &mut ExecutorSlot,
+        tracked: TrackedScene,
+        drawn: Drawn,
+        at: TrackTime,
+        rendered: bool,
+        first: &mut FirstPanic,
+    ) -> Ticked {
         match drawn {
-            Drawn::Shown { presented, .. } => {
-                if presented {
+            Drawn::Shown { outcome, .. } => {
+                if outcome == PresentOutcome::Presented {
                     slot.full_redraw = None;
                 }
                 if at < tracked.settles {
@@ -210,7 +228,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     told: true,
                 }
             }
-            Drawn::Panicked(payload) => {
+            Drawn::Panicked { payload, .. } => {
                 hold(&slot.inbox, SlotFailure::Panicked(payload), first);
                 retire(Some(tracked.frame), None, first);
                 Ticked {

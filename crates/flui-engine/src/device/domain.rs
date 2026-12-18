@@ -1,6 +1,7 @@
 //! Instance-owned admission and submission retirement for prepared IR resources.
 //! This quota excludes existing pools/caches and is not a physical VRAM cap.
 
+use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
 use crate::resources::external_textures::ExternalAllocationLease;
 
 use parking_lot::{Mutex, MutexGuard};
@@ -255,15 +256,39 @@ impl Ledger {
         Ok(FrameSubmissionScope {
             ledger: Arc::clone(self),
             id,
+            errors: None,
         })
     }
 }
 
 /// Outer managed frame work bound; child painter resets never reset this count.
+/// It holds the frame's error window ([`DeviceDomain::begin_frame_scope`]),
+/// which closes with it on every exit.
 #[derive(Debug)]
 pub(crate) struct FrameSubmissionScope {
     ledger: Arc<Ledger>,
     id: u64,
+    errors: Option<ErrorWindow>,
+}
+
+impl FrameSubmissionScope {
+    /// Closes the frame's error window and answers the first GPU error the
+    /// frame's thread raised while it was open (ADR-0460 §1): read after the
+    /// frame's last submit and before it commits anything. A second call
+    /// answers `None`.
+    pub(crate) fn fault(&mut self) -> Option<CapturedFault> {
+        self.errors.take()?.close()
+    }
+
+    /// Closes the error window of a frame that unwound and was caught while
+    /// the scope lived: the fault, when one was captured, is kept for the
+    /// frame's owner (`FrameErrors::take_unwound`), as a scope dropped by
+    /// the unwind keeps it.
+    pub(crate) fn unwound(&mut self) {
+        if let Some(window) = self.errors.take() {
+            window.close_unwound();
+        }
+    }
 }
 
 impl Drop for FrameSubmissionScope {
@@ -459,6 +484,10 @@ pub(crate) struct DeviceDomain {
     // Imported allocations carry only a weak Domain owner; completion holds
     // must not form a Domain -> queue -> callback -> Domain ownership cycle.
     quarantine: Mutex<Vec<Arc<CompletionHold>>>,
+    /// The device's uncaptured errors, each frame's first kept while its
+    /// window is open (ADR-0460 §1). The device's handler holds it, not the
+    /// domain, so the handler forms no cycle with the domain.
+    errors: Arc<FrameErrors>,
 }
 
 impl DeviceDomain {
@@ -471,13 +500,21 @@ impl DeviceDomain {
         queue: Arc<wgpu::Queue>,
         limits: PreparedIrLimits,
     ) -> Arc<Self> {
+        let errors = FrameErrors::install(&device);
         Arc::new(Self {
             device,
             queue,
             ledger: Ledger::new(limits),
             submit_gate: Mutex::new(()),
             quarantine: Mutex::new(Vec::new()),
+            errors,
         })
+    }
+
+    /// The record of the device's errors, whose handler this domain
+    /// installed when it was made.
+    pub(crate) fn frame_errors(&self) -> &Arc<FrameErrors> {
+        &self.errors
     }
 
     pub(crate) fn device(&self) -> &Arc<wgpu::Device> {
@@ -488,10 +525,17 @@ impl DeviceDomain {
         &self.queue
     }
 
+    /// Opens a frame: its submissions count against the frame's budget, and
+    /// its error window is open on the calling thread until the scope's
+    /// [`fault`](FrameSubmissionScope::fault) is read or the scope drops.
     pub(crate) fn begin_frame_scope(&self) -> Result<FrameSubmissionScope, DomainError> {
         self.poll()?;
-        let _gate = self.submit_gate.lock();
-        self.ledger.begin_frame()
+        let mut scope = {
+            let _gate = self.submit_gate.lock();
+            self.ledger.begin_frame()?
+        };
+        scope.errors = Some(self.errors.open_frame());
+        Ok(scope)
     }
 
     /// Whether [`Self::begin_frame_scope`] would open a frame now, without

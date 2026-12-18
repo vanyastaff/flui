@@ -357,6 +357,15 @@ impl RasterBackend for StandInBackend {
         self.shared.lock().device.lost
     }
 
+    fn lose_device(&mut self) {
+        self.shared.lock().device.lost = true;
+    }
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        // A stand-in frame reaches no device, so no GPU error is raised.
+        None
+    }
+
     fn request_device(
         &mut self,
         request_id: flui_engine::device::DeviceRequestId,

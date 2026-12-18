@@ -488,6 +488,17 @@ pub enum FrameFailureKind {
         /// Where the device rebuild stands when this frame was dropped.
         recovery: DeviceRecovery,
     },
+    /// The GPU refused the work of the presentation's frame: an allocation
+    /// out of memory, a call that failed validation, an internal error
+    /// (ADR-0460). The frame was not shown. The raster side resets what it
+    /// holds and the frame is retried; a run of refused frames is retried
+    /// after the dropped-frame backoff and then ends in a device rebuild, each
+    /// step reported by this kind beside the verdict's own report.
+    #[non_exhaustive]
+    GpuFault {
+        /// What the GPU refused, the first error of the frame's work.
+        fault: flui_foundation::GpuFault,
+    },
     /// An application callback run on the UI runtime's owner turn panicked
     /// outside any frame: an input or gesture handler, a post-frame
     /// callback, a lifecycle observer, a command. The panic was contained at
@@ -565,9 +576,10 @@ impl FrameFailureKind {
                     FailureDisposition::Contained
                 }
             }
-            Self::SegmentPanic { .. } | Self::Pipeline { .. } | Self::DeviceLost { .. } => {
-                FailureDisposition::FrameDropped
-            }
+            Self::SegmentPanic { .. }
+            | Self::Pipeline { .. }
+            | Self::DeviceLost { .. }
+            | Self::GpuFault { .. } => FailureDisposition::FrameDropped,
             Self::RecoveredPanic { .. } | Self::PaintPanic { .. } | Self::CallbackPanic { .. } => {
                 FailureDisposition::Contained
             }

@@ -1,6 +1,7 @@
 # ADR-0460: A frame's GPU errors reach its outcome, and one classification and one owner of owed damage decide the retry
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-17); the wasm32 half of §1 is not built
+  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet))
 - **Date:** 2026-12-16
 - **Related:** [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)
   (a lost device is rebuilt: kept, and §2's last escalation uses it),
@@ -88,7 +89,8 @@ rebuild.
 `device::FrameErrors` (row 1) belongs to a `DeviceDomain`. The domain's uncaptured handler, which
 the domain installs when it is made on any device (context, headless or a caller's), is its only
 writer. The handler is a `handle` in ADR-0323 §2's terms, called off the owner thread, so the
-window is a `CrossThreadMutex<Option<OpenWindow>>`, locked twice per frame and once per error.
+window is a `CrossThreadMutex` over the open window and the fault of the last frame that unwound,
+locked twice per frame and once per error.
 
 - `DeviceDomain::begin_frame_scope`, which every frame path calls (`frame/protocol.rs:461`,
   `gpu_context.rs:474`, `painter.rs:215`), opens the window and records the current thread. The
@@ -101,19 +103,23 @@ window is a `CrossThreadMutex<Option<OpenWindow>>`, locked twice per frame and o
   thread prepared (`frame/encode_worker.rs:40-46`, `scene3d/recording.rs:302`, `scene3d/ahead.rs:66-90`):
   every buffer and texture a frame creates is created on the frame thread, under the window. An
   error in a worker's encoding resurfaces when the frame thread submits the command buffer.
-- `FrameScope::fault(&self) -> Option<&CapturedFault>` is read after the frame's last submit and
-  before its commit. With a fault, the frame does not commit its retained candidate, keeps its
-  full-frame mark, drops its acquired texture unpresented, and returns
+- `FrameSubmissionScope::fault(&mut self) -> Option<CapturedFault>` closes the window and is
+  read after the frame's last submit and before its commit. With a fault, the frame does not
+  commit its retained candidate and drops it with its spare, gives its owed damage back (§3),
+  drops its acquired texture unpresented, and returns
   `Error::Gpu { fault: GpuFault, message: String }`.
-- When the scope closes on an unwind with a fault captured, the fault decides the frame's status
-  and the panic stays the slot's held failure.
-- A `testing` call `FrameErrors::inject(GpuFault)` records a fault into an open window, so tests
-  reach every row of §2; the kit's `RefusedCalls` reads the window's log instead of installing a
-  second handler.
+- When the scope closes on an unwind with a fault captured, the window keeps the fault until the
+  backend's `RasterBackend::take_unwound_fault` takes it; the fault decides the frame's status and
+  the panic stays the slot's held failure.
+- A window slot uploads its external textures before its frame opens the window; the uploads run
+  under a window of their own, and a fault there fails the frame before it draws.
+- Test calls `FrameErrors::arm(GpuFault)` (into the next frame's window as it opens) and
+  `FrameErrors::inject(GpuFault)` (into an open window) record faults, so tests reach every row
+  of §2; the kit's `RefusedCalls` reads the window's log instead of installing a second handler.
 
 `FrameErrors::reach()` answers `Observed` or `Unobserved`: Metal answers `Unobserved` for
-command-buffer execution until wgpu reports it (9545), so a frame without a fault there is not
-claimed clean.
+command-buffer execution until wgpu reports it (9545), and the browser's WebGPU until the wasm32
+scopes below are built, so a frame without a fault there is not claimed clean.
 
 On wasm32 the handler fires from a browser event after the frame has settled, so the frame scope
 pushes the three scopes and keeps their guards in one value whose drop pops them innermost first
@@ -157,11 +163,13 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
 
 - **Scene side:** `ExecutorSlot::full_redraw` stays the slot's debt until a frame is shown, as
   ADR-0304 has it: it covers frames that never reach the backend (stale, hidden, refused).
-- **Raster side:** the slot's `DamageTracker` owns what its next frames must draw: rectangles, a
-  full repaint as `Option<FullReason>`, and (ADR-0459 §4) the overlay rectangles. Its `plan` is a
-  read. A frame that begins takes what it will draw out of the tracker by move, as an
-  `OwedDamage` value, and carries it to its end: a commit consumes it; a fault, a refusal or an
-  unwind drops it, and its `Drop` gives it back to the tracker as `Full` with the frame's reason.
+- **Raster side:** the slot's `DamageTracker` owns what its next frames must draw: rectangles and
+  a full repaint as `Option<FullReason>`; ADR-0459 §4's overlay rectangles join them. Its `plan`
+  is a read. A frame that begins takes what it will draw out of the tracker by move, as an
+  `OwedDamage` value, and carries it to its end: the frame pays it once it is shown; a fault, a
+  refusal, an unwind or a present that never happened drops it, and its `Drop` gives it back to
+  the tracker as `Full` with the frame's reason (`Resync(RasterReset)` when the frame owed only
+  rectangles).
   A mark made while the frame runs (a "target went" event, ADR-0461 §4; an external texture
   registered, ADR-0463 §3; a fault answered late on wasm32) goes into the emptied tracker and is
   owed to the next frame untouched. `FrameProtocol::force_full_next_frame`, the in-flight mark and
@@ -185,31 +193,43 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
 
 ### Confirmation
 
-- A test that a full repaint marked while a frame runs is owed to the next frame after the
-  commit, that a faulted frame gives its `OwedDamage` back as `Full`, and that asking `plan`
-  twice changes nothing.
-- **Each row of §2**, by `FrameErrors::inject` in an executor test: the first faulted frame
-  settles `Retry`, is neither presented nor committed, and the next frame is full with a reset
-  painter; the second settles `Failed`; the third settles `DeviceLost` with the domain lost; a
-  shown frame between them resets the streak.
-- **Order:** an injected `OutOfMemory` followed by a `Validation` settles as `OutOfMemory`.
-- **Unwind:** a fault injected before a panic in the frame settles by the fault, and the panic is
-  the slot's held failure.
+- **Debt:** a full repaint marked while a frame runs is owed to the next frame
+  (`a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`); a begun frame that is not shown
+  and a faulted damage-off frame give their debt back
+  (`an_uncommitted_frame_gives_its_debt_back_in_full`,
+  `a_faulted_damage_off_frame_gives_damage_off_back`); `force_full_next_frame` is gone.
+- **Each row of §2:** the executor settles a run of refused frames `Retry`, `Failed`, then
+  `DeviceLost` with the device marked lost, and a shown frame ends the run
+  (`a_gpu_fault_streak_retries_then_fails_then_loses_the_device`, in the executor's suite and
+  over `FaultStreak` alone); every error that settles `DeviceLost` marks the device lost
+  (`status_of_device_lost_variants_mark_the_domain_lost`). A faulted window frame is neither
+  presented nor committed, its painter is let go and the next frame repaints in full
+  (`a_faulted_window_frame_is_neither_presented_nor_committed`,
+  `a_faulted_frame_drops_its_retained_candidate_and_spare`); an out-of-memory frame reclaims once
+  on the error and the unwind exits
+  (`an_out_of_memory_frame_reclaims_the_painters_caches_once_it_is_back_on_every_exit`), an upload
+  too (`an_upload_that_runs_out_of_memory_settles_as_out_of_memory`).
+- **Order:** an armed `OutOfMemory` followed by a `Validation` settles as `OutOfMemory`
+  (`the_first_fault_of_a_frame_names_its_cause`).
+- **Unwind:** a fault captured before a panic in the frame settles by the fault, and the panic is
+  the slot's held failure (`a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic`,
+  `a_frame_that_unwinds_after_a_fault_keeps_the_fault_for_its_owner`).
 - **Real wgpu:** a frame whose encoding wgpu refuses on the frame's thread (a copy out of bounds)
-  settles `Retry` with `Validation`; an upload refused on another thread during a frame is logged
-  and the frame settles `Presented`.
-- **Paths:** the same injection through an offscreen slot and through a headless capture returns
-  `Err(Error::Gpu { .. })`.
-- **Cost:** a counting test that runs warm frames through `HeadlessRenderer`'s frame path, which
-  opens the window, holds 0 allocations.
+  settles with `Validation`; a texture refused on another thread during a frame is logged and the
+  frame is presented (`a_refused_call_fails_the_frame_only_on_the_frames_thread`).
+- **Paths:** the window path above, an offscreen slot and a headless capture return
+  `Err(Error::Gpu { .. })` (`a_headless_capture_returns_the_frames_gpu_fault`).
+- **Cost:** a counting test opens and closes a frame's window on a warm device with 0
+  allocations (`warm_rect_gradient_text_record_allocates_nothing`, through
+  `testing::measure_frame_error_window`).
 - **Report:** a runtime test that a settlement carrying a `GpuFault` delivers
-  `FrameFailureKind::GpuFault`.
-- **Classification:** a table test over every `Error` variant asserts `status_of`;
-  `Recoverability` and `classify` are gone (`rg`).
-- **Debt:** a begun, uncommitted frame and a faulted frame leave the tracker owing
-  `Full(reason)`; `force_full_next_frame` is gone.
+  `FrameFailureKind::GpuFault` (`a_settlement_carrying_a_gpu_fault_delivers_gpu_fault`,
+  `an_inline_frame_the_gpu_refused_reports_its_fault`).
+- **Classification:** a table test over every `Error` variant asserts `status_of`
+  (`status_of_keeps_every_variants_classify_status`); `Recoverability` and `classify` are gone
+  (`rg`).
 - **wasm32:** a fault answer for a settled epoch runs §2 and wakes the slot; an answer for a
-  detached slot is dropped.
+  detached slot is dropped. Not built.
 
 ## Pros and cons of the options
 

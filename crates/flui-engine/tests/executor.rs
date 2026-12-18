@@ -1009,8 +1009,8 @@ fn trims_coalesce_to_the_strongest_level_and_apply_before_the_frame() {
 }
 
 /// Each answer of the backend settles the frame by its own verdict, a failed
-/// or unshown frame makes the next one repaint in full, and a lost surface
-/// mints the generation the owner restamps with. A frame that settles
+/// or unshown frame makes the next one repaint in full, and a lost surface or
+/// a rebuilt device mints the generation the owner restamps with. A frame that settles
 /// without a present tells the backend (`RasterBackend::frame_not_presented`).
 #[test]
 fn every_render_outcome_settles_its_frame() {
@@ -1050,7 +1050,7 @@ fn every_render_outcome_settles_its_frame() {
             answer: ScriptedAnswer::Fail(Error::DeviceLost),
             verdict: FrameStatus::DeviceLost,
             next_damage: RESET,
-            restamp: false,
+            restamp: true,
         },
         Case {
             answer: ScriptedAnswer::Fail(Error::SurfaceLost),
@@ -1062,7 +1062,7 @@ fn every_render_outcome_settles_its_frame() {
             answer: ScriptedAnswer::Fail(Error::GpuUnavailable),
             verdict: FrameStatus::DeviceLost,
             next_damage: RESET,
-            restamp: false,
+            restamp: true,
         },
         Case {
             answer: ScriptedAnswer::Fail(Error::SurfaceValidation),
@@ -1140,7 +1140,23 @@ fn every_render_outcome_settles_its_frame() {
             "a settled frame is no longer in flight, a panicking one too: {:?}",
             case.verdict
         );
-        let required = record.required_generation;
+        // A frame that settles `DeviceLost` marks the device lost, and the
+        // next turn rebuilds it, which re-attaches the slot under a new
+        // generation (ADR-0460 §2).
+        let required = if case.verdict == FrameStatus::DeviceLost {
+            assert_eq!(
+                rig.sender.device().health,
+                DeviceHealth::Rebuilding { attempts: 0 }
+            );
+            let _ = rig.executor.step();
+            assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+            rig.sender
+                .slot_status(at.slot)
+                .expect("the owner holds the slot")
+                .required_generation
+        } else {
+            record.required_generation
+        };
         assert_eq!(
             required != at.generation,
             case.restamp,
@@ -1172,6 +1188,154 @@ fn every_render_outcome_settles_its_frame() {
             case.verdict
         );
     }
+}
+
+/// The GPU's refusal of a frame's work, as `Error::Gpu` carries it.
+fn gpu_error(fault: flui_foundation::GpuFault) -> Error {
+    Error::Gpu {
+        fault,
+        message: format!("the device refused the frame ({fault})"),
+    }
+}
+
+/// Send `at` its frame `epoch`, answered by `answer` when given, turn the
+/// executor once and answer what the frame settled as.
+fn settle_one(
+    rig: &mut Rig,
+    at: Attached,
+    epoch: u64,
+    answer: Option<ScriptedAnswer>,
+) -> FrameOutcome {
+    if let Some(answer) = answer {
+        rig.backend.script_render(answer);
+    }
+    let _ = rig
+        .sender
+        .send(RasterCommand::Frame {
+            slot: at.slot,
+            snapshot: snapshot(at, epoch, partial(0.0, 0.0, 4.0, 4.0), scene()),
+        })
+        .expect("accepted");
+    let _ = rig.executor.step();
+    let mut settled = drain(&rig.sender, at.slot);
+    assert_eq!(settled.len(), 1, "frame {epoch} settles once");
+    settled.remove(0)
+}
+
+/// Each step of ADR-0460 §2's escalation, by the frame's place in the run of
+/// frames the GPU refused: the first settles `Retry` with its fault and the
+/// next frame repaints in full, the second settles `Failed`, the third
+/// `DeviceLost` with the device marked lost. A shown frame ends the run.
+///
+/// Red-check: reset the streak on no shown frame, or never, and the run
+/// after the shown frame starts at its second step or the third frame stays
+/// `Failed`; skip `lose_device` and the device is not marked lost.
+#[test]
+fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
+    use flui_engine::executor::RasterBackend;
+    use flui_foundation::GpuFault;
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let warm = settle_one(&mut rig, at, 1, None);
+    assert_eq!((warm.status, warm.fault), (FrameStatus::Presented, None));
+
+    let first = settle_one(
+        &mut rig,
+        at,
+        2,
+        Some(ScriptedAnswer::Fail(gpu_error(GpuFault::OutOfMemory))),
+    );
+    assert_eq!(
+        (first.status, first.fault),
+        (FrameStatus::Retry, Some(GpuFault::OutOfMemory))
+    );
+    let shown = settle_one(&mut rig, at, 3, None);
+    assert_eq!(shown.status, FrameStatus::Presented);
+    assert_eq!(
+        rig.backend.renders().last(),
+        Some(&(at.slot, RESET)),
+        "the frame after a refused one repaints in full"
+    );
+
+    let mut statuses = Vec::new();
+    for epoch in 4..7 {
+        let settled = settle_one(
+            &mut rig,
+            at,
+            epoch,
+            Some(ScriptedAnswer::Fail(gpu_error(GpuFault::Validation))),
+        );
+        assert_eq!(settled.fault, Some(GpuFault::Validation));
+        statuses.push(settled.status);
+    }
+    assert_eq!(
+        statuses,
+        [
+            FrameStatus::Retry,
+            FrameStatus::Failed,
+            FrameStatus::DeviceLost
+        ],
+        "a shown frame ended the first run"
+    );
+    assert!(
+        RasterBackend::is_device_lost(&rig.backend),
+        "the third refused frame marks the device lost"
+    );
+}
+
+/// An error that settles `DeviceLost` marks the device lost, whichever path
+/// it came back by, so the executor's loss handling rebuilds it.
+///
+/// Red-check: skip `lose_device` for a `DeviceLost` verdict and a frame that
+/// failed with `GpuProgress` or `GpuUnavailable` leaves the device standing.
+#[test]
+fn status_of_device_lost_variants_mark_the_domain_lost() {
+    use flui_engine::executor::RasterBackend;
+
+    for error in [
+        Error::GpuProgress {
+            source: wgpu::PollError::Timeout,
+        },
+        Error::GpuUnavailable,
+        Error::DeviceLost,
+    ] {
+        let mut rig = rig();
+        let at = attached(&mut rig, 1);
+        let _ = settle_one(&mut rig, at, 1, None);
+        let name = format!("{error:?}");
+        let settled = settle_one(&mut rig, at, 2, Some(ScriptedAnswer::Fail(error)));
+        assert_eq!(settled.status, FrameStatus::DeviceLost, "{name}");
+        assert!(RasterBackend::is_device_lost(&rig.backend), "{name}");
+    }
+}
+
+/// A frame that panics after its work raised a GPU fault settles by the
+/// fault, and the panic stays the slot's held failure.
+///
+/// Red-check: ignore `take_unwound_fault` after a contained panic and the
+/// frame settles with no fault.
+#[test]
+fn a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic() {
+    use flui_foundation::GpuFault;
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let _ = settle_one(&mut rig, at, 1, None);
+    let settled = settle_one(
+        &mut rig,
+        at,
+        2,
+        Some(ScriptedAnswer::PanicAfterFault(GpuFault::OutOfMemory)),
+    );
+    assert_eq!(
+        (settled.status, settled.fault),
+        (FrameStatus::Retry, Some(GpuFault::OutOfMemory))
+    );
+    let Some(SlotFailure::Panicked(payload)) = rig.sender.take_failure(at.slot) else {
+        panic!("the panic is the slot's held failure");
+    };
+    flui_foundation::panic::discard_payload(payload);
 }
 
 /// An attach the backend refuses or panics in leaves the slot `Refused`
@@ -1662,6 +1826,12 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
 
     fn is_device_lost(&self) -> bool {
         false
+    }
+
+    fn lose_device(&mut self) {}
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        None
     }
 
     fn request_device(
