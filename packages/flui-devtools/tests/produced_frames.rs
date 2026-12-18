@@ -504,6 +504,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     for (bytes, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
         counters.memory = counters.memory.with_holder(kind, bytes);
     }
+    counters.color_glyphs_unplaced = 99;
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -557,6 +558,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     for (value, key) in (1_u64..).zip(keys) {
         assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
     }
+    assert_eq!(args["color_glyphs_unplaced"].as_u64(), Some(99), "{args}");
     assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(25), "{args}");
     for (value, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
         let key = format!("memory_{}_bytes", kind.name());

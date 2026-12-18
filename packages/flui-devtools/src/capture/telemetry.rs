@@ -382,6 +382,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.ktx2_images_refused = value;
             }
+            "color_glyphs_unplaced" => {
+                self.has_raster = true;
+                self.raster.color_glyphs_unplaced = value;
+            }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
                 self.raster.glyph_atlas_occupancy_permille =

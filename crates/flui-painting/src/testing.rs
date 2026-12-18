@@ -21,8 +21,10 @@ mod font_file;
 #[cfg(feature = "decode")]
 mod gain_map_jpeg;
 
-pub use bitmap_font::sbix_strike_font;
-pub use colr_font::{colrv1_foreground_font, colrv1_gradient_font};
+pub use bitmap_font::{SbixStrike, sbix_strike_font, sbix_strikes_font};
+pub use colr_font::{
+    colrv1_foreground_font, colrv1_gradient_font, colrv1_large_font, colrv1_variable_font,
+};
 #[cfg(feature = "decode")]
 pub use gain_map_jpeg::{GainMapForm, gain_mapped_jpeg};
 

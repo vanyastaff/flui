@@ -144,6 +144,12 @@ pub struct RasterCounters {
     /// keeps, whichever slot of the context draws it: context-wide work since
     /// the previous report, counted as [`Self::pipeline_builds`] is.
     pub ktx2_images_refused: u64,
+    /// Colour glyphs drawn at rest whose device-size image the glyph atlas
+    /// could not place, each of which drew its distance-field route's image
+    /// instead (ADR-0471 §2); a glyph the atlas placed neither image of is
+    /// drawn nowhere and not counted. Context-wide work since the previous
+    /// report, counted as [`Self::pipeline_builds`] is.
+    pub color_glyphs_unplaced: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
     pub glyph_atlas_occupancy_permille: u16,
@@ -185,6 +191,9 @@ impl core::ops::AddAssign for RasterCounters {
         self.ktx2_images_refused = self
             .ktx2_images_refused
             .saturating_add(rhs.ktx2_images_refused);
+        self.color_glyphs_unplaced = self
+            .color_glyphs_unplaced
+            .saturating_add(rhs.color_glyphs_unplaced);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
             .max(rhs.glyph_atlas_occupancy_permille);

@@ -888,6 +888,31 @@ and a glyph run is a primitive family of the segment.
   (`a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`,
   `each_run_takes_the_route_its_transform_and_size_give_it`). A field glyph whose quad misses the
   scissor records no instance (`a_field_glyph_outside_the_scissor_records_no_instance`).
+- **A resting colour glyph draws at its device size**
+  ([ADR-0471](../../docs/adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
+  §2). On a field-route run under a grid with agreeing scales (at rest, or moving by a
+  translation the grid carries), the recorder places the run as the grid would and asks the face
+  (`FontRegistry::is_color_glyph`) before any key: a colour glyph up to `COLOR_MAX_DEVICE_SIZE`
+  (256 px) is rasterised at its device size on the colour page, a larger one is its 256 px image
+  scaled about its pen, and one whose image there is wider than the `COLR` compositor draws is
+  the largest size that fits, magnified, never its outline as a mask. It is culled before it is
+  rasterised by the box `FontRasterizer::color_image` says the image lies in. One the atlas
+  cannot place draws its 48 px field image and, once that is recorded, is counted in
+  `RasterCounters::color_glyphs_unplaced` (`a_resting_colour_glyph_draws_at_its_device_size`,
+  `an_oversized_colour_glyph_draws_the_largest_image_that_fits`,
+  `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`,
+  `an_unplaced_colour_glyph_draws_its_field_image`,
+  `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`).
+- **Coverage is corrected for the blend in sRGB encoding** (ADR-0471 §1). The atlas uploads
+  Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
+  8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)
+  picks the row from the clamped luma of the instance's encoded colour and corrects a mask's and
+  a distance field's coverage in both glyph pipelines
+  (`text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `coverage_table_matches_skia_at_sampled_points`). A colour glyph's texels and a shadow's
+  silhouette, whose `GlyphPage` (`record/instancing.rs`) marks its coverage uncorrected, are not
+  corrected (`a_text_shadow_silhouette_is_not_corrected`,
+  `a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow`).
 - **Text shadows** (`DrawOp::ParagraphShadow`, ADR-0309 §3) draw with `GlyphInk::Silhouette`,
   so a colour glyph casts its coverage. A blurred shadow opens an image-filter layer around its
   glyphs (`FramePainter::draw_paragraph_shadow`), its device sigma clamped to

@@ -1,6 +1,9 @@
 // Compact 60-byte axis-aligned glyph shader for painter's-order early-Z
 // pass 2: no affine matrix multiply, hardware early-Z depth test
 // (`LessEqual`); its clip slot and scissor ride in the instance (ADR-0427 §3).
+// The page lane reads as in `glyph_instanced.wgsl`: two low bits of kind and
+// bit 2 for a silhouette's uncorrected coverage, and mask and MSDF coverage
+// go through the same `glyph_coverage` (ADR-0471 §1).
 
 // The distance range, in texels, every MSDF slot is generated with:
 // `GlyphContent::MSDF_PX_RANGE` (`msdf_px_range_matches_the_atlas`).
@@ -58,7 +61,11 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.position = vec4<f32>(clip_x, clip_y, instance.atlas_z.w, 1.0);
 
     let page = u32(instance.atlas_z.z);
-    let page_size = select(textureDimensions(color_page), textureDimensions(mask_page), page == 0u);
+    let page_size = select(
+        textureDimensions(color_page),
+        textureDimensions(mask_page),
+        (page & 3u) == 0u,
+    );
     out.uv = (instance.atlas_z.xy + world_pos - instance.dst_rect.xy) / vec2<f32>(page_size);
     out.world_pos = world_pos;
     out.clip_id = instance.clip_id;
@@ -98,19 +105,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv_fwidth = fwidth(in.uv);
     // The clip takes derivatives too: resolved before the branch on the page.
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
-    if (in.page == 0u) {
-        let coverage = textureSampleLevel(mask_page, atlas_sampler, in.uv, 0.0).r;
+    let kind = in.page & 3u;
+    let corrected = (in.page & 4u) == 0u;
+    if (kind == 0u) {
+        var coverage = textureSampleLevel(mask_page, atlas_sampler, in.uv, 0.0).r;
+        if (corrected) {
+            coverage = glyph_coverage(coverage, in.color.rgb);
+        }
         return vec4<f32>(in.color.rgb, in.color.a * coverage * clip_alpha);
-    } else if (in.page == 1u) {
+    } else if (kind == 1u) {
         let texel = sampleColorGlyph(in.uv);
         return vec4<f32>(texel.rgb, texel.a * in.color.a * clip_alpha);
-    } else if (in.page == 3u) {
+    } else if (kind == 3u) {
         let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);
         let sd = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
         let unit_range = vec2<f32>(MSDF_PX_RANGE) / vec2<f32>(textureDimensions(color_page));
         let screen_tex_size = vec2<f32>(1.0) / max(uv_fwidth, vec2<f32>(1e-6));
         let screen_px_range = max(0.5 * dot(unit_range, screen_tex_size), 1.0);
-        let coverage = clamp(sd * screen_px_range + 0.5, 0.0, 1.0);
+        var coverage = clamp(sd * screen_px_range + 0.5, 0.0, 1.0);
+        if (corrected) {
+            coverage = glyph_coverage(coverage, in.color.rgb);
+        }
         return vec4<f32>(in.color.rgb, in.color.a * coverage * clip_alpha);
     } else {
         let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);

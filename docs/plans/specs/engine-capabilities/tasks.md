@@ -49,7 +49,7 @@
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
-| T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
+| T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), принят | сделана (`resources::glyph_coverage::tests`, `painter::tests::glyph_coverage`, `painter::tests::colour_glyph_route`, `tests::colour_glyph_readback`, `text_zoom_readback` с эмодзи; строка паритета `text-weight-against-the-platforms-text`; золотые кадры текста ниже) | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
@@ -115,7 +115,7 @@
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
 | 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T30 и T41 не начаты | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
-| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: записи предложены; T21 закрыта записью (LCD нет) | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
+| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
 | 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись предложена | REPLACE (путь приложения) | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md) |
 | 24 | 3D внутри 2D-кадра | нет | M55 | T44 | E: запись предложена | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
@@ -1036,12 +1036,40 @@
     страницу и вытесняют видимые → комментарий у растра цветного глифа в
     `record/batches/text.rs`;
   - глиф, который атлас не разместил, рисует образ поля 48 px и считается, а не пропадает →
-    `an_unplaced_colour_glyph_draws_its_field_image`;
+    `an_unplaced_colour_glyph_draws_its_field_image`; глиф, чей образ поля тоже не размещён, не
+    считается → `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`;
+  - рамка отсечения до растра есть рамка самого растра: страйк по размеру, точка вариации,
+    синтетический наклон → `a_color_image_lies_where_its_raster_lies`,
+    `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`;
+  - образ `COLR` шире 512 px растеризатор рисует контуром как маску в цвете текста; цветной глиф
+    маской не рисуется → `an_oversized_colour_glyph_draws_the_largest_image_that_fits`;
   - тест масштаба ADR-0430 со строкой с эмодзи держится: в движении ключ не меняется →
     `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`;
   - золотые кадры текста перегенерируются один раз в PR кода §1, и тело PR называет каждый.
-- **Проверка:** тесты раздела подтверждения ADR-0471; строка паритета: вес текста на Apple
-  против Core Text (нужна ли другая таблица).
+- **Проверка:** сделано. `coverage_table_matches_skia_at_sampled_points`,
+  `coverage_table_is_identity_at_its_ends`, `extended_text_colour_clamps_its_luminance`,
+  `coverage_between_entries_reads_between_them` (`resources/glyph_coverage.rs`);
+  `text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `a_text_shadow_silhouette_is_not_corrected`,
+  `a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow`
+  (`painter/tests/glyph_coverage.rs`); `a_compact_glyph_is_axis_aligned_and_keeps_no_edge_bias`,
+  `a_glyph_page_reads_back_from_its_lane` (`replay/flush/early_z.rs`);
+  `a_resting_colour_glyph_draws_at_its_device_size`,
+  `an_oversized_colour_glyph_draws_the_largest_image_that_fits`,
+  `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`,
+  `a_resting_colour_glyph_outside_the_scissor_is_not_rasterized`,
+  `an_unplaced_count_outlives_the_atlas_a_font_source_replaces`
+  (`painter/tests/colour_glyph_route.rs`); `an_unplaced_colour_glyph_draws_its_field_image`,
+  `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`
+  (`tests/colour_glyph_readback.rs`); `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`
+  со строкой, которую кончает глиф `COLRv1`; `the_face_names_its_color_glyphs`,
+  `a_color_image_lies_where_its_raster_lies` (flui-painting). Комментарий об отсечении до растра
+  стоит в `resting_color_glyph` (`record/batches/text.rs`). Строка паритета `text-weight-against-the-platforms-text`
+  (`crates/flui-native/platform-parity.toml`) держит сравнение с Core Text и другими хостами.
+  Золотые кадры, взятые один раз из `readback-frames` прогона CI на lavapipe: `text_msdf`,
+  `text_colrv1`, `paths_strokes_and_dashes` (`crates/flui-engine/tests/goldens/`) и
+  `facade_card` (`tests/goldens/`). Прежние смешивали непоправленное покрытие в кодировке sRGB,
+  а большой глиф `COLRv1` в `text_colrv1` был увеличенным образом 48 px.
 
 ### T21. LCD-сглаживание текста
 
@@ -1876,7 +1904,7 @@
     `owner_delivery.rs`, `text_frame.rs`, иконка в `flui-widgets/tests/text.rs`), сверяют его с
     `GlyphKey::rounded_size` размера прогона.
   Записи: состав ключа (шаг размера, передний план) в ADR-0416 §5 и ADR-0305; правило переднего
-  плана и выборка штриха в ADR-0413 §2; рост атласа в ADR-0067 и ADR-0122. Предложенная ADR-0471
+  плана и выборка штриха в ADR-0413 §2; рост атласа в ADR-0067 и ADR-0122. Принятая ADR-0471
   §2 ссылается на ADR-0413 §2. Каждый тест падает, когда строка его пункта возвращена к прежней.
 
 ### T44. 3D в 2D-кадре: удержанная сцена, точное составление

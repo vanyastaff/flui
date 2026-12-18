@@ -46,6 +46,7 @@ fn counters(base: u64) -> RasterCounters {
         .clip_masks(base + 18);
     counters.ktx2_levels_decoded = base + 19;
     counters.ktx2_images_refused = base + 20;
+    counters.color_glyphs_unplaced = base + 21;
     counters
 }
 
@@ -77,6 +78,7 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
         .clip_masks(118 + 18);
     expected.ktx2_levels_decoded = 119 + 19;
     expected.ktx2_images_refused = 120 + 20;
+    expected.color_glyphs_unplaced = 121 + 21;
     assert_eq!(sum, expected);
 
     // The level is the higher of the two whichever side holds it.
@@ -109,6 +111,7 @@ fn a_sum_saturates_every_count() {
     full.pipeline_builds = u32::MAX;
     full.ktx2_levels_decoded = u64::MAX;
     full.ktx2_images_refused = u64::MAX;
+    full.color_glyphs_unplaced = u64::MAX;
     full.inbox_wait_us = u64::MAX;
     full.raster_cpu_us = u64::MAX;
     full.gpu = GpuWork::default()
@@ -129,6 +132,7 @@ fn a_sum_saturates_every_count() {
     assert_eq!(sum.pipeline_builds, u32::MAX);
     assert_eq!(sum.ktx2_levels_decoded, u64::MAX);
     assert_eq!(sum.ktx2_images_refused, u64::MAX);
+    assert_eq!(sum.color_glyphs_unplaced, u64::MAX);
     assert_eq!(sum.inbox_wait_us, u64::MAX);
     assert_eq!(sum.raster_cpu_us, u64::MAX);
     assert_eq!(sum.gpu, full.gpu);

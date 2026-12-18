@@ -289,6 +289,13 @@ impl GpuReplay {
         self.early_z.compact_shapes_drawn()
     }
 
+    /// Whether an early-Z pass drew a glyph through the compact glyph shader
+    /// ([`flush::early_z::EarlyZState::compact_glyphs_drawn`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compact_glyphs_drawn(&self) -> bool {
+        self.early_z.compact_glyphs_drawn()
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.early_z.retained_scratch_capacity()

@@ -518,6 +518,7 @@ mod tests {
                 .clip_masks(base + 18);
             counters.ktx2_levels_decoded = base + 19;
             counters.ktx2_images_refused = base + 20;
+            counters.color_glyphs_unplaced = base + 21;
             counters
         };
 
@@ -566,6 +567,7 @@ mod tests {
             .clip_masks(118 + 18);
         expected.ktx2_levels_decoded = 119 + 19;
         expected.ktx2_images_refused = 120 + 20;
+        expected.color_glyphs_unplaced = 121 + 21;
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 

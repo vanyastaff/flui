@@ -88,6 +88,9 @@ pub(super) struct Face {
     /// Whether a glyph's `COLR` paint reads the foreground, per glyph asked
     /// about: at most one entry per glyph id of the face.
     paints_foreground: FxHashMap<u16, bool>,
+    /// Whether a glyph draws as a colour image, per glyph asked about: at
+    /// most one entry per glyph id of the face.
+    color_glyphs: FxHashMap<u16, bool>,
 }
 
 impl Face {
@@ -200,6 +203,7 @@ impl FontRegistry {
                 has_colr,
                 has_bitmaps,
                 paints_foreground: FxHashMap::default(),
+                color_glyphs: FxHashMap::default(),
             },
         );
         Ok(())
@@ -273,6 +277,31 @@ impl FontRegistry {
         } else {
             key
         }
+    }
+
+    /// Whether `face` draws glyph `glyph_id` as a colour image: it has a
+    /// `COLR` paint, or an embedded colour bitmap. `false` for a glyph drawn
+    /// from its outline and for a face this registry does not hold. Read from
+    /// the face's tables once per glyph and kept with the face, so a renderer
+    /// routes a colour glyph before it asks for any key of it; where the
+    /// image of one key lies is
+    /// [`FontRasterizer::color_image`](super::FontRasterizer::color_image).
+    #[must_use]
+    pub fn is_color_glyph(&mut self, face: FaceKey, glyph_id: u16) -> bool {
+        let Some(face) = self.faces.get_mut(&face) else {
+            return false;
+        };
+        if !face.has_colr && !face.has_bitmaps {
+            return false;
+        }
+        if let Some(known) = face.color_glyphs.get(&glyph_id) {
+            return *known;
+        }
+        let found = face.font_ref().is_some_and(|font| {
+            super::color_glyph::is_color_glyph(&font, glyph_id, face.has_colr, face.has_bitmaps)
+        });
+        face.color_glyphs.insert(glyph_id, found);
+        found
     }
 
     /// Whether `face` is registered.

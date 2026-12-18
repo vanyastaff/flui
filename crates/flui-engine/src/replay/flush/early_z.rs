@@ -26,7 +26,9 @@ use crate::{
     pixel_space::TexelRect,
     record::{
         command_ir::spans_within,
-        instancing::{CircleInstance, RectInstance, pack_texel_scissor},
+        instancing::{
+            CircleInstance, GlyphInstance, GlyphPageKind, RectInstance, pack_texel_scissor,
+        },
     },
     resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
@@ -222,6 +224,13 @@ impl EarlyZState {
         )
     }
 
+    /// Whether an early-Z pass drew a glyph through the compact glyph shader
+    /// (`glyph_compact_z.wgsl`): the pass keeps its arena's capacity.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn compact_glyphs_drawn(&self) -> bool {
+        self.glyphs.capacity() > 0
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.opaque_rects.capacity()
@@ -263,6 +272,19 @@ fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.shape_flags == 0
+}
+
+/// Whether the compact glyph shader draws `glyph`: an axis-aligned quad, and
+/// no distance field with an edge bias (a silhouette's included), since the
+/// compact instance carries its depth in the bias's lane.
+fn is_compact_glyph(glyph: &GlyphInstance) -> bool {
+    glyph.transform == [1.0, 0.0, 0.0, 1.0]
+        && glyph.origin[0] == 0.0
+        && glyph.origin[1] == 0.0
+        && (glyph.atlas[3] == 0.0
+            || glyph
+                .page()
+                .is_some_and(|page| page.kind() != GlyphPageKind::Msdf))
 }
 
 fn is_compact_circle(inst: &CircleInstance) -> bool {
@@ -569,15 +591,7 @@ impl super::GpuReplay {
         let Some(pass_texels) = scissor_texels(pass_scissor, (vp_w, vp_h), origin) else {
             return Ok(false);
         };
-        // A compact glyph assumes an axis-aligned glyph, and an MSDF glyph with
-        // no edge bias (`atlas[3] == 0.0` when `page == 3`): the compact
-        // instance carries its depth in that lane.
-        if !segment.glyph_batch.instances.iter().all(|g| {
-            g.transform == [1.0, 0.0, 0.0, 1.0]
-                && g.origin[0] == 0.0
-                && g.origin[1] == 0.0
-                && (g.atlas[2] != 3.0 || g.atlas[3] == 0.0)
-        }) {
+        if !segment.glyph_batch.instances.iter().all(is_compact_glyph) {
             return Ok(false);
         }
 
@@ -1028,6 +1042,83 @@ impl MemoryHolder for EarlyZState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::instancing::GlyphPage;
+
+    /// An axis-aligned glyph is drawn compact on every page, a silhouette
+    /// included, except a distance field with an edge bias, whose bias lane
+    /// the compact instance takes for its depth: a silhouette's as well as a
+    /// glyph's. The route keeps a biased field glyph off the identity
+    /// transform today; this holds the rule for the quad itself.
+    #[test]
+    fn a_compact_glyph_is_axis_aligned_and_keeps_no_edge_bias() {
+        let rect = [0.0, 0.0, 8.0, 8.0];
+        let white = [1.0; 4];
+        let mask =
+            GlyphInstance::with_rgba(rect, [0, 0], GlyphPage::new(GlyphPageKind::Mask), white);
+        let color =
+            GlyphInstance::with_rgba(rect, [0, 0], GlyphPage::new(GlyphPageKind::Color), white);
+        let field = GlyphInstance::with_msdf(rect, [0, 0], 0.0, white);
+        let biased = GlyphInstance::with_msdf(rect, [0, 0], 0.25, white);
+        // (row, instance, drawn compact)
+        let rows = [
+            ("a mask", mask, true),
+            ("a mask's silhouette", mask.silhouette(), true),
+            ("a colour image's silhouette", color.silhouette(), true),
+            ("a field without bias", field, true),
+            (
+                "a field's silhouette without bias",
+                field.silhouette(),
+                true,
+            ),
+            ("a field with bias", biased, false),
+            ("a biased field's silhouette", biased.silhouette(), false),
+            (
+                "a mapped mask",
+                mask.with_affine([1.0, 0.0, 0.0, 1.0], [2.0, 0.0]),
+                false,
+            ),
+        ];
+        let failed: Vec<&str> = rows
+            .iter()
+            .filter(|(_, glyph, want)| is_compact_glyph(glyph) != *want)
+            .map(|(row, ..)| *row)
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// A page survives its lane, and a silhouette's silhouette is itself:
+    /// the uncorrected bit is set, never added again.
+    #[test]
+    fn a_glyph_page_reads_back_from_its_lane() {
+        for kind in [
+            GlyphPageKind::Mask,
+            GlyphPageKind::Color,
+            GlyphPageKind::ColorSilhouette,
+            GlyphPageKind::Msdf,
+        ] {
+            let page = GlyphPage::new(kind);
+            for page in [page, page.silhouette(), page.silhouette().silhouette()] {
+                assert_eq!(GlyphPage::from_lane(page.lane()), Some(page), "{page:?}");
+            }
+            assert_eq!(
+                page.silhouette().silhouette(),
+                page.silhouette(),
+                "{kind:?}"
+            );
+        }
+        // The values the glyph shaders decode: kind in bits 0 and 1, bit 2
+        // for coverage drawn uncorrected.
+        let lanes = [
+            GlyphPage::new(GlyphPageKind::Mask).lane(),
+            GlyphPage::new(GlyphPageKind::Color).lane(),
+            GlyphPage::new(GlyphPageKind::Color).silhouette().lane(),
+            GlyphPage::new(GlyphPageKind::Msdf).lane(),
+            GlyphPage::new(GlyphPageKind::Mask).silhouette().lane(),
+            GlyphPage::new(GlyphPageKind::Msdf).silhouette().lane(),
+        ];
+        assert_eq!(lanes, [0.0, 1.0, 2.0, 3.0, 4.0, 7.0]);
+        assert_eq!(GlyphPage::from_lane(5.0), None);
+    }
 
     fn brute_force_order(items: &[(u8, [f32; 4])]) -> Option<([u8; FAMILY_COUNT], usize)> {
         let mut rank = [None; FAMILY_COUNT];
