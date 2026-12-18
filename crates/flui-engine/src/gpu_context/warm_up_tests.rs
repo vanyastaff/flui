@@ -163,7 +163,17 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in PORTER_DUFF_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
-        canvas.draw_vertices(triangle(), None, None, vec![0, 1, 2], &fill);
+        canvas.draw_vertices(
+            flui_painting::VertexMesh::new(
+                flui_painting::paint::VertexMode::Triangles,
+                triangle(),
+                None,
+                None,
+                vec![0, 1, 2],
+            ),
+            flui_painting::paint::VertexBlendMode::Modulate,
+            &fill,
+        );
         canvas.draw_path(&path, &fill);
         canvas.draw_rect(Rect::from_xywh(0.25, 0.25, 12.5, 12.5), &fill);
         for gradient in gradients() {
@@ -199,10 +209,14 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         );
         canvas.draw_path(&path, &fill.clone().with_shader(shader()));
         canvas.draw_vertices(
-            triangle(),
-            None,
-            Some(triangle()),
-            vec![0, 1, 2],
+            flui_painting::VertexMesh::new(
+                flui_painting::paint::VertexMode::Triangles,
+                triangle(),
+                Some(vec![Color::WHITE; 3]),
+                Some(triangle()),
+                vec![0, 1, 2],
+            ),
+            flui_painting::paint::VertexBlendMode::Modulate,
             &fill.clone().with_shader(shader()),
         );
     }
@@ -333,7 +347,7 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
 const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 115;
+const DEFERRED_PIPELINES: u32 = 121;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
 /// source: the 21 gradient pipelines of the seven replacing and masking

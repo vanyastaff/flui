@@ -561,18 +561,22 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             "vertices",
             Box::new(move |c| {
                 c.draw_vertices(
-                    vec![
-                        Point::new(0.0, 0.0),
-                        Point::new(4.0, 0.0),
-                        Point::new(0.0, 4.0),
-                    ],
-                    None,
-                    Some(vec![
-                        Point::new(0.0, 0.0),
-                        Point::new(NAN, 0.0),
-                        Point::new(0.0, 1.0),
-                    ]),
-                    vec![0, 1, 2],
+                    flui_painting::VertexMesh::new(
+                        flui_painting::paint::VertexMode::Triangles,
+                        vec![
+                            Point::new(0.0, 0.0),
+                            Point::new(4.0, 0.0),
+                            Point::new(0.0, 4.0),
+                        ],
+                        None,
+                        Some(vec![
+                            Point::new(0.0, 0.0),
+                            Point::new(NAN, 0.0),
+                            Point::new(0.0, 1.0),
+                        ]),
+                        vec![0, 1, 2],
+                    ),
+                    flui_painting::paint::VertexBlendMode::Modulate,
                     &fill(),
                 );
             }),
@@ -2091,6 +2095,54 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
     assert!(
         paints <= 4,
         "take_recording shrinks paint pool room to {paints}"
+    );
+}
+
+/// The vertex blend mode and the vertex mode each reach a vertex draw's fingerprint:
+/// two draws of one mesh that differ in either draw differently.
+///
+/// Red-check: drop `self.tag(blend_mode)` from the `DrawOp::Vertices` arm of
+/// `fingerprint.rs`, or `self.tag(&mesh.mode)` from its payload arm, and the
+/// fingerprints match.
+#[test]
+fn two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints() {
+    use flui_painting::VertexMesh;
+    use flui_painting::paint::{VertexBlendMode, VertexMode};
+
+    let record = |mode: VertexMode, blend: VertexBlendMode| {
+        let mut canvas = Canvas::new();
+        canvas.draw_vertices(
+            VertexMesh::new(
+                mode,
+                vec![
+                    Point::new(0.0, 0.0),
+                    Point::new(10.0, 0.0),
+                    Point::new(0.0, 10.0),
+                    Point::new(10.0, 10.0),
+                ],
+                Some(vec![Color::RED; 4]),
+                None,
+                vec![0, 1, 2, 3],
+            ),
+            blend,
+            &Paint::fill(Color::WHITE),
+        );
+        canvas.finish().fingerprint()
+    };
+    let modulate = record(VertexMode::TriangleStrip, VertexBlendMode::Modulate);
+    assert_eq!(
+        modulate,
+        record(VertexMode::TriangleStrip, VertexBlendMode::Modulate)
+    );
+    assert_ne!(
+        modulate,
+        record(VertexMode::TriangleStrip, VertexBlendMode::SrcOver),
+        "the vertex blend mode reaches the fingerprint"
+    );
+    assert_ne!(
+        modulate,
+        record(VertexMode::TriangleFan, VertexBlendMode::Modulate),
+        "the vertex mode reaches the fingerprint"
     );
 }
 

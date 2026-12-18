@@ -29,6 +29,47 @@ pub(crate) struct ImageShaderUniforms {
 
 const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 160);
 
+/// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`, packed by
+/// [`Self::bits`] into the `FLAG_*` bits and the `VERTEX_BLEND_SHIFT` field the
+/// shader declares (`image_shader_flags_are_the_shaders`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImageShaderFlags {
+    /// The mip chain is read (`FLAG_MIP_LOD`).
+    pub(crate) mip_lod: bool,
+    /// The image has a texture of its own, not an atlas rectangle
+    /// (`FLAG_STANDALONE`).
+    pub(crate) standalone: bool,
+    /// A mesh's triangles are the coverage (`FLAG_MESH`).
+    pub(crate) mesh: bool,
+    /// `FilterQuality::High`: the cubic where the draw magnifies
+    /// (`FLAG_BICUBIC`).
+    pub(crate) bicubic: bool,
+    /// The `blend_mode_number` vertex colours combine with the sample by
+    /// (`FLAG_VERTEX_COLORS`, the number in bits 8 to 15).
+    pub(crate) vertex_blend: Option<u32>,
+}
+
+impl ImageShaderFlags {
+    const MIP_LOD: u32 = 1;
+    const STANDALONE: u32 = 2;
+    const MESH: u32 = 4;
+    const VERTEX_COLORS: u32 = 8;
+    const BICUBIC: u32 = 16;
+    const VERTEX_BLEND_SHIFT: u32 = 8;
+
+    /// The packed bits.
+    pub(crate) fn bits(self) -> u32 {
+        let flag = |set: bool, bit: u32| if set { bit } else { 0 };
+        flag(self.mip_lod, Self::MIP_LOD)
+            | flag(self.standalone, Self::STANDALONE)
+            | flag(self.mesh, Self::MESH)
+            | flag(self.bicubic, Self::BICUBIC)
+            | self.vertex_blend.map_or(0, |number| {
+                Self::VERTEX_COLORS | (number << Self::VERTEX_BLEND_SHIFT)
+            })
+    }
+}
+
 const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
 
 /// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4208 bytes).
@@ -54,6 +95,81 @@ const MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
     shader_location: 0,
 }];
 
+/// A [`crate::record::command_ir::TexturedMeshVertex`]: its unit position, the
+/// point the image is sampled at and its colour.
+const TEXTURED_MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] =
+    &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
+
+/// What a shader fill's pipeline draws: the rounded box of the op's bounds, a
+/// mesh of positions, or a textured mesh, whose vertex entry and buffer
+/// layout differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ShaderGeometryKind {
+    /// Six vertices of the bounds, no buffer (`vs_main`).
+    Quad,
+    /// Positions in the bounds (`vs_mesh`).
+    Mesh,
+    /// Positions, sample points and colours (`vs_textured_mesh`); only the
+    /// image shader has the entry.
+    TexturedMesh,
+}
+
+/// What a fragment program's pipeline draws: a program has no textured-mesh
+/// entry, so a textured mesh samples an image shader only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ProgramGeometry {
+    /// Six vertices of the bounds (`vs_main`).
+    Quad,
+    /// Positions in the bounds (`vs_mesh`).
+    Mesh,
+}
+
+impl ProgramGeometry {
+    const fn kind(self) -> ShaderGeometryKind {
+        match self {
+            Self::Quad => ShaderGeometryKind::Quad,
+            Self::Mesh => ShaderGeometryKind::Mesh,
+        }
+    }
+}
+
+impl ShaderGeometryKind {
+    /// The geometry a fragment program draws this as: `None` for a textured
+    /// mesh, which no program reads.
+    pub(crate) const fn program(self) -> Option<ProgramGeometry> {
+        match self {
+            Self::Quad => Some(ProgramGeometry::Quad),
+            Self::Mesh => Some(ProgramGeometry::Mesh),
+            Self::TexturedMesh => None,
+        }
+    }
+
+    const fn entry_point(self) -> &'static str {
+        match self {
+            Self::Quad => "vs_main",
+            Self::Mesh => "vs_mesh",
+            Self::TexturedMesh => "vs_textured_mesh",
+        }
+    }
+
+    const fn vertex_buffer(self) -> Option<wgpu::VertexBufferLayout<'static>> {
+        match self {
+            Self::Quad => None,
+            Self::Mesh => Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: MESH_VERTEX_ATTRS,
+            }),
+            Self::TexturedMesh => Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::record::command_ir::TexturedMeshVertex>()
+                    as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: TEXTURED_MESH_VERTEX_ATTRS,
+            }),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CachedFragmentPipeline {
     pipeline: wgpu::RenderPipeline,
@@ -67,13 +183,15 @@ pub(crate) struct FragmentProgramPipelines {
     pub(crate) image_shader_layout: wgpu::BindGroupLayout,
     image_shader_pipe_layout: wgpu::PipelineLayout,
     image_shader_module: wgpu::ShaderModule,
-    image_shader_pipelines: FxHashMap<(BlendMode, bool), wgpu::RenderPipeline>,
-    pub(crate) linear_sampler: wgpu::Sampler,
-    pub(crate) nearest_sampler: wgpu::Sampler,
+    image_shader_pipelines: FxHashMap<(BlendMode, ShaderGeometryKind), wgpu::RenderPipeline>,
+    /// The sampler of a filtered image shader: [`super::samplers::TRILINEAR_IMAGE`],
+    /// trilinear with anisotropy, as an image draw's.
+    pub(crate) image_sampler: super::samplers::ReplaySampler,
+    pub(crate) nearest_sampler: super::samplers::ReplaySampler,
 
     pub(crate) host_layout: wgpu::BindGroupLayout,
     host_pipe_layout: wgpu::PipelineLayout,
-    fragment_pipelines: FxHashMap<(u64, BlendMode, bool), CachedFragmentPipeline>,
+    fragment_pipelines: FxHashMap<(u64, BlendMode, ProgramGeometry), CachedFragmentPipeline>,
     access_serial: u64,
 }
 
@@ -152,31 +270,15 @@ impl FragmentProgramPipelines {
                 &image_shader_module,
                 surface_format,
                 mode,
-                false,
+                ShaderGeometryKind::Quad,
             );
-            image_shader_pipelines.insert((mode, false), pipe);
+            image_shader_pipelines.insert((mode, ShaderGeometryKind::Quad), pipe);
         }
 
-        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("FLUI ImageShader Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("FLUI ImageShader Nearest Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let image_sampler =
+            super::samplers::ReplaySampler::new(device, &super::samplers::TRILINEAR_IMAGE);
+        let nearest_sampler =
+            super::samplers::ReplaySampler::new(device, &super::samplers::NEAREST);
 
         let host_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI FragmentProgram Bind Group Layout"),
@@ -210,7 +312,7 @@ impl FragmentProgramPipelines {
             image_shader_pipe_layout,
             image_shader_module,
             image_shader_pipelines,
-            linear_sampler,
+            image_sampler,
             nearest_sampler,
             host_layout,
             host_pipe_layout,
@@ -226,20 +328,16 @@ impl FragmentProgramPipelines {
         module: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         mode: BlendMode,
-        is_mesh: bool,
+        geometry: ShaderGeometryKind,
     ) -> wgpu::RenderPipeline {
-        let mesh_buffer_layout = [Some(wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: MESH_VERTEX_ATTRS,
-        })];
+        let buffers = [geometry.vertex_buffer()];
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
-                entry_point: Some(if is_mesh { "vs_mesh" } else { "vs_main" }),
-                buffers: if is_mesh { &mesh_buffer_layout } else { &[] },
+                entry_point: Some(geometry.entry_point()),
+                buffers: if buffers[0].is_some() { &buffers } else { &[] },
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -271,13 +369,13 @@ impl FragmentProgramPipelines {
         &mut self,
         gpu: PipelineDevice<'_>,
         mode: BlendMode,
-        is_mesh: bool,
+        geometry: ShaderGeometryKind,
     ) -> &wgpu::RenderPipeline {
         let format = self.surface_format;
         let layout = &self.image_shader_pipe_layout;
         let module = &self.image_shader_module;
         self.image_shader_pipelines
-            .entry((mode, is_mesh))
+            .entry((mode, geometry))
             .or_insert_with(|| {
                 Self::build_pipeline(
                     gpu,
@@ -286,12 +384,13 @@ impl FragmentProgramPipelines {
                     module,
                     format,
                     mode,
-                    is_mesh,
+                    geometry,
                 )
             })
     }
 
-    /// Validate `program` with `naga` and ensure its `RenderPipeline` for `(mode, is_mesh)`.
+    /// Validate `program` with `naga` and ensure its `RenderPipeline` for
+    /// `(mode, geometry)`.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -305,11 +404,11 @@ impl FragmentProgramPipelines {
         gpu: PipelineDevice<'_>,
         program: &FragmentProgram,
         mode: BlendMode,
-        is_mesh: bool,
+        geometry: ProgramGeometry,
     ) -> Result<&wgpu::RenderPipeline> {
         self.access_serial = self.access_serial.saturating_add(1);
         let serial = self.access_serial;
-        let key = (program.id().get(), mode, is_mesh);
+        let key = (program.id().get(), mode, geometry);
 
         if !self.fragment_pipelines.contains_key(&key) {
             let full_wgsl = format!(
@@ -342,7 +441,7 @@ impl FragmentProgramPipelines {
                 &shader,
                 self.surface_format,
                 mode,
-                is_mesh,
+                geometry.kind(),
             );
             self.fragment_pipelines.insert(
                 key,
@@ -386,7 +485,7 @@ impl FragmentProgramPipelines {
             image_shader_layout: _,
             image_shader_pipe_layout: _,
             image_shader_module: _,
-            linear_sampler: _,
+            image_sampler: _,
             nearest_sampler: _,
             host_layout: _,
             host_pipe_layout: _,
@@ -499,8 +598,61 @@ mod tests {
 
     use flui_painting::paint::{BlendMode, FragmentProgram};
 
-    use super::{FragmentProgramPipelines, MAX_FRAGMENT_PIPELINES};
+    use super::{
+        FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES, ProgramGeometry,
+    };
     use crate::pipelines::{PipelineDevice, set::PipelineSet};
+
+    /// The value of `const name: u32 = <value>u;` in `source`.
+    fn wgsl_u32_const(source: &str, name: &str) -> u32 {
+        let declaration = format!("const {name}: u32 = ");
+        source
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(declaration.as_str()))
+            .and_then(|value| {
+                value
+                    .trim_end_matches(';')
+                    .trim_end_matches('u')
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("the shader declares {name}"))
+    }
+
+    /// Each bit [`ImageShaderFlags::bits`] packs is the one `image_shader.wgsl`
+    /// reads under its name.
+    #[test]
+    fn image_shader_flags_are_the_shaders() {
+        let shader = crate::shaders::IMAGE_SHADER;
+        for (name, value) in [
+            ("FLAG_MIP_LOD", ImageShaderFlags::MIP_LOD),
+            ("FLAG_STANDALONE", ImageShaderFlags::STANDALONE),
+            ("FLAG_MESH", ImageShaderFlags::MESH),
+            ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
+            ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
+            ("VERTEX_BLEND_SHIFT", ImageShaderFlags::VERTEX_BLEND_SHIFT),
+        ] {
+            assert_eq!(wgsl_u32_const(shader, name), value, "{name}");
+        }
+        let every = ImageShaderFlags {
+            mip_lod: true,
+            standalone: true,
+            mesh: true,
+            bicubic: true,
+            vertex_blend: Some(13),
+        };
+        assert_eq!(every.bits(), 1 | 2 | 4 | 8 | 16 | (13 << 8));
+        assert_eq!(ImageShaderFlags::default().bits(), 0);
+        assert_eq!(
+            ImageShaderFlags {
+                vertex_blend: Some(0),
+                ..ImageShaderFlags::default()
+            }
+            .bits(),
+            8,
+            "a vertex blend numbered 0 still sets the colours bit"
+        );
+    }
 
     #[test]
     fn fragment_program_cache_evicts_least_recently_used_and_counts_builds() {
@@ -534,14 +686,14 @@ mod tests {
 
         for p in &programs[..MAX_FRAGMENT_PIPELINES] {
             cache
-                .ensure_fragment_program(gpu, p, BlendMode::SrcOver, false)
+                .ensure_fragment_program(gpu, p, BlendMode::SrcOver, ProgramGeometry::Quad)
                 .unwrap();
         }
         assert_eq!(builds.replace(0) as usize, MAX_FRAGMENT_PIPELINES);
 
         // Touch program 0 so program 1 becomes LRU.
         cache
-            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, false)
+            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, ProgramGeometry::Quad)
             .unwrap();
         assert_eq!(builds.replace(0), 0);
 
@@ -551,7 +703,7 @@ mod tests {
                 gpu,
                 &programs[MAX_FRAGMENT_PIPELINES],
                 BlendMode::SrcOver,
-                false,
+                ProgramGeometry::Quad,
             )
             .unwrap();
         assert_eq!(builds.replace(0), 1);
@@ -559,10 +711,10 @@ mod tests {
 
         // Program 0 and program 2..128 must still hit without rebuilding!
         cache
-            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, false)
+            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, ProgramGeometry::Quad)
             .unwrap();
         cache
-            .ensure_fragment_program(gpu, &programs[2], BlendMode::SrcOver, false)
+            .ensure_fragment_program(gpu, &programs[2], BlendMode::SrcOver, ProgramGeometry::Quad)
             .unwrap();
         assert_eq!(builds.replace(0), 0);
         let _ = Arc::strong_count(&device);

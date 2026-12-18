@@ -490,6 +490,9 @@ impl tracing::Subscriber for PanickingSubscriber {
 /// gone.
 pub(crate) struct EventCounter {
     counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+    /// Whether a counted event then panics, as a subscriber that is user code
+    /// may, where every other event passes.
+    panics: bool,
 }
 
 impl EventCounter {
@@ -500,7 +503,15 @@ impl EventCounter {
     ) -> Self {
         Self {
             counted: vec![(name, count)],
+            panics: false,
         }
+    }
+
+    /// Panics at each counted event, once it is counted.
+    #[cfg(feature = "testing")]
+    pub(crate) fn then_panics(mut self) -> Self {
+        self.panics = true;
+        self
     }
 
     /// Also counts the events named `name`, into `count`.
@@ -553,6 +564,7 @@ impl tracing::Subscriber for EventCounter {
         for (counted, count) in &self.counted {
             if *counted == name {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(!self.panics, "the subscriber fails at {name} on purpose");
             }
         }
     }

@@ -845,18 +845,22 @@ fn oklab_gradients_scene() -> Scene {
 
     // Right: colored vertex mesh (`DrawOp::Vertices`).
     canvas.draw_vertices(
-        vec![
-            Point::new(212.0, 18.0),
-            Point::new(178.0, 112.0),
-            Point::new(246.0, 112.0),
-        ],
-        Some(vec![
-            Color::rgb(255, 60, 80),
-            Color::rgb(60, 220, 120),
-            Color::rgb(60, 130, 255),
-        ]),
-        None,
-        vec![0, 1, 2],
+        flui_painting::VertexMesh::new(
+            flui_painting::paint::VertexMode::Triangles,
+            vec![
+                Point::new(212.0, 18.0),
+                Point::new(178.0, 112.0),
+                Point::new(246.0, 112.0),
+            ],
+            Some(vec![
+                Color::rgb(255, 60, 80),
+                Color::rgb(60, 220, 120),
+                Color::rgb(60, 130, 255),
+            ]),
+            None,
+            vec![0, 1, 2],
+        ),
+        flui_painting::paint::VertexBlendMode::Modulate,
         &Paint::fill(Color::WHITE),
     );
 

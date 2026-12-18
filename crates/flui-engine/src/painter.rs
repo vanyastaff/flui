@@ -316,6 +316,36 @@ impl FramePainter {
         self.replay.update_viewport(self.size.0, self.size.1);
         self.frame_scope = None;
         self.region_pass = 0;
+        self.report_unsampled_images();
+    }
+
+    /// Logs the images this frame's whole-image readers did not draw. Last in
+    /// [`Self::finish_frame`], once the frame's state is reset: a subscriber is
+    /// user code, and the first one that panics is resumed after every event
+    /// is written, with nothing of the frame left half done.
+    fn report_unsampled_images(&mut self) {
+        use crate::resources::texture_cache::{UnsampledImage, WholeImageReader};
+
+        let unsampled = self.resources.texture_cache_mut().take_unsampled();
+        if unsampled.is_empty() {
+            return;
+        }
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        for UnsampledImage { reader, error } in unsampled {
+            first.contain(|| match reader {
+                WholeImageReader::ImageShader => tracing::error!(
+                    target: "flui.gpu",
+                    event = "image_shader_image_not_loaded",
+                    "an image shader's image is not drawn: {error}"
+                ),
+                WholeImageReader::Material => tracing::error!(
+                    target: "flui.gpu",
+                    event = "material_image_not_loaded",
+                    "a material's image is not drawn: {error}"
+                ),
+            });
+        }
+        first.resume();
     }
     /// A painter on `device` and `queue`, which no other painter or
     /// blitter draws on: its device domain takes the device's error
