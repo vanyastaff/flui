@@ -17,6 +17,12 @@
 //! [`MAX_REFUSALS`] most recently drawn of them, whichever slot of the context
 //! draws (`TextureCache::refused`).
 //!
+//! A decoded image wider or taller than the device's texture side is uploaded
+//! as a grid of tiles with a [`TILE_APRON`] each (ADR-0457 §3), one entry whose
+//! bytes are every tile's: an image draw reads it tile by tile; a draw that
+//! samples an image as one texture is answered
+//! [`TextureLoadError::Oversized`].
+//!
 //! Over its byte budget the cache evicts by size, not by age: at a frame's end it
 //! drops the textures that frame did not draw, the largest first, until the
 //! overshoot is freed (`TextureCache::evict_over_budget`).
@@ -45,15 +51,23 @@ pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba1
 /// Maximum `2048x2048` dynamic atlas pages kept before falling back to standalone textures.
 const MAX_ATLAS_PAGES: usize = 4;
 
+/// The texture of an image a draw reads: the image's identity, whether its mip chain
+/// is read, and which tile of a tiled image ([`TileGrid`]); `0` for an image of one
+/// texture. The cache keeps one entry per image and chain, under tile `0`, so the
+/// tiles of an image are charged and evicted together; a draw's key names its tile,
+/// so each tile binds and batches as a texture of its own.
 #[derive(Debug, Clone)]
 pub(crate) struct TextureKey {
     image: Image,
     mipmapped: bool,
+    tile: u32,
 }
 
 impl PartialEq for TextureKey {
     fn eq(&self, other: &Self) -> bool {
-        self.image.data_ptr() == other.image.data_ptr() && self.mipmapped == other.mipmapped
+        self.image.data_ptr() == other.image.data_ptr()
+            && self.mipmapped == other.mipmapped
+            && self.tile == other.tile
     }
 }
 
@@ -63,10 +77,36 @@ impl std::hash::Hash for TextureKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.image.data_ptr().hash(state);
         self.mipmapped.hash(state);
+        self.tile.hash(state);
     }
 }
 
 impl TextureKey {
+    /// The key of tile `tile` of this key's image.
+    #[must_use]
+    pub(crate) fn with_tile(&self, tile: u32) -> Self {
+        Self {
+            image: self.image.clone_handle(),
+            mipmapped: self.mipmapped,
+            tile,
+        }
+    }
+
+    /// The tile this key names: `0` for an image of one texture.
+    #[must_use]
+    pub(crate) const fn tile(&self) -> u32 {
+        self.tile
+    }
+
+    /// The key of the cache entry that holds this key's texture: tile `0`.
+    fn entry(&self) -> std::borrow::Cow<'_, Self> {
+        if self.tile == 0 {
+            std::borrow::Cow::Borrowed(self)
+        } else {
+            std::borrow::Cow::Owned(self.with_tile(0))
+        }
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn from_image(image: &Image) -> Self {
         Self::with_options(image, false)
@@ -85,7 +125,84 @@ impl TextureKey {
                 ImageContent::Ktx2(ktx2) => ktx2.levels().len() > 1,
                 _ => mip_chain,
             },
+            tile: 0,
         }
+    }
+}
+
+/// The texels each tile of a tiled image carries past its own on every side: two, the
+/// reach of the 4x4 cubic past the texel it samples between (ADR-0457 §3). An inner edge's
+/// apron holds the neighbouring tile's texels, an image edge's repeats the edge texel, so
+/// a tap near a tile's edge reads what it would read in one texture.
+pub(crate) const TILE_APRON: u32 = 2;
+
+/// The tiles of a decoded image wider or taller than the device's texture side: a grid of
+/// `side` by `side` regions of the image (the last of a row or column narrower), each a
+/// texture of its own with a [`TILE_APRON`] around it. They are one entry of the cache,
+/// charged and evicted together; a draw reads them as one texture each
+/// ([`TextureKey::with_tile`]), through their one level.
+#[derive(Debug)]
+pub(crate) struct TileGrid {
+    layout: TileLayout,
+    /// One view per tile, row by row.
+    views: Vec<TextureView>,
+}
+
+/// Where the tiles of a tiled image lie in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TileLayout {
+    /// The side of each tile's own texels, its apron aside.
+    pub side: u32,
+    pub columns: u32,
+    pub rows: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl TileLayout {
+    /// The layout of a `width` by `height` image under textures of at most `max_side`
+    /// texels a side; `None` where no tile fits its apron.
+    fn try_new(width: u32, height: u32, max_side: u32) -> Option<Self> {
+        let side = max_side
+            .checked_sub(2 * TILE_APRON)
+            .filter(|&side| side > 0)?;
+        let columns = width.div_ceil(side);
+        let rows = height.div_ceil(side);
+        // Every tile's number fits its key.
+        columns.checked_mul(rows)?;
+        Some(Self {
+            side,
+            columns,
+            rows,
+            width,
+            height,
+        })
+    }
+
+    /// The image texels of tile `(column, row)`, `[x0, y0, x1, y1)`, its apron aside.
+    #[must_use]
+    pub(crate) fn texels(&self, column: u32, row: u32) -> [u32; 4] {
+        let x0 = column * self.side;
+        let y0 = row * self.side;
+        [
+            x0,
+            y0,
+            x0.saturating_add(self.side).min(self.width),
+            y0.saturating_add(self.side).min(self.height),
+        ]
+    }
+
+    /// The number of tile `(column, row)` in its key.
+    #[must_use]
+    pub(crate) const fn index(&self, column: u32, row: u32) -> u32 {
+        row * self.columns + column
+    }
+}
+
+impl TileGrid {
+    #[must_use]
+    pub(crate) const fn layout(&self) -> TileLayout {
+        self.layout
     }
 }
 
@@ -110,6 +227,9 @@ pub(crate) struct CachedTexture {
     /// `FilterQuality::Medium` or `High` reads them so; `Low` reads level zero with
     /// `textureLoad` software bilinear (`source_mode = 2`) and `None` its nearest texel.
     pub hardware_sampled: bool,
+    /// The tiles of an image larger than the device's texture side; `view` is then the
+    /// first tile's.
+    pub tiles: Option<Box<TileGrid>>,
 }
 
 impl CachedTexture {
@@ -128,6 +248,16 @@ impl CachedTexture {
             atlas_slot: None,
             mip_count,
             hardware_sampled,
+            tiles: None,
+        }
+    }
+
+    /// The view of tile `tile`: the texture's own for an image of one texture.
+    #[must_use]
+    pub(crate) fn tile_view(&self, tile: u32) -> Option<&TextureView> {
+        match &self.tiles {
+            Some(grid) => grid.views.get(usize::try_from(tile).ok()?),
+            None => (tile == 0).then_some(&self.view),
         }
     }
 
@@ -148,6 +278,7 @@ impl CachedTexture {
             atlas_slot: Some(slot),
             mip_count: 1,
             hardware_sampled: false,
+            tiles: None,
         }
     }
 
@@ -178,6 +309,15 @@ pub(crate) enum TextureLoadError {
     /// The image cannot become a texture on this device: an empty or
     /// oversized extent, or a buffer of the wrong length. Its caller reports it.
     Invalid(String),
+    /// A decoded image wider or taller than the device's texture side, asked
+    /// for as one texture. Only an image draw reads it, in tiles
+    /// ([`TextureCache::load_tiled_image`]); a draw that samples an image as one
+    /// texture (an image shader, a textured mesh, a 3D material) reports it.
+    Oversized {
+        width: u32,
+        height: u32,
+        max_side: u32,
+    },
     /// A `KTX2` image whose levels do not decode for this device, which has
     /// not their format. The cache warned when it stored the refusal and
     /// answers this, without decoding again, while frames draw the image.
@@ -188,6 +328,14 @@ impl std::fmt::Display for TextureLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(reason) => f.write_str(reason),
+            Self::Oversized {
+                width,
+                height,
+                max_side,
+            } => write!(
+                f,
+                "a {width}x{height} image exceeds the {max_side}-texel texture side; only an image draw tiles it"
+            ),
             Self::Refused(error) => write!(f, "KTX2 image refused: {error}"),
         }
     }
@@ -235,6 +383,9 @@ pub(crate) struct TextureCache {
     pending_mipmaps: Vec<(wgpu::Texture, u32)>,
     /// Mip chains encoded since the cache was built: one per chained texture.
     mip_chains_encoded: usize,
+    /// The largest texture side the cache uploads, `max_texture_dimension_2d`
+    /// unless a test lowers it to tile a small image.
+    max_side: u32,
     /// A fault the next decoded `KTX2` upload raises on its thread as it
     /// allocates, as wgpu raises a refusal of the allocation: only an error
     /// window open on that thread keeps it.
@@ -252,7 +403,9 @@ impl TextureCache {
         mip_generator: GpuMipmapGenerator,
     ) -> Self {
         let mip_generator = Some(mip_generator);
+        let max_side = device.limits().max_texture_dimension_2d;
         Self {
+            max_side,
             textures: FxHashMap::default(),
             refused: SmallLru::new(),
             ktx2_work: Ktx2Work::default(),
@@ -318,6 +471,157 @@ impl TextureCache {
         self.textures.contains_key(id)
     }
 
+    /// Uploads no texture wider or taller than `side` from now on, below the
+    /// device's limit, so a small image is drawn in tiles.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn set_max_side(&mut self, side: u32) {
+        self.max_side = side.min(self.device.limits().max_texture_dimension_2d);
+    }
+
+    /// How many entries the cache holds, a tiled image's tiles counting once.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn entries(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Whether `image` is drawn in tiles: decoded pixels wider or taller than
+    /// the largest texture side. A `KTX2` image is never tiled.
+    pub(crate) fn needs_tiles(&self, image: &Image) -> bool {
+        matches!(image.content(), ImageContent::Pixels { .. })
+            && (image.width() > self.max_side || image.height() > self.max_side)
+    }
+
+    /// Loads `image`, which [`Self::needs_tiles`], as a grid of tiles with an
+    /// apron each (ADR-0457 §3), one entry of the cache under the key of its
+    /// level zero. Tiles carry no mip chain.
+    pub(crate) fn load_tiled_image(
+        &mut self,
+        image: &Image,
+    ) -> Result<&CachedTexture, TextureLoadError> {
+        let key = TextureKey::with_options(image, false);
+        if self.textures.contains_key(&key) {
+            self.cache_hits += 1;
+            let entry = self
+                .textures
+                .get_mut(&key)
+                .expect("BUG: TextureCache entry verified by contains_key must exist");
+            entry.record_use();
+            return Ok(entry);
+        }
+        let ImageContent::Pixels { bytes, .. } = image.content() else {
+            return Err(TextureLoadError::Invalid(
+                "only decoded pixels are drawn in tiles".to_string(),
+            ));
+        };
+        self.cache_misses += 1;
+        let cached = self
+            .upload_tiles(image, bytes)
+            .map_err(TextureLoadError::Invalid)?;
+        Ok(self.textures.entry(key).or_insert(cached))
+    }
+
+    /// Uploads each tile of `image`'s pixels `data` with its apron: an inner
+    /// edge's apron copies the neighbouring texels, an image edge's repeats the
+    /// edge texel, as the clamp of one texture would read it.
+    fn upload_tiles(&self, image: &Image, data: &[u8]) -> Result<CachedTexture, String> {
+        let (width, height) = (image.width(), image.height());
+        let pixels = image.pixels();
+        let format = match pixels {
+            ImagePixels::Rgba8 => IMAGE_TEXTURE_FORMAT,
+            ImagePixels::Rgba16Float => WIDE_IMAGE_TEXTURE_FORMAT,
+            other => return Err(format!("no texture format uploads {other:?} pixels")),
+        };
+        let bytes_per_pixel = pixels.bytes_per_pixel();
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|count| count.checked_mul(bytes_per_pixel))
+            .ok_or_else(|| format!("byte count overflow for {width}x{height}"))?;
+        if data.len() != expected || width == 0 || height == 0 {
+            return Err(format!(
+                "invalid tiled image: {width}x{height} with {} bytes",
+                data.len()
+            ));
+        }
+        let layout = TileLayout::try_new(width, height, self.max_side).ok_or_else(|| {
+            format!(
+                "a texture side of {} holds no tile with its apron",
+                self.max_side
+            )
+        })?;
+        let row_bytes = width as usize * bytes_per_pixel;
+        let mut views = Vec::with_capacity((layout.columns * layout.rows) as usize);
+        let mut size_bytes = 0usize;
+        let mut staging = Vec::new();
+        for row in 0..layout.rows {
+            for column in 0..layout.columns {
+                let [x0, y0, x1, y1] = layout.texels(column, row);
+                let tile_width = x1 - x0 + 2 * TILE_APRON;
+                let tile_height = y1 - y0 + 2 * TILE_APRON;
+                staging.clear();
+                staging.reserve(tile_width as usize * tile_height as usize * bytes_per_pixel);
+                for ty in 0..tile_height {
+                    let source_y = (i64::from(y0) + i64::from(ty) - i64::from(TILE_APRON))
+                        .clamp(0, i64::from(height) - 1)
+                        as usize;
+                    let source_row = &data[source_y * row_bytes..(source_y + 1) * row_bytes];
+                    for tx in 0..tile_width {
+                        let source_x = (i64::from(x0) + i64::from(tx) - i64::from(TILE_APRON))
+                            .clamp(0, i64::from(width) - 1)
+                            as usize;
+                        staging.extend_from_slice(
+                            &source_row
+                                [source_x * bytes_per_pixel..(source_x + 1) * bytes_per_pixel],
+                        );
+                    }
+                }
+                let extent = Extent3d {
+                    width: tile_width,
+                    height: tile_height,
+                    depth_or_array_layers: 1,
+                };
+                let texture = self.device.create_texture(&TextureDescriptor {
+                    label: Some("Cached Image Tile"),
+                    size: extent,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                self.queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &staging,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(
+                            tile_width
+                                * u32::try_from(bytes_per_pixel)
+                                    .expect("BUG: a pixel takes at most 8 bytes"),
+                        ),
+                        rows_per_image: Some(tile_height),
+                    },
+                    extent,
+                );
+                size_bytes = size_bytes.saturating_add(staging.len());
+                views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
+            }
+        }
+        let first = views
+            .first()
+            .cloned()
+            .expect("BUG: a non-empty image has at least one tile");
+        let mut cached = CachedTexture::new_standalone(first, size_bytes, 1, false);
+        cached.tiles = Some(Box::new(TileGrid { layout, views }));
+        Ok(cached)
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn refusals_kept(&self) -> usize {
         self.refused.len()
@@ -352,6 +656,15 @@ impl TextureCache {
         image: &Image,
         mip_chain: bool,
     ) -> Result<&CachedTexture, TextureLoadError> {
+        // Before the lookup: the entry of a tiled image is its tiles, which a
+        // read of one texture would take for the whole image.
+        if self.needs_tiles(image) {
+            return Err(TextureLoadError::Oversized {
+                width: image.width(),
+                height: image.height(),
+                max_side: self.max_side,
+            });
+        }
         let key = TextureKey::with_options(image, mip_chain);
         let wants_mipmaps = key.mipmapped;
 
@@ -443,10 +756,10 @@ impl TextureCache {
                 "invalid zero RGBA texture dimensions {width}x{height}"
             ));
         }
-        let max_dim = self.device.limits().max_texture_dimension_2d;
+        let max_dim = self.max_side;
         if width > max_dim || height > max_dim {
             return Err(format!(
-                "RGBA texture dimensions {width}x{height} exceed max_texture_dimension_2d ({max_dim})"
+                "RGBA texture dimensions {width}x{height} exceed the texture side ({max_dim})"
             ));
         }
         let expected_size = (width as usize)
@@ -665,10 +978,12 @@ impl TextureCache {
                 "invalid empty KTX2 dimensions or mip chain".to_string(),
             ));
         }
-        let max_dim = self.device.limits().max_texture_dimension_2d;
+        // A `KTX2` image is never tiled: its blocks would need an apron of
+        // whole blocks per tile.
+        let max_dim = self.max_side;
         if ktx2.width() > max_dim || ktx2.height() > max_dim {
             return Err(TextureLoadError::Invalid(
-                "KTX2 dimensions exceed device max_texture_dimension_2d".to_string(),
+                "KTX2 dimensions exceed the texture side".to_string(),
             ));
         }
 
@@ -818,8 +1133,10 @@ impl TextureCache {
         Ok(rgba)
     }
 
+    /// The entry that holds `id`'s texture: for a tile, its image's entry,
+    /// whose [`CachedTexture::tile_view`] gives the tile.
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
-        if let Some(cached) = self.textures.get_mut(id) {
+        if let Some(cached) = self.textures.get_mut(id.entry().as_ref()) {
             cached.record_use();
             self.cache_hits += 1;
             Some(cached)
@@ -875,7 +1192,7 @@ impl TextureCache {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn evict_entry(&mut self, id: &TextureKey) -> bool {
-        let Some(removed) = self.textures.remove(id) else {
+        let Some(removed) = self.textures.remove(id.entry().as_ref()) else {
             return false;
         };
         if let Some(slot) = removed.atlas_slot

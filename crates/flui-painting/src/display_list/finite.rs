@@ -198,7 +198,12 @@ impl DrawOp {
             DrawOp::Points { points, paint, .. } => {
                 points.iter().all(point_finite) && paint_finite(paint)
             }
-            DrawOp::Vertices { paint, .. } => paint_finite(paint),
+            // The mesh is its payload's to check; the blend mode is a finite enum.
+            DrawOp::Vertices {
+                mesh: _,
+                blend_mode: _,
+                paint,
+            } => paint_finite(paint),
             DrawOp::Color { .. } => true,
             DrawOp::Paint { paint } => paint_finite(paint),
             DrawOp::Atlas { paint, .. } => optional_paint(paint),

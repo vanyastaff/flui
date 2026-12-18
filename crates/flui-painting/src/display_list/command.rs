@@ -440,6 +440,8 @@ pub enum DrawOp {
     Vertices {
         /// Vertex positions, optional colors/tex-coords, and triangle indices.
         mesh: PayloadId<VertexMesh>,
+        /// How each vertex colour combines with the paint's shader.
+        blend_mode: crate::paint::VertexBlendMode,
         /// Paint style.
         paint: Arc<Paint>,
     },

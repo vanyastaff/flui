@@ -23,6 +23,7 @@ mod style;
 pub use blend_mode::{BlendMode, CoverageClass};
 pub use canvas::{
     FilterQuality, PathFillType, PointMode, StrokeCap, StrokeJoin, TextureId, TileMode,
+    VertexBlendMode, VertexMode,
 };
 pub use clipping::{Clip, ClipOp};
 pub use effects::{

@@ -1076,6 +1076,27 @@ Six limits of `flui-engine`, each stated where the code holds it:
   is not read outside the viewport, and a backdrop takes one filter, not a chain;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
+### Image sampling limits ADR-0457 leaves
+
+> **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh, and one that paints a vertex mesh with a gradient · **Parity:** none (the engine)
+
+- The tiles of an image past the texture side carry one level each, so `Medium` and `High` read
+  level zero there (bilinear, the cubic where the draw magnifies) and alias where the draw
+  minifies. A chain per tile, each level with its own apron, is not built.
+- A `KTX2` image past the texture side is refused (`image_load_failed`), not tiled: a tile of a
+  block-compressed image would need block-aligned edges and an apron of whole blocks.
+- An image shader, a textured vertex mesh and a 3D material whose image is past the texture side
+  are refused at each draw with the `flui.gpu` events `image_shader_image_not_loaded` and
+  `material_image_not_loaded`: they sample one texture at any point, and tiling them would choose
+  a tile per fragment.
+- A vertex mesh painted with a gradient or a fragment program draws its vertex colours, or the
+  paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter
+  samples any shader.
+- The anisotropy of `samplers::TRILINEAR_IMAGE` is held by its descriptor
+  (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`); no readback holds
+  its pixels, since an anisotropic footprint is the adapter's to choose and has no oracle per
+  pixel.
+
 ### A glyph page keeps the size it grew to
 
 > **Environments:** all · **Who it hurts:** An application that shows much text or many colour glyphs on a memory-constrained device, two windows that each fill the largest glyph page, and a developer whose scene plugin draws beside other windows · **Parity:** none (the engine)

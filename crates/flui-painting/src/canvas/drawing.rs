@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use crate::{
-    paint::{Image, Path},
+    paint::{Image, Path, VertexBlendMode},
     styling::Color,
 };
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
@@ -338,21 +338,31 @@ impl Canvas {
         });
     }
 
-    /// Draws custom vertices with optional colors and texture
-    /// coordinates.
+    /// Draws `mesh`, as Flutter's `Canvas.drawVertices(vertices, blendMode, paint)`.
+    ///
+    /// Where the paint's shader is an image and the mesh has texture
+    /// coordinates, each fragment samples the image at its interpolated texture
+    /// coordinate and combines it with its interpolated vertex colour by
+    /// `blend_mode`; [`VertexBlendMode::Modulate`] tints the image by the
+    /// colours. Without colours the image is drawn alone; without an image
+    /// shader the vertex colours are drawn, or the paint's colour where the mesh
+    /// has none. The paint's blend mode composites the result.
+    ///
+    /// Indices are `u32`, so one mesh may name more than 65 536 vertices; an
+    /// index at or past the vertex count makes the engine refuse the draw with
+    /// a typed error (ADR-0457 §2).
     pub fn draw_vertices(
         &mut self,
-        vertices: Vec<Point<f64>>,
-        colors: Option<Vec<Color>>,
-        tex_coords: Option<Vec<Point<f64>>>,
-        indices: Vec<u16>,
+        mesh: crate::display_list::VertexMesh,
+        blend_mode: VertexBlendMode,
         paint: &Paint,
     ) {
         let paint = self.intern_paint(paint);
-        self.record_with(
-            crate::display_list::VertexMesh::new(vertices, colors, tex_coords, indices),
-            |mesh| DrawOp::Vertices { mesh, paint },
-        );
+        self.record_with(mesh, |mesh| DrawOp::Vertices {
+            mesh,
+            blend_mode,
+            paint,
+        });
     }
 
     /// Fills entire canvas with a color (respects clipping).

@@ -27,8 +27,30 @@ pub(crate) struct TextureBatchDraw<'a> {
     pub mode: flui_painting::paint::BlendMode,
     pub target: crate::frame::RenderTarget<'a>,
     pub texture_view: &'a wgpu::TextureView,
-    pub sampling: wgpu::FilterMode,
+    pub sampling: BatchSampling,
     pub scissor: ScissorRect,
+}
+
+/// The sampler a batch of textured quads binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchSampling {
+    /// The nearest texel.
+    Nearest,
+    /// Bilinear and trilinear without anisotropy: a composited layer.
+    Linear,
+    /// A decoded image's trilinear sampler, with anisotropy
+    /// ([`crate::pipelines::samplers::TRILINEAR_IMAGE`]).
+    Image,
+}
+
+impl BatchSampling {
+    /// The sampling of a composite whose foreground is read by `filter`.
+    pub(crate) const fn composite(filter: wgpu::FilterMode) -> Self {
+        match filter {
+            wgpu::FilterMode::Nearest => Self::Nearest,
+            wgpu::FilterMode::Linear => Self::Linear,
+        }
+    }
 }
 
 struct PreparedTess {
@@ -534,14 +556,16 @@ impl GpuReplay {
             if draw.filter.is_none() {
                 pipelines.ensure_texture_composite(device, draw.mode);
             }
-            if let Some(cached) = resources.texture_cache_mut().get(&draw.key) {
+            if let Some(cached) = resources.texture_cache_mut().get(&draw.key)
+                && let Some(view) = cached.tile_view(draw.key.tile())
+            {
                 self.image_bindings.ensure_entry(
                     &draw.key,
                     cached.atlas_page(),
-                    &cached.view,
+                    view,
                     device,
                     &pipelines.texture_bind_group_layout,
-                    &self.default_sampler,
+                    &self.image_sampler,
                 );
             }
             let _ = self.texture_batch.add(draw.instance);
@@ -688,7 +712,7 @@ impl GpuReplay {
                             mode: active_mode,
                             target,
                             texture_view,
-                            sampling: wgpu::FilterMode::Linear,
+                            sampling: BatchSampling::Image,
                             scissor: active_scissor,
                         },
                         active_filter,
@@ -701,7 +725,7 @@ impl GpuReplay {
                     .resources
                     .texture_cache_mut()
                     .get(texture_id)
-                    .map(|cached| cached.view.clone());
+                    .and_then(|cached| cached.tile_view(texture_id.tile()).cloned());
             }
 
             active_scissor = *scissor;
@@ -715,7 +739,7 @@ impl GpuReplay {
                         mode: active_mode,
                         target,
                         texture_view,
-                        sampling: wgpu::FilterMode::Linear,
+                        sampling: BatchSampling::Image,
                         scissor: active_scissor,
                     },
                     active_filter,
@@ -731,7 +755,7 @@ impl GpuReplay {
                     mode: active_mode,
                     target,
                     texture_view,
-                    sampling: wgpu::FilterMode::Linear,
+                    sampling: BatchSampling::Image,
                     scissor: active_scissor,
                 },
                 active_filter,
@@ -1231,8 +1255,9 @@ impl GpuReplay {
         }
 
         let sampler = match sampling {
-            wgpu::FilterMode::Nearest => &self.nearest_sampler,
-            wgpu::FilterMode::Linear => &self.default_sampler,
+            BatchSampling::Nearest => &self.nearest_sampler,
+            BatchSampling::Linear => &self.default_sampler,
+            BatchSampling::Image => &self.image_sampler,
         };
         // Both of these are now `&pipelines` (shared) borrows — no conflict.
         let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

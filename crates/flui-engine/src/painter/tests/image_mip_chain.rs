@@ -162,8 +162,9 @@ fn a_decoded_image_drawn_at_medium_or_high_samples_a_mip_chain_built_once() {
 
 /// White stripes beside transparent ones, a sixteenth of them drawn four times larger over
 /// white. A magnified read of a chained texture takes level zero's premultiplied taps, as a
-/// read at `Low` does, so a half-covered pixel stays white; the sampler's interpolation of
-/// straight texels would darken it to about `191`.
+/// read at `Low` does (bilinear at `Medium`, the Mitchell cubic at `High`), so a half-covered
+/// pixel stays white; the sampler's interpolation of straight texels would darken it to about
+/// `191`.
 #[test]
 fn a_magnified_image_reads_the_same_at_every_bilinear_quality() {
     let (device, queue) = test_device_and_queue();

@@ -563,6 +563,7 @@ impl<S: Sink> Fingerprint<S> {
                 self.f64(placement.opacity);
             }
             StoredPayload::Vertices(mesh) => {
+                self.tag(&mesh.mode);
                 self.points(&mesh.vertices);
                 self.colors(mesh.colors.as_deref());
                 self.tag(&mesh.tex_coords);
@@ -571,7 +572,7 @@ impl<S: Sink> Fingerprint<S> {
                 }
                 self.len(mesh.indices.len());
                 for &index in &mesh.indices {
-                    self.0.write_u16(index);
+                    self.0.write_u32(index);
                 }
             }
             StoredPayload::Atlas(atlas) => {
@@ -949,7 +950,12 @@ impl<S: Sink> Fingerprint<S> {
                 self.points(points);
                 self.paint(paint);
             }
-            DrawOp::Vertices { mesh: _, paint } => {
+            DrawOp::Vertices {
+                mesh: _,
+                blend_mode,
+                paint,
+            } => {
+                self.tag(blend_mode);
                 self.paint(paint);
             }
             DrawOp::Color { color, blend_mode } => {

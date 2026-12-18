@@ -219,7 +219,12 @@ impl PipelineSet {
                 reason: "fragment program pipelines unavailable for target format".to_owned(),
             });
         };
-        programs.ensure_fragment_program(gpu, program, BlendMode::SrcOver, false)?;
+        programs.ensure_fragment_program(
+            gpu,
+            program,
+            BlendMode::SrcOver,
+            crate::pipelines::fragment_program::ShaderGeometryKind::Quad,
+        )?;
         Ok(())
     }
 

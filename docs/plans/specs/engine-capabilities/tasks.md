@@ -37,7 +37,7 @@
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
 | T6. Частичный показ | EC9 | не нужен (запись `docs/gaps.md`) | сделана, прогон на устройстве за строкой паритета | нет |
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
-| T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
+| T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md), принят | сделана на ветке `engine/image-sampling`: бикубика Митчелла при `High` (`image_sampling.rs`), анизотропия 4 у сэмплера изображения (`samplers.rs`), `VertexMode`, `VertexBlendMode`, индексы `u32` и текстурированная сетка (`textured_vertices.rs`, `record/batches/paths.rs`), плитки с полем в два текселя; что не построено, в записи «Image sampling limits ADR-0457 leaves» `docs/gaps.md` | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
 | T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), предложен | в работе: половина ADR-0470 построена (`Color::display_p3`, ICC через `moxcms`, `ImagePixels::Rgba16Float`, дизеринг градиентов, глубокая пара `WideGamut`, белый PQ из отчёта дисплея); осталась ADR-0477 | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
@@ -150,9 +150,9 @@
 | M21 | Маска шейдером | частично | 17 |
 | M22 | Загрузка и сжатые форматы | есть | 19 |
 | M23 | Мип-уровни | частично: нет у записей атласа и у виджета изображения (T8); KTX2 с одним уровнем рисует этот уровень, и ассет, которому нужна минификация, несёт свои уровни (ADR-0474) | 19 |
-| M24 | Бикубическая и анизотропная выборка | нет: сэмплер с `anisotropy_clamp: 1`, бикубики нет (T8) | 19 |
+| M24 | Бикубическая и анизотропная выборка | есть (T8): Митчелл при `High` и увеличении по обеим осям, `anisotropy_clamp: 4` у сэмплера изображения | 19 |
 | M25 | Источники с широким охватом, HDR и float | нет | 20 |
-| M26 | Изображения больше предела текстуры | нет: отказ каждый кадр с записью в журнал (T8) | 19 |
+| M26 | Изображения больше предела текстуры | частично (T8): рисование изображения идёт плитками с полем; у плиток один уровень, а шейдер, сетка и материал с таким изображением отказывают с событием (`docs/gaps.md`) | 19 |
 | M27 | Внешние текстуры: видео, камера, нативные поверхности | частично | 22 |
 | M28 | Растр глифов | есть | 21 |
 | M29 | Вариативные шрифты, синтетические жирный и курсив | есть | 21 |
@@ -322,7 +322,12 @@
 - **До кода:** ADR-0457 §1 читается заново и решает: выборку при следе, растянутом по одной оси и
   сжатом по другой (бикубика читает только уровень 0); вариант с девятью билинейными отсчётами;
   переиспользование ресемплера Митчелла, который в движке уже есть; отдельные сэмплеры для
-  качеств вместо общего `default_sampler`, который читают и составление, и 3D.
+  качеств вместо общего `default_sampler`, который читают и составление, и 3D. Решено в
+  ADR-0457, варианты 2–5: смешанный след идёт путём `Medium`, бикубика только при увеличении по
+  обеим осям (наибольшее сингулярное число меньше `0.999`); шестнадцать `textureLoad`, а не девять
+  билинейных; веса Митчелла в общем модуле `cubic.wgsl`, который читают и ресемплер, и выборка
+  изображения, без лишнего прохода; `samplers::TRILINEAR_IMAGE` с анизотропией 4 отдельно от
+  `samplers::LINEAR`.
 - **До кода:** ловушки чтения ADR-0457; каждая держится названным тестом или комментарием:
   - Шестнадцать отсчётов бикубики идут не прямым `textureLoad`, а через
     `load_filtered_premultiplied_texel` (`texture_instanced.wgsl:128-134`): он зажимает координату
@@ -379,7 +384,21 @@
     рисуется цвет краски, как сегодня
     → `vertex_blend_mode_combines_colours_with_the_shader` с `Multiply` краски и случаем без
     цветов и шейдера.
-- **Проверка:** раздел Confirmation ADR-0457.
+- **Проверка:** раздел Confirmation ADR-0457. Тесты: `painter/tests/image_sampling.rs`
+  (`bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
+  `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
+  `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
+  `oversized_image_tiles_without_seams`,
+  `oversized_image_tiles_are_charged_and_evicted_as_one_entry`), `painter/tests/textured_vertices.rs`
+  (`textured_vertex_mesh_above_65536_vertices_samples_image`,
+  `vertex_modes_draw_as_their_triangle_lists`,
+  `vertex_blend_mode_combines_colours_with_the_shader`,
+  `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`),
+  `record/batches/paths.rs` (`a_vertex_index_past_the_vertex_count_is_refused_at_recording`,
+  `a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built`,
+  `vertex_modes_expand_to_their_triangle_lists`), `pipelines/samplers.rs`
+  (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`), flui-painting
+  `two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints`.
 
 ### T9. Программы с изображениями, программа как фильтр
 

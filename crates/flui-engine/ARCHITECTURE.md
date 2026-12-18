@@ -652,7 +652,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **Vertex colours and clip coverage own the source alpha.** Supplied mesh colours replace
   `Paint::color`; the fragment premultiplies interpolated straight RGBA; every untextured `SrcOver`
   mesh blends, since coverage can make an opaque colour translucent
-  (`painter_vertices_use_effective_colors_for_compositing`).
+  (`painter_vertices_use_effective_colors_for_compositing`). A mesh's indices are `u32`; a strip
+  or a fan is expanded to a triangle list at recording, its length checked against the recording
+  budget first, and an index past the vertex count fails the frame with
+  `GeometryError::VertexIndexOutOfRange`. A mesh painted with an image shader is a shader fill
+  (`ShaderFillMesh::Textured`): the shader is sampled at each vertex's texture coordinate and
+  combined with its colour by the `VertexBlendMode`
+  (`vertex_blend_mode_combines_colours_with_the_shader`).
 - **Parent opacity is a group composite**, never baked into mesh or shader colour.
 
 ### Gradients
@@ -736,12 +742,25 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Images
 
-- **Sampling.** `FilterQuality::None` reads the nearest level-zero texel and `Low` filters level
-  zero bilinearly; `Medium` and `High` read a texture that has levels (a generated mip chain or a
-  `KTX2` image's own) through the sampler, and bilinearly at level zero otherwise. An image
-  shader follows the same rule. Straight-alpha linear sampling premultiplies four texel loads
+- **Sampling** ([ADR-0457](../../docs/adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)).
+  `FilterQuality::None` reads the nearest level-zero texel and `Low` filters level zero
+  bilinearly; `Medium` and `High` read a texture that has levels (a generated mip chain or a
+  `KTX2` image's own) through `samplers::TRILINEAR_IMAGE`, anisotropic up to 4x, and bilinearly at
+  level zero otherwise. Where the draw magnifies along both axes, `High` reads the 4x4
+  Mitchell-Netravali cubic (`B = C = 1/3`, `cubic.wgsl`, shared with the resample pass) of level
+  zero in the same fragment: each tap is premultiplied and colour-filtered before it is weighed,
+  and the sum is clamped alpha first, then rgb (`SOURCE_BICUBIC`,
+  `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`). An image shader follows the
+  same rule over its tile modes. Straight-alpha linear sampling premultiplies four texel loads
   before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
-  sources use the hardware sampler. The colour contract is extended-range sRGB encoding blended in
+  sources use the hardware sampler; composited layers, offscreen reads and 3D cards bind
+  `samplers::LINEAR`, without anisotropy.
+- **Images past the texture side tile.** A decoded image wider or taller than the device's texture
+  side is one cache entry of tiles with a two-texel apron of their neighbours' texels
+  (`TileGrid`); an image draw cuts each quad at the fractions of its source a tile holds and binds
+  each tile by its `TextureKey` (`oversized_image_tiles_without_seams`). The tiles have one level.
+  An image shader, a textured mesh or a 3D material of such an image is refused with an event at
+  each draw (`image_shader_image_not_loaded`, `material_image_not_loaded`). The colour contract is extended-range sRGB encoding blended in
   encoded space: an image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8
   atlas (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a
   downsample pipeline of its own, built by the first wide image that takes one, so an adapter that

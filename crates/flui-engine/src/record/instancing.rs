@@ -638,7 +638,9 @@ pub(crate) struct TextureInstance {
     /// `2` (premultiply straight mip-0 texels before software bilinear filtering),
     /// `3` (hardware trilinear/compressed straight-alpha texels premultiplied post-fetch,
     /// level zero through mode `2` where the draw magnifies) or `4` (the nearest straight
-    /// mip-0 texel, premultiplied).
+    /// mip-0 texel, premultiplied). Bit 3 over mode `2` or `3`
+    /// ([`Self::with_bicubic_magnification`]) reads the Mitchell cubic of level zero where
+    /// the draw magnifies along both axes (`FilterQuality::High`, ADR-0457 §1).
     pub clip_and_mode: [u32; 2],
 
     /// Original decoded image region in texture UVs, independent of source crop.
@@ -647,6 +649,10 @@ pub(crate) struct TextureInstance {
 }
 
 static_assertions::const_assert_eq!(std::mem::size_of::<TextureInstance>(), 80);
+
+/// `SOURCE_BICUBIC` and `SOURCE_MODE_MASK` of `texture_instanced.wgsl`.
+const SOURCE_BICUBIC: u32 = 8;
+const SOURCE_MODE_MASK: u32 = 7;
 
 impl TextureInstance {
     /// Attach a segment `ClipTable` slot index (`0` = unclipped).
@@ -700,8 +706,17 @@ impl TextureInstance {
         self.with_straight_source(4)
     }
 
+    /// A straight source at `FilterQuality::High`: where the draw magnifies along both
+    /// axes, the shader reads the 16 Mitchell taps of level zero instead of the mode's own
+    /// read (`SOURCE_BICUBIC` in `texture_instanced.wgsl`).
+    #[must_use]
+    pub(crate) fn with_bicubic_magnification(mut self) -> Self {
+        self.clip_and_mode[1] |= SOURCE_BICUBIC;
+        self
+    }
+
     pub(crate) fn filters_straight_as_premultiplied(&self) -> bool {
-        matches!(self.clip_and_mode[1], 2..=4)
+        matches!(self.clip_and_mode[1] & SOURCE_MODE_MASK, 2..=4)
     }
 
     /// Create a textured quad with custom UV coordinates (for texture atlas).

@@ -341,7 +341,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
-        DrawOp::Vertices { mesh, paint } => DrawCommandSummary {
+        DrawOp::Vertices { mesh, paint, .. } => DrawCommandSummary {
             line: format!(
                 "DrawVertices verts={} {}",
                 cmd.payload(*mesh).vertices.len(),

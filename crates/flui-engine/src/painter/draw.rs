@@ -634,26 +634,13 @@ impl super::FramePainter {
         );
     }
 
-    /// Draw indexed triangle geometry with per-vertex color + uv.
-    ///
-    /// # `tex_coords` parameter
-    ///
-    /// The per-vertex uv extraction IS implemented (the
-    /// `tex_coords` slice is consumed at the per-vertex loop, copied into
-    /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
-    /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
-    /// so the uv values reach the vertex shader but the fragment shader has no
-    /// texture to sample.  A textured pipeline-key variant is tracked as
-    /// follow-up work; until then `tex_coords` callers pre-populate the vertex
-    /// stream for forward-compat (the data path is correct, only the pipeline
-    /// binding is missing).
+    /// Draw `mesh` (ADR-0457 §2): a strip or a fan expands to a triangle list
+    /// here, and a mesh with texture coordinates under an image shader samples
+    /// the image, combined with its vertex colours by `blend_mode`.
     pub(crate) fn draw_vertices(
         &mut self,
-        vertices: &[flui_foundation::geometry::Point<f64>],
-        colors: Option<&[flui_painting::styling::Color]>,
-        tex_coords: Option<&[flui_foundation::geometry::Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &flui_painting::paint::Paint,
     ) {
         let super::RecordBorrows {
@@ -662,15 +649,7 @@ impl super::FramePainter {
             state,
             ..
         } = self.recording();
-        batcher.draw_vertices(
-            &mut target,
-            state,
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        );
+        batcher.draw_vertices(&mut target, state, mesh, blend_mode, paint);
     }
 
     /// Draw a registered external texture with explicit per-draw sampling.
