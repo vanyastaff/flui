@@ -866,11 +866,12 @@ mod tests {
             reverse_reads.right()
         );
 
-        // `[magnify(2), blur(4)]` blurs the doubled image by a sigma of 8 device pixels, whose
-        // reach maps back at half its width around `[50..70]`: past the reach of a sigma of 4.
+        // `[magnify(2) about (300, 120), blur(4)]` blurs the doubled image by a sigma of 8 device
+        // pixels, whose reach maps back at half its width around `[200..220]`, right of the
+        // bounds: past the reach of a sigma of 4.
         let small_blur = ImageFilter::blur(4.0);
         let magnifier = ImageFilter::Compose(vec![
-            ImageFilter::try_magnify(Point::ZERO, 2.0).expect("valid 2x scale"),
+            ImageFilter::try_magnify(Point::new(300.0, 120.0), 2.0).expect("valid 2x scale"),
             small_blur.clone(),
         ]);
         let Closure::Bounded {
@@ -896,7 +897,7 @@ mod tests {
         let stated = device_reach(&small_blur, &Matrix4::IDENTITY, TiledBlur::ReadsItsReach);
         assert!(magnified > stated + 4.0, "{magnified} against {stated}");
         assert!(
-            magnified_reads.right() >= 70.0 + 0.5 * magnified,
+            magnified_reads.right() >= 220.0 + 0.5 * magnified,
             "blur-after-magnifier backdrop right edge ({}) covers the magnified reach ({magnified})",
             magnified_reads.right()
         );
