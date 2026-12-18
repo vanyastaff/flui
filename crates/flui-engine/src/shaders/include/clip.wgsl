@@ -92,6 +92,9 @@ fn clipAlpha(
     let clip_half = select(vec2<f32>(1.0), clip_bounds.zw * 0.5, clip_active);
     let radii = select(vec4<f32>(0.0), clip_radii, clip_active);
     let radii_y = select(vec4<f32>(0.0), clip_radii_y, clip_active);
+    // Taken before the fields: `ellipticalRoundedBoxField` and
+    // `sdRoundedSuperellipse` branch per fragment.
+    let clip_derivatives = screenDerivatives(clip_p);
 
     let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, radii, radii_y);
     let clip_dist = select(
@@ -117,7 +120,7 @@ fn clipAlpha(
         elliptical_field.yz,
         clip_kind == 3u,
     );
-    let soft_alpha = sdfToAlpha(clip_dist, clip_p, clip_normal);
+    let soft_alpha = sdfToAlpha(clip_dist, clip_derivatives, clip_normal);
     let alpha = select(1.0, select(soft_alpha, hard_alpha, clip_hard), clip_active);
     var coverage = alpha;
     var clipped_out = clip_active && alpha <= 0.0;

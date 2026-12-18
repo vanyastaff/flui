@@ -223,9 +223,8 @@ impl ClipChain {
     /// it, whose per-draw slot is the shape (`clip_geometry::rrect_slot`):
     /// `GpuStateStack::clip_rrect` installs that slot, so a draw that names it
     /// in the clip table holds the whole chain without a coverage mask
-    /// (ADR-0427 §3). A rounded rectangle with an elliptical corner, or a
-    /// corner wider than half its shorter side, has no slot, and its segment
-    /// takes the ordered path.
+    /// (ADR-0427 §3). A rounded rectangle without area has no slot, and its
+    /// segment takes the ordered path.
     pub(crate) fn is_one_rounded_link(&self) -> bool {
         self.0.as_deref().is_some_and(|link| {
             link.parent.is_unclipped()

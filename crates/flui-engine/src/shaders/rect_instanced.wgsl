@@ -170,16 +170,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // so does a band's box, which the recorder admits only when it is wide
     // enough for the band's two sides to stay apart
     // (`bands::band_sides_stay_apart`); a thin band grows in `bandCoverage`.
+    // Every derivative is taken before the superellipse's field, which
+    // branches per fragment, and the clip, which may discard.
+    let derivatives = screenDerivatives(p);
     let shape = subpixelShape(
         p,
+        derivatives,
         in.rect_size * 0.5,
         roundedBoxArea(in.rect_size * 0.5, in.corner_radii, is_superellipse),
         false,
     );
     let half = select(shape.grown, in.rect_size * 0.5, aliased || band);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
-    // Evaluate both distance fields unconditionally so screen-space derivatives
-    // inside `bandCoverage` stay in uniform control flow for WebGPU/Tint.
     let shape_dist = select(
         sdRoundedBox(p, half, in.corner_radii),
         sdRoundedSuperellipse(p, half, in.corner_radii),
@@ -192,15 +195,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         sdRoundedSuperellipseNormal(p, half, in.corner_radii),
         is_superellipse,
     );
-    let coverage = bandCoverage(shape_dist, in.stroke_width, p, normal);
+    let coverage = bandCoverage(shape_dist, in.stroke_width, derivatives, normal);
     let alpha = select(
         select(subpixelCoverage(shape, coverage), coverage, band),
         step(concentricBand(shape_dist, in.stroke_width), 0.0),
         aliased,
     );
-
-    // Clip coverage via per-segment clip_table (0 = unclipped).
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
     // Return color with antialiased alpha, modulated by clip alpha
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
