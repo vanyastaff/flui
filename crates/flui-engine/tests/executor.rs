@@ -1223,13 +1223,16 @@ fn settle_one(
 }
 
 /// Each step of ADR-0460 §2's escalation, by the frame's place in the run of
-/// frames the GPU refused: the first settles `Retry` with its fault and the
-/// next frame repaints in full, the second settles `Failed`, the third
-/// `DeviceLost` with the device marked lost. A shown frame ends the run.
+/// frames the GPU refused: the first settles `Retry` with its fault, lets the
+/// painter go and the next frame repaints in full, the second settles
+/// `Failed`, the third `DeviceLost` with the device marked lost. A shown
+/// frame ends the run, and so does the device's rebuild.
 ///
 /// Red-check: reset the streak on no shown frame, or never, and the run
 /// after the shown frame starts at its second step or the third frame stays
-/// `Failed`; skip `lose_device` and the device is not marked lost.
+/// `Failed`; skip `lose_device` and the device is not marked lost; skip the
+/// painter reset of a fault and the painter epoch stays; keep the streak
+/// over a rebuild and the new device's first fault settles `DeviceLost`.
 #[test]
 fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
     use flui_engine::executor::RasterBackend;
@@ -1240,6 +1243,7 @@ fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
     let warm = settle_one(&mut rig, at, 1, None);
     assert_eq!((warm.status, warm.fault), (FrameStatus::Presented, None));
 
+    let painter = rig.sender.device().painter_epoch;
     let first = settle_one(
         &mut rig,
         at,
@@ -1249,6 +1253,11 @@ fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
     assert_eq!(
         (first.status, first.fault),
         (FrameStatus::Retry, Some(GpuFault::OutOfMemory))
+    );
+    assert_ne!(
+        rig.sender.device().painter_epoch,
+        painter,
+        "a faulted frame lets the painter go"
     );
     let shown = settle_one(&mut rig, at, 3, None);
     assert_eq!(shown.status, FrameStatus::Presented);
@@ -1282,6 +1291,164 @@ fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
         RasterBackend::is_device_lost(&rig.backend),
         "the third refused frame marks the device lost"
     );
+
+    let _ = rig.executor.step();
+    assert_eq!(rebuilds(&rig.backend), 1, "the lost device is rebuilt");
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+    let at = restamped(&rig, at);
+    let fresh = settle_one(
+        &mut rig,
+        at,
+        7,
+        Some(ScriptedAnswer::Fail(gpu_error(GpuFault::Validation))),
+    );
+    assert_eq!(
+        fresh.status,
+        FrameStatus::Retry,
+        "a fault of the old device does not count against the new one"
+    );
+}
+
+/// A fault every frame raises, whatever device draws it, asks for two device
+/// rebuilds and no third (ADR-0460 §2): the third run's third frame fails with
+/// the device kept, and the slot holds `GpuFaultPersists` once. Frames that
+/// fault on stay `Failed`, and a presented frame gives the rebuilds back.
+///
+/// Red-check: reset the rebuild count on a rebuild instead of a presented
+/// frame and the third run loses the device again; hold the error on every
+/// failed frame and the fourth run's slot holds it again.
+#[test]
+fn a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds() {
+    use flui_engine::executor::RasterBackend;
+    use flui_foundation::GpuFault;
+
+    let refused = || Some(ScriptedAnswer::Fail(gpu_error(GpuFault::Validation)));
+    let mut rig = rig();
+    let mut at = attached(&mut rig, 1);
+    let _ = settle_one(&mut rig, at, 1, None);
+    let epoch = Cell::new(1);
+    let next = || {
+        epoch.set(epoch.get() + 1);
+        epoch.get()
+    };
+    let run = |rig: &mut Rig, at: Attached| -> Vec<FrameStatus> {
+        (0..3)
+            .map(|_| settle_one(rig, at, next(), refused()).status)
+            .collect()
+    };
+    for rebuilt in 1..=2 {
+        assert_eq!(
+            run(&mut rig, at),
+            [
+                FrameStatus::Retry,
+                FrameStatus::Failed,
+                FrameStatus::DeviceLost
+            ],
+            "run {rebuilt}"
+        );
+        let _ = rig.executor.step();
+        assert_eq!(rebuilds(&rig.backend), rebuilt);
+        at = restamped(&rig, at);
+    }
+    assert_eq!(
+        run(&mut rig, at),
+        [FrameStatus::Retry, FrameStatus::Failed, FrameStatus::Failed],
+        "no third rebuild"
+    );
+    assert!(!RasterBackend::is_device_lost(&rig.backend));
+    let Some(SlotFailure::Refused(Error::GpuFaultPersists { fault, rebuilds: 2 })) =
+        rig.sender.take_failure(at.slot)
+    else {
+        panic!("the slot holds why its frames fail");
+    };
+    assert_eq!(fault, GpuFault::Validation);
+    assert_eq!(
+        run(&mut rig, at),
+        [FrameStatus::Failed; 3],
+        "the faults go on failing"
+    );
+    assert!(rig.sender.take_failure(at.slot).is_none(), "told once");
+
+    assert_eq!(
+        settle_one(&mut rig, at, next(), None).status,
+        FrameStatus::Presented
+    );
+    assert_eq!(
+        run(&mut rig, at),
+        [
+            FrameStatus::Retry,
+            FrameStatus::Failed,
+            FrameStatus::DeviceLost
+        ],
+        "a presented frame gives the rebuilds back"
+    );
+}
+
+/// A frame that presents nothing (not shown, no damage, hidden) between two
+/// faulted frames neither ends the run nor adds to it: the second fault
+/// settles `Failed`. A presented frame ends it.
+///
+/// Red-check: reset the streak on any shown frame and the second fault after
+/// a no-damage frame settles `Retry`; count a not-shown frame into the run
+/// and the second fault settles `DeviceLost`.
+#[test]
+fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
+    use flui_foundation::GpuFault;
+
+    let refused = || Some(ScriptedAnswer::Fail(gpu_error(GpuFault::OutOfMemory)));
+    let hidden = |rig: &Rig, at: Attached, visibility: SlotVisibility| {
+        let _ = rig
+            .sender
+            .send(RasterCommand::Configure {
+                slot: at.slot,
+                change: SlotChange::Visibility(visibility),
+            })
+            .expect("accepted");
+    };
+    for between in ["not shown", "no damage", "hidden"] {
+        let mut rig = rig();
+        let at = attached(&mut rig, 1);
+        let _ = settle_one(&mut rig, at, 1, None);
+        assert_eq!(
+            settle_one(&mut rig, at, 2, refused()).status,
+            FrameStatus::Retry
+        );
+        let unshown = match between {
+            "not shown" => settle_one(
+                &mut rig,
+                at,
+                3,
+                Some(ScriptedAnswer::Answer(PresentOutcome::NotShown)),
+            ),
+            "no damage" => settle_one(
+                &mut rig,
+                at,
+                3,
+                Some(ScriptedAnswer::Answer(PresentOutcome::NoDamage)),
+            ),
+            _ => {
+                hidden(&rig, at, SlotVisibility::Hidden);
+                let settled = settle_one(&mut rig, at, 3, None);
+                hidden(&rig, at, SlotVisibility::Shown);
+                settled
+            }
+        };
+        assert_ne!(unshown.status, FrameStatus::Presented, "{between}");
+        assert_eq!(
+            settle_one(&mut rig, at, 4, refused()).status,
+            FrameStatus::Failed,
+            "{between}"
+        );
+        assert_eq!(
+            settle_one(&mut rig, at, 5, None).status,
+            FrameStatus::Presented
+        );
+        assert_eq!(
+            settle_one(&mut rig, at, 6, refused()).status,
+            FrameStatus::Retry,
+            "{between}: a presented frame ends the run"
+        );
+    }
 }
 
 /// An error that settles `DeviceLost` marks the device lost, whichever path
@@ -1310,32 +1477,168 @@ fn status_of_device_lost_variants_mark_the_domain_lost() {
     }
 }
 
-/// A frame that panics after its work raised a GPU fault settles by the
-/// fault, and the panic stays the slot's held failure.
+/// Frames that panic after their work raised a GPU fault settle by the fault,
+/// step by step through the run as refused ones do, and each panic stays the
+/// slot's held failure.
 ///
 /// Red-check: ignore `take_unwound_fault` after a contained panic and the
-/// frame settles with no fault.
+/// frames settle `Retry` with no fault; settle an unwound fault `Retry`
+/// instead of escalating it and the third leaves the device standing.
 #[test]
 fn a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic() {
+    use flui_engine::executor::RasterBackend;
     use flui_foundation::GpuFault;
 
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = settle_one(&mut rig, at, 1, None);
-    let settled = settle_one(
+    for (epoch, status) in [
+        (2, FrameStatus::Retry),
+        (3, FrameStatus::Failed),
+        (4, FrameStatus::DeviceLost),
+    ] {
+        let settled = settle_one(
+            &mut rig,
+            at,
+            epoch,
+            Some(ScriptedAnswer::PanicAfterFault(GpuFault::OutOfMemory)),
+        );
+        assert_eq!(
+            (settled.status, settled.fault),
+            (status, Some(GpuFault::OutOfMemory))
+        );
+        assert_eq!(
+            held_panic(&rig, at),
+            "scripted render panic after a GPU fault"
+        );
+    }
+    assert!(RasterBackend::is_device_lost(&rig.backend));
+}
+
+/// The text of the panic `at` holds, its payload discarded.
+fn held_panic(rig: &Rig, at: Attached) -> String {
+    let Some(SlotFailure::Panicked(payload)) = rig.sender.take_failure(at.slot) else {
+        panic!("a panic is the slot's held failure");
+    };
+    let text = flui_foundation::panic::payload_text(payload.as_ref())
+        .expect("a scripted panic carries its text")
+        .to_owned();
+    flui_foundation::panic::discard_payload(payload);
+    text
+}
+
+/// A backend call made after a frame's draw that panics (taking the fault an
+/// unwound frame left, losing the device) is contained: alone, its panic is
+/// the slot's held failure and the frame still settles; after the draw's own
+/// panic, the draw's is held and the later one goes. The executor draws the
+/// next frame.
+///
+/// Red-check: drop the panic of a call after the draw instead of holding it
+/// and the single-panic rows hold nothing; hold it in place of the draw's and
+/// the two-panic rows hold the later text.
+#[test]
+fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
+    use flui_foundation::GpuFault;
+
+    let refused = || Some(ScriptedAnswer::Fail(gpu_error(GpuFault::Validation)));
+    let unwound = || Some(ScriptedAnswer::PanicAfterFault(GpuFault::Validation));
+    // (what the third faulted frame does, which call after it panics, the
+    // status it settles with, the panic held)
+    let rows = [
+        (
+            refused(),
+            "lose_device",
+            FrameStatus::DeviceLost,
+            "scripted lose_device panic",
+        ),
+        (
+            unwound(),
+            "lose_device",
+            FrameStatus::DeviceLost,
+            "scripted render panic after a GPU fault",
+        ),
+        (
+            unwound(),
+            "take_unwound_fault",
+            FrameStatus::Retry,
+            "scripted render panic after a GPU fault",
+        ),
+    ];
+    for (answer, call, status, held) in rows {
+        let mut rig = rig();
+        let at = attached(&mut rig, 1);
+        let _ = settle_one(&mut rig, at, 1, None);
+        let _ = settle_one(&mut rig, at, 2, refused());
+        let _ = settle_one(&mut rig, at, 3, refused());
+        match call {
+            "lose_device" => rig.backend.panic_in_next_lose_device(),
+            _ => rig.backend.panic_in_next_take_unwound_fault(),
+        }
+        let settled = settle_one(&mut rig, at, 4, answer);
+        assert_eq!(settled.status, status, "{call}");
+        assert_eq!(held_panic(&rig, at), held, "{call}");
+        assert_eq!(
+            settle_one(&mut rig, at, 5, None).status,
+            FrameStatus::Presented,
+            "{call}: the executor draws on"
+        );
+    }
+}
+
+/// A scene lent to `render_immediate` whose work the device refused answers
+/// the fault, lets the painter go, owes the slot a full repaint and counts in
+/// the slot's run; a panic of the device's loss after it is the slot's held
+/// failure.
+///
+/// Red-check: drop the panic of a call after a lent draw and the slot holds
+/// nothing; leave a lent fault out of the run and the next faulted frame
+/// settles `Retry`.
+#[test]
+fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
+    use flui_engine::executor::FontReset;
+    use flui_foundation::GpuFault;
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let _ = settle_one(&mut rig, at, 1, None);
+    let painter = rig.sender.device().painter_epoch;
+    rig.backend
+        .script_render(ScriptedAnswer::Fail(gpu_error(GpuFault::OutOfMemory)));
+    let lent = rig
+        .executor
+        .render_immediate(at.slot, &scene(), FontReset::Keep);
+    assert!(
+        matches!(
+            lent,
+            Err(Error::Gpu {
+                fault: GpuFault::OutOfMemory,
+                ..
+            })
+        ),
+        "{lent:?}"
+    );
+    assert_ne!(rig.sender.device().painter_epoch, painter);
+    let second = settle_one(
         &mut rig,
         at,
         2,
-        Some(ScriptedAnswer::PanicAfterFault(GpuFault::OutOfMemory)),
+        Some(ScriptedAnswer::Fail(gpu_error(GpuFault::OutOfMemory))),
     );
     assert_eq!(
-        (settled.status, settled.fault),
-        (FrameStatus::Retry, Some(GpuFault::OutOfMemory))
+        second.status,
+        FrameStatus::Failed,
+        "the lent fault was the first"
     );
-    let Some(SlotFailure::Panicked(payload)) = rig.sender.take_failure(at.slot) else {
-        panic!("the panic is the slot's held failure");
-    };
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(rig.backend.renders().last(), Some(&(at.slot, RESET)));
+
+    rig.backend.panic_in_next_lose_device();
+    rig.backend
+        .script_render(ScriptedAnswer::Fail(gpu_error(GpuFault::OutOfMemory)));
+    let third = rig
+        .executor
+        .render_immediate(at.slot, &scene(), FontReset::Keep);
+    assert!(matches!(third, Err(Error::Gpu { .. })), "{third:?}");
+    assert_eq!(held_panic(&rig, at), "scripted lose_device panic");
 }
 
 /// An attach the backend refuses or panics in leaves the slot `Refused`

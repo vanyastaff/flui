@@ -13,7 +13,7 @@ use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSet
 use super::{
     ExecutorHealth, ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor,
     SlotFailure,
-    draw::{Drawn, draw},
+    draw::{DrawState, Drawn, draw},
     hold, retire, surface_lost,
 };
 
@@ -128,6 +128,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             slots,
             shared,
             clock,
+            fault_rebuilds,
             ..
         } = self;
         if shared.health() == ExecutorHealth::Died {
@@ -153,7 +154,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
             return Ticked::default();
         };
         let damage = DamageRegion::Full(slot.full_redraw.unwrap_or(FullReason::TrackSampled));
-        let (drawn, after) = draw(backend, slot, shared, |backend, id| {
+        let state = DrawState {
+            shared,
+            rebuilds: fault_rebuilds,
+        };
+        let (drawn, after) = draw(backend, slot, state, |backend, id| {
             let outcome =
                 backend.render(id, tracked.frame.stamp, &tracked.frame.scene, damage, at)?;
             // A tick settles nothing, so no record takes its counters.

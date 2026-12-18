@@ -41,7 +41,7 @@ fn a_refusal_outlives_the_attempt_that_found_it() {
 
 /// A scene that draws `texture` over `side`×`side` logical pixels at the
 /// origin, the way `RenderTexture` paints one.
-fn texture_scene(texture: flui_painting::paint::TextureId, side: f64) -> Scene {
+pub(super) fn texture_scene(texture: flui_painting::paint::TextureId, side: f64) -> Scene {
     let mut canvas = Canvas::new();
     canvas.draw_texture(
         texture,

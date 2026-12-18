@@ -91,6 +91,8 @@ pub(crate) enum DomainError {
     SubmissionBudget,
     #[error("nonblocking device progress failed: {0}")]
     Poll(#[from] wgpu::PollError),
+    #[error("another device domain took this device's error handler")]
+    ErrorHandlerReplaced,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,6 +503,29 @@ impl DeviceDomain {
         limits: PreparedIrLimits,
     ) -> Arc<Self> {
         let errors = FrameErrors::install(&device);
+        Self::with_errors(device, queue, limits, errors)
+    }
+
+    /// Another domain on `domain`'s device and queue, with a ledger of its
+    /// own under `limits`, whose frames read `domain`'s error record: wgpu
+    /// keeps one error handler a device, which a record of its own would take
+    /// from `domain` ([`FrameErrors::install`]).
+    #[cfg(test)]
+    pub(crate) fn sharing_errors(domain: &Self, limits: PreparedIrLimits) -> Arc<Self> {
+        Self::with_errors(
+            Arc::clone(&domain.device),
+            Arc::clone(&domain.queue),
+            limits,
+            Arc::clone(&domain.errors),
+        )
+    }
+
+    fn with_errors(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        limits: PreparedIrLimits,
+        errors: Arc<FrameErrors>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device,
             queue,
@@ -528,7 +553,14 @@ impl DeviceDomain {
     /// Opens a frame: its submissions count against the frame's budget, and
     /// its error window is open on the calling thread until the scope's
     /// [`fault`](FrameSubmissionScope::fault) is read or the scope drops.
+    ///
+    /// A domain whose error record another took the device's handler from
+    /// opens no frame ([`DomainError::ErrorHandlerReplaced`]): its window
+    /// would see none of the frame's errors.
     pub(crate) fn begin_frame_scope(&self) -> Result<FrameSubmissionScope, DomainError> {
+        if self.errors.displaced() {
+            return Err(DomainError::ErrorHandlerReplaced);
+        }
         self.poll()?;
         let mut scope = {
             let _gate = self.submit_gate.lock();

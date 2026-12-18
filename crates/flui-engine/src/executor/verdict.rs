@@ -50,6 +50,8 @@ pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
         | Error::PreparedResourceLimit { .. }
         | Error::PreparedResourceAllocation { .. }
         | Error::PreparedResourceOverflow
+        | Error::GpuFaultPersists { .. }
+        | Error::GpuErrorHandlerReplaced
         | Error::DeviceDomainMismatch
         | Error::FrameAlreadyActive
         | Error::UnsupportedSurfaceColorConfiguration { .. }
@@ -73,29 +75,86 @@ pub(super) const fn fault_of(error: &Error) -> Option<GpuFault> {
     }
 }
 
-/// How many frames of a slot settled in a row with a [`GpuFault`]: what
-/// escalates a fault that a reset painter does not cure (ADR-0460 §2).
+/// How many device rebuilds faulted frames may ask for, across every slot of
+/// a context, before a frame of the context presents (ADR-0460 §2). Past it a
+/// fault that repeats fails its frame and the device is kept.
 ///
-/// A shown frame and a rebuilt device start it again.
+/// Two: the first rebuild cures a device the faults left in a bad state, and
+/// a second one that no presented frame follows shows the cause is what the
+/// frames draw, which a third device would refuse again. Each rebuild asks
+/// for a device, warms the pipelines again and repaints every window in full.
+pub(crate) const FAULT_REBUILDS: u8 = 2;
+
+/// The run of a slot's draws the device refused since the slot's last
+/// presented draw: what escalates a fault that a reset painter does not cure
+/// (ADR-0460 §2).
+///
+/// A draw of the slot counts whatever asked for it: a frame, a tick of its
+/// tracked scene or a lent scene. A presented draw and a rebuilt device start
+/// the run again. A draw that presents nothing (not shown, no damage, hidden,
+/// refused for another cause than a fault) neither breaks the run nor
+/// extends it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FaultStreak(u8);
 
+/// What one more faulted draw makes of its frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Escalation {
+    /// The frame settles with this status; a [`FrameStatus::DeviceLost`]
+    /// spends one of the context's [`FAULT_REBUILDS`].
+    Settles(FrameStatus),
+    /// The run asks for a rebuild past [`FAULT_REBUILDS`]: the frame fails and
+    /// the device is kept, and this is the first such frame since the
+    /// context last presented, whose slot holds why.
+    Persists,
+}
+
 impl FaultStreak {
-    /// Counts one more faulted frame and answers its status: the first
+    /// Counts one more faulted draw and answers what it settles as: the first
     /// retries, the second fails on the dropped-frame backoff (ADR-0334), and
-    /// any later one loses the device, whose rebuild ADR-0267 bounds.
-    pub(super) fn escalate(&mut self) -> FrameStatus {
+    /// any later one loses the device while `rebuilds` allows another
+    /// rebuild, and fails otherwise.
+    pub(super) fn escalate(&mut self, rebuilds: &mut FaultRebuilds) -> Escalation {
         self.0 = self.0.saturating_add(1);
         match self.0 {
-            0 | 1 => FrameStatus::Retry,
-            2 => FrameStatus::Failed,
-            _ => FrameStatus::DeviceLost,
+            0 | 1 => Escalation::Settles(FrameStatus::Retry),
+            2 => Escalation::Settles(FrameStatus::Failed),
+            _ if rebuilds.asked < FAULT_REBUILDS => {
+                rebuilds.asked += 1;
+                Escalation::Settles(FrameStatus::DeviceLost)
+            }
+            _ if rebuilds.told => Escalation::Settles(FrameStatus::Failed),
+            _ => {
+                rebuilds.told = true;
+                Escalation::Persists
+            }
         }
     }
 
-    /// A frame was shown, or the device rebuilt: the next fault is the first.
+    /// A draw was presented, or the device rebuilt: the next fault is the
+    /// first.
     pub(super) fn reset(&mut self) {
         self.0 = 0;
+    }
+}
+
+/// The device rebuilds the context's faulted draws asked for since a draw of
+/// the context last presented, bounded by [`FAULT_REBUILDS`]: a fault every
+/// frame raises, whatever device draws it, ends in failed frames instead of
+/// a rebuild after every third one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct FaultRebuilds {
+    /// Rebuilds asked for.
+    asked: u8,
+    /// Whether a slot was told the bound was reached.
+    told: bool,
+}
+
+impl FaultRebuilds {
+    /// A draw of the context presented: its faults are cured, and the next
+    /// run may ask for rebuilds again.
+    pub(super) fn presented(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -103,11 +162,10 @@ impl FaultStreak {
 mod tests {
     use super::*;
 
-    /// Each variant's status and surface loss, as the executor's classification
-    /// gave them before this match replaced it; a variant that moves is a
-    /// decision, not a refactor.
+    /// Each variant's status and surface loss; a variant that moves is a
+    /// decision, which this table records.
     #[test]
-    fn status_of_keeps_every_variants_classify_status() {
+    fn status_of_answers_each_variants_status() {
         use FrameStatus::{DeviceLost, Failed, NotShown, Retry, SurfaceStale};
         use SurfaceLoss::{Dropped, Kept, Lost};
 
@@ -211,6 +269,15 @@ mod tests {
                 Kept,
             ),
             (Error::PreparedResourceOverflow, Failed, Kept),
+            (
+                Error::GpuFaultPersists {
+                    fault: GpuFault::Validation,
+                    rebuilds: FAULT_REBUILDS,
+                },
+                Failed,
+                Kept,
+            ),
+            (Error::GpuErrorHandlerReplaced, Failed, Kept),
             (Error::DeviceDomainMismatch, Failed, Kept),
             (Error::FrameAlreadyActive, Failed, Kept),
             (
@@ -253,15 +320,42 @@ mod tests {
         }
     }
 
-    /// A fault escalates frame by frame, and a shown frame starts it again.
+    /// A fault escalates draw by draw, each step past the second spending a
+    /// rebuild while the context has one, and a reset run starts again.
     #[test]
-    fn a_fault_streak_retries_then_fails_then_loses_the_device() {
+    fn a_fault_streak_escalates_to_a_lost_device_while_rebuilds_remain() {
+        use Escalation::{Persists, Settles};
+        use FrameStatus::{DeviceLost, Failed, Retry};
+
+        let mut rebuilds = FaultRebuilds::default();
         let mut streak = FaultStreak::default();
-        assert_eq!(streak.escalate(), FrameStatus::Retry);
-        assert_eq!(streak.escalate(), FrameStatus::Failed);
-        assert_eq!(streak.escalate(), FrameStatus::DeviceLost);
-        assert_eq!(streak.escalate(), FrameStatus::DeviceLost);
+        let mut run = || std::array::from_fn::<_, 3, _>(|_| streak.escalate(&mut rebuilds));
+        assert_eq!(
+            run(),
+            [Settles(Retry), Settles(Failed), Settles(DeviceLost)]
+        );
+        assert_eq!(
+            run(),
+            [Settles(DeviceLost), Persists, Settles(Failed)],
+            "the second rebuild is the last, and the slot is told once"
+        );
+
+        let mut rebuilds = FaultRebuilds::default();
+        let mut streak = FaultStreak::default();
+        for _ in 0..FAULT_REBUILDS {
+            streak.reset();
+            let _ = [(); 3].map(|()| streak.escalate(&mut rebuilds));
+        }
         streak.reset();
-        assert_eq!(streak.escalate(), FrameStatus::Retry);
+        let spent = [(); 3].map(|()| streak.escalate(&mut rebuilds));
+        assert_eq!(spent, [Settles(Retry), Settles(Failed), Persists]);
+        rebuilds.presented();
+        streak.reset();
+        let cured = [(); 3].map(|()| streak.escalate(&mut rebuilds));
+        assert_eq!(
+            cured,
+            [Settles(Retry), Settles(Failed), Settles(DeviceLost)],
+            "a presented draw gives the rebuilds back"
+        );
     }
 }

@@ -49,12 +49,13 @@ pub(super) struct ContextFaults {
     rebuilds_failing: u32,
     #[cfg(not(target_arch = "wasm32"))]
     request_hold: Option<std::sync::mpsc::Receiver<()>>,
-    /// A fault the next window slot's uploads raise, as the device's handler
-    /// records one.
+    /// A fault the next slot's first waiting upload raises
+    /// (`KeptTextures::refuse_next_upload`).
     upload_fault: Option<flui_foundation::GpuFault>,
-    /// How often a frame out of GPU memory gave back what `Critical`
-    /// pressure does.
-    pub(super) critical_reclaims: usize,
+    /// The next slot's uploads panic once they ran.
+    panic_after_uploads: bool,
+    /// The next painter setup makes an allocation the device refuses.
+    refuse_in_next_setup: bool,
 }
 
 impl ContextFaults {
@@ -81,12 +82,21 @@ impl ContextFaults {
             #[cfg(not(target_arch = "wasm32"))]
             request_hold: None,
             upload_fault: None,
-            critical_reclaims: 0,
+            panic_after_uploads: false,
+            refuse_in_next_setup: false,
         }
+    }
+
+    pub(super) fn take_setup_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.refuse_in_next_setup)
     }
 
     pub(super) fn take_upload_fault(&mut self) -> Option<flui_foundation::GpuFault> {
         self.upload_fault.take()
+    }
+
+    pub(super) fn take_upload_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_after_uploads)
     }
 
     pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
@@ -278,17 +288,33 @@ impl GpuContext {
         self.domain.frame_errors().arm(fault);
     }
 
-    /// The next window slot's uploads raise `fault`.
+    /// The next slot's first waiting image raises `fault` as it is uploaded:
+    /// `Validation` is wgpu's own refusal of the allocation.
     #[cfg(feature = "testing")]
     pub(crate) fn fault_next_upload(&mut self, fault: flui_foundation::GpuFault) {
         self.faults.upload_fault = Some(fault);
     }
 
-    /// How often a frame out of GPU memory gave back what `Critical`
-    /// pressure does.
+    /// The next slot's uploads panic once they ran.
     #[cfg(feature = "testing")]
-    pub(crate) fn critical_reclaims(&self) -> usize {
-        self.faults.critical_reclaims
+    pub(crate) fn panic_after_next_uploads(&mut self) {
+        self.faults.panic_after_uploads = true;
+    }
+
+    /// The next painter setup makes an allocation the device refuses, as a
+    /// painter, atlas or pipeline built for a frame can be refused.
+    #[cfg(feature = "testing")]
+    pub(crate) fn refuse_in_next_setup(&mut self) {
+        self.faults.refuse_in_next_setup = true;
+    }
+
+    /// Whether the presentation blitter holds a pipeline, which a `Critical`
+    /// reclaim lets go.
+    #[cfg(feature = "testing")]
+    pub(crate) fn blit_holds_pipelines(&self) -> bool {
+        self.blit
+            .as_ref()
+            .is_some_and(crate::blit::SurfaceBlitter::holds_any)
     }
 
     pub(crate) fn fail_next_rebuilds(&mut self, rebuilds: u32) {
@@ -322,6 +348,26 @@ impl GpuContext {
     pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
         self.faults.injected_fault()
     }
+}
+
+/// Asks `device` for a texture of no texels, which wgpu refuses as a
+/// `Validation` error handed to the device's handler.
+pub(super) fn refused_allocation(device: &wgpu::Device) {
+    let _refused = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("refused allocation"),
+        size: wgpu::Extent3d {
+            width: 0,
+            height: 0,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
 }
 
 #[test]

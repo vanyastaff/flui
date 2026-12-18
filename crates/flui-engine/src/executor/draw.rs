@@ -6,7 +6,8 @@
 //! the slot last drew, and a draw that unwound, or whose work the device refused, dropped the
 //! painter every slot shares (ADR-0305 §7, ADR-0460 §2). An error's status comes from
 //! [`status_of`], and a GPU fault that repeats is raised by the
-//! slot's [`FaultStreak`](super::verdict::FaultStreak): its third loses the device. What the
+//! slot's [`FaultStreak`](super::verdict::FaultStreak): its third loses the device while the context's
+//! [`FaultRebuilds`] allow another rebuild, and fails its frame once they do not. What the
 //! draw's outcome then means (a frame's settlement, the end of the ticks, a lent scene's answer)
 //! is the caller's.
 
@@ -15,12 +16,20 @@ use std::any::Any;
 use flui_foundation::{GpuFault, panic::FirstPanic};
 
 use super::{
-    ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, SlotId,
-    SurfaceLoss,
+    ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, SlotFailure,
+    SlotId, SurfaceLoss,
     shared::SharedState,
-    verdict::{fault_of, status_of},
+    verdict::{Escalation, FAULT_REBUILDS, FaultRebuilds, fault_of, status_of},
 };
 use crate::error::Error;
+
+/// What every draw of a context reads or moves beside its slot: the record its
+/// owner reads, where a painter reset is counted, and the rebuilds its faults
+/// asked for.
+pub(super) struct DrawState<'a> {
+    pub(super) shared: &'a SharedState,
+    pub(super) rebuilds: &'a mut FaultRebuilds,
+}
 
 /// What a draw the backend was asked for came to.
 pub(super) enum Drawn {
@@ -78,10 +87,12 @@ impl Drawn {
 ///
 /// `call` makes the backend call and answers its outcome with the raster counters it read, if
 /// any; a counter read panics into the draw's panic. Every outcome but a shown one owes the slot
-/// a full repaint. A panic, or a GPU fault, is counted as a painter reset in `shared` before this
-/// returns, so an owner that reads a settlement written after it reads the reset too. A status
-/// of [`FrameStatus::DeviceLost`] marks the backend's device lost here, whatever error gave it,
-/// so the executor's next look at the device starts its rebuild.
+/// a full repaint. A panic, or a GPU fault, is counted as a painter reset in `state.shared`
+/// before this returns, so an owner that reads a settlement written after it reads the reset
+/// too. A status of [`FrameStatus::DeviceLost`] marks the backend's device lost here, whatever
+/// error gave it, so the executor's next look at the device starts its rebuild. A fault past
+/// the context's [`FAULT_REBUILDS`] fails its frame and holds
+/// [`Error::GpuFaultPersists`] as the slot's failure, once.
 ///
 /// The backend calls made after `call` (the fault an unwound frame left, the loss of the device)
 /// run contained too; the first of their panics is answered beside the draw for the caller to
@@ -89,9 +100,10 @@ impl Drawn {
 pub(super) fn draw<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
-    shared: &SharedState,
+    state: DrawState<'_>,
     call: impl FnOnce(&mut B, SlotId) -> Result<(PresentOutcome, Option<RasterCounters>), Error>,
 ) -> (Drawn, Option<Box<dyn Any + Send>>) {
+    let DrawState { shared, rebuilds } = state;
     let id = slot.id;
     let mut caught = FirstPanic::new();
     let mut after = FirstPanic::new();
@@ -103,9 +115,9 @@ pub(super) fn draw<B: RasterBackend>(
         Some(Err(error)) => {
             let (status, loss) = status_of(&error);
             let verdict = match fault_of(&error) {
-                Some(_) => {
+                Some(fault) => {
                     shared.note_painter_reset();
-                    slot.faults.escalate()
+                    escalate(slot, rebuilds, fault)
                 }
                 None => status,
             };
@@ -122,7 +134,7 @@ pub(super) fn draw<B: RasterBackend>(
                 .expect("BUG: a contained call that did not return holds its panic");
             let fault = after.contain(|| backend.take_unwound_fault()).flatten();
             let verdict = match fault {
-                Some(_) => slot.faults.escalate(),
+                Some(fault) => escalate(slot, rebuilds, fault),
                 None => FrameStatus::Retry,
             };
             Drawn::Panicked {
@@ -138,6 +150,7 @@ pub(super) fn draw<B: RasterBackend>(
             ..
         } => {
             slot.faults.reset();
+            rebuilds.presented();
             None
         }
         Drawn::Refused { verdict, .. } | Drawn::Panicked { verdict, .. } => Some(*verdict),
@@ -150,4 +163,24 @@ pub(super) fn draw<B: RasterBackend>(
         slot.owe_full(RESET);
     }
     (drawn, after.into_payload())
+}
+
+/// The status of a draw of `slot` the device refused with `fault`, one more in
+/// the slot's run; the first draw past the context's rebuilds holds why its
+/// frames now fail.
+fn escalate(slot: &mut ExecutorSlot, rebuilds: &mut FaultRebuilds, fault: GpuFault) -> FrameStatus {
+    match slot.faults.escalate(rebuilds) {
+        Escalation::Settles(status) => status,
+        Escalation::Persists => {
+            // A refusal never displaces a held failure, so what comes back is this one.
+            let _not_held =
+                slot.inbox
+                    .lock()
+                    .hold_failure(SlotFailure::Refused(Error::GpuFaultPersists {
+                        fault,
+                        rebuilds: FAULT_REBUILDS,
+                    }));
+            FrameStatus::Failed
+        }
+    }
 }

@@ -403,15 +403,9 @@ impl HeadlessRenderer {
         size: (u32, u32),
         limits: crate::device::domain::PreparedIrLimits,
     ) -> Result<RetainedCapture> {
-        let domain = Arc::clone(self.context().domain());
-        self.retained_capture_in_domain(
-            size,
-            crate::device::domain::DeviceDomain::with_limits(
-                Arc::clone(domain.device()),
-                Arc::clone(domain.queue()),
-                limits,
-            ),
-        )
+        let domain =
+            crate::device::domain::DeviceDomain::sharing_errors(self.context().domain(), limits);
+        self.retained_capture_in_domain(size, domain)
     }
 
     #[cfg(test)]

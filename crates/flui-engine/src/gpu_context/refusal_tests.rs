@@ -1,22 +1,25 @@
 //! A context's frames the device refused (ADR-0460 §2): each frame path
 //! returns `Error::Gpu`, the painter and the slot's external textures are let
 //! go, and a frame out of memory gives back what `Critical` pressure does,
-//! once the painter is back, on every exit.
+//! on every exit, a panic of the cleanup included.
+
+use std::sync::Arc;
 
 use flui_foundation::{
     GpuFault,
     panic::{FirstPanic, discard_payload},
 };
-use flui_layer::{DamageRegion, FullReason};
+use flui_layer::{DamageRegion, FullReason, Scene, TextureRegistry, TextureUpdates};
+use flui_painting::paint::Image;
 
 use super::GpuContext;
 use super::tests::{
-    configures_refused, context_or_skip, frame_after, noop_context_with_a_scripted_window,
-    one_chunk_scene, square_and_glyph, window_frame,
+    configures_refused, frame_after, noop_context_with_a_scripted_window, square_and_glyph,
+    texture_scene, window_frame,
 };
 use crate::error::Error;
-use crate::executor::{PresentOutcome, RasterBackend, SlotId, SlotMint};
-use crate::testing::ScriptedAcquire;
+use crate::executor::{PresentOutcome, RasterBackend, SlotId};
+use crate::testing::{RefusedCalls, ScriptedAcquire};
 
 fn fault_of<T: std::fmt::Debug>(answered: &crate::error::Result<T>) -> Option<GpuFault> {
     match answered {
@@ -25,84 +28,321 @@ fn fault_of<T: std::fmt::Debug>(answered: &crate::error::Result<T>) -> Option<Gp
     }
 }
 
-/// A context with one offscreen slot of 32 by 32 that drew one frame, so its
-/// painter holds a recording.
-fn offscreen_context() -> Option<(GpuContext, SlotId)> {
-    let mut context = context_or_skip()?;
-    let slot = SlotMint::default().mint().expect("a slot id");
-    context
-        .attach_offscreen(slot, (32, 32), wgpu::TextureFormat::Rgba8Unorm)
-        .expect("the slot attaches");
-    offscreen_frame(&mut context, slot).expect("a clean frame");
-    assert!(context.kept_recordings().is_some(), "the painter is back");
-    Some((context, slot))
+/// Which of a context's frame paths a row drives.
+#[derive(Clone, Copy, Debug)]
+enum Path {
+    Window,
+    Offscreen,
 }
 
-fn offscreen_frame(context: &mut GpuContext, slot: SlotId) -> crate::error::Result<PresentOutcome> {
-    context.render(
-        slot,
-        super::tests::drawn_frame(),
-        &one_chunk_scene(),
-        DamageRegion::Full(FullReason::FirstFrame),
-        flui_layer::TrackTime::REST,
-    )
+/// A no-op context with a window slot and an offscreen slot of 32 by 32,
+/// each of which drew one frame of one external texture: the painter is
+/// back and the presentation blitter holds its pipelines.
+struct Rig {
+    context: GpuContext,
+    window: SlotId,
+    offscreen: SlotId,
+    refused: RefusedCalls,
+    textures: TextureRegistry,
+    texture: flui_layer::TextureRegistration,
+    scene: Scene,
+    frame: flui_foundation::FrameStamp,
 }
 
-/// An upload the device refuses runs before the window slot's frame opens
-/// its window, under a window of its own: the frame settles with the
-/// upload's fault, out of memory here, before it draws, and is not shown.
+impl Rig {
+    fn new() -> Self {
+        let (mut context, window, _shown, refused) =
+            noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+        // The window's id is a fresh mint's first.
+        let offscreen = SlotId::new_gen(
+            window.index() + 1,
+            flui_foundation::generation::Generation::FIRST,
+        );
+        context
+            .attach_offscreen(offscreen, (32, 32), wgpu::TextureFormat::Rgba8Unorm)
+            .expect("the slot attaches");
+        let textures = TextureRegistry::new(Arc::new(|| {}));
+        let texture = textures.register().expect("an id is left");
+        let scene = texture_scene(texture.id(), 8.0);
+        let mut rig = Self {
+            context,
+            window,
+            offscreen,
+            refused,
+            textures,
+            texture,
+            scene,
+            frame: super::tests::drawn_frame(),
+        };
+        for path in [Path::Window, Path::Offscreen] {
+            rig.submit_image(10);
+            rig.frame(path).expect("a clean frame");
+        }
+        assert!(
+            rig.context.kept_recordings().is_some(),
+            "the painter is back"
+        );
+        assert!(
+            rig.blit_holds_pipelines(),
+            "the window drew through the blit"
+        );
+        assert_eq!(rig.device_refusals(), 0, "the clean frames refuse nothing");
+        rig
+    }
+
+    fn slot(&self, path: Path) -> SlotId {
+        match path {
+            Path::Window => self.window,
+            Path::Offscreen => self.offscreen,
+        }
+    }
+
+    /// Gives both slots a new image of the texture, waiting for the device.
+    fn submit_image(&mut self, shade: u8) {
+        self.texture
+            .submit_frame(Image::from_rgba8(2, 2, [shade, 0, 0, 255].repeat(4)));
+        let updates: TextureUpdates = self.textures.take_updates();
+        for slot in [self.window, self.offscreen] {
+            let given = TextureUpdates::from_frames(updates.frames.clone());
+            self.context
+                .apply_slot_textures(slot, given)
+                .expect("the update applies");
+        }
+    }
+
+    fn frame(&mut self, path: Path) -> crate::error::Result<PresentOutcome> {
+        self.frame = frame_after(self.frame);
+        let slot = self.slot(path);
+        let answered = self.context.render(
+            slot,
+            self.frame,
+            &self.scene,
+            DamageRegion::Full(FullReason::FirstFrame),
+            flui_layer::TrackTime::REST,
+        );
+        let _counters = self.context.take_last_counters(slot);
+        answered
+    }
+
+    /// Whether the slot's textures are on the device, so its next frame
+    /// writes no image.
+    fn textures_on_device(&self, path: Path) -> bool {
+        let kept = self
+            .context
+            .slots
+            .get(self.slot(path))
+            .and_then(|record| record.textures.as_ref())
+            .expect("the slot keeps its textures");
+        !kept.has_pending_writes(&self.context.domain)
+    }
+
+    fn blit_holds_pipelines(&self) -> bool {
+        self.context.blit_holds_pipelines()
+    }
+
+    /// The refusals wgpu logged that were not the no-op surface's
+    /// configures.
+    fn device_refusals(&self) -> usize {
+        self.refused
+            .take()
+            .into_iter()
+            .filter(|refusal| !refusal.contains("In Surface::configure"))
+            .count()
+    }
+
+    /// Runs a frame on `path` that unwinds, and answers its panic's text.
+    fn unwound_frame(&mut self, path: Path) -> String {
+        let mut unwound = FirstPanic::new();
+        let returned = unwound.contain(|| self.frame(path));
+        assert!(returned.is_none(), "the frame unwound: {returned:?}");
+        let caught = unwound.into_caught().expect("the panic is held");
+        let text = caught.text().unwrap_or_default().to_owned();
+        discard_payload(caught.into_payload());
+        text
+    }
+}
+
+/// An upload wgpu refuses fails its frame with the refusal: the window
+/// slot's uploads run under an error window of their own, before the frame
+/// protocol opens the frame's, and the offscreen slot's under the frame's.
+/// The slot's textures leave the device and the next frame uploads them
+/// again.
 ///
-/// Red-check: put `prepare_textures` back in place of
-/// `prepare_textures_watched` in `GpuContext::draw_window` and the frame is
-/// presented.
+/// Red-check: put `prepare_textures` ahead of the window `open` in
+/// `GpuContext::prepare_window_frame` and the window row presents.
 #[test]
-fn an_upload_that_runs_out_of_memory_settles_as_out_of_memory() {
-    let (mut context, slot, shown, refused) =
-        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
-    let scene = square_and_glyph();
-    let first = super::tests::drawn_frame();
-    let (answered, _) = window_frame(
-        &mut context,
-        slot,
-        first,
-        &scene,
-        DamageRegion::Full(FullReason::FirstFrame),
+fn an_upload_the_device_refuses_fails_its_frame_on_each_path() {
+    let mut rig = Rig::new();
+    for path in [Path::Window, Path::Offscreen] {
+        rig.submit_image(20);
+        rig.context.fault_next_upload(GpuFault::Validation);
+        let answered = rig.frame(path);
+        assert_eq!(
+            fault_of(&answered),
+            Some(GpuFault::Validation),
+            "{path:?}: {answered:?}"
+        );
+        assert!(
+            rig.device_refusals() > 0,
+            "{path:?}: wgpu refused the upload"
+        );
+        assert!(!rig.textures_on_device(path), "{path:?}: the textures left");
+        assert_eq!(rig.context.kept_recordings(), None, "{path:?}: let go");
+
+        let answered = rig.frame(path);
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{path:?}: the next frame draws: {answered:?}"
+        );
+        assert!(rig.textures_on_device(path), "{path:?}: uploaded again");
+        assert_eq!(rig.device_refusals(), 0, "{path:?}");
+    }
+}
+
+/// A painter built for a frame (its atlas and pipelines) can be refused as
+/// an upload can: a window frame's setup runs under the same error window
+/// as its uploads, so the frame fails with the refusal before it draws.
+///
+/// Red-check: take the painter in `GpuContext::draw_window` after
+/// `prepare_window_frame` returns, outside its window, and the frame
+/// presents.
+#[test]
+fn a_painter_setup_the_device_refuses_fails_the_window_frame() {
+    let mut rig = Rig::new();
+    rig.context.fault_next_frame(GpuFault::Validation);
+    let answered = rig.frame(Path::Window);
+    assert_eq!(fault_of(&answered), Some(GpuFault::Validation));
+    assert_eq!(rig.context.kept_recordings(), None, "the painter is let go");
+
+    rig.context.refuse_in_next_setup();
+    let answered = rig.frame(Path::Window);
+    assert_eq!(
+        fault_of(&answered),
+        Some(GpuFault::Validation),
+        "{answered:?}"
     );
+    assert_eq!(rig.device_refusals(), 1, "the setup's refusal");
+    assert_eq!(rig.context.kept_recordings(), None, "the painter is let go");
+
+    let answered = rig.frame(Path::Window);
     assert!(
         matches!(answered, Ok(PresentOutcome::Presented)),
         "{answered:?}"
     );
+}
 
-    context.fault_next_upload(GpuFault::OutOfMemory);
-    let second = frame_after(first);
-    let (answered, _) = window_frame(
-        &mut context,
-        slot,
-        second,
-        &scene,
-        DamageRegion::Full(FullReason::FirstFrame),
-    );
+/// An upload out of memory fails a window frame before it draws, and it is
+/// not shown; the next frame presents.
+#[test]
+fn an_upload_that_runs_out_of_memory_settles_as_out_of_memory() {
+    let mut rig = Rig::new();
+    rig.submit_image(20);
+    rig.context.fault_next_upload(GpuFault::OutOfMemory);
+    let answered = rig.frame(Path::Window);
     assert_eq!(
         fault_of(&answered),
         Some(GpuFault::OutOfMemory),
         "{answered:?}"
     );
-    assert_eq!(shown.announced_presents(), [Some(first)], "not presented");
-    assert_eq!(context.critical_reclaims(), 1, "out of memory reclaims");
-
-    // The executor owes the slot a full frame once one was not shown.
-    let (answered, _) = window_frame(
-        &mut context,
-        slot,
-        frame_after(second),
-        &scene,
-        DamageRegion::Full(FullReason::Resync(flui_layer::ResyncReason::RasterReset)),
-    );
+    assert!(!rig.textures_on_device(Path::Window), "the textures left");
+    let answered = rig.frame(Path::Window);
     assert!(
         matches!(answered, Ok(PresentOutcome::Presented)),
         "{answered:?}"
     );
-    assert_eq!(configures_refused(&refused), 0);
+}
+
+/// A frame out of GPU memory gives back what `Critical` pressure does once
+/// its painter is let go, the presentation blitter's pipelines included,
+/// whether it returned the fault or unwound after it; a frame with another
+/// fault keeps them.
+///
+/// Red-check: drop the `reclaim` call from `GpuContext::after_fault` and the
+/// blitter keeps its pipelines after each out-of-memory frame.
+#[test]
+fn an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit() {
+    let mut rig = Rig::new();
+
+    rig.context.fault_next_frame(GpuFault::Validation);
+    let answered = rig.frame(Path::Offscreen);
+    assert_eq!(fault_of(&answered), Some(GpuFault::Validation));
+    assert!(rig.blit_holds_pipelines(), "only out of memory reclaims");
+
+    rig.context.fault_next_frame(GpuFault::OutOfMemory);
+    let answered = rig.frame(Path::Offscreen);
+    assert_eq!(fault_of(&answered), Some(GpuFault::OutOfMemory));
+    assert!(!rig.blit_holds_pipelines(), "the returned fault reclaims");
+
+    rig.frame(Path::Window).expect("the window draws again");
+    assert!(rig.blit_holds_pipelines(), "built again");
+    rig.context.fault_next_frame(GpuFault::OutOfMemory);
+    rig.context.panic_in_next_frame();
+    let _text = rig.unwound_frame(Path::Offscreen);
+    assert!(!rig.blit_holds_pipelines(), "the unwound fault reclaims");
+    assert_eq!(
+        rig.context.take_unwound_fault(),
+        Some(GpuFault::OutOfMemory)
+    );
+}
+
+/// A frame the device refused keeps its fault when its cleanup panics: the
+/// frame unwinds with the cleanup's panic, and the fault, read before it,
+/// stays for the executor, whose verdict it decides. Where the frame itself
+/// panicked first, that panic is the one resumed.
+///
+/// Red-check: resume `caught` in place of `GpuContext::resume_refused` in
+/// `draw_window` or `render_slot_at` and that path's row takes no fault.
+#[test]
+fn a_fault_read_before_a_panic_in_its_cleanup_is_kept() {
+    const CLEANUP: &str = "injected panic dropping a torn painter";
+    const FRAME: &str = "injected panic between a slot's encoding and its submission";
+    let mut rig = Rig::new();
+    for (path, frame_panics, first) in [
+        (Path::Window, false, CLEANUP),
+        (Path::Offscreen, false, CLEANUP),
+        (Path::Offscreen, true, FRAME),
+    ] {
+        rig.context.fault_next_frame(GpuFault::Validation);
+        if frame_panics {
+            rig.context.panic_in_next_frame();
+        }
+        rig.context.panic_in_next_cleanup();
+        let text = rig.unwound_frame(path);
+        assert_eq!(text, first, "{path:?}");
+        assert_eq!(
+            rig.context.take_unwound_fault(),
+            Some(GpuFault::Validation),
+            "{path:?}: the fault is kept"
+        );
+        assert!(!rig.textures_on_device(path), "{path:?}: the textures left");
+        rig.frame(path).expect("the next frame draws");
+    }
+}
+
+/// An upload that panics after the device refused it still lets the slot's
+/// textures go, and its fault stays for the executor, on each path.
+///
+/// Red-check: drop `after_unwound_fault` from the unwound branch of
+/// `GpuContext::prepare_window_frame` or of `render_slot_at` and that path's
+/// textures stay on the device.
+#[test]
+fn an_upload_that_panics_after_its_refusal_lets_the_textures_go() {
+    let mut rig = Rig::new();
+    for path in [Path::Window, Path::Offscreen] {
+        rig.submit_image(30);
+        rig.context.fault_next_upload(GpuFault::Validation);
+        rig.context.panic_after_next_uploads();
+        let text = rig.unwound_frame(path);
+        assert_eq!(text, "injected panic after a slot's uploads", "{path:?}");
+        assert_eq!(
+            rig.context.take_unwound_fault(),
+            Some(GpuFault::Validation),
+            "{path:?}: the fault is kept"
+        );
+        assert!(!rig.textures_on_device(path), "{path:?}: the textures left");
+        let _logged = rig.device_refusals();
+        rig.frame(path).expect("the next frame draws");
+    }
 }
 
 /// A window frame whose window caught a fault is neither presented nor
@@ -148,11 +388,6 @@ fn a_faulted_window_frame_is_neither_presented_nor_committed() {
     assert_eq!(shown.announced_presents(), [Some(first)], "not presented");
     assert_eq!(counters, None, "a faulted frame reports nothing");
     assert_eq!(context.kept_recordings(), None, "the painter is let go");
-    assert_eq!(
-        context.critical_reclaims(),
-        0,
-        "only out of memory reclaims"
-    );
 
     // The scene is unchanged: only the debt the faulted frame gave back
     // makes this frame draw.
@@ -172,58 +407,6 @@ fn a_faulted_window_frame_is_neither_presented_nor_committed() {
     assert_eq!(configures_refused(&refused), 0);
 }
 
-/// A frame out of GPU memory gives back what `Critical` pressure does once
-/// its painter is let go, whether it returned the fault or unwound after
-/// it; a frame with another fault reclaims nothing.
-///
-/// Red-check: reclaim before `keep_pipelines` lets the painter go, or skip
-/// `after_unwound_fault`, and the unwound frame does not reclaim.
-#[test]
-fn an_out_of_memory_frame_reclaims_the_painters_caches_once_it_is_back_on_every_exit() {
-    let Some((mut context, slot)) = offscreen_context() else {
-        return;
-    };
-
-    context.fault_next_frame(GpuFault::OutOfMemory);
-    let answered = offscreen_frame(&mut context, slot);
-    assert_eq!(
-        fault_of(&answered),
-        Some(GpuFault::OutOfMemory),
-        "{answered:?}"
-    );
-    assert_eq!(context.kept_recordings(), None, "the painter is let go");
-    assert_eq!(context.critical_reclaims(), 1);
-
-    offscreen_frame(&mut context, slot).expect("a clean frame");
-    context.fault_next_frame(GpuFault::OutOfMemory);
-    context.panic_in_next_frame();
-    let mut unwound = FirstPanic::new();
-    let returned = unwound.contain(|| offscreen_frame(&mut context, slot));
-    assert!(returned.is_none(), "the frame unwound");
-    discard_payload(unwound.into_payload().expect("the panic is held"));
-    assert_eq!(context.kept_recordings(), None, "the painter is let go");
-    assert_eq!(context.critical_reclaims(), 2, "the unwound frame reclaims");
-    assert_eq!(
-        context.take_unwound_fault(),
-        Some(GpuFault::OutOfMemory),
-        "the fault is kept for the executor"
-    );
-
-    offscreen_frame(&mut context, slot).expect("a clean frame");
-    context.fault_next_frame(GpuFault::Validation);
-    let answered = offscreen_frame(&mut context, slot);
-    assert_eq!(
-        fault_of(&answered),
-        Some(GpuFault::Validation),
-        "{answered:?}"
-    );
-    assert_eq!(
-        context.critical_reclaims(),
-        2,
-        "only out of memory reclaims"
-    );
-}
-
 /// The kit's `RefusedCalls` reads the log the domain's handler keeps and
 /// installs no handler of its own, so with it in place a refused call is
 /// both in its log and in the window open on the thread.
@@ -237,24 +420,7 @@ fn refused_calls_read_the_window_log_and_keep_the_frame_errors_writer() {
     let _ = refused.take();
     let errors = context.domain.frame_errors();
     let window = errors.open();
-    let _refused = context
-        .domain
-        .device()
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("refused"),
-            size: wgpu::Extent3d {
-                width: 0,
-                height: 0,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+    super::faults::refused_allocation(context.domain.device());
     let kept = window.close();
     assert_eq!(
         kept.map(|captured| captured.fault),

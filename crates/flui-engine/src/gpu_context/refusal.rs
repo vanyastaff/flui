@@ -6,36 +6,86 @@
 use flui_foundation::{GpuFault, memory::MemoryPressureLevel, panic::FirstPanic};
 
 use crate::{
+    blit::SurfaceBlitter,
     error::{Error, Result},
     executor::{RasterBackend, SlotId},
     gpu_context::GpuContext,
     painter::FramePainter,
+    pipelines::WarmupScope,
 };
 
+/// What a window frame made ready before its frame protocol opens the
+/// frame's window ([`GpuContext::prepare_window_frame`]).
+pub(super) struct PreparedFrame {
+    /// Whether the slot's uploads wrote to the queue.
+    pub(super) wrote: bool,
+    pub(super) painter: Box<FramePainter>,
+    pub(super) blit: SurfaceBlitter,
+}
+
 impl GpuContext {
-    /// Puts `slot`'s external textures on the device under an error window
-    /// of their own, and answers whether it wrote to the queue. A window
-    /// slot's uploads run before its frame protocol opens the frame's
-    /// window, so an allocation the device refuses there would otherwise be
-    /// logged and fail a later frame as a stranger's `Validation`.
+    /// Makes a frame of window `slot` ready under an error window of its
+    /// own: the slot's external textures are put on the device, and the
+    /// painter and the blitter checked out, built when none is kept. All of
+    /// it runs before the frame protocol opens the frame's window, so an
+    /// allocation the device refused here would otherwise be logged and fail
+    /// a later frame as a stranger's `Validation`; the offscreen path opens
+    /// its frame's window before the same steps.
+    ///
+    /// A panic of the steps is resumed after the slot's textures left the
+    /// device when the window caught a fault, which is kept for the executor
+    /// (`RasterBackend::take_unwound_fault`).
     ///
     /// # Errors
-    /// [`Error::Gpu`] with the first fault the uploads raised: the slot's
-    /// allocations are let go, so the next frame uploads them again.
-    pub(super) fn prepare_textures_watched(&mut self, slot: SlotId) -> Result<bool> {
+    /// [`Error::Gpu`] with the first fault the steps raised: the painter,
+    /// its pipelines and the blitter are dropped, since what they made may
+    /// be what the device refused, and the slot's textures leave the device,
+    /// so the next frame builds and uploads them again.
+    pub(super) fn prepare_window_frame(
+        &mut self,
+        slot: SlotId,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+    ) -> Result<PreparedFrame> {
         let window = self.domain.frame_errors().open();
-        let wrote = self.prepare_textures(slot);
-        #[cfg(test)]
-        if let Some(fault) = self.faults.take_upload_fault() {
-            let _recorded = self.domain.frame_errors().inject(fault);
-        }
-        let Some(captured) = window.close() else {
-            return Ok(wrote);
+        let mut caught = FirstPanic::new();
+        let prepared = caught.contain(|| {
+            let wrote = self.prepare_textures(slot);
+            let (painter, blit) = self.after_uploads(wrote, |this| {
+                let painter = this.take_painter(format, size, WarmupScope::EveryKey);
+                let blit = this.blit.take().unwrap_or_else(|| {
+                    let cache = this.driver_cache().cloned();
+                    SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), cache)
+                });
+                (painter, blit)
+            });
+            PreparedFrame {
+                wrote,
+                painter,
+                blit,
+            }
+        });
+        let Some(prepared) = prepared else {
+            window.close_unwound();
+            self.after_unwound_fault(slot, &mut caught);
+            caught.resume();
+            unreachable!("BUG: a contained call that did not return holds its panic")
         };
+        let Some(captured) = window.close() else {
+            return Ok(prepared);
+        };
+        let PreparedFrame {
+            wrote,
+            mut painter,
+            blit,
+        } = prepared;
         if wrote {
-            self.flush_texture_writes();
+            let _flushed = caught.contain(|| self.flush_texture_writes());
         }
-        self.after_fault(slot, captured.fault);
+        let _bytes = self.painter_reports.gather(&mut painter);
+        let _dropped = caught.contain(move || drop((painter, blit)));
+        let _settled = caught.contain(|| self.after_fault(slot, captured.fault));
+        self.resume_refused(caught, captured.fault);
         Err(Error::from(captured))
     }
 
@@ -54,6 +104,17 @@ impl GpuContext {
         let _settled = caught.contain(|| self.after_fault(slot, fault));
     }
 
+    /// Resumes the panic `caught` holds from the cleanup of a frame the
+    /// device refused with `fault`, if any, with `fault` kept for the
+    /// executor (`RasterBackend::take_unwound_fault`): the fault, not the
+    /// cleanup's panic, decides the frame's status.
+    pub(super) fn resume_refused(&self, caught: FirstPanic, fault: GpuFault) {
+        if caught.is_held() {
+            self.domain.frame_errors().keep_unwound(fault);
+        }
+        caught.resume();
+    }
+
     /// The fault of a frame of `slot` that unwound, when one was captured,
     /// answered as [`Self::reset_faulted_painter`] answers a refused frame.
     /// The painter is already let go by the unwind; the fault stays for the
@@ -64,10 +125,12 @@ impl GpuContext {
         }
     }
 
-    /// Runs once the painter is back or let go, on every exit of a refused
-    /// frame: `slot`'s external textures leave the device, since an upload of
+    /// Runs once the painter is let go, on every exit of a refused frame:
+    /// `slot`'s external textures leave the device, since an upload of
     /// theirs may be what the device refused, and a frame out of memory also
-    /// gives back what `Critical` pressure does (ADR-0461 §4).
+    /// gives back what `Critical` pressure does
+    /// ([`RasterBackend::reclaim`]): the blitter's pipelines and sampler,
+    /// and what the device holds for work it finished.
     fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
         if let Some(kept) = self
             .slots
@@ -77,10 +140,6 @@ impl GpuContext {
             kept.leave_device();
         }
         if fault == GpuFault::OutOfMemory {
-            #[cfg(test)]
-            {
-                self.faults.critical_reclaims += 1;
-            }
             RasterBackend::reclaim(self, MemoryPressureLevel::Critical);
         }
     }

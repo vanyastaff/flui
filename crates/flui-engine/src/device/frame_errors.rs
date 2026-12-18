@@ -14,9 +14,11 @@
 //! A clean frame locks twice and allocates nothing: the message is the only
 //! allocation, made on the error path.
 //!
-//! In a browser the handler runs from an event after the frame settled, so
-//! no window sees it and the error is logged; ADR-0460 §1's error scopes for
-//! wasm32 are not built yet ([`FaultReach::Unobserved`], `docs/gaps.md`).
+//! On wasm32 the WebGL2 backend is wgpu-core in the page, which raises its
+//! errors in the call as natively, so its frames see them. A browser's
+//! WebGPU answers each error from an event after the frame settled, so no
+//! window sees it and the error is logged; ADR-0460 §1's error scopes for it
+//! are not built yet ([`FaultReach::Unobserved`], `docs/gaps.md`).
 
 use std::sync::Arc;
 use std::thread::ThreadId;
@@ -54,7 +56,9 @@ pub(crate) enum FaultReach {
 }
 
 impl FaultReach {
-    /// How far a device of `backend` reports its frames' errors.
+    /// How far a device of `backend` reports its frames' errors. `Gl` is the
+    /// same on wasm32, where WebGL2 runs wgpu-core in the page and its errors
+    /// are raised in the call.
     pub(crate) const fn of(backend: wgpu::Backend) -> Self {
         match backend {
             wgpu::Backend::Metal | wgpu::Backend::BrowserWebGpu => Self::Unobserved,
@@ -88,6 +92,20 @@ struct ErrorState {
     /// ([`FrameErrors::arm`]).
     #[cfg(test)]
     armed: Vec<GpuFault>,
+    /// Whether the device dropped this record's handler for another one: a
+    /// second record installed on the device took its errors.
+    displaced: bool,
+}
+
+/// The device's uncaptured-error handler: it writes its record, and marks the
+/// record displaced once wgpu drops it, which it does when another handler
+/// replaces it (or the device goes).
+struct Handler(Arc<FrameErrors>);
+
+impl Drop for Handler {
+    fn drop(&mut self) {
+        self.0.state.lock().displaced = true;
+    }
 }
 
 #[derive(Debug)]
@@ -100,19 +118,23 @@ struct OpenWindow {
 
 impl FrameErrors {
     /// The record of `device`'s errors, installed as its uncaptured-error
-    /// handler in place of any earlier one: a device has one domain, whose
-    /// handler is the record's only writer.
+    /// handler. wgpu keeps one handler a device, so a record installed later
+    /// on the same device takes the errors from this one, which then reads
+    /// [`Self::displaced`]: a second domain on a device shares the first's
+    /// record instead (`DeviceDomain::sharing_errors`).
     pub(crate) fn install(device: &wgpu::Device) -> Arc<Self> {
         let errors = Arc::new(Self {
             state: CrossThreadMutex::new(ErrorState::default()),
             reach: FaultReach::of(device.adapter_info().backend),
         });
-        let writer = Arc::clone(&errors);
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| writer.record(&error)));
+        let handler = Handler(Arc::clone(&errors));
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let _kept = handler.0.record(&error);
+        }));
         if errors.reach() == FaultReach::Unobserved {
             tracing::info!(
                 target: "flui.gpu",
-                "this backend reports some GPU errors to no frame (Metal: wgpu 9545; a browser: after the frame): a frame without a fault is not known clean",
+                "this backend reports some GPU errors to no frame (Metal: wgpu 9545; a browser's WebGPU: after the frame): a frame without a fault is not known clean",
             );
         }
         errors
@@ -121,6 +143,13 @@ impl FrameErrors {
     /// Whether a frame without a fault is known clean on this device.
     pub(crate) fn reach(&self) -> FaultReach {
         self.reach
+    }
+
+    /// Whether the device's handler is no longer this record's: a record
+    /// installed later on the device took it, so no window of this one sees
+    /// an error and a frame on it would read clean whatever it raised.
+    pub(crate) fn displaced(&self) -> bool {
+        self.state.lock().displaced
     }
 
     /// Opens an error window on the calling thread. The window closes when
@@ -173,8 +202,18 @@ impl FrameErrors {
     }
 
     /// The uncaptured-error handler: wgpu calls it from inside its own calls,
-    /// on the thread that raised `error`.
-    fn record(&self, error: &wgpu::Error) {
+    /// on the thread that raised `error`. Answers whether a window open on
+    /// that thread took it.
+    fn record(&self, error: &wgpu::Error) -> bool {
+        #[cfg(all(test, feature = "testing"))]
+        self.state.lock().log.push(error.to_string());
+        self.keep(error)
+    }
+
+    /// Keeps `error` in the window open on the calling thread: the first by
+    /// its kind, the later ones counted. Answers whether a window took it;
+    /// one none took is logged.
+    fn keep(&self, error: &wgpu::Error) -> bool {
         let fault = match error {
             wgpu::Error::OutOfMemory { .. } => GpuFault::OutOfMemory,
             wgpu::Error::Validation { .. } => GpuFault::Validation,
@@ -183,8 +222,6 @@ impl FrameErrors {
         let thread = std::thread::current().id();
         let kept = {
             let mut state = self.state.lock();
-            #[cfg(all(test, feature = "testing"))]
-            state.log.push(error.to_string());
             match state.open.as_mut() {
                 Some(window) if window.thread == thread && window.first.is_none() => {
                     window.first = Some(CapturedFault {
@@ -209,29 +246,15 @@ impl FrameErrors {
                 );
             });
         }
+        kept
     }
 
-    /// Records `fault` into the window open on the calling thread, as the
-    /// handler records an error wgpu raised there; answers whether a window
-    /// was open to take it.
+    /// Keeps a wgpu error of `fault`'s kind raised on the calling thread, as
+    /// the handler keeps one wgpu hands it, without logging it as a call
+    /// wgpu refused; answers whether a window was open to take it.
     #[cfg(test)]
     pub(crate) fn inject(&self, fault: GpuFault) -> bool {
-        let thread = std::thread::current().id();
-        let mut state = self.state.lock();
-        match state.open.as_mut() {
-            Some(window) if window.thread == thread => {
-                if window.first.is_none() {
-                    window.first = Some(CapturedFault {
-                        fault,
-                        message: format!("injected {fault} fault"),
-                    });
-                } else {
-                    window.later = window.later.saturating_add(1);
-                }
-                true
-            }
-            Some(_) | None => false,
-        }
+        self.keep(&wgpu_error(fault, &format!("injected {fault} fault")))
     }
 
     /// The fault a window closed with while its frame unwound, taken once.
@@ -243,6 +266,13 @@ impl FrameErrors {
     /// [`Self::take_unwound`].
     pub(crate) fn unwound(&self) -> Option<GpuFault> {
         self.state.lock().unwound
+    }
+
+    /// Keeps `fault`, already read from its frame's window, for
+    /// [`Self::take_unwound`]: the frame's cleanup panicked after the read,
+    /// so the frame unwinds and the fault still decides its status.
+    pub(crate) fn keep_unwound(&self, fault: GpuFault) {
+        self.state.lock().unwound = Some(fault);
     }
 
     /// Every error the handler saw since the last call, in order.
@@ -262,6 +292,23 @@ impl FrameErrors {
             });
         }
         window.first
+    }
+}
+
+/// A wgpu error of `fault`'s kind, as wgpu hands one to the device's handler.
+#[cfg(test)]
+pub(crate) fn wgpu_error(fault: GpuFault, description: &str) -> wgpu::Error {
+    let source = Box::new(std::io::Error::other(description.to_owned()));
+    match fault {
+        GpuFault::OutOfMemory => wgpu::Error::OutOfMemory { source },
+        GpuFault::Validation => wgpu::Error::Validation {
+            source,
+            description: description.to_owned(),
+        },
+        _ => wgpu::Error::Internal {
+            source,
+            description: description.to_owned(),
+        },
     }
 }
 
@@ -349,11 +396,93 @@ mod tests {
         assert!(!errors.inject(GpuFault::Validation), "the window closed");
     }
 
-    /// Metal reports no command buffer's execution error (wgpu 9545) and a
-    /// browser answers after the frame, so their frames are not claimed
-    /// clean; every other backend's are.
+    /// A record no device holds, written through its handler as wgpu would.
+    fn unattached() -> Arc<FrameErrors> {
+        Arc::new(FrameErrors {
+            state: CrossThreadMutex::new(ErrorState::default()),
+            reach: FaultReach::Observed,
+        })
+    }
+
+    /// The handler names each kind of wgpu error by its fault, keeps the
+    /// first error of the window with its message, and counts the later
+    /// ones without keeping them.
+    ///
+    /// Red-check: drop the `first.is_none()` guard and the window closes with
+    /// the last error; swap two arms of the kind match and a row names the
+    /// other fault.
     #[test]
-    fn metal_and_the_browser_leave_a_frames_errors_unobserved() {
+    fn the_handler_keeps_the_first_error_by_its_kind_and_counts_the_rest() {
+        for (first, then) in [
+            (GpuFault::OutOfMemory, GpuFault::Validation),
+            (GpuFault::Validation, GpuFault::Internal),
+            (GpuFault::Internal, GpuFault::OutOfMemory),
+        ] {
+            let errors = unattached();
+            let window = errors.open();
+            assert!(errors.record(&wgpu_error(first, "the first")));
+            assert!(errors.record(&wgpu_error(then, "a later one")));
+            assert!(errors.record(&wgpu_error(then, "another")));
+            let later = errors.state.lock().open.as_ref().map(|open| open.later);
+            assert_eq!(later, Some(2), "{first:?}");
+            let captured = window.close().expect("the window took the first");
+            assert_eq!(captured.fault, first);
+            let message = match first {
+                GpuFault::OutOfMemory => "Out of Memory",
+                _ => "the first",
+            };
+            assert_eq!(captured.message, message, "{first:?}");
+            assert!(
+                !errors.record(&wgpu_error(then, "after the frame")),
+                "a closed window takes nothing"
+            );
+        }
+    }
+
+    /// A second record installed on a device takes its handler: the first
+    /// reads displaced, and its domain refuses a frame with a typed error
+    /// instead of reading every frame clean. A domain that shares the
+    /// first's record is not displaced.
+    ///
+    /// Red-check: mark nothing when wgpu drops a handler and the first
+    /// domain opens its frame.
+    #[test]
+    fn a_second_record_on_a_device_displaces_the_first() {
+        use crate::device::domain::{DeviceDomain, DomainError, PreparedIrLimits};
+
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("a second record displaces")
+        else {
+            return;
+        };
+        let first = DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
+        let shared = DeviceDomain::sharing_errors(&first, PreparedIrLimits::default());
+        assert!(!first.frame_errors().displaced());
+        drop(
+            shared
+                .begin_frame_scope()
+                .expect("a shared record opens frames"),
+        );
+
+        let second = DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
+        assert!(first.frame_errors().displaced());
+        assert!(!second.frame_errors().displaced());
+        assert!(matches!(
+            first.begin_frame_scope(),
+            Err(DomainError::ErrorHandlerReplaced)
+        ));
+        drop(
+            second
+                .begin_frame_scope()
+                .expect("the new record opens frames"),
+        );
+    }
+
+    /// Metal reports no command buffer's execution error (wgpu 9545) and a
+    /// browser's WebGPU answers after the frame, so their frames are not
+    /// claimed clean; every other backend's are, WebGL2's (`Gl`) included.
+    #[test]
+    fn metal_and_browser_webgpu_leave_a_frames_errors_unobserved() {
         for (backend, reach) in [
             (wgpu::Backend::Metal, FaultReach::Unobserved),
             (wgpu::Backend::BrowserWebGpu, FaultReach::Unobserved),

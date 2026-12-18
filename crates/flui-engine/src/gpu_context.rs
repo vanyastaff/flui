@@ -488,12 +488,24 @@ impl GpuContext {
             let entry = self.offscreen_slot(slot)?;
             (entry.target()?.clone(), entry.format, entry.size)
         };
-        // The frame's error window covers its uploads too.
+        // The frame's error window covers its uploads and the painter's
+        // setup too.
         let mut submission_scope = self.domain.begin_frame_scope()?;
-        let wrote = self.prepare_textures(slot);
-        let mut painter = self.after_uploads(wrote, |this| {
-            this.take_painter(format, size, WarmupScope::FirstFrame)
+        let mut caught = FirstPanic::new();
+        let prepared = caught.contain(|| {
+            let wrote = self.prepare_textures(slot);
+            let painter = self.after_uploads(wrote, |this| {
+                this.take_painter(format, size, WarmupScope::FirstFrame)
+            });
+            (wrote, painter)
         });
+        let Some((wrote, mut painter)) = prepared else {
+            submission_scope.unwound();
+            drop(submission_scope);
+            self.after_unwound_fault(slot, &mut caught);
+            caught.resume();
+            unreachable!("BUG: a contained call that did not return holds its panic")
+        };
         painter.sample_tracks_at(at);
         self.note_lineage(slot, scene, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
@@ -506,7 +518,6 @@ impl GpuContext {
             .expect("BUG: the offscreen slot was found above and nothing removed it")
             .gpu_timer;
         let painter_reports = &mut self.painter_reports;
-        let mut caught = FirstPanic::new();
         let drawn = caught.contain(|| {
             let mut timer = epoch.and_then(|epoch| Some((frame_timer(gpu_timer, domain)?, epoch)));
             painter.begin_frame_in_scope();
@@ -583,7 +594,7 @@ impl GpuContext {
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
             }
-            caught.resume();
+            self.resume_refused(caught, fault);
             return drawn.map(drop);
         }
         self.painter = Some(painter);
@@ -646,15 +657,11 @@ impl GpuContext {
         {
             self.domain.admits_frame()?;
         }
-        let wrote = self.prepare_textures_watched(slot)?;
-        let (mut painter, mut blit) = self.after_uploads(wrote, |this| {
-            let painter = this.take_painter(format, size, WarmupScope::EveryKey);
-            let blit = this.blit.take().unwrap_or_else(|| {
-                let cache = this.driver_cache().cloned();
-                SurfaceBlitter::with_domain(Arc::clone(&this.domain), cache)
-            });
-            (painter, blit)
-        });
+        let refusal::PreparedFrame {
+            wrote,
+            mut painter,
+            mut blit,
+        } = self.prepare_window_frame(slot, format, size)?;
         painter.sample_tracks_at(match draw {
             WindowDraw::Frame { at, .. } => at,
             WindowDraw::Immediate { .. } => flui_layer::TrackTime::REST,
@@ -724,7 +731,7 @@ impl GpuContext {
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
             }
-            caught.resume();
+            self.resume_refused(caught, fault);
             return rendered.map(|(outcome, _)| outcome);
         }
         self.painter = Some(painter);

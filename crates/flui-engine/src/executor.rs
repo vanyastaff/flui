@@ -203,6 +203,9 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     read_at: std::cell::Cell<web_time::Instant>,
     /// The context's device rebuilds (ADR-0305 §8).
     rebuilds: DeviceRebuilds,
+    /// The rebuilds the slots' faulted draws asked for since a draw last
+    /// presented (ADR-0460 §2).
+    fault_rebuilds: verdict::FaultRebuilds,
     /// What a device request calls once it answered, from the thread that
     /// answered: the host's wake inline, the raster thread's doorbell
     /// threaded, so the next turn installs the device.
@@ -281,6 +284,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             read_at: std::cell::Cell::new(read_at),
             clock,
             rebuilds: DeviceRebuilds::default(),
+            fault_rebuilds: verdict::FaultRebuilds::default(),
             device_answered,
             request_ids: IdMint::new(),
             idle: idle::Idle::Released,
@@ -343,6 +347,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             idle,
             clock,
             read_at,
+            fault_rebuilds,
             ..
         } = self;
         let Some(held) = slots
@@ -356,7 +361,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if !held.visibility.is_shown() || held.applied == SurfaceGeneration::ZERO {
             return Ok(PresentOutcome::NotShown);
         }
-        let (drawn, after) = draw::draw(backend, held, shared, |backend, id| {
+        let state = draw::DrawState {
+            shared,
+            rebuilds: fault_rebuilds,
+        };
+        let (drawn, after) = draw::draw(backend, held, state, |backend, id| {
             let outcome = backend.render_immediate(id, scene, font_reset)?;
             // A lent scene settles nothing, so no record takes its counters.
             Ok((outcome, None))
@@ -1100,6 +1109,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             slots,
             shared,
             clock,
+            fault_rebuilds,
             ..
         } = self;
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
@@ -1280,7 +1290,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
             render(
                 backend,
                 slot,
-                shared,
+                draw::DrawState {
+                    shared,
+                    rebuilds: fault_rebuilds,
+                },
                 &frame,
                 inbox_wait_us,
                 sampling.at,
@@ -1541,7 +1554,7 @@ enum Undrawn {
 fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
-    shared: &SharedState,
+    state: draw::DrawState<'_>,
     frame: &SceneSnapshot,
     inbox_wait_us: u64,
     at: TrackTime,
@@ -1561,7 +1574,7 @@ fn render<B: RasterBackend>(
         (None, true) => DamageRegion::Full(FullReason::TrackSampled),
         (None, false) => frame.damage,
     };
-    Ok(draw::draw(backend, slot, shared, |backend, id| {
+    Ok(draw::draw(backend, slot, state, |backend, id| {
         let render_start = web_time::Instant::now();
         let outcome = backend.render(id, frame.stamp, &frame.scene, damage, at)?;
         let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);

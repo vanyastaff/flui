@@ -284,6 +284,29 @@ pub enum Error {
         /// wgpu's message for it.
         message: String,
     },
+    /// The device kept refusing a slot's frames through `rebuilds` device
+    /// rebuilds with no frame presented between them (ADR-0460 §2): the
+    /// cause is what the frames draw, not the device. The slot's faulted
+    /// frames now fail on the dropped-frame backoff and the device is kept,
+    /// until a frame of the context presents. Held as the slot's failure
+    /// once, when the bound is reached.
+    #[error(
+        "the GPU refused a window's frames ({fault}) through {rebuilds} device rebuilds; \
+         its frames fail until one is presented"
+    )]
+    GpuFaultPersists {
+        /// The kind of the fault that reached the bound.
+        fault: flui_foundation::GpuFault,
+        /// The rebuilds the faults asked for.
+        rebuilds: u8,
+    },
+    /// Another renderer was built on this one's GPU device and took the
+    /// device's error handler, which wgpu keeps one of a device: this
+    /// renderer's frames could no longer see the errors their work raised,
+    /// so none is opened. A second renderer on a device shares the first's
+    /// (ADR-0460 §1).
+    #[error("another renderer on this GPU device took its error handler; no frame is opened")]
+    GpuErrorHandlerReplaced,
     // ========================================================================
     // Surface/Window errors
     // ========================================================================
@@ -581,6 +604,7 @@ impl From<crate::device::domain::DomainError> for Error {
             DomainError::FrameAlreadyActive => Self::FrameAlreadyActive,
             DomainError::SubmissionBudget | DomainError::Backpressure => Self::GpuBackpressure,
             DomainError::Poll(source) => Self::GpuProgress { source },
+            DomainError::ErrorHandlerReplaced => Self::GpuErrorHandlerReplaced,
         }
     }
 }

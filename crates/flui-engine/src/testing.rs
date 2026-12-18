@@ -145,7 +145,8 @@ pub enum ScriptedAnswer {
     /// Panic.
     Panic,
     /// Panic after the frame's work raised this GPU fault, which the backend
-    /// answers to [`RasterBackend::take_unwound_fault`] once (a render only).
+    /// answers to [`RasterBackend::take_unwound_fault`] once (a render or a
+    /// lent render).
     PanicAfterFault(flui_foundation::GpuFault),
 }
 
@@ -261,6 +262,10 @@ struct Script {
     counters: Option<crate::frame::protocol::RasterCounters>,
     /// The fault the last render that panicked raised before it unwound.
     unwound_fault: Option<flui_foundation::GpuFault>,
+    /// Whether the next `lose_device` panics.
+    lose_device_panics: bool,
+    /// Whether the next `take_unwound_fault` panics.
+    take_unwound_fault_panics: bool,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -397,6 +402,18 @@ impl ScriptedSlots {
     /// while a frame records.
     pub fn lose_device_in_next_render(&self) {
         self.script.lock().lose_in_next_render = true;
+    }
+
+    /// Panic in the next [`RasterBackend::lose_device`], before the device
+    /// is marked lost.
+    pub fn panic_in_next_lose_device(&self) {
+        self.script.lock().lose_device_panics = true;
+    }
+
+    /// Panic in the next [`RasterBackend::take_unwound_fault`], before the
+    /// fault is taken.
+    pub fn panic_in_next_take_unwound_fault(&self) {
+        self.script.lock().take_unwound_fault_panics = true;
     }
 
     /// Answer `report` from [`RasterBackend::device_report`] while the device
@@ -796,11 +813,21 @@ impl RasterBackend for ScriptedSlots {
     }
 
     fn lose_device(&mut self) {
-        self.script.lock().device_lost = true;
+        let mut script = self.script.lock();
+        if std::mem::take(&mut script.lose_device_panics) {
+            drop(script);
+            panic!("scripted lose_device panic");
+        }
+        script.device_lost = true;
     }
 
     fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
-        self.script.lock().unwound_fault.take()
+        let mut script = self.script.lock();
+        if std::mem::take(&mut script.take_unwound_fault_panics) {
+            drop(script);
+            panic!("scripted take_unwound_fault panic");
+        }
+        script.unwound_fault.take()
     }
 
     fn device_report(&self) -> Option<crate::device::DeviceReport> {
