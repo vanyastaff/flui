@@ -12,6 +12,7 @@ pub(crate) mod command_ir;
 pub(crate) mod ctm;
 pub(crate) mod effects;
 pub(crate) mod fault;
+pub(crate) mod filter_chain;
 pub(crate) mod instancing;
 pub(crate) mod path_cache;
 pub(crate) mod pixel_shift;

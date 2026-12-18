@@ -15,6 +15,7 @@ use flui_painting::{
     styling::Color,
 };
 
+mod backdrop_chain;
 mod backdrop_rotation;
 mod backdrop_transform;
 mod radial_circles;
@@ -563,7 +564,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
         )
     };
     let cases = [
-        ("unsupported backdrop", None),
+        ("non-finite backdrop sigma", None),
         (
             "image mask",
             Some(Shader::Image(flui_painting::paint::ImageShader::new(
@@ -641,8 +642,10 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
             } else {
+                // Every image filter runs as a backdrop (ADR-0468); one whose
+                // length is not finite stays refused.
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::Dilate { radius: 2.0 },
+                    ImageFilter::blur(f64::NAN),
                     BlendMode::SrcOver,
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
@@ -1446,14 +1449,32 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
     use std::sync::Arc;
     let (device, queue) =
         crate::tests::support::test_device_and_queue("backdrop resize attachment");
-    for (extent, mode) in [
-        (32_u32, BlendMode::Src),
-        (96, BlendMode::Src),
-        (32, BlendMode::Multiply),
-        (96, BlendMode::Multiply),
-        (32, BlendMode::Plus),
-        (96, BlendMode::Plus),
-    ] {
+    // One blur, and a two-step chain whose second step reads what the first
+    // wrote: neither copies a texel past the backing (ADR-0468 §2).
+    let swap_red_and_blue = flui_painting::paint::ColorMatrix::new([
+        0.0, 0.0, 1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, 0.0, //
+        1.0, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]);
+    let chains = [
+        ImageFilter::blur_directional(2.0, 0.0),
+        ImageFilter::Compose(vec![
+            ImageFilter::Matrix(swap_red_and_blue),
+            ImageFilter::blur_directional(2.0, 0.0),
+        ]),
+    ];
+    for (filter, (extent, mode)) in chains.iter().flat_map(|filter| {
+        [
+            (32_u32, BlendMode::Src),
+            (96, BlendMode::Src),
+            (32, BlendMode::Multiply),
+            (96, BlendMode::Multiply),
+            (32, BlendMode::Plus),
+            (96, BlendMode::Plus),
+        ]
+        .map(|case| (filter, case))
+    }) {
         let target = || {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("backdrop resize target"),
@@ -1513,12 +1534,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             );
             painter.begin_frame().expect("begin resized backdrop");
             painter
-                .record_backdrop_filter(
-                    bounds,
-                    &ImageFilter::blur_directional(2.0, 0.0),
-                    mode,
-                    None,
-                )
+                .record_backdrop_filter(bounds, filter, mode, None)
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
@@ -1545,9 +1561,35 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
         assert!(
             mismatch.is_none(),
-            "attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
+            "{filter:?} over attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
         );
         assert_ne!(actual, seed, "blur fixture must change stripe pixels");
+        if mode == BlendMode::Src {
+            // Row 12 of the output: past the blur's reach of a stripe edge it
+            // shows the seed through the chain's colour step alone, and
+            // beside the edge the blur mixes the two colours, which no colour
+            // step does on its own.
+            let texel = |bytes: &[u8], x: usize| {
+                let at = (12 * extent as usize + x) * 4;
+                [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+            };
+            let coloured = |[r, g, b, a]: [u8; 4]| match filter {
+                ImageFilter::Compose(_) => [b, g, r, a],
+                _ => [r, g, b, a],
+            };
+            // Column 24 is past the reach of the stripe and of a 32-texel
+            // backing's edge.
+            assert_eq!(
+                texel(&actual, 24),
+                coloured(texel(&seed, 24)),
+                "{filter:?} over attachment {extent}: the colour step alone far from an edge"
+            );
+            let mixed = texel(&actual, 10);
+            assert!(
+                mixed[0] > 16 && mixed[2] > 16,
+                "{filter:?} over attachment {extent}: the blur mixes the stripes at {mixed:?}"
+            );
+        }
         if extent == 32 {
             assert_eq!(
                 render(
@@ -1566,10 +1608,12 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
                 Rect::from_xywh(56.0, 8.0, 16.0, 16.0),
             );
             let at = |x: usize| (12 * extent as usize + x) * 4;
-            assert_ne!(
-                &edge[at(63)..at(63) + 4],
-                &seed[at(63)..at(63) + 4],
-                "viewport edge supplies transparent blur halo"
+            // The seed is opaque and a colour step keeps alpha: only the
+            // transparent texels past the viewport lower it.
+            assert!(
+                edge[at(63) + 3] < 250,
+                "{filter:?}: viewport edge supplies transparent blur halo, alpha {}",
+                edge[at(63) + 3]
             );
             assert_eq!(
                 &edge[at(64)..at(64) + 4],
@@ -1579,7 +1623,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         }
         painter.begin_frame().expect("begin view-only refusal");
         painter
-            .record_backdrop_filter(output, &ImageFilter::blur_directional(2.0, 0.0), mode, None)
+            .record_backdrop_filter(output, filter, mode, None)
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1734,6 +1778,38 @@ fn layer_effects_capture_as_specified() {
         (
             "quarter-turn backdrop axes",
             backdrop_rotation::quarter_turn_backdrops_match_baked_axes,
+        ),
+        (
+            "backdrop chain equals layer chain",
+            backdrop_chain::a_backdrop_chain_equals_the_layer_chain,
+        ),
+        (
+            "blur after a magnifier",
+            backdrop_chain::a_blur_after_a_magnifier_blurs_by_the_magnified_sigma,
+        ),
+        (
+            "backdrop morphology under a turn",
+            backdrop_chain::a_backdrop_morphology_under_a_turn_is_refused_like_a_blur,
+        ),
+        (
+            "backdrop chain past its limits",
+            backdrop_chain::a_backdrop_compose_past_the_step_limit_is_refused_before_planning,
+        ),
+        (
+            "backdrop chain reads past the frame range",
+            backdrop_chain::a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused,
+        ),
+        (
+            "backdrop chain reduces only its last blur",
+            backdrop_chain::a_backdrop_chain_reduces_only_its_last_blur,
+        ),
+        (
+            "moving steps on the backdrop",
+            backdrop_chain::moving_steps_draw_on_the_backdrop_as_on_the_layer,
+        ),
+        (
+            "flooding step after an empty transform",
+            backdrop_chain::a_flooding_step_after_an_empty_transform_still_draws,
         ),
         (
             "magnified backdrop",

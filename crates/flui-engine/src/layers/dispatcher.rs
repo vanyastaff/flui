@@ -9,12 +9,10 @@ mod layer_scope;
 mod state_stack;
 
 use flui_foundation::geometry::Matrix4;
-use smallvec::SmallVec;
 
 use crate::{
     painter::{ClipFrame, FramePainter, WalkScope},
     record::command_ir::GroupClip,
-    record::command_ir::{ImageFilterPass, MorphOp},
 };
 
 /// Records a scene's layers and draw commands into a [`FramePainter`].
@@ -257,150 +255,23 @@ fn recorded_clip_op(op: flui_painting::paint::ClipOp) -> crate::record::clip_cha
     }
 }
 
-// ─── Compose flatten ──────────────────────────────────────────────────────────
-
-/// Flatten a `Compose(Vec<ImageFilter>)` AST into an ordered `ImageFilterPass` vec.
-///
-/// Traverses `filters` depth-first, left-to-right (index 0 = innermost = applied
-/// first).
-/// Nested `Compose` nodes are recursed into at record time — the resulting `out`
-/// vec is flat with no GPU-side recursion and no nested IR.
-///
-/// ## Variant mapping
-///
-/// - `Blur{σx,σy}` → [`ImageFilterPass::Blur`]
-/// - `Dilate{r}` → [`ImageFilterPass::Morph`] (op: Dilate)
-/// - `Erode{r}` → [`ImageFilterPass::Morph`] (op: Erode)
-/// - `Matrix(m)` → [`ImageFilterPass::ColorMatrix`] (`m.values`)
-/// - `ColorAdjust(a)` → [`ImageFilterPass::ColorMatrix`] (`a.to_color_matrix().values`)
-/// - nested `Compose(inner)` → recurse (depth-first, index order preserved)
-/// - `OverflowIndicator` (debug only) → [`ImageFilterPass::Identity`] + `tracing::debug!`
-///   (index-faithful: never elide, never shift sibling positions)
-///
-/// ## No `_` catch-all
-///
-/// The inner `match` is exhaustive: adding a new `ImageFilter` variant forces
-/// a compile error here, ensuring the flatten stays up-to-date.
-pub(crate) fn flatten_compose(
-    filters: &[flui_painting::paint::ImageFilter],
-    matrix: &[f64; 16],
-    out: &mut SmallVec<[ImageFilterPass; 4]>,
-) -> Result<(), crate::record::command_ir::RecordError> {
-    use flui_painting::paint::ImageFilter;
-    for filter in filters {
-        match filter {
-            ImageFilter::Blur {
-                sigma_x,
-                sigma_y,
-                tile_mode,
-            } => {
-                out.push(ImageFilterPass::Blur {
-                    sigma_x: (*sigma_x as f32),
-                    sigma_y: (*sigma_y as f32),
-                    tile_mode: *tile_mode,
-                });
-            }
-            ImageFilter::Dilate { radius } => {
-                out.push(ImageFilterPass::Morph {
-                    radius: (*radius as f32),
-                    op: MorphOp::Dilate,
-                });
-            }
-            ImageFilter::Erode { radius } => {
-                out.push(ImageFilterPass::Morph {
-                    radius: (*radius as f32),
-                    op: MorphOp::Erode,
-                });
-            }
-            ImageFilter::Matrix(matrix) => {
-                out.push(ImageFilterPass::ColorMatrix(matrix.values));
-            }
-            ImageFilter::ColorAdjust(adjustment) => {
-                out.push(ImageFilterPass::ColorMatrix(
-                    adjustment.to_color_matrix().values,
-                ));
-            }
-            ImageFilter::ColorLut(lut) => {
-                out.push(ImageFilterPass::Lut(lut.clone()));
-            }
-            ImageFilter::Compose(inner_filters) => {
-                // Depth-first recursion: inner_filters[0] is innermost at this level.
-                flatten_compose(inner_filters, matrix, out)?;
-            }
-            ImageFilter::Transform {
-                transform,
-                sampling,
-            } => out.push(transform_pass(transform, *sampling, matrix)?),
-            #[cfg(debug_assertions)]
-            ImageFilter::OverflowIndicator {
-                overflow_h,
-                overflow_v,
-                ..
-            } => {
-                // Push Identity to preserve index positions — eliding would shift
-                // sibling filter positions, changing the fold order.
-                out.push(ImageFilterPass::Identity);
-                tracing::debug!(
-                    overflow_h,
-                    overflow_v,
-                    "flatten_compose(OverflowIndicator): no GPU pass for overflow \
-                     indicator inside Compose; pushing Identity to preserve chain indices"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The pass a transform filter lowers to under the 4x4 column-major
-/// `matrix` that maps its layer to root device pixels.
-fn transform_pass(
-    transform: &flui_painting::paint::ImageTransform,
-    sampling: flui_painting::paint::ImageSampling,
-    matrix: &[f64; 16],
-) -> Result<ImageFilterPass, crate::record::command_ir::RecordError> {
-    use crate::record::command_ir::RecordError;
-    let filter = crate::filters::resample::ResampleFilter::from_sampling(sampling).ok_or(
-        RecordError::ImageFilter("a transform image filter has no lowering for this sampling"),
-    )?;
-    let map =
-        crate::filters::resample::device_map(transform, matrix).map_err(RecordError::Geometry)?;
-    Ok(ImageFilterPass::Resample { map, filter })
-}
-/// Reject nonfinite and lossy-to-zero parameters before narrowing to GPU values.
+/// Checks the lengths of a lone kernel filter by the rule every leaf of a
+/// lowered chain is held to (`filter_chain::stated_length`); a `Compose` or a
+/// `Transform` is checked as it lowers.
 fn validate_image_filter_parameters(
     filter: &flui_painting::paint::ImageFilter,
 ) -> Result<(), crate::error::GeometryError> {
-    use crate::error::GeometryError;
+    use crate::record::filter_chain::stated_length;
     use flui_painting::paint::ImageFilter;
-    let validate = |value: f64| {
-        if !value.is_finite() {
-            return Err(GeometryError::NonFinite {
-                context: "image filter parameter",
-            });
-        }
-        if value < 0.0 {
-            return Err(GeometryError::InvalidRadius);
-        }
-        if !(value as f32).is_finite() || (value > 0.0 && value as f32 == 0.0) {
-            return Err(GeometryError::Unrepresentable {
-                context: "image filter parameter",
-            });
-        }
-        Ok(())
-    };
     match filter {
         ImageFilter::Blur {
             sigma_x, sigma_y, ..
         } => {
-            validate(*sigma_x)?;
-            validate(*sigma_y)?;
+            stated_length(*sigma_x)?;
+            stated_length(*sigma_y)?;
         }
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => validate(*radius)?,
-        ImageFilter::Compose(filters) => {
-            for filter in filters {
-                validate_image_filter_parameters(filter)?;
-            }
+        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
+            stated_length(*radius)?;
         }
         _ => {}
     }

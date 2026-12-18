@@ -203,6 +203,41 @@ mod tests {
             error_scope(&Error::UnsupportedImageFilter { reason: "sampling" }),
             Layer(LayerFault::ImageFilter)
         );
+        // Every refusal of a filter chain's lowering, a chain past its
+        // step or depth bound included, is the filter's own: a layer filter
+        // and a backdrop each leave their layer out.
+        use crate::record::filter_chain::Refusal;
+        let refusals = || {
+            [
+                (
+                    Refusal::Length(GeometryError::NonFinite { context: "sigma" }),
+                    LayerFault::Geometry,
+                    LayerFault::Backdrop,
+                ),
+                (
+                    Refusal::Geometry(GeometryError::Unrepresentable { context: "sigma" }),
+                    LayerFault::Geometry,
+                    LayerFault::Geometry,
+                ),
+                (
+                    Refusal::Unsupported(crate::record::filter_chain::TURNED_KERNEL),
+                    LayerFault::ImageFilter,
+                    LayerFault::Backdrop,
+                ),
+            ]
+        };
+        for (refusal, layer, backdrop) in refusals() {
+            assert_eq!(
+                refusal.clone().into_record_error().scope(),
+                Layer(layer),
+                "{refusal:?}"
+            );
+            assert_eq!(
+                error_scope(&refusal.clone().into_backdrop_error()),
+                Layer(backdrop),
+                "{refusal:?}"
+            );
+        }
         for frame in [
             Error::UnsupportedMaskShader,
             Error::PreparedResourceLimit {

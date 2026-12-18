@@ -1076,12 +1076,9 @@ The limits of `flui-engine`, each stated where the code holds it:
   logs slots only while a chunk is captured for the recording cache, so the rewind cannot tell
   the list's slots from the ones its siblings retained, and an atlas full at the limit evicts
   them a frame later (ADR-0463 §1);
-- an `ImageFilter` layer reaches its passes through two conversions (`flatten_compose` in
-  `layers/dispatcher.rs`, then `push_image_filter` in `layers/dispatcher/state_stack.rs`) where
-  one would do, and a segment and a pooled texture of `painter/offscreen.rs` go back to the pool
-  on each exit by hand rather than through a guard: both are restructures inside accepted
-  decisions that wait for the move of `compositor.rs`, `offscreen.rs` and `image_filter.rs`
-  (ADR-0458);
+- a segment and a pooled texture of `layers/offscreen.rs` go back to the pool on each exit by
+  hand rather than through a guard: a restructure inside accepted decisions that waits for the
+  move of `compositor.rs`, `offscreen.rs` and `image_filter.rs` (ADR-0458);
 - a list or an effect inside a mesh surface's subtree is left out through the same scope as
   anywhere else, but no test draws a fault inside a surface yet;
 - a full frame's cull allocates its path of folded chains once per frame on a scene more than
@@ -1094,8 +1091,11 @@ The limits of `flui-engine`, each stated where the code holds it:
 - no cap covers the engine's whole memory: `DrawItem` metadata and the segment pool are CPU scratch the ledger does not count;
 - the budget's floor of 256 MiB is the same on every host (`MIN_BUDGET_BYTES`, `crates/flui-engine/src/resources/memory.rs`): no host lowers it for a small device or raises it for a large one, and no `AppConfig` field sets the budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
-- a blur under a non-uniform affine transform is not directional, a filter's foreground input
-  is not read outside the viewport, and a backdrop takes one filter, not a chain;
+- a blur under a non-uniform affine transform is not directional, so a kernel the device axes do
+  not hold under its lengths map is refused: a backdrop's under its transform, and on both paths
+  one after a turning or shearing `Transform` step of a `Compose` (ADR-0468 §1, until ADR-0447
+  §5's bounding kernel is built), and a filter's foreground input is not read outside the
+  viewport;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
 ### Image sampling limits ADR-0457 leaves
