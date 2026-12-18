@@ -1186,13 +1186,18 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   [ADR-0462](../../docs/adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md),
   [ADR-0356](../../docs/adr/ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)):
   where the display paces, the first mode of the application's `SwapMode` row the surface offers
-  (`Paced` is `Fifo`, `Adaptive` `FifoRelaxed`, `Newest` `Mailbox`, `Tearing` `Immediate`, each
-  else down to `Fifo`); where the compositor does, `Mailbox` or else `Immediate` whatever was
-  asked. Who paces is read once from `SurfaceTarget::frame_pacing`. The slot owns the choice: a
-  configure or a present the surface refuses in a mode other than `Fifo`, inside a validation
-  error scope, drops that mode for the slot's life, and every configuration after (a resize, a
-  latency change, a restore, a rebuilt device) resolves without it. Neither refusal is a frame
-  fault. Each presented frame's `FrameOutcome::presented` names the grant.
+  (`Paced` `[Fifo]`, `Adaptive` `[FifoRelaxed, Fifo]`, `Newest` `[Mailbox, Fifo]`, `Tearing`
+  `[Immediate, Mailbox, Fifo]`); where the compositor does, `[Mailbox, Immediate, Fifo]` whatever
+  was asked. Who paces is read once from `SurfaceTarget::frame_pacing`. The slot owns the
+  choice: a configure in a mode other than `Fifo` runs inside a validation error scope, and an
+  error that names the present mode (wgpu's `UnsupportedPresentMode`) drops that mode for the
+  slot's life, so every configuration after (a resize, a latency change, a restore, a rebuilt
+  device) resolves without it; that refusal is no frame fault. Any other configure error (a lost,
+  outdated or invalid surface) keeps the mode and configures once more outside the scope, so it
+  takes the path a `Fifo` configure's does, and a present is never scoped. The slot commits a
+  configuration and its choice only once the surface took them, so an unwinding configure leaves
+  the slot naming what the surface holds. Each presented frame's `FrameOutcome::grant` names the
+  grant.
 - **Acquisition escalates.** `Outdated`, `Lost` and `Validation` reconfigure and ask once more,
   and the second answer is the frame's. `surface::present::acquire_surface_texture_with` decides
   what that answer is: a texture with what its surface is owed once it is presented

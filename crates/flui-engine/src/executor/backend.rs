@@ -1,10 +1,7 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
 use flui_foundation::{
-    FrameStamp,
-    geometry::DeviceSize,
-    memory::MemoryPressureLevel,
-    present::{PresentGrant, SwapMode},
+    FrameStamp, PresentGrant, SwapMode, geometry::DeviceSize, memory::MemoryPressureLevel,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::DisplayColor;

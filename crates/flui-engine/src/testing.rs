@@ -177,7 +177,7 @@ pub enum SlotCall {
     /// `set_frame_latency`.
     FrameLatency(SlotId, FrameLatency),
     /// `set_swap_mode`.
-    SwapMode(SlotId, flui_foundation::present::SwapMode),
+    SwapMode(SlotId, flui_foundation::SwapMode),
     /// `apply_textures`; [`ScriptedSlots::textures`] holds what it applied.
     Textures(SlotId),
     /// `render`, with the damage it was asked to repaint.
@@ -271,7 +271,9 @@ struct Script {
     /// The configuration each attach was given, oldest first.
     attach_configs: Vec<(SlotId, SlotConfig)>,
     /// What `present_grant` answers for every slot.
-    present_grant: Option<flui_foundation::present::PresentGrant>,
+    present_grant: Option<flui_foundation::PresentGrant>,
+    /// Whether the next `present_grant` panics.
+    panic_in_present_grant: bool,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -574,8 +576,13 @@ impl ScriptedSlots {
 
     /// Answer `grant` to every `present_grant` from now on, as a window
     /// slot's surface configured in its mode would.
-    pub fn answer_present_grant(&self, grant: Option<flui_foundation::present::PresentGrant>) {
+    pub fn answer_present_grant(&self, grant: Option<flui_foundation::PresentGrant>) {
         self.script.lock().present_grant = grant;
+    }
+
+    /// The next `present_grant` panics.
+    pub fn panic_in_next_present_grant(&self) {
+        self.script.lock().panic_in_present_grant = true;
     }
 
     /// Every call so far, oldest first.
@@ -690,12 +697,20 @@ impl RasterBackend for ScriptedSlots {
         let _none = self.answer(SlotCall::FrameLatency(slot, latency));
     }
 
-    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::present::SwapMode) {
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
         let _none = self.answer(SlotCall::SwapMode(slot, mode));
     }
 
-    fn present_grant(&self, _slot: SlotId) -> Option<flui_foundation::present::PresentGrant> {
-        self.script.lock().present_grant
+    fn present_grant(&self, _slot: SlotId) -> Option<flui_foundation::PresentGrant> {
+        let (grant, panics) = {
+            let mut script = self.script.lock();
+            (
+                script.present_grant,
+                std::mem::take(&mut script.panic_in_present_grant),
+            )
+        };
+        assert!(!panics, "injected panic in present_grant");
+        grant
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
@@ -1206,10 +1221,11 @@ pub struct FakeWindow {
     kept_past_close: std::sync::atomic::AtomicUsize,
     frames_settled: std::sync::atomic::AtomicUsize,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
+    pacing: flui_platform::FramePacing,
 }
 
 impl FakeWindow {
-    /// A window with Xlib id `id`.
+    /// A window with Xlib id `id`, whose display paces its surface.
     #[must_use]
     pub fn new(id: std::ffi::c_ulong) -> Self {
         Self {
@@ -1217,6 +1233,17 @@ impl FakeWindow {
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
             frames_settled: std::sync::atomic::AtomicUsize::new(0),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+            pacing: flui_platform::FramePacing::Display,
+        }
+    }
+
+    /// A window with Xlib id `id` whose compositor paces its surface, as a
+    /// Wayland window's does.
+    #[must_use]
+    pub fn compositor_paced(id: std::ffi::c_ulong) -> Self {
+        Self {
+            pacing: flui_platform::FramePacing::Compositor,
+            ..Self::new(id)
         }
     }
 
@@ -1274,6 +1301,10 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         _statistics: flui_platform::SwapChainStatistics,
     ) {
         self.announced.lock().push(frame);
+    }
+
+    fn frame_pacing(&self) -> flui_platform::FramePacing {
+        self.pacing
     }
 
     fn keep_past_close(&self) {
@@ -1343,6 +1374,58 @@ impl AcquireScript {
 impl From<ScriptedAcquire> for AcquireScript {
     fn from(every: ScriptedAcquire) -> Self {
         Self::new([], every)
+    }
+}
+
+/// What a test's window slot answers a configure in a mode other than `Fifo`
+/// instead of the device (ADR-0462 §1), each answer the error wgpu 31 hands
+/// the device's error sink for it: wgpu's no-op adapter offers no present
+/// mode, so its own answer is always a failure that names none.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScriptedConfigure {
+    /// The modes the surface refuses, with the error that names the mode.
+    pub(crate) refused_modes: Vec<wgpu::PresentMode>,
+    /// The surface is lost for every other mode: the error of a lost or
+    /// outdated surface, which names no mode.
+    pub(crate) lost: bool,
+}
+
+#[cfg(test)]
+impl ScriptedConfigure {
+    /// A surface that refuses `modes` and takes every other.
+    pub(crate) fn refusing(modes: &[wgpu::PresentMode]) -> Self {
+        Self {
+            refused_modes: modes.to_vec(),
+            lost: false,
+        }
+    }
+
+    /// A surface lost for every mode it does not refuse.
+    pub(crate) fn lost() -> Self {
+        Self {
+            refused_modes: Vec::new(),
+            lost: true,
+        }
+    }
+
+    /// What a configure in `mode` answers: `None` when the surface took it.
+    pub(crate) fn answer(&self, mode: wgpu::PresentMode) -> Option<wgpu::Error> {
+        let description = if self.refused_modes.contains(&mode) {
+            format!(
+                "Validation Error\n\nCaused by:\n  In Surface::configure\n    Requested present \
+                 mode {mode:?} is not in the list of supported present modes: [Fifo]\n"
+            )
+        } else if self.lost {
+            "Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"
+                .to_owned()
+        } else {
+            return None;
+        };
+        Some(wgpu::Error::Validation {
+            source: Box::new(std::io::Error::other(description.clone())),
+            description,
+        })
     }
 }
 

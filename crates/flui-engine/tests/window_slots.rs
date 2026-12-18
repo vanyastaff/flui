@@ -283,6 +283,65 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     );
 }
 
+/// A settlement carries the backend's grant only for a frame that presented
+/// (ADR-0462 §3): a frame that showed nothing asks the backend for none and
+/// carries none, and a grant read that panics is held as the slot's failure
+/// while the frame still settles presented, with no grant.
+///
+/// Red-check: read the grant for every verdict, and the frame that showed
+/// nothing trips the armed panic; leave the read uncontained, and the turn
+/// unwinds with the frame unsettled.
+#[test]
+fn a_settlement_carries_the_grant_of_a_presented_frame_alone() {
+    use flui_engine::{PresentGrant, PresentedMode, executor::PresentOutcome};
+
+    let grants = |rig: &Rig, slot| {
+        let mut settled = Vec::new();
+        rig.sender.drain_outcomes(slot, &mut settled);
+        settled
+            .into_iter()
+            .map(|settlement| (settlement.status, settlement.grant))
+            .collect::<Vec<(FrameStatus, Option<PresentGrant>)>>()
+    };
+    let mut rig = rig();
+    let (slot, generation) = rig.sized_window();
+    let grant = PresentGrant::new(SwapMode::Tearing, PresentedMode::Mailbox, false);
+    rig.backend.answer_present_grant(Some(grant));
+
+    let _ = rig.frame(slot, generation, 0);
+    let _ = rig.executor.step();
+    assert_eq!(grants(&rig, slot), [(FrameStatus::Presented, Some(grant))]);
+
+    rig.backend.panic_in_next_present_grant();
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
+    let _ = rig.frame(slot, generation, 1);
+    let _ = rig.executor.step();
+    let unshown = grants(&rig, slot);
+    assert_eq!(unshown.len(), 1);
+    assert_ne!(unshown[0].0, FrameStatus::Presented);
+    assert_eq!(
+        unshown[0].1, None,
+        "a frame that showed nothing has no grant"
+    );
+    assert!(
+        rig.sender.take_failure(slot).is_none(),
+        "the grant of a frame that showed nothing is never read"
+    );
+
+    let _ = rig.frame(slot, generation, 2);
+    let _ = rig.executor.step();
+    assert_eq!(
+        grants(&rig, slot),
+        [(FrameStatus::Presented, None)],
+        "a grant read that panicked leaves the presented frame settled"
+    );
+    assert!(matches!(
+        rig.sender.take_failure(slot),
+        Some(SlotFailure::Panicked(_))
+    ));
+}
+
 /// A window slot that dropped a surface lost for good asks its owner for a
 /// new one in its record: the frame settles not shown, the next generation is
 /// minted so frames stamped before the loss are refused, and the restore the

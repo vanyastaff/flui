@@ -525,9 +525,9 @@ impl AppConfig {
     /// [`SwapMode::Paced`] by default: each frame waits for the display's
     /// refresh. A window's surface grants the closest mode it offers, down to
     /// `Paced`, and a window paced by its compositor (Wayland) presents as
-    /// that compositor allows whatever is asked. What a window was granted
-    /// reaches the application with each frame request
-    /// ([`FrameRequest::present_grant`](flui_platform::FrameRequest::present_grant)).
+    /// that compositor allows whatever is asked. What a window's last presented
+    /// frame was granted reaches the application through the window's handle
+    /// ([`WindowHandle::present_grant`](flui_view::WindowHandle::present_grant)).
     ///
     /// # Examples
     ///

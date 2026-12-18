@@ -81,7 +81,7 @@ their names, keeps every host paced, and reports what each frame got.
 
 ### §1. `SwapMode` and its resolution
 
-`SwapMode`, `PresentedMode` and `PresentGrant` live in `flui_foundation::present`, below the
+`SwapMode`, `PresentedMode` and `PresentGrant` are at the root of `flui_foundation`, below the
 platform crate whose `FrameRequest` carries the grant; `flui-engine` and `flui-app` re-export
 them. The slot resolves the mode from the target's `FramePacing` and the surface's offered modes:
 
@@ -105,30 +105,38 @@ configures the first mode of its row the surface offers and has not refused. The
 `SurfaceRequest` that the web runner keeps whole until its device arrives, and
 `SlotChange::SwapMode` through `RasterBackend::set_swap_mode(slot, mode)` for a change at run time.
 That call stores the request whatever it resolves to, and configures a configured surface again
-only when the resolved mode changes. The stand-in renderer ignores it and the scripted backend
-records it.
+only when the resolved mode changes. The slot commits a configuration and its choice only once
+the surface took them, so a configure that unwinds leaves the slot naming what the surface holds.
+The stand-in renderer ignores the call and the scripted backend records it.
 
-A configuration or a present that the surface refuses in a mode other than `Fifo` (Direct3D 12
-offers `Immediate` on adapters whose tearing support is false, above) drops that mode for the rest
-of the slot's life: the slot configures the next mode of its row, and a refused present presents
-the same frame again in it. A resize, a latency change, a release and restore and a rebuilt device
-keep the dropped modes, so a refused mode never returns. wgpu hands a refused configure or present
-to the device's error sink; the slot makes either call in a mode other than `Fifo` inside a
-validation error scope, so the refusal is the scope's and never reaches the frame error window or
-the uncaptured handler: it is no frame fault and starts no streak of faulted frames (ADR-0460). A
-`Fifo` call is the end of every row and is not scoped. In a browser the scope's answer comes from
-an event the owner cannot wait for; a browser's surface offers only `Fifo`, so no call there is
-scoped.
+A configuration the surface refuses for its present mode (Direct3D 12 offers `Immediate` on
+adapters whose tearing support is false, above) drops that mode for the rest of the slot's life:
+the slot configures the next mode of its row. A resize, a latency change, a release and restore and
+a rebuilt device keep the dropped modes, so a refused mode never returns. wgpu hands a refused
+configure to the device's error sink; the slot makes a configure in a mode other than `Fifo` inside
+a validation error scope, so the refusal is the scope's and never reaches the frame error window or
+the uncaptured handler: it is no frame fault and starts no streak of faulted frames (ADR-0460). The
+refusal is an error that names the present mode (wgpu 31's `UnsupportedPresentMode`, `Requested
+present mode {requested:?} is not in the list of supported present modes`). Any other error the scope takes,
+a lost, outdated or otherwise invalid surface among them, is not the mode's: the mode stays and the
+slot configures once more outside the scope, so the failure takes the path a `Fifo` configure's
+takes and the loss path recovers the surface in the same mode. A present names no mode and is never
+scoped: its failure is the frame's, as under `Fifo`. A `Fifo` configure is the end of every row and
+is not scoped. In a browser the scope's answer comes from an event the owner cannot wait for; a
+browser's surface offers only `Fifo`, so no call there is scoped.
 
 ### §2. The pacer where the present does not block
 
 A display-paced desktop window whose last frame presented in `Mailbox` or `Immediate` is paced by
-a refresh deadline: after that present the host arms the deadline ADR-0353's fallback arms after a
-frame that showed nothing, `FALLBACK_PERIOD_FRACTION` of the window's refresh interval after the
-present (`UiRuntime::refresh_interval`: the display's period, else 60 Hz), and until it passes
-the window's own animation echo, its input work and a requested frame wait, while new tree work
-and due work run at once, as after a frame that showed nothing. The same rule holds for a frame a
-raster thread presented, from its settlement. `Fifo` and `FifoRelaxed` keep the present as their
+a refresh deadline: after that present, while the window still wants a frame (its frame gate
+stays open: a redraw asked, a frame scheduled or work pending), the host arms the deadline
+ADR-0353's fallback arms after a frame that showed nothing, `FALLBACK_PERIOD_FRACTION` of the
+window's refresh interval after the present (`UiRuntime::refresh_interval`: the display's period,
+else 60 Hz), and until it passes the window's own animation echo, its input work and a requested
+frame wait, while new tree work and due work run at once, as after a frame that showed nothing. A
+still window arms nothing, so no pump runs at a deadline it does not need. The deadline is armed
+before the window's first-frame reveal runs platform code, so a reveal that panics leaves it
+paced. The same rule holds for a frame a raster thread presented, from its settlement. `Fifo` and `FifoRelaxed` keep the present as their
 pacer, as before. The host reads the mode from the settlement of the window's last presented
 frame (§3), never from the request; before the first one it paces as `Fifo` does. A window its
 compositor paces keeps the compositor's frame callback as its pacer in every mode.
@@ -145,9 +153,9 @@ mode changes is how long a finished frame waits before the display shows it.
 ### §3. The report
 
 The executor's settlement of a window frame, `FrameOutcome`, carries
-`presented: Option<PresentGrant>`, read from the backend (`RasterBackend::present_grant`) for a
-frame that settled `Presented`; it is `None` for any other status and for a backend without a
-surface (headless, stand-in). `PresentGrant { requested: SwapMode, mode: PresentedMode,
+`grant: Option<PresentGrant>`, read from the backend (`RasterBackend::present_grant`) for a
+frame that settled `Presented`; it is `None` for any other status, for a backend without a
+surface (headless, stand-in), and for a read that panicked, which the slot holds as its failure. `PresentGrant { requested: SwapMode, mode: PresentedMode,
 may_tear: bool }`, where `PresentedMode` is `Fifo`, `FifoRelaxed`, `Mailbox` or `Immediate`;
 `requested` is the slot's request when the frame presented, which a `set_swap_mode` that resolves
 to the held mode still changes. `may_tear` is true for `Immediate` and `FifoRelaxed` on a
@@ -155,11 +163,14 @@ display-paced surface and false on a compositor-paced one; it says the swapchain
 not that the screen showed it, since a composited window's compositor decides that.
 
 The raster host keeps the grant of the window's last presented frame, inline or from a raster
-thread, and each presented settlement replaces it; it paces from it (§2) and hands it on in the
-window's next `FrameRequest::present_grant`, filled where every native window's frame request
-reaches the owner (`dispatch_platform_frame`), beside the platform's `presented` report (ADR-0347
-decision 6). A request recorded or scripted as `HostInput::Frame` carries none: no swapchain
-stands behind it.
+thread, and each presented settlement replaces it; a frame that showed nothing keeps it. The host
+paces from it (§2) and hands it on in the window's next `FrameRequest::present_grant`, filled
+where every native window's frame request reaches the owner (`dispatch_platform_frame`), beside
+the platform's `presented` report (ADR-0347 decision 6). The UI runtime hands a request's grant
+to the window's source (`UiRuntime::note_frame_request`), and the application reads it from the
+window's handle: `WindowHandle::present_grant`, `None` until the window presented a frame and on
+a host without a swapchain. A request recorded or scripted as `HostInput::Frame` carries none: no
+swapchain stands behind it.
 
 ### §4. Variable refresh
 
@@ -172,7 +183,7 @@ the platform chooses the rate from `FrameRateHint`, as today.
 ### Consequences
 
 - Good, because a drawing tool, a game or a video player can show a finished frame sooner, and
-  learns from each frame request when the surface refused.
+  learns from its window's handle when the surface granted less.
 - Good, because no mode makes configuration fail, a Wayland surface wait on its compositor, or a
   host spin.
 - Bad, because a non-blocking mode on a display-paced host paces by a timer at the refresh
@@ -185,27 +196,39 @@ the platform chooses the rate from `FrameRateHint`, as today.
 - `surface::pacing`'s `a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`: every
   `SwapMode` on both pacings over each backend's offer from the table above (`Fifo` alone, Metal's,
   Direct3D 12's with and without `Immediate`, Vulkan's, GL's `Auto` modes);
-  `a_refused_mode_is_skipped_for_the_life_of_the_choice` and
-  `a_grant_may_tear_only_where_the_display_paces`.
+  `a_refused_mode_is_skipped_for_the_life_of_the_choice` (a mode is dropped once, `Fifo` never)
+  and `a_grant_may_tear_only_where_the_display_paces`; flui-foundation's
+  `only_the_queued_modes_wait_for_the_refresh`.
+- `surface::slot`'s `only_an_error_naming_the_present_mode_refuses_it`: the refusal is read from
+  the error, and a lost or invalid surface refuses nothing.
 - `gpu_context::swap_mode_tests`, on wgpu's no-op backend:
+  `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing` (the attach
+  carries the mode, a compositor-paced window configures `Mailbox`),
   `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak` (the
   reconfigure of an outdated acquisition refused under `Immediate` falls to `Mailbox`, no refused
-  configure reaches the device's handler, the frame settles `Presented`; a present refused under
-  `Mailbox` presents the same frame again in `Fifo`),
-  `a_fallen_mode_survives_resize_latency_change_release_and_rebuild` and
-  `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested`.
+  configure reaches the device's handler, the frame settles `Presented`),
+  `a_surface_lost_under_immediate_keeps_immediate_after_recovery` (a lost surface and the no-op
+  device's own error keep `Immediate` and reach the handler),
+  `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`,
+  `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested`,
+  `set_swap_mode_configures_the_surface_when_the_mode_changes` and
+  `a_swap_mode_change_whose_configure_unwinds_leaves_the_grant_true`.
 - `window_slots::a_windows_colour_and_latency_reach_the_backend_once_a_turn`: a swap mode sent to
-  the executor reaches `RasterBackend::set_swap_mode` once a turn, the latest one.
-- flui-app's `app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner` and
+  the executor reaches `RasterBackend::set_swap_mode` once a turn, the latest one;
+  `window_slots::a_settlement_carries_the_grant_of_a_presented_frame_alone`: only a presented
+  frame carries a grant, and a grant read that panics is the slot's failure.
+- flui-app's `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`,
   `a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing` (the host keeps the
-  grant from an inline and a threaded settlement, and paces by the refresh only a display-paced
-  window granted a present that does not wait).
+  grant from an inline and a threaded settlement, a frame that showed nothing keeps it, and only
+  a display-paced window granted a present that does not wait is paced by the refresh),
+  `a_desktop_windows_grant_reaches_the_application_through_its_handle` (the stamp in
+  `dispatch_platform_frame` and the hand-off to the window's handle) and
+  `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame` (a still window
+  arms nothing, and a reveal that panics leaves the deadline armed). The web runner's attach awaits
+  a WebGPU device and runs on wasm32 only; its two calls are the ones the first test makes.
 - The headless host has no swapchain and grants no mode, so no `HeadlessHost` case or scenario
-  reads a grant or counts the interval between frame requests under one; the stamp of
-  `FrameRequest::present_grant` in `dispatch_platform_frame` and the desktop's deadline after a
-  present that does not wait (`DesktopFrameDriver::pace_unblocked_present`) are read before a
-  merge, and each device run below shows them
-  ([gaps](../gaps.md#present-mode-and-tearing-control-has-run-on-no-device)).
+  reads a grant or counts the interval between frame requests under one; each device run below
+  shows them ([gaps](../gaps.md#present-mode-and-tearing-control-has-run-on-no-device)).
 - Device runs, each a row of `platform-parity.toml`: Windows on a tearing-capable adapter and on
   WARP (the fallback), X11 with `Mailbox`, macOS with `Immediate`, Android with `FifoRelaxed`
   where the driver offers it, each showing the frame interval at the refresh period.

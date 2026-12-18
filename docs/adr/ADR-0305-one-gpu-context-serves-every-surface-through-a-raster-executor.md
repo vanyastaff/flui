@@ -304,6 +304,7 @@ pub enum RasterCommand {
 pub enum SlotTarget { Window(PendingSurface), Offscreen { size: DeviceSize, format: wgpu::TextureFormat } }
 pub enum SlotChange {
     Size(DeviceSize), Visibility(SlotVisibility), DisplayColor(DisplayColor), FrameLatency(FrameLatency),
+    SwapMode(SwapMode),                               // ADR-0462
 }
 pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(RasterCommand) }
 ```

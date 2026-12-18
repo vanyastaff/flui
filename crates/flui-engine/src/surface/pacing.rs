@@ -33,16 +33,18 @@
 //! `wp_tearing_control_v1`, which wgpu does not set, its `Immediate` does not
 //! tear.
 //!
-//! A configuration or a present the surface refuses under a mode other than
-//! `Fifo` drops that mode for the rest of the slot's life ([`SwapChoice`]),
-//! and the slot configures the next mode of its row.
+//! A configuration the surface refuses for its mode (wgpu names the mode in
+//! its error) drops that mode for the rest of the slot's life
+//! ([`SwapChoice`]), and the slot configures the next mode of its row. A lost,
+//! outdated or invalid surface, and a failed present, are not the mode's and
+//! drop nothing.
 //!
 //! Who paces a surface is its target's word
 //! ([`SurfaceTarget::frame_pacing`](flui_platform::SurfaceTarget::frame_pacing)),
 //! read once when the surface is made and kept by its lease for every
 //! configuration after (`SurfaceLease::pacing`).
 
-use flui_foundation::present::{PresentGrant, PresentedMode, SwapMode};
+use flui_foundation::{PresentGrant, PresentedMode, SwapMode};
 use flui_platform::FramePacing;
 use wgpu::PresentMode;
 
@@ -109,19 +111,9 @@ fn row(mode: SwapMode, pacing: FramePacing) -> &'static [PresentMode] {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SwapChoice {
     requested: SwapMode,
-    /// The modes refused, never `Fifo`.
+    /// The modes refused, never `Fifo`: at most the three other modes a row
+    /// holds.
     refused: Vec<PresentMode>,
-    /// What the test's surface refuses in place of what wgpu answers.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) scripted: Option<ScriptedRefusals>,
-}
-
-/// The modes a test's surface refuses to configure or present in.
-#[cfg(all(test, feature = "testing"))]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ScriptedRefusals {
-    pub(crate) configure: Vec<PresentMode>,
-    pub(crate) present: Vec<PresentMode>,
 }
 
 impl SwapChoice {
@@ -153,12 +145,15 @@ impl SwapChoice {
             .unwrap_or(PresentMode::Fifo)
     }
 
-    /// The surface refused `mode`: the slot never configures it again. `Fifo`
-    /// is the end of every row and is never dropped.
-    pub(crate) fn refuse(&mut self, mode: PresentMode) {
-        if mode != PresentMode::Fifo && !self.refused.contains(&mode) {
+    /// The surface refused `mode`: the slot never configures it again.
+    /// Answers whether this dropped it: `false` for a mode dropped before, and
+    /// for `Fifo`, the end of every row, which is never dropped.
+    pub(crate) fn refuse(&mut self, mode: PresentMode) -> bool {
+        let drops = mode != PresentMode::Fifo && !self.refused.contains(&mode);
+        if drops {
             self.refused.push(mode);
         }
+        drops
     }
 
     /// The grant of a surface paced by `pacing` and configured in `mode`.
@@ -171,26 +166,6 @@ impl SwapChoice {
             );
         PresentGrant::new(self.requested, presented, may_tear)
     }
-
-    /// Whether a test's script says the surface refuses `mode` at `step`;
-    /// `None` where no script answers for the surface.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn scripted_refusal(&self, mode: PresentMode, step: Step) -> Option<bool> {
-        let script = self.scripted.as_ref()?;
-        let refused = match step {
-            Step::Configure => &script.configure,
-            Step::Present => &script.present,
-        };
-        Some(refused.contains(&mode))
-    }
-}
-
-/// Which call of a surface a refusal answers.
-#[cfg(all(test, feature = "testing"))]
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Step {
-    Configure,
-    Present,
 }
 
 /// The [`PresentedMode`] of `mode`. The engine never configures wgpu's `Auto`
@@ -206,7 +181,7 @@ fn presented_mode(mode: PresentMode) -> PresentedMode {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::present::{PresentedMode, SwapMode};
+    use flui_foundation::{PresentedMode, SwapMode};
     use flui_platform::FramePacing::{Compositor, Display};
     use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
 
@@ -274,20 +249,22 @@ mod tests {
         }
     }
 
-    /// A refused mode is skipped for good, the request changing or not; `Fifo`
-    /// is never refused.
+    /// A refused mode is skipped for good, the request changing or not; a
+    /// mode is dropped once, and `Fifo` never.
     ///
-    /// Red-check: let `refuse` drop `Fifo` and the last resolve finds no mode.
+    /// Red-check: let `refuse` drop `Fifo`, and it answers that it dropped
+    /// it; let it drop a mode twice, and the second refusal answers so.
     #[test]
     fn a_refused_mode_is_skipped_for_the_life_of_the_choice() {
         let mut choice = SwapChoice::new(SwapMode::Tearing);
-        choice.refuse(Immediate);
+        assert!(choice.refuse(Immediate), "a first refusal drops the mode");
+        assert!(!choice.refuse(Immediate), "a mode is dropped once");
         assert_eq!(choice.resolve(Display, DX12), Mailbox);
         choice.set_requested(SwapMode::Newest);
-        choice.refuse(Mailbox);
+        assert!(choice.refuse(Mailbox));
         assert_eq!(choice.resolve(Display, DX12), Fifo);
         choice.set_requested(SwapMode::Tearing);
-        choice.refuse(Fifo);
+        assert!(!choice.refuse(Fifo), "Fifo is never dropped");
         assert_eq!(choice.resolve(Display, DX12), Fifo);
     }
 

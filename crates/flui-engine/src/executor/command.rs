@@ -7,10 +7,8 @@
 use std::fmt;
 
 use flui_foundation::{
-    FrameEpoch, PresentationAddress, SurfaceGeneration,
-    geometry::DeviceSize,
-    memory::MemoryPressureLevel,
-    present::{PresentGrant, SwapMode},
+    FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
+    geometry::DeviceSize, memory::MemoryPressureLevel,
 };
 use flui_layer::SceneSnapshot;
 use flui_platform::DisplayColor;
@@ -457,7 +455,7 @@ pub struct FrameOutcome {
     /// The present mode the frame was presented with and the mode asked for
     /// (ADR-0462 §3), for a frame that settled [`FrameStatus::Presented`] on a
     /// window slot; `None` for any other status and for an offscreen slot.
-    pub presented: Option<PresentGrant>,
+    pub grant: Option<PresentGrant>,
 }
 
 pub(crate) use flui_foundation::GpuFrameTime;

@@ -14,7 +14,7 @@
 /// # Examples
 ///
 /// ```
-/// use flui_foundation::present::SwapMode;
+/// use flui_foundation::SwapMode;
 ///
 /// assert_eq!(SwapMode::default(), SwapMode::Paced);
 /// ```
@@ -41,7 +41,7 @@ pub enum SwapMode {
 /// # Examples
 ///
 /// ```
-/// use flui_foundation::present::PresentedMode;
+/// use flui_foundation::PresentedMode;
 ///
 /// assert!(PresentedMode::Fifo.waits_for_refresh());
 /// assert!(!PresentedMode::Mailbox.waits_for_refresh());
@@ -79,7 +79,7 @@ impl PresentedMode {
 /// # Examples
 ///
 /// ```
-/// use flui_foundation::present::{PresentGrant, PresentedMode, SwapMode};
+/// use flui_foundation::{PresentGrant, PresentedMode, SwapMode};
 ///
 /// let grant = PresentGrant::new(SwapMode::Tearing, PresentedMode::Fifo, false);
 /// assert_eq!(grant.requested, SwapMode::Tearing);
@@ -108,6 +108,27 @@ impl PresentGrant {
             requested,
             mode,
             may_tear,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PresentedMode;
+
+    /// The modes whose present waits for the refresh are the two queues; a
+    /// host paces the other two itself (ADR-0462 §2).
+    ///
+    /// Red-check: move `FifoRelaxed` into the arm that does not wait.
+    #[test]
+    fn only_the_queued_modes_wait_for_the_refresh() {
+        for (mode, waits) in [
+            (PresentedMode::Fifo, true),
+            (PresentedMode::FifoRelaxed, true),
+            (PresentedMode::Mailbox, false),
+            (PresentedMode::Immediate, false),
+        ] {
+            assert_eq!(mode.waits_for_refresh(), waits, "{mode:?}");
         }
     }
 }

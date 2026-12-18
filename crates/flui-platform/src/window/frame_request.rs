@@ -1,6 +1,6 @@
 //! What a host reports when it asks for a frame, and what it learned about the frames it showed.
 
-use flui_foundation::{FrameStamp, present::PresentGrant};
+use flui_foundation::{FrameStamp, PresentGrant};
 
 use crate::{EventTime, RefreshPeriod};
 
@@ -40,7 +40,7 @@ use crate::{EventTime, RefreshPeriod};
 /// let request = FrameRequest::new(vsync).presented(earlier);
 /// assert_eq!(request.presented, Some(earlier));
 ///
-/// use flui_foundation::present::{PresentGrant, PresentedMode, SwapMode};
+/// use flui_foundation::{PresentGrant, PresentedMode, SwapMode};
 /// let grant = PresentGrant::new(SwapMode::Newest, PresentedMode::Fifo, false);
 /// assert_eq!(FrameRequest::new(vsync).present_grant(grant).present_grant, Some(grant));
 /// ```
@@ -65,10 +65,10 @@ pub struct FrameRequest {
     /// compositor keeps the window's last frame never sets it.
     pub content_lost: bool,
     /// The present mode the window's last presented frame was presented with, and the mode the
-    /// application asked for (ADR-0462 §3): the application learns here when the surface granted
-    /// less than it asked. The application's host fills it from the settlement of the window's
-    /// frames; `None` before the window presented a frame, and where the host's renderer holds
-    /// no surface.
+    /// application asked for (ADR-0462 §3). The application's host fills it from the settlement
+    /// of the window's frames, and the UI runtime hands it to the window's handle, where the
+    /// application reads it (`WindowHandle::present_grant`); `None` before the window presented
+    /// a frame, and where the host's renderer holds no surface.
     pub present_grant: Option<PresentGrant>,
 }
 

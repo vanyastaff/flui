@@ -143,7 +143,7 @@ impl RasterHost {
         let settled = settled_outcome.map(|settlement| settlement.status);
         let counters = settled_outcome.and_then(|settlement| settlement.counters);
         let fault = settled_outcome.and_then(|settlement| settlement.fault);
-        let presented = settled_outcome.and_then(|settlement| settlement.presented);
+        let grant = settled_outcome.and_then(|settlement| settlement.grant);
         let Some(verdict) = Self::settle_one(placed, address, frame, settled, turned) else {
             let slot = placed
                 .slots
@@ -157,8 +157,8 @@ impl RasterHost {
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = counters;
             slot.last_fault = fault;
-            if presented.is_some() {
-                slot.present_grant = presented;
+            if grant.is_some() {
+                slot.present_grant = grant;
             }
         }
         verdict
@@ -371,8 +371,8 @@ impl RasterHost {
                 continue;
             };
             let frame = slot.pending.remove(at);
-            if settlement.presented.is_some() {
-                slot.present_grant = settlement.presented;
+            if settlement.grant.is_some() {
+                slot.present_grant = settlement.grant;
             }
             let forget = frame.tainted || torn;
             let verdict = Self::settle_one(

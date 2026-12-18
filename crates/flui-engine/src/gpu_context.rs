@@ -968,6 +968,12 @@ impl GpuContext {
     }
 
     fn gpu(&self) -> SlotDevice<'_> {
+        #[cfg(test)]
+        return SlotDevice {
+            any_surface: self.faults.any_surface,
+            ..slot_device(&self.adapter, &self.domain)
+        };
+        #[cfg(not(test))]
         slot_device(&self.adapter, &self.domain)
     }
 
@@ -1011,6 +1017,8 @@ pub(super) fn slot_device<'a>(
         adapter,
         device: domain.device(),
         queue: domain.queue(),
+        #[cfg(test)]
+        any_surface: false,
     }
 }
 
@@ -1134,13 +1142,13 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::present::SwapMode) {
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
         if let Some((window, gpu)) = self.window_slot(slot) {
             window.set_swap_mode(&gpu, mode);
         }
     }
 
-    fn present_grant(&self, slot: SlotId) -> Option<flui_foundation::present::PresentGrant> {
+    fn present_grant(&self, slot: SlotId) -> Option<flui_foundation::PresentGrant> {
         match &self.slots.get(slot)?.target {
             ContextSlot::Window(window) => window.present_grant(),
             ContextSlot::Offscreen(_) => None,

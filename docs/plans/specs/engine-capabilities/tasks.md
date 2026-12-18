@@ -1012,10 +1012,11 @@
 ### T19. Режим показа от приложения и растровый поток хостов
 
 - **Что:** код ADR-0462: `SwapMode` (`Paced`, `Adaptive`, `Newest`, `Tearing`), `PresentGrant` и
-  `PresentedMode` в `flui_foundation::present`; разрешение в слоте по `FramePacing`, предложенным
-  режимам и периоду обновления, со спуском по строке при отказе конфигурации или показа;
-  `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
-  `RasterBackend::set_swap_mode`; выдача в расчёте кадра и `FrameRequest::present_grant`;
+  `PresentedMode` в корне `flui_foundation`; разрешение в слоте по `FramePacing`, предложенным
+  режимам и периоду обновления, со спуском по строке при отказе конфигурации, названном в ошибке
+  режимом; `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
+  `RasterBackend::set_swap_mode`; выдача в расчёте кадра (`FrameOutcome::grant`),
+  `FrameRequest::present_grant` и `WindowHandle::present_grant`;
   пейсер по сроку обновления у хоста для `Mailbox` и `Immediate` на окне с темпом дисплея.
   Отдельно прогон темпа двух окон на Windows и macOS, по которому `desktop_placement` переводит
   хост на растровый поток (цель EC18); прогоны, которых требует `docs/gaps.md` до перевода хоста:
@@ -1044,17 +1045,31 @@
     не задаёт: `SlotConfig` при прикреплении (`raster_host/slot_lifecycle.rs:97`), копия веб-
     раннера (`runner/web.rs:187,258,464,509`) и `set_swap_mode` при смене; пропущенный путь
     молча теряет настройку, и ни один тест на `HeadlessHost` его не видит
-    → `app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner`.
+    → `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`,
+    `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`;
+  - потерянная или устаревшая поверхность под `Immediate` не отказ режима: отказ только в ошибке,
+    назвавшей режим, иначе слот навсегда теряет режим после первой потери поверхности
+    → `a_surface_lost_under_immediate_keeps_immediate_after_recovery`,
+    `only_an_error_naming_the_present_mode_refuses_it`;
+  - срок обновления после показа без ожидания взводится только пока окно хочет кадр и до
+    показа первого кадра окна, иначе неподвижное окно гоняет лишний кадр, а паника в показе
+    оставляет кадр без темпа
+    → `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`.
 - **Проверка:** раздел Confirmation ADR-0462; прогоны выше становятся строками
   `platform-parity.toml`.
 - **Состояние:** код ADR-0462 сделан на ветке `engine/swap-mode`; каждая ловушка держится
   названным тестом, и каждый тест падает со снятым исправлением (снятия в отчёте ветки):
   `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`,
   `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested` и
-  `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`
+  `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`,
+  `a_surface_lost_under_immediate_keeps_immediate_after_recovery` и
+  `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`
   (`crates/flui-engine/src/gpu_context/swap_mode_tests.rs`),
-  `app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner`
-  (`crates/flui-app/src/app/runner/raster_host/tests.rs`); таблица разрешения
+  `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`
+  (`crates/flui-app/src/app/runner/raster_host/tests.rs`),
+  `a_desktop_windows_grant_reaches_the_application_through_its_handle` и
+  `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`
+  (`crates/flui-app/src/app/runner/frame_driver/tests.rs`); таблица разрешения
   `a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`. Период обновления не
   исключает `Mailbox` и `Immediate`: хост берёт период дисплея или 60 Гц, как запасной путь
   ADR-0353. Открыто: прогоны на устройствах (строки `swap-mode-tearing-on-windows`,

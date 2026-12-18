@@ -1114,7 +1114,8 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 
 /// A window drawn through a slot of an inline host over scripted slots, its
 /// first frame presented.
-pub(super) fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
+pub(in crate::app::runner) fn window_shown()
+-> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots) {
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
     ui_runtime
         .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 20.0))
@@ -1157,7 +1158,7 @@ pub(super) fn window_shown() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, 
 
 /// One frame of `slot`'s window, in full; a panic it resumes (a scripted
 /// one) is dropped. Answers whether it presented.
-pub(super) fn window_frame(
+pub(in crate::app::runner) fn window_frame(
     slot: &mut RasterSlot,
     ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
 ) -> bool {
@@ -3547,13 +3548,15 @@ fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
 
 /// The swap mode an application asks for reaches its windows' slots: the
 /// desktop attach hands it to the executor in the slot's configuration, and
-/// the web runner, which attaches once its device arrives, keeps the
-/// application's request and configures its canvas's slot from that copy.
+/// the request the web runner keeps (`SurfaceRequest::of`) configures a slot
+/// in it through `slot_config`, the two calls its canvas's attach makes once
+/// its device arrives. The web attach itself awaits a WebGPU device and runs
+/// on wasm32 only.
 ///
 /// Red-check: drop `.swap_mode(..)` from `surface_config`, or leave the mode
 /// out of `SurfaceRequest::of`, and both slots ask for `Paced`.
 #[test]
-fn app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner() {
+fn app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps() {
     use flui_engine::SwapMode;
     use flui_platform::{PlatformWindow, WindowOptions};
 
@@ -3594,14 +3597,15 @@ fn app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner(
 
 /// What a window's last presented frame was presented with is the host's
 /// from its settlement on, inline and from a raster thread, until a later
-/// presented frame replaces it; a window whose surface the display paces and
-/// whose present does not wait is paced by the refresh deadline, one whose
-/// compositor paces it never is.
+/// presented frame replaces it, and a frame that showed nothing keeps it; a
+/// window whose surface the display paces and whose present does not wait is
+/// paced by the refresh deadline, one whose compositor paces it never is.
 ///
 /// Red-check: leave `HostSlot::present_grant` unset in `RasterHost::submit`
-/// or in `RasterHost::drain_settled` and the grant stays `None`; drop the
-/// pacing from `paces_by_refresh` and the compositor-paced window is paced
-/// by the refresh.
+/// or in `RasterHost::drain_settled` and the grant stays `None`; write it
+/// for every settlement and the frame that showed nothing clears it; drop
+/// the pacing from `paces_by_refresh` and the compositor-paced window is
+/// paced by the refresh.
 #[test]
 fn a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing() {
     use flui_engine::{PresentGrant, PresentedMode, SwapMode};
@@ -3629,6 +3633,19 @@ fn a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing() {
         "the frame presents"
     );
     assert_eq!(read(&slot), (Some(fifo), false), "a later present");
+    slots.answer_present_grant(Some(tearing));
+    slots.script_render(ScriptedAnswer::Answer(
+        flui_engine::executor::PresentOutcome::NotShown,
+    ));
+    assert!(
+        !window_frame(&mut slot, &mut ui_runtime),
+        "the frame shows nothing"
+    );
+    assert_eq!(
+        read(&slot),
+        (Some(fifo), false),
+        "a frame that showed nothing keeps the last present's grant"
+    );
 
     for (surface_target, paced) in [
         (

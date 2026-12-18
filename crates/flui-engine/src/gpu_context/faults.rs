@@ -50,6 +50,8 @@ pub(super) struct ContextFaults {
     panic_after_uploads: bool,
     /// The next painter setup makes an allocation the device refuses.
     refuse_in_next_setup: bool,
+    /// Every surface is one the adapter presents to (`SlotDevice::any_surface`).
+    pub(super) any_surface: bool,
 }
 
 impl ContextFaults {
@@ -81,6 +83,7 @@ impl ContextFaults {
             upload_fault: None,
             panic_after_uploads: false,
             refuse_in_next_setup: false,
+            any_surface: false,
         }
     }
 

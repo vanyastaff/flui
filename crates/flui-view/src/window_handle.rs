@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_foundation::PresentGrant;
 use flui_layer::SceneBackground;
 use flui_painting::styling::OpaqueColor;
 
@@ -44,6 +45,9 @@ struct Shared {
     /// A published state changed the backdrop and the hook has not run for
     /// it yet: [`WindowSource::drain`] runs it, after the host's bookkeeping.
     background_owed: Cell<bool>,
+    /// What the window's last presented frame was presented with, as its
+    /// last frame request reported it (ADR-0462 §3).
+    present_grant: Cell<Option<PresentGrant>>,
 }
 
 impl Shared {
@@ -119,6 +123,19 @@ impl WindowHandle {
     /// [`WindowClosed`] once the window has closed.
     pub fn state(&self) -> Result<WindowState, WindowClosed> {
         Ok(self.open()?.control.state())
+    }
+
+    /// What the window's last presented frame was presented with: the swap
+    /// mode the application asked for, the present mode its surface granted
+    /// and whether the swapchain may tear (ADR-0462 §3), so an application
+    /// learns when its surface granted less than it asked. `None` before the
+    /// window presented a frame, and where its host draws through no swapchain
+    /// (the headless host).
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn present_grant(&self) -> Result<Option<PresentGrant>, WindowClosed> {
+        Ok(self.open()?.present_grant.get())
     }
 
     /// Set the title.
@@ -409,6 +426,7 @@ impl WindowSource {
                 backdrop: Cell::new(None),
                 on_background_change: RefCell::new(None),
                 background_owed: Cell::new(false),
+                present_grant: Cell::new(None),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -467,6 +485,13 @@ impl WindowSource {
     #[must_use]
     pub fn scene_background(&self) -> SceneBackground {
         self.shared.scene_background()
+    }
+
+    /// Hold `grant`, what the window's last presented frame was presented
+    /// with, for its handles' [`WindowHandle::present_grant`]. Runs no code it
+    /// does not own.
+    pub fn note_present_grant(&self, grant: PresentGrant) {
+        self.shared.present_grant.set(Some(grant));
     }
 
     /// Run `hook` whenever [`Self::scene_background`] changes: the colour set

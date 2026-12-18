@@ -98,8 +98,11 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     fn frame_pacing(&self) -> FramePacing { FramePacing::Display }
 }
 
-// flui-engine
-pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode;
+// flui-engine: the compositor's row of the slot's swap choice (ADR-0462 §1), whatever the
+// application's swap mode
+impl SwapChoice {
+    pub(crate) fn resolve(&self, pacing: FramePacing, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode;
+}
 ```
 
 - The Wayland host's surface target answers `Compositor`, whether its window is open or retired;
@@ -109,7 +112,8 @@ pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -
   window's slot after (its size, latency and colour changes, its recreation) reads it from the
   lease, so a reconfiguration after the window retired its target presents as
   before. `WindowTarget` stays the lease's crate-private handle bound (ADR-0063).
-- A surface the display paces presents in `Fifo`, as ADR-0353 states. A compositor-paced surface
+- A surface the display paces presents in the mode the application's swap mode resolves to,
+  `Fifo` by default (ADR-0462 §1, which supersedes this record's rule for it). A compositor-paced surface
   presents in `Mailbox` where the surface offers it, else `Immediate`, else `Fifo`: Mesa offers both
   on Wayland, and wgpu's GL backend offers only `Fifo` on Linux.
 
@@ -129,8 +133,10 @@ pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -
 
 ### Confirmation
 
-- `flui-engine`'s `surface::pacing::tests::the_pacer_chooses_the_present_mode`: the mode for each
-  pacing and each set of offered modes.
+- `flui-engine`'s `surface::pacing::tests::a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`:
+  the mode for each pacing, each swap mode and each set of offered modes, the compositor's row the
+  same for every swap mode; `gpu_context::swap_mode_tests::a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`:
+  a compositor-paced window's slot configures `Mailbox`.
 - `flui-app`'s `native_linux::an_app_whose_window_is_never_drawn_still_quits`: an animating
   application on the native Wayland host under the scripted compositor, which answers no frame
   callback, drawing through Mesa's lavapipe on its raster thread, asks to quit four seconds after it
