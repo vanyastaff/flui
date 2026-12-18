@@ -298,33 +298,133 @@ fn a_full_frame_does_not_enter_a_node_outside_the_window() {
     );
 }
 
-/// A list its producer left with a save, a transform and a layer open (a
-/// release `Canvas::finish` only warns) is closed where it ends: the next
-/// sibling draws untransformed and into its parent's target. A debug build
-/// refuses such a list at `Canvas::finish`, so this runs without debug
-/// assertions.
-#[cfg(not(debug_assertions))]
+/// A partial frame whose two damage rects both reach one faulting list
+/// leaves it out once: the count is one, and the region named is the union
+/// of what each pass left out of it.
+///
+/// Red-check: count each pass's leave-out, and the frame reports two; keep
+/// the first pass's region alone, and it stops at the first rect.
 #[test]
-fn an_unbalanced_list_closes_where_it_ends_in_a_release_build() {
+fn a_list_two_damage_rects_reach_is_left_out_once() {
+    let Some(mut capture) = capture() else {
+        return;
+    };
+    // A list over the whole frame, its corners drawn, then a texture fault.
+    let mut canvas = Canvas::new();
+    let red = Paint::fill(Color::RED).with_anti_alias(false);
+    canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 8.0, 8.0), &red);
+    canvas.draw_rect(Rect::from_xywh(56.0, 56.0, 8.0, 8.0), &red);
+    canvas.draw_texture(
+        TextureId::new(99_999),
+        Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+        None,
+        FilterQuality::None,
+        1.0,
+    );
+    let list = canvas.finish();
+    let scene = scene_around(|builder| {
+        builder.add_picture(list);
+    });
+    capture
+        .render_scene(&scene)
+        .expect("the full frame presents");
+    // The frame after the first keeps the retained target: the next can be
+    // partial.
+    capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
+    capture
+        .render_scene(&scene)
+        .expect("the retained frame presents");
+    // Corners far enough apart that a pass each costs less than their box.
+    capture.mark_dirty(Rect::from_xywh(0.0, 0.0, 8.0, 8.0));
+    capture.mark_dirty(Rect::from_xywh(56.0, 56.0, 8.0, 8.0));
+    capture
+        .render_scene(&scene)
+        .expect("the partial frame presents");
+    let counters = capture.counters();
+    assert_eq!(counters.region_passes, 2, "precondition: one pass per rect");
+    assert_eq!(counters.chunks_left_out, 1, "one list, however many passes");
+    let first = counters.first_left_out.expect("the list is named");
+    assert_eq!(first.kind, LayerFault::External);
+    assert!(
+        first.bounds.top() <= 0 && first.bounds.bottom() >= 64,
+        "both passes' shares: {first:?}"
+    );
+}
+
+/// A list that faulted records nothing more: a command after the fault that
+/// would fail the frame (a clip path past the command allowance, a limit the
+/// frame owns) is never reached, and the frame presents with the list left
+/// out.
+///
+/// Red-check: drop the `break` after a fault in `dispatch_commands`, and the
+/// clip path fails the frame.
+#[test]
+fn a_list_records_nothing_after_its_fault() {
+    use flui_painting::paint::Path;
+
     let Some(mut capture) = capture() else {
         return;
     };
     let mut canvas = Canvas::new();
-    canvas.save();
-    canvas.translate(16.0, 16.0);
-    canvas.save_layer(None, &Paint::fill(Color::WHITE));
+    canvas.draw_texture(
+        TextureId::new(99_999),
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        None,
+        FilterQuality::None,
+        1.0,
+    );
+    let mut path = Path::new();
+    path.move_to(Point::new(0.0, 0.0));
+    for step in 0..600 {
+        path.line_to(Point::new(f64::from(step % 32), f64::from(step % 7)));
+    }
+    canvas.clip_path(&path);
     canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::RED).with_anti_alias(false),
     );
-    let unbalanced = canvas.finish();
+    let list = canvas.finish();
     let scene = scene_around(|builder| {
-        builder.add_picture(unbalanced);
+        builder.add_picture(list);
     });
-    capture.render_scene(&scene).expect("the frame presents");
+    capture
+        .render_scene(&scene)
+        .expect("the clip path after the fault is never recorded");
     let pixels = capture.read_rgba().expect("readback");
-    assert_eq!(px(&pixels, 20, 20), [255, 0, 0, 255], "the list drew");
-    assert_eq!(px(&pixels, 41, 41), GREEN, "untransformed");
-    assert_eq!(px(&pixels, 60, 60), GREEN);
-    assert_eq!(capture.counters().chunks_left_out, 0);
+    assert_eq!(px(&pixels, 16, 16), BLACK);
+    assert_eq!(px(&pixels, 41, 41), GREEN);
+    assert_eq!(left_out_of(capture.counters()).0, 1, "the list is left out");
+}
+
+/// The frame content path the headless capture and a window's present share
+/// warns once for a frame that left anything out, and says nothing for one
+/// that did not.
+///
+/// Red-check: drop `report_left_out` from `record_frame_content`, and no
+/// warning is counted.
+#[test]
+fn a_frame_that_left_a_list_out_warns_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some(mut capture) = capture() else {
+        return;
+    };
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        crate::tests::support::EventCounter::new("frame_left_out", Arc::clone(&warnings));
+    tracing::subscriber::with_default(subscriber, || {
+        let scene = scene_around(|builder| {
+            builder.add_picture(faulting_list(LayerFault::External));
+            builder.add_picture(faulting_list(LayerFault::Geometry));
+        });
+        capture.render_scene(&scene).expect("the frame presents");
+        assert_eq!(left_out_of(capture.counters()).0, 2);
+        assert_eq!(warnings.load(Ordering::Relaxed), 1, "one warning a frame");
+        capture.mark_full_repaint();
+        capture
+            .render_scene(&scene_around(|_| {}))
+            .expect("the next frame presents");
+        assert_eq!(warnings.load(Ordering::Relaxed), 1, "none without a fault");
+    });
 }

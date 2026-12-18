@@ -13,7 +13,9 @@ use flui_foundation::LayerFault;
 use flui_foundation::geometry::{Point, Rect};
 
 use super::{FramePainter, RecordTarget};
-use crate::layers::compositor::LayerFloor;
+use crate::layers::compositor::{LayerCompositor, LayerFloor};
+use crate::pixel_space::RootRect;
+use crate::record::budget::Charges;
 use crate::record::cache::{ChunkOrigin, RecordingKey, SegmentMark};
 use crate::record::command_ir::{DrawItem, DrawSegment};
 use crate::record::pixel_shift::PixelOrigin;
@@ -54,6 +56,11 @@ struct ScopeEntry {
     floor: LayerFloor,
     state: StateMark,
     walk_scopes: usize,
+    /// The budget's charges at the entry, which a rewind gives back to.
+    charges: Charges,
+    /// The capacity bytes the open segment's arenas had charged at the
+    /// entry: a rewind charges what they keep then in its place.
+    capacity: usize,
 }
 
 /// What a chunk kept for the recording cache records under.
@@ -251,6 +258,8 @@ impl FramePainter {
                 floor,
                 state,
                 walk_scopes: self.walk_scope_depth(),
+                charges: self.current_segment.budget.charges(),
+                capacity: self.current_segment.charged_footprint().0,
             },
             end,
             capture,
@@ -285,7 +294,7 @@ impl FramePainter {
             open = left;
         }
         self.state.rewind(&entry.state);
-        if unbalanced && cfg!(debug_assertions) {
+        if unbalanced {
             tracing::warn!(
                 "a display list ended with a save or a layer open; closed where it ends"
             );
@@ -333,6 +342,18 @@ impl FramePainter {
             "BUG: the segment a scope began in is open again after its rewind"
         );
         self.current_segment.rewind(&entry.mark);
+        // Every charge since the entry goes back, a kept sibling segment's
+        // included (it hands its budget to this one whole), but for the
+        // capacity the entry's segment's arenas keep, grown or trimmed.
+        let kept = self.current_segment.charged_footprint().0;
+        self.current_segment.budget.rewind_charges(Charges {
+            bytes: entry
+                .charges
+                .bytes
+                .saturating_add(kept)
+                .saturating_sub(entry.capacity),
+            elements: entry.charges.elements,
+        });
         let _ = self.current_segment.budget.close_faults();
         self.state.rewind(&entry.state);
         self.truncate_walk_scopes(entry.walk_scopes);
@@ -379,44 +400,61 @@ impl FramePainter {
         }
     }
 
-    /// The whole device pixels a region of `local` bounds covers where it is
-    /// drawn now, cut by the scissor in force or the surface; the clip alone
-    /// when its extent is not known, and empty when nothing of it is finite.
+    /// The whole device pixels of the frame a region of `local` bounds covers
+    /// where it is drawn now, cut by the clip in force and the frame. The
+    /// clip alone where the region's extent is not known or not mapped
+    /// affinely onto the frame: `local` is `None` or not finite, the
+    /// transform is projective, the region records inside a projective
+    /// group (warped onto the frame only when the group composites) or
+    /// inside a mesh surface (in the surface's own pixels), where the clip is
+    /// the one in force where the outermost of them opened.
     pub(crate) fn left_out_bounds(&self, local: Option<Rect<f64>>) -> Rect<i32> {
-        let clip = self.state.current_scissor().map_or_else(
-            || self.viewport_bounds(),
-            |crate::pixel_space::RootRect {
-                 x,
-                 y,
-                 width,
-                 height,
-             }| {
-                Rect::from_xywh(
-                    f64::from(x as f32),
-                    f64::from(y as f32),
-                    f64::from(width as f32),
-                    f64::from(height as f32),
-                )
-            },
-        );
-        let ctm = self.state.current_transform_matrix();
-        let drawn = match local {
-            Some(bounds) => ctm.transform_rect(&bounds).intersect(&clip),
-            None => Some(clip),
-        };
-        let Some(drawn) = drawn.filter(|rect| {
+        match self.mesh_surfaces.frame_outside() {
+            Some((state, compositor, size)) => frame_bounds(state, compositor, size, None),
+            None => frame_bounds(&self.state, &self.compositor, self.size, local),
+        }
+    }
+}
+
+/// [`FramePainter::left_out_bounds`] over the frame's `state`, `compositor`
+/// and `size`.
+fn frame_bounds(
+    state: &crate::record::state_stack::GpuStateStack,
+    compositor: &LayerCompositor,
+    size: (u32, u32),
+    local: Option<Rect<f64>>,
+) -> Rect<i32> {
+    // The groups a projective layer opened stand in its pixels before the
+    // warp: the clip is the one its group was opened under.
+    let projective = compositor.first_projective_layer();
+    let groups = projective.map_or(usize::MAX, |depth| depth.saturating_add(1));
+    let surface = RootRect::new(0, 0, size.0, size.1);
+    let clip = state
+        .scissor_through(groups)
+        .map_or(surface, |scissor| scissor.intersection(surface));
+    let (mut left, mut top, mut right, mut bottom) = (clip.x, clip.y, clip.right(), clip.bottom());
+    let ctm = state.current_transform_matrix();
+    let drawn = local
+        .filter(|_| projective.is_none() && !super::layer::is_projective(&ctm))
+        .map(|bounds| ctm.transform_rect(&bounds))
+        .filter(|rect| {
             [rect.left(), rect.top(), rect.right(), rect.bottom()]
                 .iter()
                 .all(|edge| edge.is_finite())
-        }) else {
-            return Rect::from_min_max(Point::new(0, 0), Point::new(0, 0));
-        };
+        });
+    if let Some(drawn) = drawn {
         let covered = flui_foundation::geometry::cover(drawn);
-        // `as` saturates a finite value at the `i32` range.
-        let pixel = |edge: f64| edge as i32;
-        Rect::from_min_max(
-            Point::new(pixel(covered.left()), pixel(covered.top())),
-            Point::new(pixel(covered.right()), pixel(covered.bottom())),
-        )
+        // `as` saturates a finite value at the `i64` range.
+        left = left.max(covered.left() as i64);
+        top = top.max(covered.top() as i64);
+        right = right.min(covered.right() as i64);
+        bottom = bottom.min(covered.bottom() as i64);
     }
+    let pixel =
+        |edge: i64| i32::try_from(edge).unwrap_or(if edge < 0 { i32::MIN } else { i32::MAX });
+    // A region the clip does not reach is empty at its clipped corner.
+    Rect::from_min_max(
+        Point::new(pixel(left), pixel(top)),
+        Point::new(pixel(right.max(left)), pixel(bottom.max(top))),
+    )
 }

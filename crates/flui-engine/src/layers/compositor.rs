@@ -170,6 +170,17 @@ impl LayerCompositor {
         std::mem::replace(&mut self.floor, floor)
     }
 
+    /// The depth of the outermost open layer that warps its content by a
+    /// projective map, whose content stands in its pixels before the warp.
+    pub(crate) fn first_projective_layer(&self) -> Option<usize> {
+        self.layer_stack.iter().position(|layer| {
+            layer
+                .image_filter
+                .as_ref()
+                .is_some_and(crate::record::command_ir::ImageFilterSpec::is_projective)
+        })
+    }
+
     /// Takes the top layer off without compositing it: what a chunk left out
     /// opened goes, with the parent's segment and draw order it saved.
     pub(crate) fn abandon_top(&mut self) -> Option<SavedLayer> {

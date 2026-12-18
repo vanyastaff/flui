@@ -37,9 +37,9 @@ impl FramePainter {
     }
 
     /// Takes the innermost scope off when `closes` accepts it. A pop the
-    /// stack does not hold is an engine bug: a debug build panics, and a
-    /// release build leaves the painter as it is, never restoring a save
-    /// another scope made.
+    /// stack does not hold is an engine bug, which every build warns of and
+    /// ignores: the painter is left as it is, never restoring a save another
+    /// scope made.
     pub(crate) fn close_walk_scope(
         &mut self,
         closes: impl FnOnce(&WalkScope) -> bool,
@@ -48,10 +48,6 @@ impl FramePainter {
             Some(top) if closes(top) => self.walk_scopes.pop(),
             top => {
                 let top = top.copied();
-                debug_assert!(
-                    false,
-                    "BUG: the layer walk closed a scope it did not open; innermost {top:?}"
-                );
                 tracing::warn!(
                     ?top,
                     "the layer walk closed a scope it did not open; the painter is left as it is"

@@ -200,7 +200,8 @@ fn blur_effect(
 ///
 /// The device map is `matrix · transform⁻¹ · matrix⁻¹`, any affine map:
 /// rotation and shear resample like scale. A sampling without a lowering
-/// fails the frame rather than drawing the backdrop untransformed.
+/// is refused, which leaves the backdrop layer and its subtree out of the
+/// frame (ADR-0463 §2) rather than drawing the backdrop untransformed.
 fn resample_effect(
     transform: &ImageTransform,
     sampling: ImageSampling,

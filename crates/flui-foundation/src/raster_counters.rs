@@ -108,8 +108,12 @@ pub enum LayerFault {
 pub struct LeftOut {
     /// What the region's list or layer met.
     pub kind: LayerFault,
-    /// The whole device pixels left undrawn, cut to the surface; empty when
-    /// the region's extent is not known.
+    /// The whole device pixels of the frame left undrawn, cut by the clip in
+    /// force and the surface: the clip or the surface alone where the
+    /// region's extent is not known or not mapped affinely onto the frame (a
+    /// perspective transform, a projective group, a mesh surface), and the
+    /// union of every damage rect's share in a partial frame. Empty where no
+    /// pixel of it is inside the clip.
     pub bounds: crate::geometry::Rect<i32>,
 }
 
@@ -201,7 +205,10 @@ pub struct RasterCounters {
     /// What the frame's encoding asked of the GPU.
     pub gpu: GpuWork,
     /// The display lists and effect layers the frame left out, each for a
-    /// fault of its own (ADR-0463 §4): the rest of the scene drew.
+    /// fault of its own (ADR-0463 §4): the rest of the scene drew. Unlike
+    /// the walk's counts, one counts once however many damage rects of a
+    /// partial frame reach it; a re-present after a suboptimal present
+    /// records the frame again and counts it again, as every count does.
     pub chunks_left_out: u64,
     /// The first of [`Self::chunks_left_out`]; a sum keeps the earlier one.
     pub first_left_out: Option<LeftOut>,

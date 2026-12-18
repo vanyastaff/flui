@@ -1274,8 +1274,9 @@ impl DrawBatcher {
     ///
     /// # Refusals
     ///
-    /// An index past the vertex count fails the frame with
-    /// `GeometryError::VertexIndexOutOfRange`, and a triangle list the recording
+    /// An index past the vertex count is a `GeometryError::VertexIndexOutOfRange`
+    /// fault of the list being recorded, which leaves that list out of the frame
+    /// (ADR-0463 §2), and a triangle list the recording
     /// budget cannot hold fails it with a `Limit` before the list is built. A
     /// colour or texture-coordinate count that differs from the vertex count, or a
     /// coordinate that is not finite, draws nothing; so does a mesh of fewer than
@@ -1646,8 +1647,9 @@ mod tests {
         Point::new(0.0, 10.0),
     ];
 
-    /// An index past the vertex count fails the frame with a typed geometry error,
-    /// and nothing of the mesh is recorded.
+    /// An index past the vertex count is recorded as a typed geometry error, and
+    /// nothing of the mesh is recorded. With no scope open, as here, the error is
+    /// the frame's; inside a list's scope it is the list's fault (ADR-0463 §2).
     ///
     /// Red-check: drop the `record_error` of the index check in `draw_vertices` (or
     /// return before it) and the result stays `Ok`.

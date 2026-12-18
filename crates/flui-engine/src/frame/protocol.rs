@@ -65,6 +65,8 @@ fn record_passes(
         return crate::layers::walk::record_scene(scene.version(), None, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
+    // A list two damage rects reach is one list left out of the frame.
+    let mut left_out = crate::layers::walk::LeftOutTally::default();
     for (pass, &rect) in (0_u32..).zip(region.rects()) {
         // A dispatcher per pass: its Drop calls flush_active_transform(),
         // which balances any deferred lazy-coalescing save left by
@@ -90,11 +92,17 @@ fn record_passes(
         // it, the retained target (created with it) otherwise. A
         // version's walk skips the boundaries and chunks this rect cannot
         // reach.
-        recorded +=
-            crate::layers::walk::record_scene(scene.version(), Some(redrawn), reads, &mut backend)?;
+        recorded += crate::layers::walk::record_pass(
+            scene.version(),
+            Some(redrawn),
+            reads,
+            &mut backend,
+            &mut left_out,
+        )?;
 
         recorded.region_passes = recorded.region_passes.saturating_add(1);
     }
+    left_out.write_into(&mut recorded);
     Ok(recorded)
 }
 

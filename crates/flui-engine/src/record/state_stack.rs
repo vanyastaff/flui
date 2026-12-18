@@ -516,6 +516,25 @@ impl GpuStateStack {
         self.current_scissor
     }
 
+    /// The pixels the scissors in force under the first `groups` open clip
+    /// groups admit together, the one in force now included when `groups`
+    /// reaches every open group; `None` when none of them sets one. A group
+    /// begins with no scissor of its own, so its parent's is in the group's
+    /// saved state.
+    pub(crate) fn scissor_through(&self, groups: usize) -> crate::record::command_ir::ScissorRect {
+        let current = if groups >= self.clip_groups.len() {
+            self.current_scissor
+        } else {
+            None
+        };
+        self.clip_groups
+            .iter()
+            .take(groups)
+            .filter_map(|group| group.scissor)
+            .chain(current)
+            .reduce(crate::pixel_space::RootRect::intersection)
+    }
+
     // =========================================================================
     // Clip mutators
     // =========================================================================

@@ -1578,12 +1578,11 @@
     (`layers/dispatcher/state_stack.rs:212-280`), и это поведение меняется на пропуск слоя с
     предупреждением
     → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`;
-  - обе проверки дисбаланса недостижимы в отладочной сборке, где идёт nextest: `Canvas::finish`
-    держит `debug_assert!` на пустой стек (`flui-painting/src/canvas.rs:331`), так что через
-    публичный `Canvas` несбалансированного списка не получить, а `debug_assert!` на «pop без push»
-    (§5) паникует раньше утверждения; список строится руками, оба теста идут под
-    `#[cfg(not(debug_assertions))]`, и PR называет прогон, где они выполнены
-    → `an_unbalanced_list_closes_where_it_ends_in_a_release_build` и
+  - через публичный `Canvas` несбалансированного списка в отладочной сборке не получить
+    (`Canvas::finish` держит `debug_assert!` на пустой стек), поэтому закрытие и полы проверяются
+    на художнике, а «pop без push» предупреждает и ничего не меняет в любой сборке
+    → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
     `a_pop_without_a_push_leaves_the_save_depth_unchanged`.
 - **Проверка:** раздел Confirmation ADR-0463; тест полного кадра, где узел вне окна не входит в
   обход; счётный тест тёплого кадра без аллокаций диспетчера.
@@ -1600,11 +1599,23 @@
     слот через `record_error`;
   - деление → `every_error_variant_is_classified_as_chunk_or_frame_by_one_total_match`
     (`record/fault.rs`);
-  - неизвестный `ColorFilter` → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`
-    и ветвь `_` в `push_color_filter`, которая зовёт `reject_image_filter`;
-  - дисбаланс в выпускной сборке → `an_unbalanced_list_closes_where_it_ends_in_a_release_build`
-    (`tests/layer_walk_readback.rs`) и `a_pop_without_a_push_leaves_the_save_depth_unchanged`
-    (`painter/tests/chunk_scope.rs`), оба под `#[cfg(not(debug_assertions))]`.
+  - неизвестный `ColorFilter` → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`,
+    который зовёт `LayerDispatcher::refuse_color_filter`, единственное тело ветви `_` в
+    `push_color_filter`;
+  - дисбаланс → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
+    `a_pop_without_a_push_leaves_the_save_depth_unchanged` (`painter/tests/chunk_scope.rs`);
+  - очистка кадра после раскрутки → `a_frame_begun_after_an_unwound_scope_starts_with_none_open`;
+  - откат после печати слоя и вина внутри слоя списка →
+    `content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made`,
+    `a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore`;
+  - заряды соседнего сегмента → `a_rewind_gives_back_what_a_kept_sibling_segment_charged`;
+  - границы в пикселях кадра (проективная группа, меш-поверхность, проективное преобразование) →
+    `left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others`;
+  - один счёт на список за кадр из нескольких проходов →
+    `a_list_two_damage_rects_reach_is_left_out_once` (`tests/layer_walk_readback.rs`);
+  - `break` после вины и предупреждение пути `record_frame_content` →
+    `a_list_records_nothing_after_its_fault`, `a_frame_that_left_a_list_out_warns_once`.
 - **Тесты:** `a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`,
   `a_picture_layer_that_faults_is_left_out`, `an_effect_whose_input_is_refused_is_not_entered`,
   `a_full_frame_does_not_enter_a_node_outside_the_window` (`tests/layer_walk_readback.rs`);

@@ -210,9 +210,13 @@ impl Window {
 
 /// A panic inside a list's open scope, at the event its fault raises, fails
 /// that frame alone; the next frame starts with no scope open and draws.
+/// The slot lets the painter the panic tore go and builds the next frame's
+/// anew; a painter kept across an unwind is cleared when its next frame
+/// begins (`a_frame_begun_after_an_unwound_scope_starts_with_none_open`).
 ///
-/// Red-check: keep the painter a walk unwound in, with its scope's slot
-/// and saves, and the next frame's scope opens inside the old one.
+/// Red-check: keep the painter a walk unwound in, in place of a new one,
+/// without the clears of `reset_frame_state`, and the next frame's scope
+/// opens inside the old one.
 #[test]
 fn a_panic_inside_a_faulting_lists_scope_fails_only_its_frame() {
     let Some(mut window) = Window::open() else {

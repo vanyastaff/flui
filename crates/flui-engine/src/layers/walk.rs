@@ -335,6 +335,77 @@ pub(crate) fn record_scene(
     reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
 ) -> crate::Result<crate::frame::protocol::RasterCounters> {
+    let mut left_out = LeftOutTally::default();
+    let mut counters = record_pass(scene, cull, reads, backend, &mut left_out)?;
+    left_out.write_into(&mut counters);
+    Ok(counters)
+}
+
+/// The display lists and effect layers one frame left out, over every
+/// region pass of it: each counted once however many passes reach it, and
+/// the first's region the union of what each pass left out of it.
+#[derive(Default)]
+pub(crate) struct LeftOutTally {
+    sites: rustc_hash::FxHashSet<EntryAddress>,
+    count: u64,
+    first: Option<(Option<EntryAddress>, flui_foundation::LeftOut)>,
+}
+
+impl LeftOutTally {
+    /// Notes the list or layer at `site` left out for `kind`; `bounds`
+    /// answers where, in the frame's device pixels, this pass left it out.
+    fn note(
+        &mut self,
+        site: Option<EntryAddress>,
+        kind: flui_foundation::LayerFault,
+        bounds: impl FnOnce() -> Rect<i32>,
+    ) {
+        // A site no pass left out before counts; a node's own site has no
+        // address and counts each time.
+        if site.is_none_or(|at| self.sites.insert(at)) {
+            self.count = self.count.saturating_add(1);
+        }
+        match &mut self.first {
+            None => self.first = Some((site, flui_foundation::LeftOut::new(kind, bounds()))),
+            Some((first, left_out)) if site.is_some() && *first == site => {
+                left_out.bounds = union_of_pixels(left_out.bounds, bounds());
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Sets the frame's count and first region on `counters`.
+    pub(crate) fn write_into(self, counters: &mut crate::frame::protocol::RasterCounters) {
+        counters.chunks_left_out = self.count;
+        counters.first_left_out = self.first.map(|(_, left_out)| left_out);
+    }
+}
+
+/// The smallest rect of whole pixels holding both; one that holds no pixel
+/// adds none.
+fn union_of_pixels(a: Rect<i32>, b: Rect<i32>) -> Rect<i32> {
+    let holds_none = |rect: &Rect<i32>| rect.right() <= rect.left() || rect.bottom() <= rect.top();
+    if holds_none(&b) {
+        return a;
+    }
+    if holds_none(&a) {
+        return b;
+    }
+    Rect::from_min_max(
+        flui_foundation::geometry::Point::new(a.left().min(b.left()), a.top().min(b.top())),
+        flui_foundation::geometry::Point::new(a.right().max(b.right()), a.bottom().max(b.bottom())),
+    )
+}
+
+/// One pass of [`record_scene`], culled by `cull`: what it left out goes to
+/// `left_out`, which the frame's passes share, and not to its answer.
+pub(crate) fn record_pass(
+    scene: &SceneVersion,
+    cull: Option<Rect<f64>>,
+    reads: crate::record::cache::CachePolicy,
+    backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
+    left_out: &mut LeftOutTally,
+) -> crate::Result<crate::frame::protocol::RasterCounters> {
     use crate::record::fault::{ErrorScope, error_scope};
 
     struct Recorder<'a, 'b> {
@@ -342,16 +413,20 @@ pub(crate) fn record_scene(
         error: Option<crate::Error>,
         counters: crate::frame::protocol::RasterCounters,
         reads: crate::record::cache::CachePolicy,
+        left_out: &'a mut LeftOutTally,
     }
     impl Recorder<'_, '_> {
-        /// Counts a list or layer left out for `kind`, `local` its bounds
-        /// where the painter stands now, and keeps the first.
-        fn leave_out(&mut self, kind: flui_foundation::LayerFault, local: Option<Rect<f64>>) {
-            self.counters.chunks_left_out = self.counters.chunks_left_out.saturating_add(1);
-            if self.counters.first_left_out.is_none() {
-                let bounds = self.backend.painter().left_out_bounds(local);
-                self.counters.first_left_out = Some(flui_foundation::LeftOut::new(kind, bounds));
-            }
+        /// Notes the list or layer at `site` left out for `kind`, `local`
+        /// its bounds where the painter stands now.
+        fn leave_out(
+            &mut self,
+            site: Site<'_>,
+            kind: flui_foundation::LayerFault,
+            local: Option<Rect<f64>>,
+        ) {
+            let painter = self.backend.painter();
+            self.left_out
+                .note(site.key(), kind, || painter.left_out_bounds(local));
         }
 
         /// Takes an error an effect's entry returned: refused inside the
@@ -378,7 +453,7 @@ pub(crate) fn record_scene(
                     let scope = self.backend.painter_mut().begin_list();
                     crate::layers::routing::dispatch_commands(picture.picture(), self.backend);
                     if let Some(kind) = scope.finish(self.backend.painter_mut(), None) {
-                        self.leave_out(kind, picture.picture().bounds());
+                        self.leave_out(site, kind, picture.picture().bounds());
                     }
                     return Step::Descend;
                 }
@@ -434,7 +509,7 @@ pub(crate) fn record_scene(
             };
             match scope.finish(self.backend.painter_mut(), None) {
                 Some(kind) => {
-                    self.leave_out(kind, local);
+                    self.leave_out(site, kind, local);
                     Step::SkipSubtree
                 }
                 None => step,
@@ -518,7 +593,9 @@ pub(crate) fn record_scene(
                                     self.counters.chunks_recorded =
                                         self.counters.chunks_recorded.saturating_add(1);
                                 }
-                                Some(kind) => self.leave_out(kind, chunk.commands().bounds()),
+                                Some(kind) => {
+                                    self.leave_out(site, kind, chunk.commands().bounds());
+                                }
                             }
                         }
                     }
@@ -564,6 +641,7 @@ pub(crate) fn record_scene(
         error: None,
         counters: crate::frame::protocol::RasterCounters::default(),
         reads,
+        left_out,
     };
     let cull_tests = walk_scene(scene, Some(cull), &mut recorder);
     if let Some(error) = recorder.error {
@@ -578,6 +656,7 @@ pub(crate) fn record_scene(
 pub(crate) fn report_left_out(counters: &crate::frame::protocol::RasterCounters) {
     if counters.chunks_left_out != 0 {
         tracing::warn!(
+            event = "frame_left_out",
             left_out = counters.chunks_left_out,
             first = ?counters.first_left_out,
             "the frame left out display lists or effect layers that faulted; the rest drew"

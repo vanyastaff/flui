@@ -35,7 +35,7 @@ enum LayerFilters {
 
 /// Whether `matrix` maps the plane projectively rather than affinely, so
 /// `Matrix4::transform_rect` does not bound the image of a rect.
-fn is_projective(matrix: &Matrix4) -> bool {
+pub(super) fn is_projective(matrix: &Matrix4) -> bool {
     let m = &matrix.m;
     m[3].abs() > f64::EPSILON || m[7].abs() > f64::EPSILON || (m[15] - 1.0).abs() > f64::EPSILON
 }

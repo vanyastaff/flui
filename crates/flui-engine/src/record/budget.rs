@@ -19,6 +19,14 @@ pub(crate) struct RecordingBudget {
     elements: usize,
 }
 
+/// What a [`RecordingBudget`] has charged: requested arena capacity in bytes
+/// and live elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Charges {
+    pub(crate) bytes: usize,
+    pub(crate) elements: usize,
+}
+
 /// The fault slot of an open [`crate::painter::ChunkScope`], carried by
 /// every segment the scope's recording branches off, so a fault raised in a
 /// layer's segment or a sibling's reaches the scope that owns it.
@@ -122,6 +130,24 @@ impl RecordingBudget {
     /// Whether the open scope has faulted: its list records nothing more.
     pub(crate) fn has_fault(&self) -> bool {
         matches!(self.faults, FaultSlot::Held(_))
+    }
+
+    /// The bytes and elements charged so far, which a scope's rewind gives
+    /// back to.
+    pub(crate) fn charges(&self) -> Charges {
+        Charges {
+            bytes: self.used_bytes,
+            elements: self.used_elements,
+        }
+    }
+
+    /// Sets the charges to `to`, keeping the first failure and the fault
+    /// slot: a scope's rewind gives back what everything recorded since it
+    /// began charged, a sibling segment's included, whose charges a kept
+    /// sibling hands to this budget whole.
+    pub(crate) fn rewind_charges(&mut self, to: Charges) {
+        self.used_bytes = to.bytes;
+        self.used_elements = to.elements;
     }
 
     pub(crate) fn charge_elements(&mut self, elements: usize) -> bool {

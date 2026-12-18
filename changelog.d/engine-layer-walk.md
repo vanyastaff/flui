@@ -15,4 +15,6 @@
 - A display list left unbalanced by its producer is closed where it ends, so its siblings draw
   untransformed and into their parent's target.
 - A full frame no longer records a display list nothing of which lands on the surface, under the
-  clips above it.
+  clips above it. A row a scroll brings under a clip therefore records on the frames that admit
+  it to the recording cache, where before the first frame recorded every row, the hidden ones
+  included.

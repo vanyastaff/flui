@@ -539,8 +539,9 @@ impl ImageFilter {
 - **A perspective never reaches the function.** A transform layer with a perspective row draws
   its subtree into a flat target under the affine transform outside the layer and resamples
   that target (ADR-0437 §2). The map at a filter inside it is affine, and the blur is drawn
-  flat and projected with its content. A map with a cell that is not finite fails the frame's
-  recording for every draw under it, as on `main` (ADR-0437 §1), and is no rule of this record.
+  flat and projected with its content. A map with a cell that is not finite is a geometry fault
+  of the layer or list that set it, which is left out of the frame with what draws under it
+  (ADR-0463 §2), and is no rule of this record.
 - **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
   `blur_effect` take their device kernel from it, with the map the painter holds. The scene's
   `device_reach`, `backdrop_reach` and `footprint` (`closure.rs`) take the reach of a filter

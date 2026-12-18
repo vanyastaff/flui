@@ -284,19 +284,21 @@ impl LayerDispatcher<'_> {
                 tracing::trace!("push_color_filter: GPU SrgbToLinear gamma filter layer");
             }
             // `ColorFilter` is `#[non_exhaustive]`; a wildcard arm is required by
-            // the compiler. A variant this engine has no lowering for is a
-            // refused image filter: the effect's entry scope leaves the layer
-            // and its subtree out (ADR-0463 §2), and nothing is opened.
-            _ => {
-                tracing::warn!(
-                    ?filter,
-                    "push_color_filter: no lowering for this ColorFilter variant; \
-                     the layer is left out"
-                );
-                self.painter
-                    .reject_image_filter(RecordError::ImageFilter("unknown color filter variant"));
-            }
+            // the compiler.
+            _ => self.refuse_color_filter(filter),
         }
+    }
+
+    /// Refuses `filter`, a variant this engine has no lowering for, as an
+    /// image filter: the effect's entry scope leaves the layer and its
+    /// subtree out (ADR-0463 §2), and nothing is opened.
+    pub(crate) fn refuse_color_filter(&mut self, filter: &flui_painting::paint::ColorFilter) {
+        tracing::warn!(
+            ?filter,
+            "push_color_filter: no lowering for this ColorFilter variant; the layer is left out"
+        );
+        self.painter
+            .reject_image_filter(RecordError::ImageFilter("unknown color filter variant"));
     }
 
     /// Pop the most recent color filter from the effect stack.

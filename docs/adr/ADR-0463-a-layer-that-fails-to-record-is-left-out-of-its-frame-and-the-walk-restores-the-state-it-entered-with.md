@@ -7,8 +7,8 @@
   [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)
   (`layers` at row 9: kept),
   [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
-  (a frame's errors and its owed damage: kept; a chunk left out here is not a fault of the frame,
-  and the region it owes goes to the slot's `DamageTracker`),
+  (a frame's errors and its owed damage: kept; a chunk left out here is not a fault of the
+  frame),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the memory budget: kept; a limit reached is the frame's).
 - **Sources:** the audit of `layers/` and of the chunk capture at `5afaa8c472`, cited inline;
@@ -129,25 +129,32 @@ left out with its kind.
 
 ### §3. Drawing it again
 
-A chunk left out is never cached. Its bounds go to the slot's `DamageTracker` as owed damage
-(ADR-0460 §3) only when its cause can clear without a change of the scene: an `External` fault
-for an unregistered texture is owed when the external texture registry registers that id, and
-the registry keeps those owed bounds per slot, replaced each frame the slot records. The
-registry does not keep them yet ([gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)):
-until it does, a list left out for an unregistered texture draws again with the next frame that
-damages its region. A fault of the content itself (`Geometry`, `ImageFilter`, `Backdrop`) is not
-owed: re-recording the same content fails the same way, and the node's next change damages its
-region as any change does.
+A chunk left out is never cached, and no damage is owed for it: it draws again with the next
+frame that damages its region, as any content does. A fault of the content itself (`Geometry`,
+`ImageFilter`, `Backdrop`) needs nothing more: re-recording the same content fails the same way,
+and the node's next change damages its region.
+
+An `External` fault for an unregistered texture can clear without a change of the scene, so its
+bounds are owed to the slot's `DamageTracker` (ADR-0460 §3) when the external texture registry
+registers that id, the registry keeping those owed bounds per slot, replaced each frame the slot
+records. This part is decided and not built
+([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 ### §4. Report
 
-`RasterCounters::chunks_left_out` counts the lists and effect layers left out in the frame, and
-`RasterCounters::first_left_out` keeps the first one's `LeftOut { kind: LayerFault, bounds }`,
-`LayerFault` a `flui-foundation` enum of the four layer-local kinds and `bounds` the whole device
-pixels left undrawn: the list's bounds, or the effect's own where it has them (a backdrop's, a
-mask's), mapped by the transform in force and cut by the scissor in force or the surface; the
-scissor alone for an effect without bounds of its own. Summing two frames' counters keeps the
-earlier first. A `tracing` warning carries the count and the first one once per frame that has
+`RasterCounters::chunks_left_out` counts the lists and effect layers left out in the frame, each
+once however many damage rects of a partial frame reach it (`layers::walk::LeftOutTally`, which
+the frame's region passes share), and `RasterCounters::first_left_out` keeps the first one's
+`LeftOut { kind: LayerFault, bounds }`, `LayerFault` a `flui-foundation` enum of the four
+layer-local kinds and `bounds` the whole device pixels of the frame left undrawn: the list's
+bounds, or the effect's own where it has them (a backdrop's, a mask's), mapped by the transform in
+force and cut by the clip in force and the surface, in whole pixels with no cast through `f32`; a
+partial frame's is the union of each pass's share. Where the extent is unknown or does not map
+affinely onto the frame, it is the clip alone: an effect without bounds of its own, a transform
+with a perspective row, a projective group (its content stands in the pixels before its warp, and
+the clip is the one in force where the group opened), and a mesh surface (in the surface's own
+texels; the clip is the frame's where the outermost surface opened). Summing two frames' counters
+keeps the earlier first. A `tracing` warning carries the count and the first one once per frame that has
 any (`layers::walk::report_left_out`); no state is kept across frames for it.
 
 ### §5. One stack of open scopes
@@ -158,9 +165,8 @@ dispatcher's `clip_frames` and `transform_scopes` and the recorder's `followers`
 lives in the painter (`FramePainter::walk_scopes`), keeps its capacity across frames and is
 cleared when a frame begins, so a frame that failed or unwound leaves nothing for the next; a
 rewind truncates it to the scope's entry. Each pop names the scope it closes
-(`FramePainter::close_walk_scope`); a pop without its push is an engine bug that panics with
-`BUG:` in a debug build and is warned of and ignored in release, never a restore of another
-scope's save.
+(`FramePainter::close_walk_scope`); a pop without its push is an engine bug that every build warns
+of and ignores, never a restore of another scope's save.
 
 ### §6. A full frame is culled by its surface
 
@@ -180,9 +186,12 @@ so the cull a warm full frame now takes asks the heap for nothing on a scene of 
 - Bad, because a content fault stays missing until its node changes.
 - Neutral, because a chunk already took its entry when the cache captured it; the scope extends
   that to every list and every effect's entry.
-- Neutral, because a row a scroll brings under a clip records on the draws that admit it to the
-  recording cache: a full frame no longer records what the surface or a clip hides whole
-  (`scroll_one_row_under_fixed_clip`).
+- Bad, because each row a scroll brings under a clip records again on the `DRAWS_TO_ADMIT` draws
+  that admit it to the recording cache, where before the capture frame recorded every row once,
+  the hidden ones included, and no later frame recorded any (`scroll_one_row_under_fixed_clip`
+  held that and now holds at most the admission's draws per row entered). The cost is kept
+  because the full frame's cull it comes from stops recording every row the surface or a clip
+  hides whole on each frame that records, which a long list pays in every row it holds.
 
 ### Confirmation
 
@@ -195,14 +204,26 @@ so the cull a warm full frame now takes asks the heap for nothing on a scene of 
   `a_picture_layer_that_faults_is_left_out`); the refused gradients and textures of
   `layer_effects_capture_as_specified` leave their lists out with the same outcome.
 - The fault never reaches the latch, the charges go back and the next sibling charges
-  (`a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`); a fault after a
-  `SaveLayer` or after a seal takes the layer or the segment back
-  (`a_fault_after_a_save_layer_takes_the_layer_back`,
-  `a_fault_after_a_seal_takes_the_marked_segment_back`).
-- An unbalanced list is closed by its scope (`an_unbalanced_list_is_closed_by_its_scope`), and
-  one built through `flui_painting::Canvas` in a build without debug assertions, where `finish`
-  only warns, leaves the next sibling untransformed and in the parent's target
-  (`an_unbalanced_list_closes_where_it_ends_in_a_release_build`).
+  (`a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`), those of a sibling
+  segment the image path kept included
+  (`a_rewind_gives_back_what_a_kept_sibling_segment_charged`); a fault after a `SaveLayer` or
+  after a seal takes the layer or the segment back, and what the segment held before the list
+  stays (`a_fault_after_a_save_layer_takes_the_layer_back`,
+  `a_fault_after_a_seal_takes_the_marked_segment_back`,
+  `content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made`); a fault inside the
+  list's own layer reaches the list through its `restore_layer`
+  (`a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore`); a list records nothing
+  after its fault (`a_list_records_nothing_after_its_fault`).
+- An unbalanced list is closed by its scope (`an_unbalanced_list_is_closed_by_its_scope`), and a
+  list with more restores than saves keeps the walk's save and layer
+  (`a_list_with_extra_restores_keeps_the_walks_save_and_layer`). A frame begun after a walk
+  unwound starts with no scope open
+  (`a_frame_begun_after_an_unwound_scope_starts_with_none_open`).
+- The report counts a list two damage rects reach once
+  (`a_list_two_damage_rects_reach_is_left_out_once`), names its bounds in the frame's pixels where
+  it stands in other pixels
+  (`left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others`), and the frame
+  content path warns once (`a_frame_that_left_a_list_out_warns_once`).
 - An effect whose input is refused, a non-finite transform, a negative blur sigma or a backdrop
   the adapter cannot draw, is not entered and is counted with its kind
   (`an_effect_whose_input_is_refused_is_not_entered`,
@@ -215,7 +236,7 @@ so the cull a warm full frame now takes asks the heap for nothing on a scene of 
   first, and the next frame draws (`a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`,
   `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
   `two_panics_in_a_walk_keep_the_first`).
-- A pop without a push leaves the painter's save depth unchanged in a release build
+- A pop without a push leaves the painter's save depth unchanged
   (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).
 - A full frame does not enter a list outside the window
   (`a_full_frame_does_not_enter_a_node_outside_the_window`).
