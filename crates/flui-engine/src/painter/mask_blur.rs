@@ -5,7 +5,7 @@
 //! `SrcIn` over the layer, so each pixel holds the shader's colour times the
 //! blurred coverage, and the layer composites with the paint's blend mode.
 
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::{
     paint::{BlendMode, Paint, PaintStyle},
     styling::Color,
@@ -35,7 +35,8 @@ impl FramePainter {
         if !paint.has_shader() {
             return false;
         }
-        let Some(extent) = blurred_extent(bounds, stroked, paint, filter.sigma()) else {
+        let ctm = self.current_transform_matrix();
+        let Some(extent) = blurred_extent(bounds, stroked, paint, filter.sigma(), &ctm) else {
             return false;
         };
 
@@ -69,24 +70,35 @@ impl FramePainter {
     }
 }
 
-/// `bounds` grown by what a stroke adds past its geometry and by the blur's
-/// reach, in local units; `None` when the result is not finite.
+/// `bounds` grown, in local units, past every device pixel the blurred draw
+/// reaches under `ctm`; `None` when the result is not finite, a singular
+/// `ctm` included.
 ///
-/// A miter reaches `stroke_miter_limit` half-widths past its corner and a
-/// square cap √2; three sigma holds all but 0.3% of the Gaussian, and one
-/// more unit holds a hairline's pixel at scale 1.
+/// A stroke reaches `stroke_miter_limit` half-widths past its geometry at a
+/// miter and √2 at a square cap, a hairline one device pixel. The blur
+/// reaches three device sigma (all but 0.3% of the Gaussian) and a pixel
+/// more, its device sigma at most `sigma` times the longest row or column of
+/// the linear part `M`: the path's blur takes each row, a shape's analytic
+/// blur the longest column. A device unit is at most `‖M‖_F / |det M|` local
+/// units: `M`'s smallest singular value is `|det M|` over its largest, which
+/// `‖M‖_F` bounds.
 fn blurred_extent(
     bounds: Rect<f64>,
     stroked: bool,
     paint: &Paint,
     sigma: f64,
+    ctm: &Matrix4,
 ) -> Option<Rect<f64>> {
+    // Column-major: device x = a·x + c·y, device y = b·x + d·y.
+    let [a, b, c, d] = [ctm.m[0], ctm.m[1], ctm.m[4], ctm.m[5]];
+    let longest = a.hypot(b).max(c.hypot(d)).max(a.hypot(c)).max(b.hypot(d));
+    let local_per_device = a.hypot(b).hypot(c.hypot(d)) / (a * d - b * c).abs();
     let stroke = if stroked {
         0.5 * paint.stroke_width * paint.stroke_miter_limit.max(std::f64::consts::SQRT_2)
     } else {
         0.0
     };
-    let reach = stroke + 3.0 * sigma + 1.0;
+    let reach = stroke + (3.0 * sigma * longest + 2.0) * local_per_device;
     let extent = Rect::from_ltrb(
         bounds.left().min(bounds.right()) - reach,
         bounds.top().min(bounds.bottom()) - reach,

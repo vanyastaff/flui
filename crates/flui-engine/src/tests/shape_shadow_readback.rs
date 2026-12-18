@@ -748,11 +748,13 @@ fn rgba(canvas: Canvas) -> Vec<[u8; 4]> {
 /// from black to blue (whose red is zero everywhere) leaves a red channel of
 /// `255 * (1 - convolution)` at every pixel within [`TOLERANCE`], as the
 /// plain black shape's, and the middle of each shape is the gradient's
-/// middle, half blue.
+/// middle, half blue. The rectangle is drawn upright and under a scale of 2
+/// by 0.5, whose blur reaches farther down than three local sigma.
 ///
 /// Red-check: return `false` from `FramePainter::draw_mask_blurred_shader`
 /// and each shape's shader fill draws with a hard edge, past the tolerance
-/// on its fringe.
+/// on its fringe; the layer's extent grown by three local sigma alone cuts
+/// the squashed rectangle's blur.
 #[test]
 fn a_shaded_shape_keeps_its_mask_blur() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -772,14 +774,20 @@ fn a_shaded_shape_keeps_its_mask_blur() {
     let rect = Shape::new(40.0, 40.0, SHARP);
     let rounded = Shape::new(40.0, 40.0, circular(10.0));
     let circle = Shape::new(40.0, 40.0, circular(20.0));
-    let cases: [(&str, Shape, &dyn Fn(&mut Canvas)); 3] = [
-        ("rectangle", rect, &|canvas| {
-            canvas.draw_rect(rect.rect(), &paint)
-        }),
-        ("rounded rectangle", rounded, &|canvas| {
+    // A blur of 12 device pixels each way over a box 20 pixels tall: it
+    // reaches 72 local units down, past three local sigma.
+    let squashed = Placement {
+        scale: (2.0, 0.5),
+        ..UPRIGHT
+    };
+    let draw_rect = |canvas: &mut Canvas| canvas.draw_rect(rect.rect(), &paint);
+    let cases: [(&str, Shape, Placement, &dyn Fn(&mut Canvas)); 4] = [
+        ("rectangle", rect, UPRIGHT, &draw_rect),
+        ("rectangle at 2 by 0.5", rect, squashed, &draw_rect),
+        ("rounded rectangle", rounded, UPRIGHT, &|canvas| {
             canvas.draw_rrect(rounded.rrect(), &paint);
         }),
-        ("circle", circle, &|canvas| {
+        ("circle", circle, UPRIGHT, &|canvas| {
             canvas.draw_circle(
                 flui_foundation::geometry::Point::new(0.0, 0.0),
                 20.0,
@@ -788,23 +796,25 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         }),
     ];
     let side = SIDE as usize;
-    for (name, shape, draw) in cases {
+    for (name, shape, placement, draw) in cases {
         let mut canvas = white_canvas();
-        UPRIGHT.apply(&mut canvas);
+        placement.apply(&mut canvas);
         draw(&mut canvas);
         let pixels = rgba(canvas);
         let red = pixels.iter().map(|pixel| pixel[0]).collect::<Vec<u8>>();
-        let far = blur_departures(&red, shape, sigma, UPRIGHT, TOLERANCE);
+        let far = blur_departures(&red, shape, sigma, placement, TOLERANCE);
         assert!(
             far.is_empty(),
             "{name}: {} pixels past the tolerance, first (x, y, drawn, convolution): {:?}",
             far.len(),
             &far[..far.len().min(4)]
         );
+        // The gradient's middle is half blue, under the shape's coverage.
         let middle = pixels[side * 64 + 64];
+        let blue = 255.0 * (1.0 - 0.5 * placement.blurred_coverage(shape, sigma, 64, 64));
         assert!(
-            middle[0] < 4 && middle[2].abs_diff(128) <= 4,
-            "{name}: the middle is the gradient's middle, {middle:?}"
+            (f64::from(middle[2]) - blue).abs() <= TOLERANCE,
+            "{name}: the middle is the gradient's middle, {middle:?}, blue {blue}"
         );
     }
 }
