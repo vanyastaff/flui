@@ -300,9 +300,10 @@ fn an_oversized_colour_glyph_draws_the_largest_image_that_fits() {
 
 /// A resting colour glyph is culled by the box the rasterizer places its
 /// image at: the strike its size picks, with that strike's origin offset,
-/// the shear of its synthetic italic, and its variation instance. A scissor
-/// that shows the image's last two columns or its top row but one draws it;
-/// one a pixel past either edge draws nothing and rasterizes nothing.
+/// the shear of its synthetic italic, its variation instance, and above
+/// 256 px the 256 px image magnified about its pen. A scissor that shows the
+/// image's last two columns or its top row but one draws it; one a pixel past
+/// either edge draws nothing and rasterizes nothing.
 #[test]
 fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
     let strike = |ppem: u16, origin: (i16, i16)| {
@@ -325,13 +326,23 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
             .with_font_size(size)
             .with_font_family("ColrTest")
     };
-    // (row, font, style): each at 4x, above the 64 px masks stop at.
-    let rows: [(&str, Vec<u8>, TextStyle); 4] = [
-        ("COLR", colrv1_gradient_font(), colr(16.5)),
+    // (row, font, style, scale, position): above the 64 px masks stop at,
+    // and at 320 px the 256 px image magnified, placed so that its right and
+    // top edges lie inside the target.
+    let rows: [(&str, Vec<u8>, TextStyle, f64, Point<f64>); 5] = [
+        (
+            "COLR",
+            colrv1_gradient_font(),
+            colr(16.5),
+            4.0,
+            Point::new(2.0, 8.0),
+        ),
         (
             "COLR, synthetic italic",
             colrv1_gradient_font(),
             colr(16.5).with_font_style(FontStyle::Italic),
+            4.0,
+            Point::new(2.0, 8.0),
         ),
         (
             "variable COLR at its heaviest",
@@ -342,6 +353,8 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
                     .with_font_size(16.5)
                     .with_font_family("ColrVariable")
             },
+            4.0,
+            Point::new(2.0, 8.0),
         ),
         (
             "bitmap strikes at 70 px",
@@ -349,14 +362,22 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
             TextStyle::new()
                 .with_font_size(17.5)
                 .with_font_family("SbixTest"),
+            4.0,
+            Point::new(2.0, 8.0),
+        ),
+        (
+            "COLR at 320 px, magnified",
+            colrv1_gradient_font(),
+            colr(32.0),
+            10.0,
+            Point::new(-24.975, 4.0),
         ),
     ];
-    let position = Point::new(2.0, 8.0);
-    let at_rest = |painter: &mut FramePainter| {
-        painter.open_transform_layer(&TransformLayer::at_rest(scaling(4.0)));
-    };
     let mut failed = Vec::new();
-    for (row, font, style) in rows {
+    for (row, font, style, scale, position) in rows {
+        let at_rest = |painter: &mut FramePainter| {
+            painter.open_transform_layer(&TransformLayer::at_rest(scaling(scale)));
+        };
         let paragraph = colour_paragraph(font, style, "A");
         let whole = recorded(&paragraph, position, at_rest);
         let [instance] = whole.instances.as_slice() else {
@@ -365,9 +386,12 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
         let [(key, slot)] = whole.slots.as_slice() else {
             panic!("{row}: one key, {:?}", whole.keys());
         };
+        let magnified = key.size() == COLOR_MAX_DEVICE_SIZE;
         assert!(
-            !key.msdf() && instance.page() == COLOR_PAGE && instance.transform == IDENTITY,
-            "{row}: precondition: a colour image on the grid, {key:?}"
+            !key.msdf()
+                && instance.page() == COLOR_PAGE
+                && (instance.transform == IDENTITY) != magnified,
+            "{row}: precondition: a colour image, on the grid or magnified, {key:?}"
         );
         assert_eq!(
             instance.dst_rect[2..],
@@ -376,8 +400,8 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
         );
         let [x, y, w, h] = device_rect(instance).map(f64::from);
         assert!(
-            x >= 4.0 && y >= 4.0 && x + w + 4.0 <= 128.0,
-            "{row}: precondition: the image lies inside the target, {:?}",
+            y >= 4.0 && x + w >= 4.0 && x + w + 4.0 <= 128.0,
+            "{row}: precondition: the image's right and top edges lie inside the target, {:?}",
             [x, y, w, h]
         );
         let (right, top) = (x + w, y);
