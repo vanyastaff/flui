@@ -21,7 +21,7 @@ use super::{
         tessellator::{clean_and_normalize_rrect, rrect_strictly_nests},
     },
     DrawBatcher, RecordTarget,
-    bands::{fitted_local_insets, grid_scale, uniform_inset},
+    bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, uniform_inset},
     corners::BoxCorners,
 };
 
@@ -49,9 +49,11 @@ impl DrawBatcher {
     /// are not all circular is taken (`BoxCorners::Elliptical`): a circular
     /// one is the concentric band's. On the grid both edges of the ink go
     /// through [`GpuStateStack::fit_ring`] (ADR-0425 §4), as a band's do, and
-    /// the stroke is recorded only when the four fitted insets are one width;
-    /// `false` when it is not, or when the corners are circular, so the
-    /// caller keeps its route.
+    /// the stroke is recorded only when the four fitted insets are one width.
+    /// Off the grid, a stroke thinner than a pixel in a box too small for its
+    /// two sides to stay apart is not recorded ([`band_sides_stay_apart`]).
+    /// `false` for those, or when the corners are circular, so the caller
+    /// keeps its route.
     pub(super) fn try_record_elliptical_stroke(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -99,6 +101,9 @@ impl DrawBatcher {
                     fitted_width * radius_scale,
                 )
             }
+            // A stroke is the shader's band half its width out of the contour,
+            // whose two sides the band's own rule keeps apart.
+            Err(_) if !band_sides_stay_apart(state, ink, width) => return false,
             Err(route) => {
                 let Some(placed) = super::shapes::affine_rect_instance(
                     target.segment,

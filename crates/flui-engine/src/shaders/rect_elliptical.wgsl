@@ -12,18 +12,17 @@
 // consulted, not only the quadrant's, since an elliptical corner may reach
 // past the box's midpoint (`RRect::contains` reads the corners the same way).
 //
-// Every form is the coverage of a near edge less the coverage of a far one:
-// a fill has no far edge, a stroke's edges are the contour's distance less and
-// plus half the width, a ring's are its two boxes. A band thinner than a
-// device pixel fades with its width rather than vanishing, since each edge's
-// coverage is taken on its own.
+// A fill is its box's coverage, a ring its box's less its hole's, each box
+// drawn as `subpixelShape` describes where it is thinner than a device pixel;
+// a stroke is the band within half its width of the contour, drawn as
+// `bandCoverage` draws a band.
 
 // Bit 2 of `shape_flags` (`ELLIPTICAL_FLAG_RING`): the instance draws its box
 // less the box `inner_insets` cuts from it.
 const ELLIPTICAL_FLAG_RING: u32 = 4u;
 
-// The distance a form without a far edge gives it: far outside every pixel,
-// so its coverage is zero.
+// The distance of a hole an instance without one gives it: far outside every
+// pixel, so its coverage is zero.
 const NO_EDGE: f32 = 1e30;
 
 struct VertexInput {
@@ -121,38 +120,61 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = (in.uv - 0.5) * in.rect_size;
+    let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
+    let ring = (in.shape_flags & ELLIPTICAL_FLAG_RING) != 0u;
+    let stroked = in.stroke_width > 0.0;
     // A stroke's bounds are its ink: the contour it is centred on lies half
     // the width inside them.
     let half_stroke = in.stroke_width * 0.5;
+    let half = in.rect_size * 0.5 - half_stroke;
+    // A box thinner than a device pixel covers its area (`subpixelShape`), a
+    // ring's hole too; an aliased box keeps its size, and a stroke reads its
+    // contour where it lies (`bandCoverage` draws a thin stroke).
+    let shape = subpixelShape(
+        p,
+        half,
+        4.0 * half.x * half.y - CIRCLE_CORNER_CUT * dot(in.radii_x, in.radii_y),
+        false,
+    );
+    let hole_p = p - in.inner_box.xy;
+    let hole_half = in.inner_box.zw;
+    let hole_shape = subpixelShape(
+        hole_p,
+        hole_half,
+        4.0 * hole_half.x * hole_half.y
+            - CIRCLE_CORNER_CUT * dot(in.inner_radii_x, in.inner_radii_y),
+        false,
+    );
     let field = ellipticalRoundedBoxField(
         p,
-        in.rect_size * 0.5 - half_stroke,
+        select(shape.grown, half, aliased || stroked),
         in.radii_x,
         in.radii_y,
     );
-    let ring = (in.shape_flags & ELLIPTICAL_FLAG_RING) != 0u;
     var hole = vec3<f32>(NO_EDGE, field.yz);
+    // A branch on the instance's form; no derivative is taken inside it.
     if (ring) {
         hole = ellipticalRoundedBoxField(
-            p - in.inner_box.xy,
-            in.inner_box.zw,
+            hole_p,
+            select(hole_shape.grown, hole_half, aliased),
             in.inner_radii_x,
             in.inner_radii_y,
         );
     }
-    let near = vec3<f32>(field.x - half_stroke, field.yz);
-    let far = select(
-        select(vec3<f32>(NO_EDGE, field.yz), vec3<f32>(field.x + half_stroke, field.yz), half_stroke > 0.0),
-        hole,
+    // Every coverage is evaluated outside the branch, so the derivatives
+    // `sdfToAlpha`, `subpixelShape` and `bandCoverage` take stay in uniform
+    // control flow. A ring is its box's coverage less its hole's; a stroke is
+    // the band `|d| <= w / 2`, the band of `bandCoverage` half the width out.
+    let fill = subpixelCoverage(shape, sdfToAlpha(field.x, p, field.yz));
+    let hole_coverage = subpixelCoverage(hole_shape, sdfToAlpha(hole.x, hole_p, hole.yz));
+    let stroke = bandCoverage(field.x - half_stroke, in.stroke_width, p, field.yz);
+    let smooth = select(select(fill, stroke, stroked), max(fill - hole_coverage, 0.0), ring);
+    let hard = select(
+        select(step(field.x, 0.0), step(abs(field.x) - half_stroke, 0.0), stroked),
+        max(step(field.x, 0.0) - step(hole.x, 0.0), 0.0),
         ring,
     );
-    // Both coverages are evaluated outside the branch above, so the
-    // derivatives `sdfToAlpha` takes stay in uniform control flow.
-    let alpha = select(
-        max(sdfToAlpha(near.x, p, near.yz) - sdfToAlpha(far.x, p, far.yz), 0.0),
-        max(step(near.x, 0.0) - step(far.x, 0.0), 0.0),
-        (in.shape_flags & RECT_FLAG_ALIASED) != 0u,
-    );
+    let alpha = select(smooth, hard, aliased);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

@@ -72,13 +72,12 @@ fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
-    let field = ellipticalRoundedBoxField(
+    let raw_box_alpha = ellipticalRoundedBoxCoverage(
         centered_pos,
         flui_host.bounds.zw * 0.5,
         flui_host.corner_radii,
         flui_host.corner_radii_y,
     );
-    let raw_box_alpha = sdfToAlpha(field.x, centered_pos, field.yz);
     let box_alpha = select(raw_box_alpha, 1.0, flui_host.flags.z != 0u);
     // Evaluate `flui_fragment` in uniform control flow before `clipAlphaFromTable`'s discard
     // so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint uniform.

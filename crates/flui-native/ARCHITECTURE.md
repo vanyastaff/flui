@@ -4055,10 +4055,10 @@ broken iOS build is at least loud.
 **Replacement coverage.** A manual simulator run (a Metal device and a rendered
 frame from the app's own log, plus a screenshot) for the
 end-to-end path, and three host-run unit tests on `display.rs`'s bounds
-arithmetic. The engine-side portability fix this uncovered —
-`required_limits` clamped to the adapter's own, because the simulator's Metal
-adapter caps `max_inter_stage_shader_variables` at 15 where
-`wgpu::Limits::default()` asks for 16 — carries a comment at the clamp.
+arithmetic. The engine-side portability fix this uncovered, the requested
+device limits lowered to the adapter's own (`negotiated_limits`) because the
+simulator's Metal adapter caps `max_inter_stage_shader_variables` at 15 where
+`wgpu::Limits::default()` asks for 16, carries a comment at the clamp.
 
 ### macOS and iOS share the `objc2` binding stack
 

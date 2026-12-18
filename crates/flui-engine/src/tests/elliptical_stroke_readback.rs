@@ -754,6 +754,27 @@ fn elliptical_strokes_and_nested_rings_draw_as_one_instance() {
     };
     let concentric = circular.inset([4.0; 4], [corner(8.0, 8.0); 4]);
     assert_eq!(ring(circular, concentric), (1, 0, 0));
+
+    // Off the grid, a stroke thinner than a pixel is the shader's thin band,
+    // whose two sides stay apart only in a box 2 + w device pixels across:
+    // a smaller box keeps the tessellated route, a larger one is an instance.
+    let turned_stroke = |side: f64| {
+        recorded(|painter| {
+            painter.rotate(0.436_332_3);
+            let small = RoundedBox {
+                edges: [-side * 0.5, -side * 0.5, side * 0.5, side * 0.5],
+                corners: [corner(side * 0.4, side * 0.2); 4],
+            };
+            painter.draw_rrect(small.rrect(), &Paint::stroke(Color::WHITE, 0.4));
+        })
+    };
+    let (_, elliptical, vertices) = turned_stroke(1.5);
+    assert_eq!(
+        elliptical, 0,
+        "a thin stroke whose sides meet is drawn as one instance"
+    );
+    assert!(vertices > 0, "a thin stroke whose sides meet is not drawn");
+    assert_eq!(turned_stroke(4.0), (0, 1, 0));
 }
 
 /// The oracle's distance agrees with the closed form of a box whose corners

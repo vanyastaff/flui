@@ -102,7 +102,10 @@ field. It carries four independent `(rx, ry)` corners and draws three forms:
   and inner corners of their own all take it; a ring that does not nest keeps the tessellated
   difference.
 
-Each form is the coverage of a near edge less the coverage of a far one. The instance grows to
+A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
+off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart keeps
+the tessellated route (`band_sides_stay_apart`). A ring is its box's coverage less its hole's,
+each box drawn as `subpixelShape` describes where it is thinner than a pixel. The instance grows to
 148 bytes for the hole's insets and radii and the stroke's width. Every other ring and stroke
 keeps its route. Shadows keep their own pipeline
 ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)).

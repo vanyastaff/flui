@@ -586,6 +586,29 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   an optimisation. Fractional `Plus` always takes the portable path. Scratch textures crop to
   conservative bounds and the scissor, keeping the attachment's 2×2 derivative grid, and each
   logical primitive composites before the next overlapping one.
+- **An analytic shape covers its area at any size.** The SDF edge (`sdfToAlpha`) is one device
+  pixel wide, so a shape thinner than that would tend to half coverage. A rectangle, rounded
+  rectangle or oval with an axis under a device pixel is drawn one pixel across on that axis and
+  its coverage scaled by its true area over the drawn one (`subpixelShape`); a shape under two
+  pixels on both axes blends toward its area spread evenly over its device bounding box, each
+  side at least a pixel (`point_coverage`), so a dot sums to its area at every phase. Between one
+  and two pixels the field's smoothstep edge still aliases with the phase, a tenth of a pixel per
+  row an edge crosses, so such a shape sums within a third of its area. A band under a pixel is
+  drawn one pixel wide about its centre line and scaled by its width (`bandCoverage`); each side
+  so drawn reaches a pixel either way, so `bands.rs` (`band_sides_stay_apart`) keeps an instance
+  only where the box is at least `2 + width` device pixels across, and sends a narrower one to the
+  tessellated route. That route draws the band a pixel wide at the alpha of its width
+  (ADR-0454 §5), and where the widened stroke folds over itself its triangles blend more than
+  once: its sums miss by up to 29% with the phase. Readbacks against the exact area in each
+  pixel are in `tests/thin_shape_coverage.rs`
+  (`a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
+  `a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route`,
+  `a_circle_or_oval_thinner_than_a_pixel_covers_its_area`,
+  `a_shape_one_to_two_pixels_across_covers_its_area`,
+  `a_shaded_fill_thinner_than_a_pixel_covers_its_area`); the route:
+  `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
+  `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
+  `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
 - **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
   `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
@@ -770,6 +793,16 @@ and a glyph run is a primitive family of the segment.
   `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
+- **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
+  space, else a grown page, else at the device limit the room of the least recently used slots
+  an earlier frame drew, else it is dropped for the frame. Below the limit nothing is evicted, so
+  windows sharing the atlas keep their glyphs and kept recordings across each other's frames
+  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
+  frame counter advances once per submitted frame of any slot and only protects the frame being
+  recorded (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`). A font-source switch
+  still replaces the atlas for every window ([gaps](../../docs/gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
 
 ## Layers, effects and compositing
 
@@ -999,9 +1032,19 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   non-optional or every `Instance::new` panics. `device::backend::Family::order` tries each in
   turn on an instance of its own (ADR-0244 §1): Vulkan then GLES 3.0, WebGPU then WebGL2 (with
   `webgl2`, [ADR-0404](../../docs/adr/ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md)),
-  Direct3D 12 then WARP, Metal alone. `Error::NoSupportedGpu` names each one tried, and
-  `WGPU_BACKEND` narrows the order. `lib.rs` refuses wasm32 with atomics under
-  `fragile-send-sync-non-atomic-wasm`.
+  Direct3D 12 then WARP, Metal alone. `Error::NoSupportedGpu` names each one tried with the
+  step that refused it (`BackendRefusal`: no adapter, no surface for the window, device refused)
+  and wgpu's words beside it, and `WGPU_BACKEND` narrows the order. The device chosen reports
+  itself (`GpuDevice::report`, `GpuContext::device_report`): the backend of the adapter that
+  answered (hardware Direct3D 12 answered by WARP reports WARP), its adapter, whether that
+  adapter is software (WARP, or a driver on the CPU such as lavapipe and llvmpipe) and each limit
+  the adapter lowered from what `device::adapter::negotiated_limits` asks for. The context reads
+  it from its adapter, so after a rebuild it names the adapter the rebuild got, and answers none
+  while its device is lost. The executor reads `RasterBackend::device_report` each time the
+  device's health moves or another device is installed, into the record its
+  `DeviceReportReader` reads from any thread; `AppHandle::device_report` is that reader. The
+  `gpu_device_installed` log runs once an install is committed. `lib.rs` refuses wasm32 with
+  atomics under `fragile-send-sync-non-atomic-wasm`.
 - **Colour is negotiated, then converted at presentation**
   ([ADR-0256](../../docs/adr/ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)).
   2D shaders blend in extended-range sRGB-encoded space. `SurfaceColor` negotiates `Hdr`, then

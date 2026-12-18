@@ -87,6 +87,39 @@ pub struct DeviceSnapshot {
     pub painter_epoch: PainterEpoch,
 }
 
+/// Reads the report of the device an executor draws on, from any thread
+/// ([`RasterSender::device_report_reader`]).
+///
+/// The executor reads its backend's report again each time the device's
+/// health moves: at its first turn, when the device is lost, and when a
+/// rebuilt or adopted device is installed.
+#[derive(Clone)]
+pub struct DeviceReportReader {
+    shared: Arc<SharedState>,
+}
+
+impl DeviceReportReader {
+    /// The device the executor draws on, as its last turn that moved the
+    /// device's health read it. `None` before the executor's first turn,
+    /// while the device is lost, for a backend with no GPU device of its
+    /// own, and once the executor stopped.
+    #[must_use]
+    pub fn current(&self) -> Option<crate::device::DeviceReport> {
+        if self.shared.health() != ExecutorHealth::Running {
+            return None;
+        }
+        self.shared.device().report.clone()
+    }
+}
+
+impl std::fmt::Debug for DeviceReportReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceReportReader")
+            .field("health", &self.shared.health())
+            .finish_non_exhaustive()
+    }
+}
+
 /// One slot as the owner knows it.
 struct OwnerSlot {
     id: SlotId,
@@ -237,6 +270,15 @@ impl RasterSender {
     #[must_use]
     pub fn take_device_failure(&self) -> Option<Error> {
         self.shared.device().failure.take()
+    }
+
+    /// What reads the device's report from any thread, for as long as this
+    /// executor runs ([`DeviceReportReader`]).
+    #[must_use]
+    pub fn device_report_reader(&self) -> DeviceReportReader {
+        DeviceReportReader {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// Why the raster thread stopped serving, or a turn of it failed, once:

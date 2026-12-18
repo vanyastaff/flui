@@ -52,7 +52,7 @@
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана, кроме защиты глифов по отправке (код ADR-0305 §1, ниже) | нет |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
@@ -61,7 +61,7 @@
 | T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
 | T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), предложен | не начата | T10 |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
-| T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
+| T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `AppHandle::device_report`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_the_adapter_and_limits_it_was_granted`, `the_handle_reports_the_device_the_windows_draw_on`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
 | T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), предложен | не начата | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
@@ -76,7 +76,7 @@
 | T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
 | T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
-| T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | не начата | нет |
+| T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | сделана (`subpixelShape`, `bandCoverage` в `include/sdf.wgsl`, `band_sides_stay_apart` в `bands.rs`; тесты `tests/thin_shape_coverage.rs`, `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`, модуль `painter/tests/thin_early_z.rs`) | нет |
 | T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
 | T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) §1) | сделана: тесты `elliptical_stroke_readback.rs` | нет |
 
@@ -997,8 +997,7 @@
   - ADR-0067 (поправка ADR-0305 §1) обещает неприкосновенность последнего кадра старейшего окна,
     код защищает только текущий кадр (`glyph_atlas.rs:478`), и при давлении на атлас окно B
     вытесняет глифы последнего кадра окна A, которое растеризует их снова каждый кадр; строится
-    правило (штамп отправки и защита последнего показанного кадра), а не правится запись, по прочтению
-    `frame/encode_worker.rs`;
+    правило места в общем атласе (ADR-0480), а не правится запись (ниже, «Защита глифов»);
   - `docs/gaps.md`: долг внешних поверхностей записан дважды, а запись о NV12 молчит о P010;
   - `docs/gaps.md`: атлас масок отсечения ограничен на отправку; запись о сырых замках
     `parking_lot` не называет `flui-engine` (`device/domain.rs:6`);
@@ -1025,11 +1024,24 @@
     `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
     `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
     исправила T1.
-- **Не сделано:** запись ADR-0067 (поправка ADR-0305 §1) верна, код нет: `GlyphAtlas::end_frame`
-  идёт раз на показанный кадр, и защита `last_used >= frame` держит только текущий счётчик, так что
-  окно B вытесняет глифы, которые окно A рисовало в последнем кадре. Штамп отправки и защита
-  последнего показанного кадра строятся кодом (`resources/glyph_atlas.rs`, `frame/encode_worker.rs`)
-  остаются открытыми в T23; запись остаётся как есть.
+- **Защита глифов:** общий атлас окон освобождает место в порядке `DrawAtlas::addRect` Skia
+  (ADR-0480): свободное место страницы, иначе рост страницы, на пределе устройства самые давно
+  использованные глифы прежних кадров, иначе глиф теряется на кадр. До предела ничего не
+  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи (любое
+  вытеснение сбрасывает эпоху и с ней все записи). ADR-0480 заменяет правило ADR-0067 и пункт
+  ADR-0305 §1 об атласе глифов и взвешивает отвергнутые: вытеснение до роста, вытеснение
+  состарившихся до роста, порог по штампу старейшего показанного кадра, тот же порог с
+  вытеснением на пределе, списки последнего кадра каждого слота и вторую страницу каждого вида
+  (отложена). Проверка: `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`,
+  `at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`,
+  `at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evicted` и
+  `at_the_limit_a_glyph_no_freed_shelf_fits_is_dropped_and_the_evictions_stand`. Не сделано и
+  записано в `docs/gaps.md`: сжатие страницы, вторая страница, смена источника шрифтов, общая для
+  всех окон («A glyph page keeps the size it grew to»), и правило ADR-0305 §1 для кэша
+  изображений, который вытесняет изображения другого окна каждый кадр («Accepted ADR sections not
+  built yet»).
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 
@@ -1318,6 +1330,35 @@
   порядок бэкендов не меняется, это отчёт и тип ошибки внутри одного крейта и его фасада.
 - **Проверка:** тест выбора устройства с урезанными лимитами адаптера сообщает урезанные поля;
   тест на lavapipe сообщает `Software`; таблица отказов по каждому варианту `BackendRefusal`.
+- **Сделано:** `device::DeviceReport` (бэкенд, имя адаптера, `AdapterKind` с `Unknown` для
+  `DeviceType::Other`, который отдают WebGPU браузера и многие драйверы GL, и `LimitReduction`
+  на каждое поле). Бэкенд берётся у ответившего адаптера: попытка аппаратного Direct3D 12, на
+  которую ответил WARP, отчитывается `Dx12Warp`. `GpuContext::device_report` читает адаптер
+  контекста, так что после пересборки отчёт называет новый адаптер, и отдаёт `None`, пока
+  устройство потеряно; `None` и у устройства без попытки бэкенда (вне экрана, пробник no-op
+  набора `testing`). Исполнитель читает `RasterBackend::device_report` при каждом сдвиге
+  здоровья устройства и после установки нового в запись, которую читает `DeviceReportReader`
+  с любого потока; хост кладёт его при размещении исполнителя и снимает при выводе,
+  `AppHandle::device_report` отдаёт приложению (`DeviceReport`, `AdapterKind`, `LimitReduction`
+  выходят через `flui-app` и фасад). Лимиты устройства и отчёт считает одна функция
+  `adapter::negotiated_limits`; `required_limits` удалена. Пробник пишет в `gpu_probe` отчёт
+  `GpuDevice::report` отданного устройства; `gpu_device_installed` пишется после завершения
+  установки. `BackendFailure::reason` стал `BackendRefusal`, текст wgpu в `detail`; шаг отказа
+  ставит место ошибки в `probe::answer`.
+  Тесты: `device::report::tests::the_report_names_each_limit_the_adapter_lowered` (точный набор
+  полей и размер текстуры 2D), `the_report_names_the_backend_and_limits_of_the_adapter_that_answered`,
+  `a_report_reads_as_its_backend_adapter_kind_and_every_lowered_limit`,
+  `the_adapter_kind_follows_the_driver_and_the_software_attempt`,
+  `device::probe::tests::the_probed_device_reports_the_adapter_and_limits_it_was_granted`
+  (`GpuContext::probe` над `testing::NoDisplay`; в шаге GPU CI с `FLUI_REQUIRE_GPU` на lavapipe
+  падает, а не пропускается), `warp_reports_a_software_adapter` (только Windows),
+  `gpu_context::tests::the_device_report_is_withdrawn_while_the_device_is_lost` (до потери,
+  потеря, усыновление с паникующим подписчиком), `engine_it`
+  `executor::the_device_report_follows_the_device_the_executor_draws_on`, `flui-app`
+  `runner_close::the_handle_reports_the_device_the_windows_draw_on`,
+  `each_backend_refusal_reaches_the_host_with_wgpus_words`,
+  `a_backend_is_refused_at_the_step_that_failed`. `DeviceRefused` из `probe::answer` тест не
+  вызывает: адаптер не отказывает в лимитах и возможностях, урезанных по нему самому.
 
 ### T33. Устойчивость золотых кадров
 
@@ -1724,6 +1765,50 @@
   - прямоугольник шириной 0,1, 0,3 и 0,7 пикселя под 0° и 17°;
   - круг радиуса 0,25 и 0,5 пикселя.
   Допуск 1/16.
+- **Сделано.** Ось уже пикселя рисуется шириной в пиксель, покрытие умножается на долю площади;
+  форма меньше двух пикселей по обеим осям смешивается с точкой: площадь, разложенная поровну
+  по рамке формы на устройстве, не меньше пикселя на сторону (`spanInPixel`); полоса уже
+  пикселя рисуется пиксель шириной около средней линии. `tests/thin_shape_coverage.rs` сверяет
+  каждый пиксель с точной площадью в нём при четырёх фазах, прямо, в масштабе 0,5, под 17° и
+  под 17° с масштабом 1,5 на 0,75. Цели:
+  - сумма покрытия равна площади в пределах 1/16 и полууровня на задетый пиксель (не меньше
+    четырёх);
+  - пиксель отходит от своей площади не больше 8/27 пикселя (75,6 уровня): столько
+    сглаживание в пиксель уже даёт острому углу формы шире пикселя;
+  - форма от одного до трёх пикселей по длинной оси: сумма в пределах 1/3
+    (`BLEND_SUM_TOLERANCE`): ступень smoothstep, взятая в центрах пикселей, отходит от точной
+    площади на десятую пикселя в каждой строке, которую пересекает край, как у формы любого
+    размера;
+  - полоса в рамке уже `2 + ширина` пикселей идёт мозаикой: сумма в пределах 2/5, пиксель
+    5/8 (`FOLDED_SUM_TOLERANCE`), потому что расширенный до пикселя штрих складывается и его
+    треугольники смешиваются дважды (ADR-0454 §5).
+  Формы: прямоугольники 0,02–0,7, линии 0,05 и 0,3, квадрат 0,3, скругления 0,7 и 0,6 с
+  четырьмя разными круговыми и эллиптическими углами, суперэллипсы 0,6 на 24 и 0,8 на 0,8, штрихи 0,05–0,7
+  скругления с четырьмя разными углами, штрихи и кольца рамок 0,6–3, круги 0,1–0,75, овалы 0,6
+  на 0,2 и 1,4 на 0,4, прямоугольник 1,5 на 0,3, скругление и суперэллипс 1,6 на 0,6, тонкое
+  скругление и круг через линейный, радиальный и угловой градиенты, картинку и программу
+  фрагмента. Худшее на Direct3D 12: тонкие формы сумма −5,9 %…+5,1 % (крошечные формы
+  дальше, в пределах полууровня на пиксель), пиксель 72,1 уровня; формы 1–3 пикселя
+  +27,6 %; полосы мозаики −26,3 %…+28,8 %, пиксель 138,5 уровня. `main` до правки:
+  прямоугольник 0,3 +143 %, круг 0,25 +284 %, круг 0,1 +1822 %, штрих 0,3 +32 %.
+  Цена шейдера не измерена: перф-сценария с метками времени нет до T14 (T48).
+- **Ловушки:**
+  - новые имена `include/sdf.wgsl` видны программе фрагмента → `is_host_reserved_ident`
+    в `flui-painting` и `a_program_declaring_any_host_name_is_refused_at_construction`;
+  - круг в ранней глубине идёт `circle_compact_z.wgsl`, не `circle_instanced.wgsl` →
+    `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`;
+  - тонкая скруглённая рамка в ранней глубине идёт `rect_rounded_z.wgsl` только с началом в
+    (0, 0) устройства → `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`;
+  - каждая сторона полосы, выросшей до пикселя, достаёт на пиксель в обе стороны, и поле видит
+    только ближнюю → `band_sides_stay_apart` в `bands.rs` и
+    `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`;
+  - без адаптера readback пропускается → шаг «GPU readbacks on Vulkan» в `ci.yml` запускает
+    `engine_it` с `FLUI_REQUIRE_GPU`;
+  - кольцо на сетке ADR-0425 §4 привязывается к целым пикселям и тонким не бывает → комментарий
+    к размещениям в `a_band_thinner_than_a_pixel_covers_its_area`;
+  - заливка без сглаживания сохраняет свой размер → `aliased` в `rect_instanced.wgsl`.
+- **Не входит:** клип уже пикселя (`include/clip.wgsl`), дуги (`arc_instanced.wgsl`), тени
+  (`effects/shadow.wgsl`, T46).
 
 ### T48. Цена SDF-шейдера
 
@@ -1758,5 +1843,8 @@
   - Суперэллипс с эллиптическими углами остаётся контуром: запись ADR-0427 §1 в `docs/gaps.md`.
   - Ловушка: окрестность острого угла (квадратный угол кольца, угол отверстия штриха) покрыта
     одной дистанцией, а не площадью → `SHARP_TOLERANCE` в `elliptical_stroke_readback.rs`.
+  - Ловушка: штрих уже пикселя рисуется полосой `bandCoverage`, чьи стороны сливаются в малом
+    боксе → `band_sides_stay_apart` в `try_record_elliptical_stroke`, случай `turned_stroke` в
+    `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
   - Ловушка: `rrect_strictly_nests` консервативна, и кольцо, которое она не признаёт
     вложенным, уходит в тесселяцию → `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
