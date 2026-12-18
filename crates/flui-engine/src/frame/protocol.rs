@@ -119,6 +119,10 @@ pub(crate) trait FrameSteps {
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()>;
 
+    /// The frame's work was submitted and no fault was captured: what the
+    /// frame admitted for later frames is kept (ADR-0473 §2).
+    fn committed(&mut self);
+
     /// Drops the recordings the painter keeps for later frames, as a raster
     /// panic does (ADR-0304 §10): called while the frame unwinds.
     fn unwound(&mut self);
@@ -477,6 +481,7 @@ impl FrameProtocol {
         if let Some(candidate) = candidate {
             self.retained.commit(candidate);
         }
+        cleanup.0.committed();
         recorded.gpu = gpu;
         tracing::trace!(
             nodes_entered = recorded.nodes_entered,

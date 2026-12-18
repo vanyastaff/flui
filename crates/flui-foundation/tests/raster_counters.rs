@@ -47,6 +47,7 @@ fn counters(base: u64) -> RasterCounters {
     counters.ktx2_levels_decoded = base + 19;
     counters.ktx2_images_refused = base + 20;
     counters.color_glyphs_unplaced = base + 21;
+    counters.scene3d_viewports_clamped = base + 22;
     counters
 }
 
@@ -79,6 +80,7 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     expected.ktx2_levels_decoded = 119 + 19;
     expected.ktx2_images_refused = 120 + 20;
     expected.color_glyphs_unplaced = 121 + 21;
+    expected.scene3d_viewports_clamped = 122 + 22;
     assert_eq!(sum, expected);
 
     // The level is the higher of the two whichever side holds it.

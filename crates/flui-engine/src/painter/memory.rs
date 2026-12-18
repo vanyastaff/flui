@@ -24,15 +24,26 @@ impl FramePainter {
         &mut self,
         pass: impl FnOnce(&mut MemoryLedger, &mut [&mut dyn MemoryHolder]) -> R,
     ) -> R {
-        let (ledger, [layers, buffers, uniforms, images, luts, scenes]) =
-            self.resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 10] = [
+        let (
+            ledger,
+            [
+                layers,
+                buffers,
+                uniforms,
+                images,
+                luts,
+                scenes,
+                scene_images,
+            ],
+        ) = self.resources.memory_holders();
+        let mut holders: [&mut dyn MemoryHolder; 11] = [
             layers,
             buffers,
             uniforms,
             images,
             luts,
             scenes,
+            scene_images,
             &mut self.glyph_atlas,
             &mut self.recording_cache,
             &mut self.batcher.path_cache,

@@ -192,6 +192,10 @@ impl FrameSteps for OffscreenFrame<'_> {
             .map(drop)
     }
 
+    fn committed(&mut self) {
+        self.painter.commit_scene_images();
+    }
+
     fn unwound(&mut self) {
         self.painter.drop_recordings();
     }

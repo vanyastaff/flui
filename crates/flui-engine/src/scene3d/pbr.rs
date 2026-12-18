@@ -25,6 +25,7 @@ use super::{
     batches::BatchKey,
     bindings::{GroupLayouts, MaterialBinding},
     frame_data::FrameData,
+    kept::{SceneImage, SceneImageKey},
     load_material_image,
     recording::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
@@ -38,15 +39,32 @@ impl GpuReplay {
     /// Rasterizes the scene's live surfaces and prepares its passes into a
     /// recording, which the caller encodes here or hands to the encode worker
     /// (ADR-0432). The live surfaces go to `Scene3dResources::held_live`.
+    ///
+    /// A scene whose image the drawing slot keeps prepares nothing and hands
+    /// out that image; one rendered under a key the slot's previous walking
+    /// frame rendered too renders into an image its cache admits (ADR-0473 §2).
     pub(super) fn prepare_scene3d(
         &mut self,
-        scene: &Scene3d,
+        scene: &Arc<Scene3d>,
         live_surfaces: &mut [Option<IsolatedSurface>],
         instance_surfaces: &[Option<u16>],
         viewport: SpatialViewport,
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PreparedScene3d> {
+        let key = SceneImageKey::of(scene, viewport, ctx.surface_format);
+        if let Some(key) = &key
+            && let Some(view) = ctx
+                .resources
+                .scene_images_mut()
+                .drawing_mut()
+                .look_up(key, scene)
+        {
+            return Ok(PreparedScene3d {
+                resolved: SceneImage::Kept(view),
+                recording: None,
+            });
+        }
         let (vp_w, vp_h) = viewport.px;
         let logical_size = viewport.logical;
         let clear = scene.clear_color().to_rgba_f32_array();
@@ -129,7 +147,7 @@ impl GpuReplay {
                 multiview_mask: None,
             });
             return Ok(PreparedScene3d {
-                resolved: fallback_out,
+                resolved: SceneImage::Pooled(fallback_out),
                 recording: None,
             });
         };
@@ -142,6 +160,9 @@ impl GpuReplay {
         )
         .unwrap_or(usize::MAX);
         let instances = &scene.instances()[..scene.instances().len().min(max_instances)];
+        // Whether the recording draws every instance with every texture its
+        // material names: only such an image may be kept.
+        let mut complete = instances.len() == scene.instances().len();
         let has_translucent = instances.iter().any(|inst| is_translucent(&inst.material));
         // Translucent instances draw at 4x only where the WBOIT targets
         // multisample too; otherwise the whole scene draws at 1x.
@@ -308,7 +329,11 @@ impl GpuReplay {
         mat_views.clear();
         for (idx, inst) in instances.iter().enumerate() {
             let (base_view, is_live_premul) = match &inst.material.base_color_texture {
-                Some(SurfaceContent::Image(img)) => (load_material_image(resources, img), false),
+                Some(SurfaceContent::Image(img)) => {
+                    let view = load_material_image(resources, img);
+                    complete &= view.is_some();
+                    (view, false)
+                }
                 Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_)) => (
                     instance_surfaces
                         .get(idx)
@@ -330,6 +355,8 @@ impl GpuReplay {
                 .normal_texture
                 .as_ref()
                 .and_then(|img| load_material_image(resources, img));
+            complete &= inst.material.metallic_roughness_texture.is_none() || mr_view.is_some();
+            complete &= inst.material.normal_texture.is_none() || nrm_view.is_some();
             mat_views.push(MaterialViews {
                 base: base_view,
                 is_live_premul,
@@ -431,6 +458,7 @@ impl GpuReplay {
         batcher.clear();
         for (inst, views) in instances.iter().zip(&mat_views) {
             if !s3d.has_mesh(&inst.mesh.id()) {
+                complete = false;
                 batcher.skip();
                 continue;
             }
@@ -537,9 +565,20 @@ impl GpuReplay {
         s3d.region_bytes = region;
 
         // Step 7: The attachments, then the passes in the compiled schedule's order.
-        let resolved = resources
-            .layer_texture_pool_mut()
-            .acquire(vp_w, vp_h, surface_format);
+        let admitted = key.filter(|_| complete).and_then(|key| {
+            resources
+                .scene_images_mut()
+                .drawing_mut()
+                .rendered(device, key, scene)
+        });
+        let resolved = match admitted {
+            Some(view) => SceneImage::Kept(view),
+            None => SceneImage::Pooled(resources.layer_texture_pool_mut().acquire(
+                vp_w,
+                vp_h,
+                surface_format,
+            )),
+        };
         let (depth_view, msaa_view, wboit_views) = {
             let s3d = resources.scene3d_mut();
             let frame = s3d.current_frame();
@@ -755,6 +794,10 @@ impl GpuReplay {
             s3d.held_live.extend(live_textures.drain(..).flatten());
             s3d.mat_views = mat_views;
             s3d.live_textures = live_textures;
+        }
+        #[cfg(all(test, feature = "testing"))]
+        {
+            resources.scene3d_mut().passes_prepared += recording.passes.len() as u64;
         }
         Ok(PreparedScene3d {
             resolved,

@@ -416,6 +416,10 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
             .map(|_| ())
     }
 
+    fn committed(&mut self) {
+        self.painter.commit_scene_images();
+    }
+
     fn unwound(&mut self) {
         self.painter.drop_recordings();
     }

@@ -75,6 +75,8 @@ mod projective_layer_readback;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;
 #[cfg(feature = "testing")]
+mod scene3d_composite_readback;
+#[cfg(feature = "testing")]
 mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
 mod scene3d_readback;

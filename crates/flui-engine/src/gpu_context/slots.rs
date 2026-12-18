@@ -10,6 +10,7 @@ use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
 use crate::resources::external_textures::KeptTextures;
+use crate::scene3d::SceneImages;
 use crate::surface::slot::WindowSlot;
 
 /// What one slot renders into.
@@ -65,6 +66,10 @@ pub(crate) struct SlotRecord {
     pub(crate) gpu_timer: Option<FrameGpuTimer>,
     /// What the slot's last frame did, until the executor takes it.
     pub(crate) unread_counters: Option<RasterCounters>,
+    /// The still 3D scenes' images the slot keeps between frames, lent to
+    /// the painter the windows share for each draw and memory pass
+    /// (ADR-0473).
+    pub(crate) scene_images: SceneImages,
 }
 
 impl SlotRecord {
@@ -74,15 +79,18 @@ impl SlotRecord {
             textures: None,
             gpu_timer: None,
             unread_counters: None,
+            scene_images: SceneImages::default(),
         }
     }
 
-    /// Let go of what the slot holds on a device being replaced: its timer
-    /// and unread counters, and its textures' allocations. The images stay
-    /// for the next device, and the target is made again by the rebuild.
+    /// Let go of what the slot holds on a device being replaced: its timer,
+    /// unread counters and scene images, and its textures' allocations. The
+    /// images stay for the next device, and the target is made again by the
+    /// rebuild.
     pub(crate) fn leave_device(&mut self) {
         self.gpu_timer = None;
         self.unread_counters = None;
+        self.scene_images = SceneImages::default();
         if let Some(window) = self.target.window_mut() {
             window.forget_memory();
         }

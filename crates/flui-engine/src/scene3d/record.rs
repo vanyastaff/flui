@@ -34,10 +34,28 @@ pub(crate) fn record_spatial_draw(
         return;
     }
 
-    let ctm = painter.current_transform_matrix();
-    let p00 = ctm.transform_point(dst.left(), dst.top());
-    let p10 = ctm.transform_point(dst.right(), dst.top());
-    let p01 = ctm.transform_point(dst.left(), dst.bottom());
+    let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
+    let max_dim_f64 = f64::from(max_dim);
+    // At rest on the device grid the quad's edges go to whole device pixels,
+    // as ADR-0425 fits content edges, and the scene renders at that size, so
+    // its image composites texel for texel (ADR-0473 §3).
+    let snapped = painter
+        .fit_device_edges(dst)
+        .filter(|device| device.width() <= max_dim_f64 && device.height() <= max_dim_f64);
+    let (p00, p10, p01) = if let Some(device) = snapped {
+        (
+            (device.left(), device.top()),
+            (device.right(), device.top()),
+            (device.left(), device.bottom()),
+        )
+    } else {
+        let ctm = painter.current_transform_matrix();
+        (
+            ctm.transform_point(dst.left(), dst.top()),
+            ctm.transform_point(dst.right(), dst.top()),
+            ctm.transform_point(dst.left(), dst.bottom()),
+        )
+    };
     if !p00.0.is_finite()
         || !p00.1.is_finite()
         || !p10.0.is_finite()
@@ -54,8 +72,7 @@ pub(crate) fn record_spatial_draw(
     if !len_x.is_finite() || !len_y.is_finite() || len_x <= 1e-6 || len_y <= 1e-6 {
         return;
     }
-    let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
-    let max_dim_f64 = f64::from(max_dim);
+    let mut clamped = u32::from(len_x.round() > max_dim_f64 || len_y.round() > max_dim_f64);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -174,6 +191,7 @@ pub(crate) fn record_spatial_draw(
                     scale_y,
                     &mut dedup,
                     &mut card_surfaces,
+                    &mut clamped,
                 );
                 card_surface_indices.push(idx);
             }
@@ -193,7 +211,8 @@ pub(crate) fn record_spatial_draw(
         axis_y: axis_y_f32,
         viewport_px: (px_w, px_h),
         logical_size: (dst.width(), dst.height()),
-        opacity: 1.0,
+        pixel_exact: snapped.is_some(),
+        clamped,
         scissor: None,
         clip: None,
         attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -207,20 +226,33 @@ fn record_card_2d_surface(
     scale_y: f64,
     dedup: &mut FxHashMap<SharedSurfaceKey, u16>,
     card_surfaces: &mut smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+    clamped: &mut u32,
 ) -> Option<u16> {
-    let max_dim_f64 = f64::from(painter.device().limits().max_texture_dimension_2d.min(4096));
+    let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
+    let max_dim_f64 = f64::from(max_dim);
+    let (want_w, want_h) = (
+        (card.width * scale_x).round(),
+        (card.height * scale_y).round(),
+    );
+    let draws_surface = matches!(
+        (&card.content, &card.custom_shader),
+        (SurfaceContent::Picture { .. }, _) | (SurfaceContent::Image(_), Some(_))
+    );
+    if draws_surface && (want_w > max_dim_f64 || want_h > max_dim_f64) {
+        *clamped = clamped.saturating_add(1);
+    }
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive pixel bounds"
     )]
-    let cw = (card.width * scale_x).round().clamp(1.0, max_dim_f64) as u32;
+    let cw = want_w.clamp(1.0, max_dim_f64) as u32;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive pixel bounds"
     )]
-    let ch = (card.height * scale_y).round().clamp(1.0, max_dim_f64) as u32;
+    let ch = want_h.clamp(1.0, max_dim_f64) as u32;
 
     match (&card.content, &card.custom_shader) {
         (SurfaceContent::Picture { list, background }, None) => {

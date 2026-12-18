@@ -1655,10 +1655,12 @@ impl UiRuntime {
             memory_color_luts_bytes = held(MemoryHolderKind::ColorLuts),
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
+            memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
             color_glyphs_unplaced = raster.map(|raster| raster.color_glyphs_unplaced),
+            scene3d_viewports_clamped = raster.map(|raster| raster.scene3d_viewports_clamped),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =

@@ -9,9 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, EnvironmentLight3d, GlbError, MAX_SURFACE_DEPTH, Mesh3d,
-        MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d,
-        SurfaceDepthError, SurfacePicture, Vertex3d,
+        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, GlbError,
+        MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d,
+        Scene3d, SpotLight3d, SurfaceDepthError, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -468,5 +468,63 @@ pub fn punctual_lights_and_radiance_reach_equality_and_fingerprint() {
         )),
     ] {
         assert!(!invalid.is_finite(), "{invalid:?} is not finite");
+    }
+}
+
+/// Two scenes built apart from one mesh and one image hash alike and compare equal; a
+/// scene that differs in any value `PartialEq` compares hashes apart, and a builder
+/// applied to a clone whose hash was computed hashes its new content, not the kept one.
+pub fn content_hash_follows_equality_and_every_builder() {
+    let mesh = Mesh3d::quad(1.0, 1.0);
+    let image = flui_painting::paint::Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    let build = || {
+        Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            PbrMaterial::from_color(Color::RED, 0.5).base_color_image(image.clone()),
+            Matrix4::IDENTITY,
+        ))
+    };
+    let (first, rebuilt) = (build(), build());
+    assert_ne!(first.id(), rebuilt.id(), "each build takes an identity");
+    assert_eq!(first, rebuilt);
+    assert_eq!(first.content_hash(), rebuilt.content_hash());
+
+    let other_image = flui_painting::paint::Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    let variants = [
+        first.clone().with_camera(Camera3d {
+            eye: [0.0, 0.0, 5.0],
+            ..Camera3d::default()
+        }),
+        first.clone().with_clear_color(Color::BLUE),
+        first.clone().with_msaa_samples(1),
+        first.clone().with_lights(vec![DirectionalLight3d::new(
+            [0.0, -1.0, 0.0],
+            [1.0; 3],
+            1.0,
+        )]),
+        first
+            .clone()
+            .punctual_light(PointLight3d::new([0.0, 1.0, 0.0], [1.0; 3], 2.0)),
+        first
+            .clone()
+            .with_environment(EnvironmentLight3d::new([1.0; 3], [0.0; 3], 0.5)),
+        Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            PbrMaterial::from_color(Color::RED, 0.5).base_color_image(other_image),
+            Matrix4::IDENTITY,
+        )),
+        Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            PbrMaterial::from_color(Color::RED, 0.5).base_color_image(image.clone()),
+            Matrix4::translation(0.0, 0.5, 0.0),
+        )),
+    ];
+    for (index, variant) in variants.iter().enumerate() {
+        assert_ne!(*variant, first, "variant {index} differs");
+        assert_ne!(
+            variant.content_hash(),
+            first.content_hash(),
+            "variant {index} hashes apart"
+        );
     }
 }
