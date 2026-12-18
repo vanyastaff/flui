@@ -506,3 +506,62 @@ fn frame_rect(frame: FilterFrame) -> Rect<f64> {
         f64::from(frame.dim.1),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::Rect;
+
+    use super::{BlurTerminal, Geometry, Plan};
+    use crate::{
+        pixel_space::AttachmentOrigin,
+        record::{
+            clip_chain::ClipChain,
+            command_ir::{BackdropOp, GroupClip, ImageFilterPass},
+        },
+    };
+
+    /// Only the last step of a chain ends a blur at reduced resolution: an
+    /// earlier step's output is read again by the next step at full
+    /// resolution, so reducing it would drop detail the composite never
+    /// restores.
+    #[test]
+    fn only_the_last_step_of_a_chain_ends_reduced() {
+        let blur = ImageFilterPass::Blur {
+            sigma_x: 30.0,
+            sigma_y: 30.0,
+            tile_mode: flui_painting::paint::TileMode::Decal,
+        };
+        for length in 1..=3 {
+            let op = BackdropOp {
+                attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                clip: GroupClip {
+                    chain: ClipChain::default(),
+                },
+                scissor: None,
+                output_bounds: Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                layer_clip_bounds: None,
+                chain: std::iter::repeat_n(blur.clone(), length).collect(),
+                blend: flui_painting::paint::BlendMode::SrcOver,
+                group: None,
+                region_pass: 0,
+                stage: None,
+            };
+            let Plan::Planned(geometry) = Geometry::plan(
+                &op,
+                AttachmentOrigin::new(0, 0),
+                (64, 64),
+                Some((64, 64)),
+                8192,
+            )
+            .expect("a chain of blurs plans") else {
+                panic!("a chain of {length} blurs over the attachment plans a draw");
+            };
+            let draw = geometry.draw.expect("the chain writes the attachment");
+            let terminals: Vec<BlurTerminal> =
+                draw.steps.iter().map(|step| step.terminal).collect();
+            let mut expected = vec![BlurTerminal::FullRes; length - 1];
+            expected.push(BlurTerminal::Reduced);
+            assert_eq!(terminals, expected, "a chain of {length} blurs");
+        }
+    }
+}

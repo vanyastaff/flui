@@ -812,7 +812,7 @@
   `scale(3, 1)`; матрица с отрицательными лепестками, альфа зажата в 0..=1 с обеих сторон),
   `moving_steps_draw_on_the_backdrop_as_on_the_layer`,
   `a_flooding_step_after_an_empty_transform_still_draws`,
-  `a_backdrop_chain_reduces_only_its_last_blur`,
+  `a_backdrop_chain_reduces_only_its_last_blur`, `only_the_last_step_of_a_chain_ends_reduced`,
   `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
   `a_blur_after_a_magnifier_blurs_by_the_magnified_sigma` (оба пути),
   `compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path`,

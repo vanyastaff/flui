@@ -159,7 +159,8 @@ same composition gives it.
   `a_composed_length_is_held_to_the_lone_filters_rule` and
   `a_device_length_packing_loses_is_refused` its limits.
 - `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
-  `a_flooding_step_after_an_empty_transform_still_draws` and
+  `a_flooding_step_after_an_empty_transform_still_draws`,
+  `only_the_last_step_of_a_chain_ends_reduced` and
   `a_backdrop_chain_reduces_only_its_last_blur` hold §2's plan.
 - `competing_effect_errors_and_limits_recover` refuses a backdrop through a non-finite sigma,
   and `rg "Gaussian blur or a transform" crates` finds nothing.
