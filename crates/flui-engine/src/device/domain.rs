@@ -281,16 +281,6 @@ impl FrameSubmissionScope {
     pub(crate) fn fault(&mut self) -> Option<CapturedFault> {
         self.errors.take()?.close()
     }
-
-    /// Closes the error window of a frame that unwound and was caught while
-    /// the scope lived: the fault, when one was captured, is kept for the
-    /// frame's owner (`FrameErrors::take_unwound`), as a scope dropped by
-    /// the unwind keeps it.
-    pub(crate) fn unwound(&mut self) {
-        if let Some(window) = self.errors.take() {
-            window.close_unwound();
-        }
-    }
 }
 
 impl Drop for FrameSubmissionScope {

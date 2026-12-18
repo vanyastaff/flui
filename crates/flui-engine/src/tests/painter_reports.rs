@@ -112,7 +112,7 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene) {
 /// A scene lent outside the presentation's frames has no report: the
 /// pipeline it compiled is reported by the next frame that reports, once.
 ///
-/// Red-check: let `WindowReport::of` report a lent scene as `Managed` and
+/// Red-check: let `SlotReport::of` report a lent scene as `Managed` and
 /// the next frame reports no build.
 #[test]
 fn a_lent_scenes_pipeline_builds_reach_the_next_report() {
@@ -253,7 +253,7 @@ fn a_frame_presented_twice_reports_both_passes() {
 /// A headless capture has no surface to refuse a texture, so the second
 /// pass is ended not shown by `RetainedCapture::present_again_next_frame`
 /// with `SecondPass::NotShown`; the capture decides its report by
-/// `WindowReport::of`, which `GpuContext::draw_window` calls, over
+/// `SlotReport::of`, which `GpuContext::draw_slot` calls, over
 /// `PresentOutcome::delivers_counters`, which the executor asks.
 ///
 /// Red-check: let `PresentOutcome::delivers_counters` answer `true` for
@@ -289,7 +289,7 @@ fn a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report() {
 /// the painter's work to the next report: a reclaim that evicted the kept
 /// recording between two frames is counted by the next frame that draws.
 ///
-/// Red-check: let `WindowReport::of` map a delivered frame with no committed
+/// Red-check: let `SlotReport::of` map a delivered frame with no committed
 /// pass to `Committed` and the skipped frame reports the eviction.
 #[test]
 fn a_skipped_frame_leaves_the_painters_work_to_the_next_report() {

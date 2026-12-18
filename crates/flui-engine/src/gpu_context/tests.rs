@@ -1776,8 +1776,8 @@ fn a_failed_window_frame_keeps_the_shared_caches() {
 /// texture would hold one more batch of staging memory.
 ///
 /// Red-check: drop the `admits_frame` check from
-/// `GpuContext::draw_window` and the window row counts a write and a
-/// refused flush on every frame.
+/// `GpuContext::draw_slot` and both rows count a write and a refused
+/// flush on every frame.
 #[cfg(feature = "testing")]
 #[test]
 fn a_frame_the_ledger_refuses_writes_no_texture_image() {
@@ -1842,12 +1842,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                     )
                     .map(|_| ())
             } else {
-                context.render_slot(
-                    slot,
-                    scene.version(),
-                    crate::record::cache::CachePolicy::Enabled,
-                    None,
-                )
+                context.render_slot(slot, &scene)
             };
             assert_eq!(
                 (context.texture_writes(), context.texture_flushes()),
@@ -1867,7 +1862,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
 /// turned into a failed frame that owes a full redraw.
 ///
 /// Red-check: ask `admits_frame` for every window frame in
-/// `GpuContext::draw_window` and the frame answers the ledger's refusal
+/// `GpuContext::draw_slot` and the frame answers the ledger's refusal
 /// instead of `NotShown`.
 #[cfg(feature = "testing")]
 #[test]
@@ -3956,12 +3951,11 @@ fn a_stale_slot_id_reaches_no_record() {
     use flui_foundation::generation::Generation;
 
     let offscreen = || {
-        super::ContextSlot::Offscreen(super::OffscreenSlot {
-            texture: None,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            size: (8, 8),
-            shown: true,
-        })
+        super::ContextSlot::Offscreen(Box::new(super::OffscreenSlot::new(
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+            (8, 8),
+        )))
     };
     let held = SlotId::new_gen(3, Generation::FIRST);
     let stale = SlotId::new_gen(

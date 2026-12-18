@@ -159,6 +159,21 @@ pub struct FramePainter {
     /// largest recording a culling splice met, which the cache's budget
     /// bounds.
     splice_glyph_counts: Vec<usize>,
+    /// What the frame's last submission meets instead of the device, set by
+    /// the context for each frame a test injects a fault into.
+    #[cfg(test)]
+    submit_fault: Option<SubmitFault>,
+}
+
+/// A fault a test injects into a frame at its last submission, after the
+/// frame recorded and encoded its content.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubmitFault {
+    /// The frame panics.
+    Panic,
+    /// The frame fails, as a refused submission does.
+    Error,
 }
 
 impl std::fmt::Debug for FramePainter {
@@ -403,6 +418,8 @@ impl FramePainter {
             capturing: false,
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
+            #[cfg(test)]
+            submit_fault: None,
         }
     }
 
@@ -436,6 +453,12 @@ impl FramePainter {
         // A new atlas packs from its first texel: a kept recording names
         // texels of the old one.
         self.recording_cache.advance_epoch();
+    }
+
+    /// The namespace of font blob ids the painter serves now.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn font_source(&self) -> crate::frame::protocol::FontSource {
+        self.font_source
     }
 
     /// Draw the next frames into targets of `format`.
@@ -1538,6 +1561,7 @@ impl FramePainter {
     }
 
     /// Submit the encoder containing this painter's prepared draws.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
@@ -1545,11 +1569,27 @@ impl FramePainter {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
+    /// Makes this frame's last submission meet `fault`, or the device when
+    /// `None`. A frame that ends before it submits leaves `fault` set until
+    /// the next call replaces it.
+    #[cfg(test)]
+    pub(crate) fn fault_at_submit(&mut self, fault: Option<SubmitFault>) {
+        self.submit_fault = fault;
+    }
+
     pub(crate) fn submit_frame_encoder(
         &mut self,
         mut encoder: crate::frame::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
+        #[cfg(test)]
+        match self.submit_fault.take() {
+            Some(SubmitFault::Panic) => {
+                panic!("injected panic between a slot's encoding and its submission")
+            }
+            Some(SubmitFault::Error) => return Err(crate::error::Error::Timeout),
+            None => {}
+        }
         self.domain.poll()?;
         self.resources
             .pass_profiler_mut()

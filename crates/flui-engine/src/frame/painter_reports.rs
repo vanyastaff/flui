@@ -12,26 +12,28 @@
 //! is in the next report. A settlement its window never drains (the window
 //! closed first) loses the work of the report it carried.
 //!
-//! [`WindowReport::of`] decides what a window frame reports, for
-//! `GpuContext::draw_window` and the headless capture alike.
+//! [`SlotReport::of`] decides what a slot's frame reports, for every frame
+//! `GpuContext::draw_slot` runs and for the crate's retained capture.
 
 use flui_foundation::RasterCounters;
 
 use crate::executor::PresentOutcome;
 use crate::painter::FramePainter;
 
-/// What drew a window frame.
+/// What drew a slot's frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowFrame {
-    /// One of the window's frames, which the executor settles.
+pub(crate) enum SlotFrame {
+    /// One of the slot's frames or ticks, which the executor settles, or a
+    /// headless capture.
     Managed,
-    /// A scene lent outside the window's frames, which no settlement carries.
+    /// A scene lent to a window outside its frames, which no settlement
+    /// carries.
     Lent,
 }
 
-/// What a window frame that returned hands the executor.
+/// What a slot's frame that returned hands the executor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowReport {
+pub(crate) enum SlotReport {
     /// No report: a lent scene, or a frame whose counters the executor does
     /// not deliver. The painter's work waits for the next report.
     Withheld,
@@ -43,18 +45,18 @@ pub(crate) enum WindowReport {
     Committed(RasterCounters),
 }
 
-impl WindowReport {
-    /// The report of a window frame of `frame` that ended in `outcome`, its
+impl SlotReport {
+    /// The report of a slot's frame of `frame` that ended in `outcome`, its
     /// committed passes having done `recorded` (`None` when none committed).
     pub(crate) fn of(
-        frame: WindowFrame,
+        frame: SlotFrame,
         outcome: PresentOutcome,
         recorded: Option<RasterCounters>,
     ) -> Self {
         match frame {
-            WindowFrame::Lent => Self::Withheld,
-            WindowFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
-            WindowFrame::Managed => recorded.map_or(Self::Empty, Self::Committed),
+            SlotFrame::Lent => Self::Withheld,
+            SlotFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
+            SlotFrame::Managed => recorded.map_or(Self::Empty, Self::Committed),
         }
     }
 }
@@ -153,18 +155,18 @@ impl PainterReports {
         recorded
     }
 
-    /// The counters a window frame hands the executor, as `decided`: none
+    /// The counters a slot's frame hands the executor, as `decided`: none
     /// for a withheld report, zero for an empty one (the baseline stays),
     /// and for a committed frame its report, which moves the baseline.
     pub(crate) fn deliver(
         &mut self,
         painter: &mut FramePainter,
-        decided: WindowReport,
+        decided: SlotReport,
     ) -> Option<RasterCounters> {
         match decided {
-            WindowReport::Withheld => None,
-            WindowReport::Empty => Some(RasterCounters::default()),
-            WindowReport::Committed(recorded) => Some(self.report(painter, recorded)),
+            SlotReport::Withheld => None,
+            SlotReport::Empty => Some(RasterCounters::default()),
+            SlotReport::Committed(recorded) => Some(self.report(painter, recorded)),
         }
     }
 }
@@ -173,11 +175,11 @@ impl PainterReports {
 mod tests {
     use flui_foundation::RasterCounters;
 
-    use super::{WindowFrame, WindowReport};
+    use super::{SlotFrame, SlotReport};
     use crate::executor::PresentOutcome;
 
     /// Every frame kind, outcome and committed-or-not pass: only a delivered
-    /// frame of the window reports, a committed one with what it did and a
+    /// frame of the slot reports, a committed one with what it did and a
     /// skipped one empty; a lent scene and an undelivered frame withhold.
     ///
     /// Red-check: drop the `delivers_counters` arm and the `NotShown` rows
@@ -187,84 +189,84 @@ mod tests {
     fn a_window_frame_reports_only_when_its_counters_are_delivered() {
         let mut recorded = RasterCounters::default();
         recorded.nodes_entered = 3;
-        let committed = WindowReport::Committed(recorded);
+        let committed = SlotReport::Committed(recorded);
         let rows = [
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::Presented,
                 Some(recorded),
                 committed,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::Presented,
                 None,
-                WindowReport::Empty,
+                SlotReport::Empty,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NoDamage,
                 Some(recorded),
                 committed,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NoDamage,
                 None,
-                WindowReport::Empty,
+                SlotReport::Empty,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NotShown,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Managed,
+                SlotFrame::Managed,
                 PresentOutcome::NotShown,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::Presented,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::Presented,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NoDamage,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NoDamage,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NotShown,
                 Some(recorded),
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
             (
-                WindowFrame::Lent,
+                SlotFrame::Lent,
                 PresentOutcome::NotShown,
                 None,
-                WindowReport::Withheld,
+                SlotReport::Withheld,
             ),
         ];
         for (frame, outcome, passes, expected) in rows {
             assert_eq!(
-                WindowReport::of(frame, outcome, passes),
+                SlotReport::of(frame, outcome, passes),
                 expected,
                 "{frame:?} {outcome:?} {passes:?}"
             );

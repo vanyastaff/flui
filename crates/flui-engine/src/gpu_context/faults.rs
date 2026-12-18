@@ -8,6 +8,7 @@ use crate::{
         GpuContext,
         rebuild::{DeviceRecipe, offscreen_device},
     },
+    painter::SubmitFault,
 };
 
 /// What a context has built over its life, read by the tests that pin the
@@ -20,15 +21,6 @@ pub(crate) struct ContextBuilds {
     pub(crate) glyph_atlases: usize,
     /// Pipeline sets built: one per painter and per further target format.
     pub(crate) pipeline_sets: usize,
-}
-
-/// A fault a test injects into an offscreen frame after its recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InjectedFault {
-    /// The frame panics.
-    Panic,
-    /// The frame fails, as a refused submission does.
-    Error,
 }
 
 /// Consolidated test-only counters and fault-injection flags for [`GpuContext`].
@@ -99,12 +91,12 @@ impl ContextFaults {
         std::mem::take(&mut self.panic_after_uploads)
     }
 
-    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
+    pub(super) fn injected_fault(&mut self) -> Option<SubmitFault> {
         if self.panics_ahead > 0 {
             self.panics_ahead -= 1;
-            return Some(InjectedFault::Panic);
+            return Some(SubmitFault::Panic);
         }
-        std::mem::take(&mut self.fail_next_frame).then_some(InjectedFault::Error)
+        std::mem::take(&mut self.fail_next_frame).then_some(SubmitFault::Error)
     }
 
     pub(super) fn consume_failing_rebuild(&mut self) -> bool {
@@ -339,13 +331,24 @@ impl GpuContext {
         }
     }
 
+    /// The namespace of font blob ids the context's painter serves; `None`
+    /// while no painter is kept.
+    #[cfg(feature = "testing")]
+    pub(crate) fn painter_font_source(&self) -> Option<crate::frame::protocol::FontSource> {
+        self.painter
+            .as_deref()
+            .map(crate::painter::FramePainter::font_source)
+    }
+
     pub(crate) fn kept_recordings(&mut self) -> Option<usize> {
         self.painter
             .as_mut()
             .map(|painter| painter.recording_cache_work().0)
     }
 
-    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
+    /// The fault the next slot frame's last submission meets, which
+    /// [`Self::panic_in_next_frames`] and [`Self::fail_next_frame`] arm.
+    pub(super) fn injected_fault(&mut self) -> Option<SubmitFault> {
         self.faults.injected_fault()
     }
 }
@@ -386,9 +389,9 @@ fn context_faults_counts_off_panics_errors_and_rebuilds() {
 
     faults.panics_ahead = 2;
     faults.fail_next_frame = true;
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
-    assert_eq!(faults.injected_fault(), Some(InjectedFault::Error));
+    assert_eq!(faults.injected_fault(), Some(SubmitFault::Panic));
+    assert_eq!(faults.injected_fault(), Some(SubmitFault::Panic));
+    assert_eq!(faults.injected_fault(), Some(SubmitFault::Error));
     assert_eq!(faults.injected_fault(), None);
 
     faults.rebuilds_failing = 2;

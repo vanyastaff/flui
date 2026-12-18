@@ -14,8 +14,8 @@ use crate::{
     pipelines::WarmupScope,
 };
 
-/// What a window frame made ready before its frame protocol opens the
-/// frame's window ([`GpuContext::prepare_window_frame`]).
+/// What a slot's frame made ready before its frame protocol opens the
+/// frame's window ([`GpuContext::prepare_frame`]).
 pub(super) struct PreparedFrame {
     /// Whether the slot's uploads wrote to the queue.
     pub(super) wrote: bool,
@@ -24,13 +24,13 @@ pub(super) struct PreparedFrame {
 }
 
 impl GpuContext {
-    /// Makes a frame of window `slot` ready under an error window of its
-    /// own: the slot's external textures are put on the device, and the
-    /// painter and the blitter checked out, built when none is kept. All of
-    /// it runs before the frame protocol opens the frame's window, so an
-    /// allocation the device refused here would otherwise be logged and fail
-    /// a later frame as a stranger's `Validation`; the offscreen path opens
-    /// its frame's window before the same steps.
+    /// Makes a frame of `slot` ready under an error window of its own: the
+    /// slot's external textures are put on the device, and the painter, its
+    /// pipelines warmed as `warmup` orders, and the blitter checked out,
+    /// built when none is kept. All of it runs before the frame protocol
+    /// opens the frame's window, so an allocation the device refused here
+    /// would otherwise be logged and fail a later frame as a stranger's
+    /// `Validation`.
     ///
     /// A panic of the steps is resumed after the slot's textures left the
     /// device when the window caught a fault, which is kept for the executor
@@ -41,18 +41,19 @@ impl GpuContext {
     /// its pipelines and the blitter are dropped, since what they made may
     /// be what the device refused, and the slot's textures leave the device,
     /// so the next frame builds and uploads them again.
-    pub(super) fn prepare_window_frame(
+    pub(super) fn prepare_frame(
         &mut self,
         slot: SlotId,
         format: wgpu::TextureFormat,
         size: (u32, u32),
+        warmup: WarmupScope,
     ) -> Result<PreparedFrame> {
         let window = self.domain.frame_errors().open();
         let mut caught = FirstPanic::new();
         let prepared = caught.contain(|| {
             let wrote = self.prepare_textures(slot);
             let (painter, blit) = self.after_uploads(wrote, |this| {
-                let painter = this.take_painter(format, size, WarmupScope::EveryKey);
+                let painter = this.take_painter(format, size, warmup);
                 let blit = this.blit.take().unwrap_or_else(|| {
                     let cache = this.driver_cache().cloned();
                     SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), cache)

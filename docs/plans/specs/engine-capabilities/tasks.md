@@ -54,7 +54,7 @@
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана на native (ветка `engine/frame-gpu-errors`); половина wasm32 §1 открыта в `docs/gaps.md` | T1 (те же файлы) |
-| T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
+| T25. Одна последовательность кадра | EC23 | не нужен | сделана (`GpuContext::draw_slot`, `OffscreenSlot::render`; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`) | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
@@ -1116,7 +1116,7 @@
   - второй `DeviceDomain` на том же устройстве молча забирает обработчик ошибок у первого →
     `Error::GpuErrorHandlerReplaced`, `a_second_record_on_a_device_displaces_the_first`
   - пейнтер, атлас и конвейеры окна строятся до окна протокола кадра →
-    `GpuContext::prepare_window_frame`,
+    `GpuContext::prepare_frame`,
     `a_painter_setup_the_device_refuses_fails_the_window_frame`
   - уже прочитанный отказ теряется, если очистка пейнтера паникует, а паника загрузки после
     отказа пропускает `after_fault` → `GpuContext::resume_refused`,
@@ -1181,6 +1181,37 @@
   как окно и захват, с `FrameCleanup` вместо ручного `finish_frame`; его кадр даёт исход T24.
 - **Проверка:** существующие тесты внеэкранного слота; паника в нём оставляет те же счётчики и
   обслуживание кэшей, что у окна.
+- **Цели:** одна последовательность на каждый путь кадра (кадр окна, такт, одолженная сцена,
+  кадр внеэкранного слота, захват `HeadlessRenderer`), её шаги по порядку: отказ потерянному
+  устройству и неприкреплённому слоту до работы, цель слота, отказ книги до записи текстур,
+  загрузки и пейнтер под своим окном ошибок (`prepare_frame`), `FrameProtocol::run` слота с
+  `FrameCleanup`, вердикт окна ошибок, отчёт `SlotReport::of`, выход контекста (пейнтер назад или
+  отпущен, сброс записей текстур, отказ для исполнителя). Каждый выход оставляет окно и
+  внеэкранный слот в одном состоянии.
+- **Ловушки:**
+  - внеэкранный кадр после одолженной сцены рисовал шрифтами сцены плагина: путь не выбирал
+    источник шрифтов → `OffscreenSlot::render` (`select_font_source`),
+    `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`
+  - паника внеэкранного кадра пропускала `finish_frame` и сохраняла записи кадра → `FrameCleanup`
+    в `FrameProtocol::run`, `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
+  - загрузки внеэкранного слота шли под окном кадра, а не своим → `GpuContext::prepare_frame`,
+    `an_upload_the_device_refuses_fails_its_frame_on_each_path`
+  - внедрённая ошибка кадра доходила только до внеэкранного пути → `FramePainter::fault_at_submit`
+    в последней отправке кадра, строки окна в
+    `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path` и
+    `a_fault_read_before_a_panic_in_its_cleanup_is_kept`.
+- **Сделано:** `GpuContext::render_slot_at` и `draw_window` заменены одним `GpuContext::draw_slot`
+  (виды `SlotDraw::Frame`, `Capture`, `Lent`); внеэкранный слот (`gpu_context/offscreen.rs`)
+  держит свой `FrameProtocol` и рисует план `FramePlan::Direct` шагами `OffscreenFrame`;
+  `prepare_window_frame` стал `prepare_frame` для обоих видов слота; `WindowReport` и
+  `WindowFrame` стали `SlotReport` и `SlotFrame`; `InjectedFault` заменён
+  `painter::SubmitFault`. Записи `ARCHITECTURE.md` движка, ADR-0063, ADR-0068, ADR-0459 и
+  ADR-0460 переписаны. Тесты: `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
+  (успех, ошибка отправки, отказ GPU, паника отправки, паника отправки и очистки, отказ и паника
+  очистки, паника после загрузок, потерянное устройство, снятый слот на обоих путях),
+  `a_slot_with_nothing_to_draw_into_answers_before_any_work`,
+  `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`; строка окна с паникой
+  кадра в `a_fault_read_before_a_panic_in_its_cleanup_is_kept`.
 
 ### T26. Одна таблица режимов смешивания
 
