@@ -1,6 +1,9 @@
-// Tiled and affine-transformed `Shader::Image` rounded-quad shader.
-// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`, `include/coverage.wgsl`
-// and `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
+// Tiled and affine-transformed `Shader::Image` over a rounded quad, a mesh's
+// triangles, or a textured mesh whose vertices name the point the image is
+// sampled at and a colour the sample is combined with (ADR-0457 §2).
+// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`,
+// `include/coverage.wgsl`, `blend_math.wgsl`, `cubic.wgsl` and
+// `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
 
 struct Viewport {
     size: vec2<f32>,
@@ -25,9 +28,24 @@ struct ImageShaderUniforms {
     image_meta: vec4<f32>,
     // `[u0, v0, u1, v1]` in the backing GPU texture (sub-rect for atlas entries).
     atlas_uv: vec4<f32>,
-    // `[tile_x, tile_y, clip_id, bit0: use_mip_lod | bit1: is_standalone | bit2: is_mesh]`
+    // `[tile_x, tile_y, clip_id, bits]`: the `FLAG_*` bits below, and the
+    // vertex blend mode's `BLEND_*` number in bits 8 to 15.
     flags: vec4<u32>,
 }
+
+// The trilinear chain is read (`FilterQuality::Medium` and `High` over a chain).
+const FLAG_MIP_LOD: u32 = 1u;
+// The image has a texture of its own, not a rectangle of an atlas page.
+const FLAG_STANDALONE: u32 = 2u;
+// A mesh's triangles are the coverage; the rounded box adds none.
+const FLAG_MESH: u32 = 4u;
+// A textured mesh's vertex colours combine with the sample by the vertex
+// blend mode.
+const FLAG_VERTEX_COLORS: u32 = 8u;
+// `FilterQuality::High`: the Mitchell cubic of level zero where the draw
+// magnifies along both axes.
+const FLAG_BICUBIC: u32 = 16u;
+const VERTEX_BLEND_SHIFT: u32 = 8u;
 
 @group(1) @binding(0)
 var<uniform> img_u: ImageShaderUniforms;
@@ -41,10 +59,17 @@ var img_sampler: sampler;
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
+    // Where the fragment lies, relative to the bounds' origin: the rounded
+    // box's coverage reads it.
     @location(1) local_pos: vec2<f32>,
+    // Where the image is sampled, in the same space: `local_pos`, or a
+    // textured mesh's interpolated texture coordinate.
+    @location(2) shader_pos: vec2<f32>,
+    // A textured mesh's interpolated vertex colour, premultiplied.
+    @location(3) vertex_color: vec4<f32>,
     // The viewport's headroom, handed on so the fragment stage binds no uniform
     // buffer for it: a device may allow only two per stage.
-    @location(2) @interpolate(flat) headroom: f32,
+    @location(4) @interpolate(flat) headroom: f32,
 }
 
 fn tileCoord(t: f32, mode: u32) -> f32 {
@@ -67,6 +92,8 @@ fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.world_pos = world_pos;
     out.local_pos = local_pos;
+    out.shader_pos = local_pos;
+    out.vertex_color = vec4<f32>(1.0);
     out.headroom = viewport.headroom;
     return out;
 }
@@ -90,30 +117,101 @@ fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
     return buildVertexOutput(unit * img_u.bounds.zw);
 }
 
+@vertex
+fn vs_textured_mesh(
+    @location(0) unit: vec2<f32>,
+    @location(1) shader_point: vec2<f32>,
+    @location(2) color: vec4<f32>,
+) -> VertexOutput {
+    var out = buildVertexOutput(unit * img_u.bounds.zw);
+    out.shader_pos = shader_point;
+    out.vertex_color = color;
+    return out;
+}
+
+// The texel of a tap at `index` along an axis of `size` texels under the tile
+// mode `mode` (`0` clamp, `1` repeat, `2` mirror, `3` decal), or `-1` for a
+// decal tap outside the image, which reads transparent.
+fn tileTexel(index: i32, size: i32, mode: u32) -> i32 {
+    if (mode == 1u) {
+        return ((index % size) + size) % size;
+    }
+    if (mode == 2u) {
+        let period = 2 * size;
+        let m = ((index % period) + period) % period;
+        return select(m, period - 1 - m, m >= size);
+    }
+    if (mode == 3u) {
+        return select(index, -1, index < 0 || index >= size);
+    }
+    return clamp(index, 0, size - 1);
+}
+
+// The 4x4 Mitchell taps of level zero around image pixel `img_px`, each tiled
+// by the shader's tile modes, read in the image's rectangle of the texture,
+// passed through the image's range and premultiplied before it is weighed.
+// Straight, as the sampler's read.
+fn bicubicImage(img_px: vec2<f32>, img_size: vec2<f32>, headroom: f32) -> vec4<f32> {
+    let tex_size = vec2<f32>(textureDimensions(img_tex, 0));
+    let origin = vec2<i32>(round(img_u.atlas_uv.xy * tex_size));
+    let size = vec2<i32>(img_size);
+    let position = img_px - vec2<f32>(0.5);
+    let cell = floor(position);
+    let base = vec2<i32>(cell);
+    let t = position - cell;
+    let wx = mitchell_weights(t.x, MITCHELL_B, MITCHELL_C);
+    let wy = mitchell_weights(t.y, MITCHELL_B, MITCHELL_C);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < 4; j = j + 1) {
+        let ty = tileTexel(base.y + j - 1, size.y, img_u.flags.y);
+        var row = vec4<f32>(0.0);
+        for (var i = 0; i < 4; i = i + 1) {
+            let tx = tileTexel(base.x + i - 1, size.x, img_u.flags.x);
+            if (tx >= 0 && ty >= 0) {
+                let coord = origin + vec2<i32>(tx, ty);
+                let texel = image_sample(
+                    textureLoad(img_tex, coord, 0),
+                    (vec2<f32>(coord) + vec2<f32>(0.5)) / tex_size,
+                    img_sampler,
+                    headroom,
+                );
+                row = row + vec4<f32>(texel.rgb * texel.a, texel.a) * wx[i];
+            }
+        }
+        sum = sum + row * wy[j];
+    }
+    let premultiplied = clamp_premultiplied(sum);
+    if (premultiplied.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(premultiplied.rgb / premultiplied.a, premultiplied.a);
+}
+
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
-    let raw_box_alpha = ellipticalRoundedBoxCoverage(
-        centered_pos,
-        img_u.bounds.zw * 0.5,
-        img_u.corner_radii,
-        img_u.corner_radii_y,
-    );
-    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & 4u) != 0u);
-
-    let canvas_pt = in.local_pos + img_u.bounds.xy;
+    let canvas_pt = in.shader_pos + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
     );
-    // Hoist derivatives above `clipAlphaFromTable` (which branches and may `discard`).
+    // wgsl-uniformity: the derivatives are taken before `clipAlphaFromTable`,
+    // which branches on the fragment and may `discard`, before the box's field,
+    // which branches per fragment, and before any branch below.
+    let box_derivatives = screenDerivatives(centered_pos);
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
     let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
+    let raw_box_alpha = ellipticalRoundedBoxCoverage(
+        centered_pos,
+        box_derivatives,
+        img_u.bounds.zw * 0.5,
+        img_u.corner_radii,
+        img_u.corner_radii_y,
+    );
+    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & FLAG_MESH) != 0u);
 
-    let max_footprint_sq = max(dot(dpx_dx, dpx_dx), dot(dpx_dy, dpx_dy));
-    let use_mip_lod = (img_u.flags.w & 1u) != 0u;
-    let is_standalone = (img_u.flags.w & 2u) != 0u;
-    let mip_lod = select(0.0, max(0.5 * log2(max(max_footprint_sq, 1e-8)), 0.0), use_mip_lod);
+    let use_mip_lod = (img_u.flags.w & FLAG_MIP_LOD) != 0u;
+    let is_standalone = (img_u.flags.w & FLAG_STANDALONE) != 0u;
 
     let img_size = max(img_u.image_meta.xy, vec2<f32>(1.0));
     let raw_uv = img_px / img_size;
@@ -137,12 +235,37 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clamp_hi = vec2<f32>(1.0) - clamp_lo;
     let mapped_uv = clamp(tiled_uv, clamp_lo, clamp_hi);
     let final_uv = mix(img_u.atlas_uv.xy, img_u.atlas_uv.zw, mapped_uv);
-    var sampled = image_sample(
-        textureSampleLevel(img_tex, img_sampler, final_uv, mip_lod),
-        final_uv,
-        img_sampler,
-        in.headroom,
-    );
+    var sampled: vec4<f32>;
+    if ((img_u.flags.w & FLAG_BICUBIC) != 0u && magnifies_for_cubic(dpx_dx, dpx_dy)) {
+        sampled = bicubicImage(img_px, img_size, in.headroom);
+    } else if (use_mip_lod) {
+        // The gradients of the image's pixel before it is tiled, in the
+        // texture's coordinates: a repeat's wrap is no step in the footprint,
+        // and the sampler filters along it anisotropically.
+        let to_texture = (img_u.atlas_uv.zw - img_u.atlas_uv.xy) / img_size;
+        sampled = image_sample(
+            textureSampleGrad(img_tex, img_sampler, final_uv, dpx_dx * to_texture, dpx_dy * to_texture),
+            final_uv,
+            img_sampler,
+            in.headroom,
+        );
+    } else {
+        sampled = image_sample(
+            textureSampleLevel(img_tex, img_sampler, final_uv, 0.0),
+            final_uv,
+            img_sampler,
+            in.headroom,
+        );
+    }
+
+    if ((img_u.flags.w & FLAG_VERTEX_COLORS) != 0u) {
+        // The sample is the source, the vertex colour the destination, both
+        // premultiplied; the result is straight again for the coverage fold.
+        let source = vec4<f32>(sampled.rgb * sampled.a, sampled.a);
+        let mode = (img_u.flags.w >> VERTEX_BLEND_SHIFT) & 255u;
+        let combined = clamp_premultiplied(blend_porter_duff(mode, source, in.vertex_color, true));
+        sampled = select(vec4<f32>(0.0), vec4<f32>(combined.rgb / combined.a, combined.a), combined.a > 0.0);
+    }
     sampled.a = sampled.a * img_u.image_meta.z;
 
     var shaded: ShadedFragment;

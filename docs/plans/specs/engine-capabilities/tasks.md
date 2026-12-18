@@ -37,7 +37,7 @@
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
 | T6. Частичный показ | EC9 | не нужен (запись `docs/gaps.md`) | сделана, прогон на устройстве за строкой паритета | нет |
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
-| T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
+| T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md), принят | сделана на ветке `engine/image-sampling`: бикубика Митчелла при `High` (`image_sampling.rs`), анизотропия 4 у сэмплера изображения (`samplers.rs`), `VertexMode`, `VertexBlendMode`, индексы `u32` и текстурированная сетка (`textured_vertices.rs`, `record/batches/paths.rs`), плитки с полем в два текселя; что не построено, в записи «Image sampling limits ADR-0457 leaves» `docs/gaps.md` | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
 | T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), принят | построена: ADR-0470 и ADR-0477 (`cICP` через `png`, PQ и HLG, карты усиления JPEG, `image_sample` с запасом окна); остаются заряд изображений и карт в бюджет ADR-0461 (ждёт T13), чтение карты материалами 3D и карточками (`docs/gaps.md`), время GPU выборки с картой и прогоны на HDR-, P3- и Ultra HDR-устройствах | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
@@ -78,7 +78,7 @@
 | T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | сделана (`subpixelShape`, `bandCoverage` в `include/sdf.wgsl`, `band_sides_stay_apart` в `bands.rs`; тесты `tests/thin_shape_coverage.rs`, `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`, модуль `painter/tests/thin_early_z.rs`) | нет |
 | T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
-| T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)) | не начата | нет |
+| T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) §1) | сделана: тесты `elliptical_stroke_readback.rs` | нет |
 
 Порядок задач задаёт раздел «Программа по направлениям». Задача, начатая до него (T1 в
 сессии, которая его строит), доводится до конца и проверяется заново, когда до её направления
@@ -107,13 +107,13 @@
 | 10 | Путь кадра и граф проходов | 2 | нет | T25, T36 | D: новая запись не нужна, правки ADR-0460 и ADR-0461 | IMPROVE (граф без планирования, долг в четырёх записях) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) §1, §3; [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §2, §4 |
 | 11 | Повреждения и частичный кадр | 17 | M36, M37 | T6, T28 | E: запись предложена | IMPROVE (рисование на месте в одной отправке) | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) |
 | 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | F: код T17 и T18 под принятыми записями; T37 не начата | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
-| 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: запись предложена | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
+| 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: ADR-0466 предложен; T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
 | 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
-| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | E: открытые решения в отчёте | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
+| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T30 и T41 не начаты | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
 | 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
@@ -149,10 +149,10 @@
 | M20 | Фрагментные программы | частично | 17 |
 | M21 | Маска шейдером | частично | 17 |
 | M22 | Загрузка и сжатые форматы | есть | 19 |
-| M23 | Мип-уровни | частично: нет у записей атласа и у виджета изображения (T8); KTX2 с одним уровнем рисует этот уровень, и ассет, которому нужна минификация, несёт свои уровни (ADR-0474) | 19 |
-| M24 | Бикубическая и анизотропная выборка | нет: сэмплер с `anisotropy_clamp: 1`, бикубики нет (T8) | 19 |
+| M23 | Мип-уровни | частично: нет у записей атласа и у виджета изображения (T8 их не строила, запись «Image sampling limits ADR-0457 leaves» в `docs/gaps.md`); KTX2 с одним уровнем рисует этот уровень, и ассет, которому нужна минификация, несёт свои уровни (ADR-0474) | 19 |
+| M24 | Бикубическая и анизотропная выборка | есть (T8): Митчелл при `High` и увеличении по обеим осям, `anisotropy_clamp: 4` у сэмплера изображения | 19 |
 | M25 | Источники с широким охватом, HDR и float | нет | 20 |
-| M26 | Изображения больше предела текстуры | нет: отказ каждый кадр с записью в журнал (T8) | 19 |
+| M26 | Изображения больше предела текстуры | частично (T8): рисование изображения идёт плитками с полем на каждом пути, изолированное покрытие тоже; у плиток один уровень; шейдер, сетка и материал с таким изображением ничего не рисуют, а кадр пишет событие после завершения; изображение с диапазоном и KTX2 за пределом отказывают (`docs/gaps.md`) | 19 |
 | M27 | Внешние текстуры: видео, камера, нативные поверхности | частично | 22 |
 | M28 | Растр глифов | есть | 21 |
 | M29 | Вариативные шрифты, синтетические жирный и курсив | есть | 21 |
@@ -322,7 +322,12 @@
 - **До кода:** ADR-0457 §1 читается заново и решает: выборку при следе, растянутом по одной оси и
   сжатом по другой (бикубика читает только уровень 0); вариант с девятью билинейными отсчётами;
   переиспользование ресемплера Митчелла, который в движке уже есть; отдельные сэмплеры для
-  качеств вместо общего `default_sampler`, который читают и составление, и 3D.
+  качеств вместо общего `default_sampler`, который читают и составление, и 3D. Решено в
+  ADR-0457, варианты 2–5: смешанный след идёт путём `Medium`, бикубика только при увеличении по
+  обеим осям (наибольшее сингулярное число меньше `0.999`); шестнадцать `textureLoad`, а не девять
+  билинейных; веса Митчелла в общем модуле `cubic.wgsl`, который читают и ресемплер, и выборка
+  изображения, без лишнего прохода; `samplers::TRILINEAR_IMAGE` с анизотропией 4 отдельно от
+  `samplers::LINEAR`.
 - **До кода:** ловушки чтения ADR-0457; каждая держится названным тестом или комментарием:
   - Шестнадцать отсчётов бикубики идут не прямым `textureLoad`, а через
     `load_filtered_premultiplied_texel` (`texture_instanced.wgsl:128-134`): он зажимает координату
@@ -379,7 +384,22 @@
     рисуется цвет краски, как сегодня
     → `vertex_blend_mode_combines_colours_with_the_shader` с `Multiply` краски и случаем без
     цветов и шейдера.
-- **Проверка:** раздел Confirmation ADR-0457.
+- **Проверка:** раздел Confirmation ADR-0457. Тесты: `painter/tests/image_sampling.rs`
+  (`bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
+  `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
+  `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
+  `image_shader_high_quality_matches_mitchell_weights`,
+  `oversized_image_tiles_without_seams`,
+  `oversized_image_tiles_are_charged_and_evicted_as_one_entry`), `painter/tests/textured_vertices.rs`
+  (`textured_vertex_mesh_above_65536_vertices_samples_image`,
+  `vertex_modes_draw_as_their_triangle_lists`,
+  `vertex_blend_mode_combines_colours_with_the_shader`,
+  `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`),
+  `record/batches/paths.rs` (`a_vertex_index_past_the_vertex_count_is_refused_at_recording`,
+  `a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built`,
+  `vertex_modes_expand_to_their_triangle_lists`), `pipelines/samplers.rs`
+  (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`), flui-painting
+  `two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints`.
 
 ### T9. Программы с изображениями, программа как фильтр
 
@@ -1976,8 +1996,44 @@
 ### T49. Аналитический штрих с эллиптическими углами
 
 - **Что:** штрих скругления с эллиптическими углами и `draw_drrect` с эллиптическим внешним
-  контуром рисуются аналитическим экземпляром, а не тесселяцией (`shapes.rs:1087`, `bands.rs`), как
-  обещает ADR-0427. Суперэллипс с эллиптическими углами берёт тот же путь или остаётся контуром с
-  записью в `docs/gaps.md`. Запись `docs/gaps.md:811` закрывается.
+  контуром рисуются аналитическим экземпляром, а не тесселяцией (`record/batches/shapes.rs`,
+  `bands.rs`), как обещает ADR-0427. Суперэллипс с эллиптическими углами берёт тот же путь или
+  остаётся контуром с записью в `docs/gaps.md`. Запись ADR-0427 §1 в `docs/gaps.md` перестаёт
+  называть эти случаи.
 - **Проверка:** readback штриха и рамки с четырьмя независимыми эллиптическими углами под
   поворотом и неравным масштабом против эталона контура (AGENTS.md, «Review guidelines»).
+- **Сделано:** `EllipticalRectInstance` (148 байт) рисует заливку, штрих по центру контура и
+  вложенное кольцо как покрытие ближнего края минус покрытие дальнего; поле эллиптического угла
+  стало евклидовым расстоянием по обе стороны контура (`ellipseNearestPoint`, касательная к дуге
+  рядом с узким углом). Маршрут в `record/batches/elliptical_rings.rs`; решение в ADR-0427 §1.
+  - Тесты `elliptical_stroke_readback.rs` сверяют каждый пиксель с точным контуром в `f64` при
+    четырёх фазах, прямо, под неравным масштабом сетки, под поворотом и под поворотом с неравным
+    масштабом: `an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`,
+    `an_elliptical_border_is_the_outer_box_less_the_inner_one`,
+    `a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`,
+    `a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink`,
+    `an_elliptical_fill_covers_its_box`, `an_elliptical_clip_cuts_at_its_box` (`clip.wgsl`),
+    `an_elliptical_gradient_fill_covers_its_box`,
+    `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` (углы до 31:1),
+    `a_clipped_elliptical_stroke_covers_the_clip_less_the_rest` и
+    `a_clipped_elliptical_ring_covers_the_clip_less_the_rest` (ножницы и скруглённый клип);
+    `thin_elliptical_borders_land_where_the_grid_fits_their_edges` держит рамки шириной 1, 2 и 0,4
+    пикселя на сетке с правилом пикселя внутрь из `fit_ring`. Допуски и их вывод названы в тесте.
+  - `elliptical_strokes_and_nested_rings_draw_as_one_instance` держит, что уходит с тесселяции:
+    штрих со всеми скруглёнными углами или с круглым стыком, вложенное кольцо; квадратный угол
+    под митрой и невложенное кольцо остаются контуром.
+  - Суперэллипс с эллиптическими углами остаётся контуром: запись ADR-0427 §1 в `docs/gaps.md`.
+  - Ловушка: окрестность острого угла (квадратный угол кольца, угол отверстия штриха) покрыта
+    одной дистанцией, а не площадью → `SHARP_TOLERANCE` в `elliptical_stroke_readback.rs`.
+  - Ловушка: штрих уже пикселя рисуется полосой `bandCoverage`, чьи стороны сливаются в малом
+    боксе → `band_sides_stay_apart` в `try_record_elliptical_stroke`, случай `turned_stroke` в
+    `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
+  - Ловушка: `rrect_strictly_nests` консервативна, и кольцо, которое она не признаёт
+    вложенным, уходит в тесселяцию → `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
+  - Ловушка: вывернутый или нечисловой бокс записал бы ошибку геометрии, а ширина, которую сетка
+    или приведение к `f32` обнулили, рисовалась бы заливкой → проверки в
+    `try_record_elliptical_stroke`, тесты `draws_an_elliptical_instance_cannot_draw_keep_their_routes`
+    и `a_stroke_too_thin_for_the_instance_does_not_fill_its_box`.
+  - Ловушка: поле угла ветвится по фрагменту, а Tint допускает производную только в однородном
+    потоке → `ScreenDerivatives` в `include/sdf.wgsl`: каждый шейдер берёт производные до первой
+    такой ветви и до клипа.

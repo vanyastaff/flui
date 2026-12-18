@@ -450,15 +450,13 @@ impl LayerDispatcher<'_> {
     /// Record custom vertex geometry.
     pub(crate) fn render_vertices(
         &mut self,
-        vertices: &[Point<f64>],
-        colors: Option<&[Color]>,
-        tex_coords: Option<&[Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &Paint,
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            painter.draw_vertices(vertices, colors, tex_coords, indices, paint);
+            painter.draw_vertices(mesh, blend_mode, paint);
         });
     }
 

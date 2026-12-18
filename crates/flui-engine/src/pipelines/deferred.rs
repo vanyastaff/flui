@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use crate::pipelines::{
     effects::GradientKind,
+    fragment_program::ShaderGeometryKind,
     set::PipelineSet,
     variants::{PORTER_DUFF_MODES, PipelineKey},
 };
@@ -47,8 +48,8 @@ pub(crate) enum DeferredPipeline {
     ImageShader {
         /// The blend mode of the draw.
         mode: BlendMode,
-        /// Drawn over a mesh, not a quad.
-        mesh: bool,
+        /// What the draw covers: its rounded box, a mesh or a textured mesh.
+        geometry: crate::pipelines::fragment_program::ShaderGeometryKind,
     },
     /// The two-plane Y'CbCr pipeline of an external texture.
     ExternalYuv,
@@ -101,8 +102,13 @@ impl PipelineSet {
         }
         for mode in PORTER_DUFF_MODES {
             if !crate::pipelines::variants::coverage_must_not_fold(mode) {
-                deferred.push(DeferredPipeline::ImageShader { mode, mesh: false });
-                deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
+                for geometry in [
+                    ShaderGeometryKind::Quad,
+                    ShaderGeometryKind::Mesh,
+                    ShaderGeometryKind::TexturedMesh,
+                ] {
+                    deferred.push(DeferredPipeline::ImageShader { mode, geometry });
+                }
             }
         }
         deferred.push(DeferredPipeline::ExternalYuv);
@@ -181,9 +187,9 @@ impl PipelineSet {
             DeferredPipeline::FilteredComposite(mode) => {
                 let _ = self.filtered_texture_composite(device, mode);
             }
-            DeferredPipeline::ImageShader { mode, mesh } => {
+            DeferredPipeline::ImageShader { mode, geometry } => {
                 if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    let _ = programs.get_or_build_image_shader(gpu, mode, mesh);
+                    let _ = programs.get_or_build_image_shader(gpu, mode, geometry);
                 }
             }
             DeferredPipeline::ExternalYuv => {
@@ -293,8 +299,8 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 100;
-    const DEFERRED_PIPELINES: u32 = 116;
+    const DEFERRED_ENTRIES: usize = 106;
+    const DEFERRED_PIPELINES: u32 = 122;
     const TWO_SOURCE_ENTRIES: usize = 21;
 
     fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {

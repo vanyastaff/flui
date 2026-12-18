@@ -58,6 +58,14 @@ pub enum GeometryError {
         /// The failed payload.
         context: &'static str,
     },
+    /// A vertex mesh names a vertex it does not have.
+    #[error("vertex index {index} is past the mesh's {vertex_count} vertices")]
+    VertexIndexOutOfRange {
+        /// The first index past the end.
+        index: u32,
+        /// The mesh's vertex count.
+        vertex_count: usize,
+    },
 }
 
 /// Typed failures of trusted external registration and draw validation.

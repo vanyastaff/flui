@@ -17,10 +17,13 @@ mod glyph_coverage;
 mod glyph_route;
 mod image_boundary;
 mod image_mip_chain;
+mod image_sampling;
+mod image_tiles;
 mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
+mod textured_vertices;
 mod thin_early_z;
 mod vertex_alpha;
 
@@ -2035,15 +2038,19 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
 fn tess_quad(painter: &mut FramePainter, rect: Rect<f64>, color: flui_painting::styling::Color) {
     use flui_foundation::geometry::Point;
     painter.draw_vertices(
-        &[
-            Point::new(rect.left(), rect.top()),
-            Point::new(rect.right(), rect.top()),
-            Point::new(rect.right(), rect.bottom()),
-            Point::new(rect.left(), rect.bottom()),
-        ],
-        None,
-        None,
-        &[0, 1, 2, 0, 2, 3],
+        &flui_painting::VertexMesh::new(
+            flui_painting::paint::VertexMode::Triangles,
+            vec![
+                Point::new(rect.left(), rect.top()),
+                Point::new(rect.right(), rect.top()),
+                Point::new(rect.right(), rect.bottom()),
+                Point::new(rect.left(), rect.bottom()),
+            ],
+            None,
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        ),
+        flui_painting::paint::VertexBlendMode::Modulate,
         &flui_painting::paint::Paint::fill(color).with_anti_alias(false),
     );
 }
