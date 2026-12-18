@@ -1196,7 +1196,7 @@ The changes that build each section rewrite these, by path:
   `Scope::through` ("A filter moves what it takes and adds its spread to the kernel
   (`device_spread`)…").
 - `crates/flui-layer/src/damage/closure.rs`: the documentation of `read_closure`,
-  `device_reach`, `device_spread`, `renderer_growth` and `transform_renderer_growth`, each of
+  `device_reach`, `device_spread` and `transform_renderer_growth`, each of
   which states the renderer's kernel as physical pixels or covers two readings of a sigma, and
   `read_closure`'s sentence that "the renderer composites its whole output unscissored".
 - `crates/flui-layer/src/damage/differ.rs`: the comment of the colour-filter arm of

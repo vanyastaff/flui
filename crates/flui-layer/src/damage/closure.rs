@@ -837,9 +837,10 @@ mod tests {
             "composed backdrop reach ({composed_extra}) must cover both transform ({shift_extra}) and kernel ({blur_extra}) reach"
         );
 
-        // Reverse composition `[magnify(0.5), blur(20)]` blurs the 0.5x-shrunk image by the lengths
-        // the magnifier maps it to, a sigma of 10 device pixels (ADR-0468 §1), whose reach maps back
-        // twice as wide around `[200..280]`: past the reach of a sigma of 10, short of 20's.
+        // Reverse composition `[magnify(0.5), blur(20)]` blurs the 0.5x-shrunk image by a sigma of
+        // 10 device pixels (ADR-0468 §1). The reach under a shrink covers either reading of the
+        // sigma, so 60 px of reach on the shrunk image maps back to `2 * 60 = 120` px around
+        // `[200..280]` (`right >= 400`).
         let reverse_composed = ImageFilter::Compose(vec![
             ImageFilter::try_magnify(Point::ZERO, 0.5).expect("valid 0.5x scale"),
             ImageFilter::blur(20.0),
@@ -859,14 +860,45 @@ mod tests {
         else {
             panic!("finite reverse composed backdrop must be bounded");
         };
-        let magnified =
-            device_reach(&blur, &Matrix4::scaling(0.5, 0.5, 1.0), TiledBlur::ReadsItsReach);
-        let unmagnified = device_reach(&blur, &Matrix4::IDENTITY, TiledBlur::ReadsItsReach);
         assert!(
-            reverse_reads.right() >= 280.0 + 2.0 * magnified
-                && reverse_reads.right() < 280.0 + 2.0 * unmagnified,
-            "transform-then-blur backdrop right edge ({}) covers the magnified reach ({magnified}) and not the stated one ({unmagnified})",
+            reverse_reads.right() >= 400.0,
+            "transform-then-blur backdrop right edge ({}) must cover 400.0",
             reverse_reads.right()
+        );
+
+        // `[magnify(2), blur(4)]` blurs the doubled image by a sigma of 8 device pixels, whose
+        // reach maps back at half its width around `[50..70]`: past the reach of a sigma of 4.
+        let small_blur = ImageFilter::blur(4.0);
+        let magnifier = ImageFilter::Compose(vec![
+            ImageFilter::try_magnify(Point::ZERO, 2.0).expect("valid 2x scale"),
+            small_blur.clone(),
+        ]);
+        let Closure::Bounded {
+            reads: magnified_reads,
+            ..
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                magnifier,
+                BlendMode::SrcOver,
+                bounds,
+            )),
+            &Matrix4::IDENTITY,
+            bounds,
+        )
+        else {
+            panic!("finite magnified backdrop must be bounded");
+        };
+        let magnified = device_reach(
+            &small_blur,
+            &Matrix4::scaling(2.0, 2.0, 1.0),
+            TiledBlur::ReadsItsReach,
+        );
+        let stated = device_reach(&small_blur, &Matrix4::IDENTITY, TiledBlur::ReadsItsReach);
+        assert!(magnified > stated + 4.0, "{magnified} against {stated}");
+        assert!(
+            magnified_reads.right() >= 70.0 + 0.5 * magnified,
+            "blur-after-magnifier backdrop right edge ({}) covers the magnified reach ({magnified})",
+            magnified_reads.right()
         );
 
         // NaN sigma on one axis (`sigma_x = NaN, sigma_y = 2.0`) must NOT be swallowed by `f64::max`!

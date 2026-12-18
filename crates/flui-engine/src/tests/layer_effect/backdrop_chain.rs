@@ -213,9 +213,9 @@ pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
             [0, 255, 0, 255],
         );
     }
-    // Sixteen steps nested eight deep are within both limits.
-    let mut nested = ImageFilter::Compose(vec![identity(); 9]);
-    for _ in 0..7 {
+    // Sixteen steps in eight nested compositions are within both limits.
+    let mut nested = ImageFilter::Compose(vec![identity(); 15]);
+    for _ in 0..6 {
         nested = ImageFilter::Compose(vec![nested]);
     }
     let within = ImageFilter::Compose(vec![nested, ImageFilter::blur(1.0)]);
