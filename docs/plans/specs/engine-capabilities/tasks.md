@@ -976,6 +976,10 @@
   (flui-painting). Комментарий об отсечении до растра стоит в `resting_colour_glyph`
   (`record/batches/text.rs`). Строка паритета `text-weight-against-the-platforms-text`
   (`crates/flui-native/platform-parity.toml`) держит сравнение с Core Text и другими хостами.
+  Золотые кадры, взятые один раз из `readback-frames` прогона CI на lavapipe: `text_msdf`,
+  `text_colrv1`, `paths_strokes_and_dashes` (`crates/flui-engine/tests/goldens/`) и
+  `facade_card` (`tests/goldens/`). Прежние смешивали непоправленное покрытие в кодировке sRGB,
+  а большой глиф `COLRv1` в `text_colrv1` был увеличенным образом 48 px.
 
 ### T21. LCD-сглаживание текста
 
