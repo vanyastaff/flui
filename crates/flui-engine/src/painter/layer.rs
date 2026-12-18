@@ -125,7 +125,7 @@ impl FramePainter {
     ///
     /// The bounds size the offscreen only and add no clip, so a caller that
     /// draws nothing past them composites no more than they cover, and bounds
-    /// past the clip's packed range ([`ValidatedClip`]) cannot fail the frame.
+    /// past the clip's packed range ([`ValidatedClip`]) cannot refuse the draw.
     /// At the nesting limit nothing opens: the limit is recorded as
     /// [`Self::save_layer`] records it, and the caller draws without the layer.
     pub(super) fn save_isolated_layer(
