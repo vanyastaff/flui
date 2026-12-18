@@ -40,6 +40,7 @@ mod surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread;
 mod tracks;
+mod verdict;
 
 use std::{num::NonZeroU64, rc::Rc, sync::Arc};
 
@@ -176,6 +177,8 @@ struct ExecutorSlot {
     window: bool,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
+    /// The slot's frames that settled with a GPU fault in a row (ADR-0460 §2).
+    faults: verdict::FaultStreak,
 }
 
 /// The raster executor: owns the backend and every slot, and renders them on
@@ -200,6 +203,9 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     read_at: std::cell::Cell<web_time::Instant>,
     /// The context's device rebuilds (ADR-0305 §8).
     rebuilds: DeviceRebuilds,
+    /// The rebuilds the slots' faulted draws asked for since a draw last
+    /// presented (ADR-0460 §2).
+    fault_rebuilds: verdict::FaultRebuilds,
     /// What a device request calls once it answered, from the thread that
     /// answered: the host's wake inline, the raster thread's doorbell
     /// threaded, so the next turn installs the device.
@@ -278,6 +284,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             read_at: std::cell::Cell::new(read_at),
             clock,
             rebuilds: DeviceRebuilds::default(),
+            fault_rebuilds: verdict::FaultRebuilds::default(),
             device_answered,
             request_ids: IdMint::new(),
             idle: idle::Idle::Released,
@@ -340,6 +347,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             idle,
             clock,
             read_at,
+            fault_rebuilds,
             ..
         } = self;
         let Some(held) = slots
@@ -353,7 +361,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if !held.visibility.is_shown() || held.applied == SurfaceGeneration::ZERO {
             return Ok(PresentOutcome::NotShown);
         }
-        let drawn = draw::draw(backend, held, shared, |backend, id| {
+        let state = draw::DrawState {
+            shared,
+            rebuilds: fault_rebuilds,
+        };
+        let (drawn, after) = draw::draw(backend, held, state, |backend, id| {
             let outcome = backend.render_immediate(id, scene, font_reset)?;
             // A lent scene settles nothing, so no record takes its counters.
             Ok((outcome, None))
@@ -367,22 +379,20 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // The slot owes a full repaint whatever the outcome, a shown one included:
         // the screen shows a scene the slot's frames never described.
         let answer = match drawn {
-            Drawn::Shown {
-                presented: true, ..
-            } => Ok(PresentOutcome::Presented),
-            Drawn::Shown {
-                presented: false, ..
-            } => Ok(PresentOutcome::NoDamage),
+            Drawn::Shown { outcome, .. } => Ok(outcome),
             Drawn::NotShown => Ok(PresentOutcome::NotShown),
             Drawn::Refused { error, loss, .. } => {
                 surface_lost(&mut held.inbox.lock(), &mut held.applied, loss);
                 Err(error)
             }
-            Drawn::Panicked(payload) => {
+            Drawn::Panicked { payload, .. } => {
                 hold(&held.inbox, SlotFailure::Panicked(payload), &mut first);
                 Ok(PresentOutcome::NotShown)
             }
         };
+        if let Some(payload) = after {
+            hold(&held.inbox, SlotFailure::Panicked(payload), &mut first);
+        }
         first.resume();
         answer
     }
@@ -640,6 +650,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 warned_size: None,
                 window,
                 tracked: None,
+                faults: verdict::FaultStreak::default(),
             });
             return 0;
         };
@@ -652,7 +663,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let extra = state.hold_failure(failure);
             let frame = state.frame.take().map(|(frame, _queued_at)| frame);
             if let Some(frame) = frame.as_ref() {
-                state.settle(frame, FrameStatus::Failed, None);
+                state.settle(frame, FrameStatus::Failed, None, None);
             }
             drop(state);
             (frame, extra)
@@ -918,6 +929,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         self.report_read.set(None);
         for slot in self.slots.iter_mut().flatten() {
             slot.owe_full(RESET);
+            // A fault of the old device does not count against the new one.
+            slot.faults.reset();
             let mut state = slot.inbox.lock();
             state.surface = state.surface.on(SurfaceEvent::DeviceRebuilt);
         }
@@ -1098,6 +1111,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             slots,
             shared,
             clock,
+            fault_rebuilds,
             ..
         } = self;
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
@@ -1278,21 +1292,29 @@ impl<B: RasterBackend> RasterExecutor<B> {
             render(
                 backend,
                 slot,
-                shared,
+                draw::DrawState {
+                    shared,
+                    rebuilds: fault_rebuilds,
+                },
                 &frame,
                 inbox_wait_us,
                 sampling.at,
                 sampled,
             )
         };
+        let (drawn, after) = match drawn {
+            Ok((drawn, after)) => (Ok(drawn), after),
+            Err(undrawn) => (Err(undrawn), None),
+        };
         let rendered = drawn.as_ref().is_ok_and(Drawn::painted);
+        let fault = drawn.as_ref().ok().and_then(Drawn::fault);
         // A frame that settles without a present, other than one a dead
         // executor never drew, holds nothing back on a host that waits for the
         // frame under way: told before the settlement wakes the window.
         let unshown = !matches!(
             drawn,
             Ok(Drawn::Shown {
-                presented: true,
+                outcome: PresentOutcome::Presented,
                 ..
             }) | Err(Undrawn::Died)
         );
@@ -1300,16 +1322,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut discarded_render = None;
         let (verdict, counters, surface_loss) = match drawn {
             Ok(Drawn::Shown {
-                presented: true,
+                outcome: PresentOutcome::Presented,
                 counters,
             }) => {
                 slot.full_redraw = None;
                 (FrameStatus::Presented, counters, SurfaceLoss::Kept)
             }
-            Ok(Drawn::Shown {
-                presented: false,
-                counters,
-            }) => (FrameStatus::NoPresent, counters, SurfaceLoss::Kept),
+            Ok(Drawn::Shown { counters, .. }) => {
+                (FrameStatus::NoPresent, counters, SurfaceLoss::Kept)
+            }
             Ok(Drawn::NotShown) | Err(Undrawn::Hidden) => {
                 (FrameStatus::NotShown, None, SurfaceLoss::Kept)
             }
@@ -1325,9 +1346,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 });
                 (verdict, None, loss)
             }
-            Ok(Drawn::Panicked(payload)) => {
+            Ok(Drawn::Panicked {
+                payload, verdict, ..
+            }) => {
                 discarded_render = join(&mut failure, Some(SlotFailure::Panicked(payload)));
-                (FrameStatus::Retry, None, SurfaceLoss::Kept)
+                (verdict, None, SurfaceLoss::Kept)
             }
             Err(Undrawn::Stale { stamped }) => {
                 render_report = Some(Report::Stale {
@@ -1339,6 +1362,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             }
             Err(Undrawn::Died) => (FrameStatus::Failed, None, SurfaceLoss::Kept),
         };
+        // A backend call after the render (the fault an unwound frame left, the
+        // device's loss) that panicked follows the render's own failure.
+        let discarded_after = join(&mut failure, after.map(SlotFailure::Panicked));
         let presented = matches!(verdict, FrameStatus::Presented | FrameStatus::NoPresent);
         // The GPU times this frame's render read back for earlier frames,
         // taken before the lock, since a backend is not called under it. The
@@ -1400,7 +1426,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     at: sampling.at,
                 });
             }
-            state.settle(&frame, verdict, counters.as_ref());
+            state.settle(&frame, verdict, counters.as_ref(), fault);
             extra
         };
         // A frame shown with a track still moving stays with the slot, which draws it again
@@ -1420,6 +1446,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         retire(previous, None, first);
         retire(None, discarded, first);
         retire(None, discarded_render, first);
+        retire(None, discarded_after, first);
         retire(None, discarded_gpu_times, first);
         retire(None, discarded_notice, first);
         report_each([resize_report, textures_report, render_report], first);
@@ -1524,16 +1551,17 @@ enum Undrawn {
 
 /// Render `frame` into `slot` with its tracks sampled at `at`, in full when `sampled` says a
 /// track moved since the slot's last draw, and read the draw's counters; `Err` for a frame the
-/// backend is not asked for, which owes the slot a full repaint all the same.
+/// backend is not asked for, which owes the slot a full repaint all the same. A drawn frame
+/// comes with the panic of a backend call after the render ([`draw::draw`]).
 fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
-    shared: &SharedState,
+    state: draw::DrawState<'_>,
     frame: &SceneSnapshot,
     inbox_wait_us: u64,
     at: TrackTime,
     sampled: bool,
-) -> Result<Drawn, Undrawn> {
+) -> Result<(Drawn, Option<Box<dyn std::any::Any + Send>>), Undrawn> {
     let stamped = frame.stamp.surface_generation;
     if !slot.visibility.is_shown() {
         slot.owe_full(RESET);
@@ -1548,7 +1576,7 @@ fn render<B: RasterBackend>(
         (None, true) => DamageRegion::Full(FullReason::TrackSampled),
         (None, false) => frame.damage,
     };
-    Ok(draw::draw(backend, slot, shared, |backend, id| {
+    Ok(draw::draw(backend, slot, state, |backend, id| {
         let render_start = web_time::Instant::now();
         let outcome = backend.render(id, frame.stamp, &frame.scene, damage, at)?;
         let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -1707,7 +1735,7 @@ fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
         state.phase = SlotPhase::Detached;
         let frame = state.frame.take().map(|(frame, _queued_at)| frame);
         if let Some(frame) = frame.as_ref() {
-            state.settle(frame, FrameStatus::Failed, None);
+            state.settle(frame, FrameStatus::Failed, None, None);
         }
         state.in_flight = 0;
         frame

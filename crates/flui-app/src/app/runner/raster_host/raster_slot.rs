@@ -78,6 +78,13 @@ impl FrameSink for SlotFrame {
             .try_with(|host| host.take_last_counters(address))
             .flatten()
     }
+
+    fn take_gpu_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        let address = self.address;
+        self.host
+            .try_with(|host| host.take_last_fault(address))
+            .flatten()
+    }
 }
 
 /// What a window's frames a raster thread finished became, as

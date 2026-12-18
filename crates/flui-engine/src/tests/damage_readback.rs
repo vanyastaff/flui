@@ -519,7 +519,7 @@ fn missing_partial_source_preserves_both_targets(
     queue: &std::sync::Arc<wgpu::Queue>,
 ) {
     use crate::device::domain::{DeviceDomain, DomainError, PreparedCost, PreparedIrLimits};
-    use crate::error::{Error, Recoverability};
+    use crate::error::Error;
     use crate::frame::retained_target::RetainedTarget;
     use std::sync::Arc;
     let limits = PreparedIrLimits {
@@ -537,7 +537,6 @@ fn missing_partial_source_preserves_both_targets(
         panic!("partial preparation requires a committed source");
     };
     assert!(matches!(missing, Error::MissingRetainedSource));
-    assert_eq!(missing.recoverability(), Recoverability::Recoverable);
     for color in [wgpu::Color::GREEN, wgpu::Color::RED] {
         let candidate = target
             .begin(&domain, (8, 8), format, false, ledger)
@@ -551,10 +550,8 @@ fn missing_partial_source_preserves_both_targets(
         };
         if expected_missing {
             assert!(matches!(error, Error::MissingRetainedSource));
-            assert_eq!(error.recoverability(), Recoverability::Recoverable);
         } else {
             assert!(matches!(error, Error::DeviceDomainMismatch));
-            assert_eq!(error.recoverability(), Recoverability::Unrecoverable);
         }
     }
     // Acquire/reconfigure can invalidate the source after planning a partial.

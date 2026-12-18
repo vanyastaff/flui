@@ -766,7 +766,7 @@ mod tests {
 
         /// Runs the memory pass: the aged entries go, then the budget holds.
         fn pass(&mut self, cache: &mut PathCache, budget: u64) {
-            let _ = evict_aged(&mut self.0, &mut [&mut *cache]);
+            let _ = evict_aged(&self.0, &mut [&mut *cache]);
             let _ = evict_to(&mut self.0, &mut [cache], budget);
         }
     }

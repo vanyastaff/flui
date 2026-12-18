@@ -97,10 +97,12 @@ the next submit, after every submission that read them.
 - Good, because at the limit the drawing frame takes room from older glyphs, so its text goes
   missing only when its own glyphs or the page's fragmentation leave none.
 - Bad, because a page keeps the size it reached until the memory ledger frees the pages' growth
-  whole (ADR-0461 §3): when the cache class passes the budget and the atlas's last glyph is older
-  than what the order evicts first, or at a `Moderate` or `Critical` notice. Below the budget
-  nothing shrinks it, and the Web and headless hosts deliver no memory notice (the
-  `memory-pressure` row of `crates/flui-native/platform-parity.toml`).
+  whole (ADR-0461 §3): when the engine's memory passes the budget and the order, oldest first,
+  reaches the atlas's growth, which a `Moderate` notice runs down to half the budget, or at a
+  `Critical` notice, which frees it whole. Below the budget nothing shrinks it; the Web host
+  delivers no memory notice (the `memory-pressure` row of
+  `crates/flui-native/platform-parity.toml`), and a headless renderer only the one its caller
+  passes.
   The worst case at the 4096 cap is 160 MiB: 16 MiB of mask texture and its 16 MiB shadow, 64 MiB
   of colour texture and its 64 MiB shadow. The colour page's last grow, from 2048, also holds
   the old 16 MiB texture until the submissions that read it finish, the old 16 MiB shadow while

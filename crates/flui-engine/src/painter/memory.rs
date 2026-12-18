@@ -59,7 +59,9 @@ impl FramePainter {
         });
     }
 
-    /// Begins a draw that advances the ledger's tick.
+    /// Begins a draw that advances the ledger's tick: a painter a caller
+    /// drives frame by frame.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn begin_draw(&mut self) {
         self.begin_draw_at(true);
     }
@@ -217,14 +219,12 @@ impl FramePainter {
     }
 
     /// Returns the filter transients and the clip masks the replay holds to
-    /// the layer pool, so its idle textures can go.
+    /// the layer pool, so its idle textures can go, and drops the replay's
+    /// bindings and scratch, which the next frame builds again.
     fn return_frame_textures(&mut self) {
         self.resources.release_frame_graph();
         let replay = &mut self.replay;
-        replay.reclaim(
-            MemoryPressureLevel::Critical,
-            self.resources.layer_texture_pool_mut(),
-        );
+        replay.reclaim(self.resources.layer_texture_pool_mut());
     }
 
     /// What follows an eviction: a bind group over an evicted texture goes

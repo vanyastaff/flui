@@ -32,6 +32,17 @@ fn park_an_idle_layer_texture(context: &mut GpuContext) {
     assert!(pool.idle_bytes() > 0, "the texture waits in the pool");
 }
 
+/// The layer pool's bytes once `context`'s submissions completed: an evicted
+/// texture stays counted until the work that may read it is done.
+fn completed_layer_textures(context: &mut GpuContext) -> u64 {
+    context
+        .domain
+        .device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the submissions complete");
+    context.memory().holder(MemoryHolderKind::LayerTextures)
+}
+
 /// The tick of the painter's draw clock.
 fn draw_tick(context: &mut GpuContext) -> u64 {
     context
@@ -73,7 +84,7 @@ fn a_window_whose_frames_end_with_no_damage_still_ages_its_entries() {
     }
 
     assert_eq!(
-        context.memory().holder(MemoryHolderKind::LayerTextures),
+        completed_layer_textures(&mut context),
         0,
         "the idle texture aged out over frames with no damage"
     );
@@ -356,8 +367,10 @@ fn an_offscreen_slots_target_is_charged_until_it_detaches() {
 /// without retiring them, and the torn painter's caches stay counted.
 #[test]
 fn a_failed_or_unwound_frame_leaves_only_what_is_still_held() {
+    /// A row's name and the fault it arms before the frame.
+    type Row = (&'static str, fn(&mut GpuContext));
     let target = 16 * 16 * 4;
-    let rows: [(&str, fn(&mut GpuContext)); 4] = [
+    let rows: [Row; 4] = [
         ("a failed frame", GpuContext::fail_next_frame),
         ("a panic in the frame", GpuContext::panic_in_next_frame),
         (
@@ -451,25 +464,34 @@ fn a_turns_memory_pass_runs_once_every_slot_has_drawn() {
             .expect("the slot draws");
     };
     draw(&mut context, slots[0]);
+    let layer_textures = completed_layer_textures;
+    // The textures each frame takes from the pool and returns, which every
+    // turn uses again.
+    let frames_own = layer_textures(&mut context);
     park_an_idle_layer_texture(&mut context);
-    let layer_textures =
-        |context: &mut GpuContext| context.memory().holder(MemoryHolderKind::LayerTextures);
     for _ in 0..IDLE_EVICTION_DRAWS {
         RasterBackend::begin_turn(&mut context);
         draw(&mut context, slots[0]);
         RasterBackend::end_turn(&mut context);
     }
-    assert!(layer_textures(&mut context) > 0, "not yet past its age");
+    assert!(
+        layer_textures(&mut context) > frames_own,
+        "not yet past its age"
+    );
 
     RasterBackend::begin_turn(&mut context);
     draw(&mut context, slots[0]);
     assert!(
-        layer_textures(&mut context) > 0,
+        layer_textures(&mut context) > frames_own,
         "the pass waits for the turn's other slots"
     );
     draw(&mut context, slots[1]);
     RasterBackend::end_turn(&mut context);
-    assert_eq!(layer_textures(&mut context), 0, "the turn's pass took it");
+    assert_eq!(
+        layer_textures(&mut context),
+        frames_own,
+        "the turn's pass took it"
+    );
 }
 
 /// The executor ends each turn by running the turn's memory pass, so an
@@ -492,16 +514,15 @@ fn an_executor_turn_runs_the_memory_pass() {
     );
     let slot = attach_rgba(&sender);
     let _ = draw_settled(&mut executor, &sender, slot, square_and_glyph());
+    // The textures each frame takes from the pool and returns.
+    let frames_own = completed_layer_textures(executor.backend_mut());
     park_an_idle_layer_texture(executor.backend_mut());
     for _ in 0..=IDLE_EVICTION_DRAWS {
         let _ = draw_settled(&mut executor, &sender, slot, square_and_glyph());
     }
     assert_eq!(
-        executor
-            .backend_mut()
-            .memory()
-            .holder(MemoryHolderKind::LayerTextures),
-        0,
+        completed_layer_textures(executor.backend_mut()),
+        frames_own,
         "the idle texture aged out over the executor's turns"
     );
 }

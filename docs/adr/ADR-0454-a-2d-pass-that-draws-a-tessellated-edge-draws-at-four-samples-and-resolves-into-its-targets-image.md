@@ -5,8 +5,12 @@
 - **Revised:** 2026-12-16: the decision moves from four samples on every content target (option 1,
   built at `045982d477`) to four samples on each pass that draws tessellated geometry, whose
   samples end with the pass (option 9). A pass without such geometry keeps one sample, no
-  multisample attachment outlives its pass, and the attachments live in a cache of their own with
-  its own bound. The sections the code does not follow yet are a bullet of `docs/gaps.md`
+  multisample attachment outlives its pass, and the attachments live in a cache that the engine's
+  memory ledger bounds. The sections the code does not follow yet are a bullet of `docs/gaps.md`
+- **Superseded-by:** [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
+  budget and hard limit bound the attachments, and a refusal by the hard limit is what downgrades
+  a pass for memory.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
@@ -78,8 +82,8 @@ five, and costs nothing where no such edge is drawn?
   attachment, the same passes, copies and pipelines. A path scene's frame is no slower than with
   the tile on a GPU without tile memory, at 1920x1080 and 3840x2160, and a frame with one small
   path pays a bounded amount for it.
-- The bytes held for antialiasing have one owner and one bound, and a refusal degrades a pass,
-  never the frame: a window presents.
+- The bytes held for antialiasing have one owner and are counted by the engine's memory ledger,
+  and a refusal by its hard limit degrades a pass, never the frame: a window presents.
 - Vertex and fragment stages only. GLES 3.0 and WebGL2 have no sample shading (wgpu sets
   `DownlevelFlags::MULTISAMPLED_SHADING` only for GLES 3.2 or `OES_sample_variables`,
   `wgpu-hal/src/gles/adapter.rs:437`) and WebGL2 cannot sample a multisample texture
@@ -237,7 +241,8 @@ show.
 **Downgrade.** A pass whose runs hold tessellated geometry draws at `One`, its edges aliased as
 at `3fbc92e64b`, when the target's format lacks the flags of §2, when it would be seeded (below)
 and the target has no copy source (a view-only target, `FramePainter::render_to_view`, or a
-texture without `COPY_SRC`), or when the attachment cache cannot hold its attachment (below).
+texture without `COPY_SRC`), or when the memory ledger's hard limit refuses its attachment
+(below).
 `GpuWork` gains `sample_downgrades`, the passes downgraded in a frame, and each downgrade emits a
 `debug` event naming its reason.
 
@@ -287,8 +292,11 @@ The seeding and resolve scratches are single-sample pool textures, reserved thro
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
-which fits the cache with 68,616,192 B left for other sizes; a 3840x2160 `Rgba16Float`
-attachment, 265,420,800 B, does not fit and its passes draw at `One`. Early-Z admits no segment
+and a 3840x2160 `Rgba16Float` attachment 265,420,800 B. Each counts toward the ledger's budget,
+and the ledger refuses one only past its hard limit of four budgets with everything else it
+holds (ADR-0461 §3): under the 256 MiB floor that is 1 GiB, so both draw at `Four`, and a budget
+an application sets low enough that the attachment passes the limit draws its passes at `One`.
+Early-Z admits no segment
 holding tessellated geometry (`replay/flush/early_z.rs:497`, `:647`), so it never runs in a
 `Four` pass, and its depth attachment has one sample, as at `3fbc92e64b`, cached by viewport size
 as now.
@@ -421,9 +429,9 @@ it stays as it is.
 - Bad, because a geometric edge has five levels of coverage, as the 2x tile had; near-horizontal
   edges step where the analytic shapes do not. Graphite falls back to a CPU atlas where it
   avoids MSAA; FLUI's fallback is one sample.
-- Bad, because a 3840x2160 `Rgba16Float` window draws its paths aliased, and two windows whose
-  attachments together pass what the memory budget leaves create one again on every switch between them;
-  `texture_creations` counts it.
+- Bad, because a window whose attachment the ledger's hard limit refuses draws its paths aliased,
+  and two windows whose attachments together pass the memory budget create one again on every
+  switch between them; `texture_creations` counts it.
 - Bad, because a `Replacing` or `Masking` stroke under a quarter pixel drops out along an axis.
 - Bad, because where a translucent stroke's triangles overlap (the inner side of a sharp join, a
   stroke that crosses itself) the overlap is blended twice, at four samples as at one.
@@ -499,8 +507,9 @@ it stays as it is.
 - `a_partial_frame_keeps_the_pixels_outside_its_rects`: a path crossing a damage rect's border
   and a backdrop blur whose kernel crosses it; pixels outside the rect equal the committed frame
   byte for byte, pixels inside equal a full frame's.
-- `a_refused_attachment_draws_at_one_sample`: a 3840x2160 `Rgba16Float` root with a path presents,
-  reports a downgrade, and its next frame does the same without a retry.
+- `a_refused_attachment_draws_at_one_sample`: a 3840x2160 `Rgba16Float` root with a path, under
+  a budget whose hard limit its attachment passes, presents, reports a downgrade, and its next
+  frame does the same without a retry.
 - `a_format_without_four_samples_draws_at_one_sample`: a working format whose features lack
   `MULTISAMPLE_RESOLVE` draws a path frame at one sample and reports one downgrade per pass that
   holds a path.

@@ -256,38 +256,38 @@ impl RetainedTarget {
             slot
         } else {
             let permit = domain.reserve(PreparedCost::objects(2))?;
-                let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
-                    label: Some("FLUI Candidate Frame Target"),
-                    size: wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC
-                        | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Slot {
-                    texture,
-                    view,
-                    size,
-                    format,
-                    domain: Arc::clone(domain),
-                    permit,
-                    charge: Some(ledger.charge(
-                        MemoryHolderKind::RetainedImages,
-                        MemoryClass::Retained,
-                        bytes,
-                    )),
-                }
+            let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
+                label: Some("FLUI Candidate Frame Target"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            Slot {
+                texture,
+                view,
+                size,
+                format,
+                domain: Arc::clone(domain),
+                permit,
+                charge: Some(ledger.charge(
+                    MemoryHolderKind::RetainedImages,
+                    MemoryClass::Retained,
+                    bytes,
+                )),
+            }
         };
         // The candidate's charge stays with the target while its frame runs.
         self.lent = slot
@@ -477,7 +477,10 @@ mod tests {
         let committed = begin(&mut target, ledger);
         target.commit(committed);
         for (row, end) in [
-            ("a failed frame", (|candidate| drop(candidate)) as fn(CandidateTarget)),
+            (
+                "a failed frame",
+                (|candidate| drop(candidate)) as fn(CandidateTarget),
+            ),
             ("an unwound frame", |candidate| {
                 let unwound = flui_foundation::panic::catch(move || {
                     let _candidate = candidate;
@@ -584,8 +587,7 @@ mod tests {
     #[test]
     fn a_foreground_target_past_the_hard_limit_refuses_the_frame() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let mut resources =
-            crate::resources::GpuResources::new(DeviceDomain::new(device, queue));
+        let mut resources = crate::resources::GpuResources::new(DeviceDomain::new(device, queue));
         resources.memory.set_explicit_budget(Some(1024 * 1024));
         let refused = resources.admit_foreground_target((1024, 1024), 1);
         assert!(

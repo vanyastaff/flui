@@ -148,7 +148,8 @@ eviction runs over the pools
 ([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
 §4), so the pool's idle textures can go with them. The pools, the LUT cache and the 3D caches are
 holders of that ledger, which ages and evicts them; the replay's resources keep no pass or level
-of their own. Every reader of these fields is
+of their own: their `reclaim` returns the frame's textures and drops every binding and scratch
+capacity, whenever the ledger's release asks. Every reader of these fields is
 replay code once M11 lands, so the state sits on replay's row and not on `FramePainter`'s.
 
 After these moves `record` cannot name `graph`, `replay`, `painter` or `layers`, so the seam of

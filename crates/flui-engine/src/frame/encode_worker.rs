@@ -38,6 +38,15 @@ pub(crate) const CAPACITY: usize = 8;
 const WORKER_ENCODER_LABEL: &str = "FLUI Side Recording Encoder";
 
 /// GPU work recorded off the replaying thread.
+///
+/// The frame's error window takes only errors raised on the frame's thread
+/// (ADR-0460 §1). An error of a worker's encoding is raised on the worker,
+/// outside the window, and wgpu raises it again when the frame's thread
+/// submits the command buffer, so the frame still learns of it
+/// (`a_copy_encoded_on_another_thread_fails_the_frame_with_validation`). A
+/// buffer or texture created here would raise an allocation error on the
+/// worker alone, which no frame reads, so a recording creates only what it
+/// binds here and takes its buffers and textures from the frame's thread.
 pub(crate) trait SideRecording: Send + 'static {
     /// Records into `encoder`, creating what it binds on `device`, and
     /// clears what it holds for the next frame, keeping its capacity.

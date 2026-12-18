@@ -448,9 +448,12 @@ mod tests {
         let device = crate::tests::support::noop_device();
         let bytes = 64 * 64 * 4;
         for (row, drop_it) in [
-            ("evicted", (|pool: &mut TexturePool| {
-                let _ = pool.inventory.evict(DrawTick::default().next(), u64::MAX);
-            }) as fn(&mut TexturePool)),
+            (
+                "evicted",
+                (|pool: &mut TexturePool| {
+                    let _ = pool.inventory.evict(DrawTick::default().next(), u64::MAX);
+                }) as fn(&mut TexturePool),
+            ),
             ("pushed out by a full pool", |pool| {
                 let other = pool.acquire(32, 32, wgpu::TextureFormat::Rgba8Unorm);
                 pool.release(other);

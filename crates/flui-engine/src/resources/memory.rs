@@ -426,7 +426,7 @@ impl MemoryLedger {
     }
 
     /// What the shown windows derive of the budget, for a test to read.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) const fn window_budget(&self) -> u64 {
         self.window_budget
     }
@@ -440,11 +440,7 @@ impl MemoryLedger {
             return;
         }
         let mut charge = self.offscreen.take().unwrap_or_else(|| {
-            self.charge(
-                MemoryHolderKind::OffscreenTargets,
-                MemoryClass::Retained,
-                0,
-            )
+            self.charge(MemoryHolderKind::OffscreenTargets, MemoryClass::Retained, 0)
         });
         if bytes < held {
             let dropped = self.charge(
@@ -650,10 +646,7 @@ pub(crate) fn evict_to(
 }
 
 /// Evicts every entry each holder keeps past its age.
-pub(crate) fn evict_aged(
-    ledger: &mut MemoryLedger,
-    holders: &mut [&mut dyn MemoryHolder],
-) -> Evicted {
+pub(crate) fn evict_aged(ledger: &MemoryLedger, holders: &mut [&mut dyn MemoryHolder]) -> Evicted {
     let mut evicted = Evicted::default();
     let now = ledger.tick();
     for index in 0..holders.len() {
@@ -677,7 +670,7 @@ pub(crate) fn evict_aged(
 /// included: the pressure levels, called between frames, after the last
 /// submit.
 pub(crate) fn evict_class(
-    ledger: &mut MemoryLedger,
+    ledger: &MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
     class: MemoryClass,
 ) -> Evicted {
@@ -735,7 +728,7 @@ mod tests {
 
     /// A holder of entries `(tick, bytes)` of one class, under `kind`; its
     /// evictions are GPU objects when `gpu`, which the ledger retires.
-    struct Entries {
+    struct Holder {
         class: MemoryClass,
         kind: MemoryHolderKind,
         gpu: bool,
@@ -745,7 +738,7 @@ mod tests {
         invalidated: bool,
     }
 
-    impl Entries {
+    impl Holder {
         fn new(class: MemoryClass, kind: MemoryHolderKind) -> Self {
             Self {
                 class,
@@ -759,7 +752,7 @@ mod tests {
         }
     }
 
-    impl MemoryHolder for Entries {
+    impl MemoryHolder for Holder {
         fn report(&mut self, report: &mut HolderReport<'_>) {
             let held = self.entries.iter().map(|(_, bytes)| bytes).sum();
             report.held(self.kind, self.class, held);
@@ -796,6 +789,11 @@ mod tests {
         }
 
         fn follow_invalidation(&mut self) {
+            // A holder whose eviction invalidates is what the others
+            // sample, not one of them.
+            if self.invalidates {
+                return;
+            }
             self.invalidated = true;
             self.entries.clear();
         }
@@ -804,8 +802,8 @@ mod tests {
     #[test]
     fn eviction_takes_transient_before_cache_and_the_oldest_first() {
         let mut ledger = MemoryLedger::new(Some(300));
-        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
-        let mut transient = Entries::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
+        let mut cache = Holder::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        let mut transient = Holder::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
         for tick in 0..3 {
             cache.entries.push((DrawTick(tick), 100));
             transient.entries.push((DrawTick(5 + tick), 100));
@@ -832,7 +830,7 @@ mod tests {
     #[test]
     fn eviction_never_takes_an_entry_the_current_draw_used() {
         let mut ledger = MemoryLedger::new(Some(0));
-        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        let mut cache = Holder::new(MemoryClass::Cache, MemoryHolderKind::Paths);
         cache.entries.push((ledger.tick(), 100));
         let evicted = evict_to(&mut ledger, &mut [&mut cache], 0);
         assert_eq!(evicted, Evicted::default());
@@ -857,7 +855,7 @@ mod tests {
     #[test]
     fn a_holder_that_evicts_nothing_leaves_the_order_to_the_others() {
         let mut ledger = MemoryLedger::new(Some(0));
-        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        let mut cache = Holder::new(MemoryClass::Cache, MemoryHolderKind::Paths);
         cache.entries.push((DrawTick(1), 100));
         ledger.advance_tick();
         ledger.advance_tick();
@@ -870,12 +868,12 @@ mod tests {
     #[test]
     fn a_pressure_class_eviction_takes_the_current_draws_entries_too() {
         let mut ledger = MemoryLedger::new(None);
-        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Paths);
-        let mut transient = Entries::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
+        let mut cache = Holder::new(MemoryClass::Cache, MemoryHolderKind::Paths);
+        let mut transient = Holder::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
         cache.entries.push((ledger.tick(), 100));
         transient.entries.push((ledger.tick(), 50));
         let evicted = evict_class(
-            &mut ledger,
+            &ledger,
             &mut [&mut cache, &mut transient],
             MemoryClass::Transient,
         );
@@ -892,20 +890,21 @@ mod tests {
     #[test]
     fn pinned_and_retained_bytes_leave_the_caches_less_room() {
         let mut ledger = MemoryLedger::new(Some(400));
-        let mut cache = Entries::new(MemoryClass::Cache, MemoryHolderKind::Images);
-        let mut pinned = Entries::new(MemoryClass::Pinned, MemoryHolderKind::LayerTextures);
-        cache.entries.extend([(DrawTick(0), 100), (DrawTick(1), 100), (DrawTick(2), 100)]);
+        let mut cache = Holder::new(MemoryClass::Cache, MemoryHolderKind::Images);
+        let mut pinned = Holder::new(MemoryClass::Pinned, MemoryHolderKind::LayerTextures);
+        cache
+            .entries
+            .extend([(DrawTick(0), 100), (DrawTick(1), 100), (DrawTick(2), 100)]);
         pinned.entries.push((DrawTick(0), 200));
-        let retained = ledger.charge(
-            MemoryHolderKind::RetainedImages,
-            MemoryClass::Retained,
-            50,
-        );
+        let retained = ledger.charge(MemoryHolderKind::RetainedImages, MemoryClass::Retained, 50);
         for _ in 0..3 {
             ledger.advance_tick();
         }
         let evicted = evict_to(&mut ledger, &mut [&mut cache, &mut pinned], 400);
-        assert_eq!(evicted.bytes, 200, "the cache gives room for the pinned and retained");
+        assert_eq!(
+            evicted.bytes, 200,
+            "the cache gives room for the pinned and retained"
+        );
         let memory = ledger.measure(&mut [&mut cache, &mut pinned]);
         assert_eq!(
             (memory.cache, memory.pinned, memory.retained),
@@ -925,9 +924,10 @@ mod tests {
     fn an_evicted_gpu_object_stays_counted_until_its_submission_completes() {
         let mut ledger = MemoryLedger::new(Some(100));
         ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(7));
-        let mut pool = Entries::new(MemoryClass::Transient, MemoryHolderKind::LayerTextures);
+        let mut pool = Holder::new(MemoryClass::Transient, MemoryHolderKind::LayerTextures);
         pool.gpu = true;
-        pool.entries.extend([(DrawTick(0), 100), (DrawTick(1), 100)]);
+        pool.entries
+            .extend([(DrawTick(0), 100), (DrawTick(1), 100)]);
         ledger.advance_tick();
         ledger.advance_tick();
         let evicted = evict_to(&mut ledger, &mut [&mut pool], 100);
@@ -935,7 +935,10 @@ mod tests {
         assert_eq!(pool.entries.len(), 1);
         let memory = ledger.measure(&mut [&mut pool]);
         assert_eq!(
-            (memory.transient, memory.holder(MemoryHolderKind::LayerTextures)),
+            (
+                memory.transient,
+                memory.holder(MemoryHolderKind::LayerTextures)
+            ),
             (200, 200),
             "the evicted texture is counted until submission 7 completes"
         );
@@ -954,10 +957,12 @@ mod tests {
     #[test]
     fn an_invalidating_eviction_drops_its_dependents_before_the_order_goes_on() {
         let mut ledger = MemoryLedger::new(Some(300));
-        let mut images = Entries::new(MemoryClass::Cache, MemoryHolderKind::Images);
+        let mut images = Holder::new(MemoryClass::Cache, MemoryHolderKind::Images);
         images.invalidates = true;
-        images.entries.extend([(DrawTick(0), 10), (DrawTick(1), 10), (DrawTick(2), 10)]);
-        let mut recordings = Entries::new(MemoryClass::Cache, MemoryHolderKind::Recordings);
+        images
+            .entries
+            .extend([(DrawTick(0), 10), (DrawTick(1), 10), (DrawTick(2), 10)]);
+        let mut recordings = Holder::new(MemoryClass::Cache, MemoryHolderKind::Recordings);
         recordings.entries.push((DrawTick(4), 300));
         for _ in 0..5 {
             ledger.advance_tick();
@@ -965,7 +970,11 @@ mod tests {
         let evicted = evict_to(&mut ledger, &mut [&mut images, &mut recordings], 300);
         assert!(evicted.invalidates);
         assert!(recordings.invalidated && recordings.entries.is_empty());
-        assert_eq!(images.entries.len(), 2, "one image went, and the recordings with it");
+        assert_eq!(
+            images.entries.len(),
+            2,
+            "one image went, and the recordings with it"
+        );
     }
 
     /// A painter dropped after a panic takes its holders along: what they
@@ -977,15 +986,12 @@ mod tests {
     fn the_survivor_of_a_panicked_painter_retires_what_its_holders_held() {
         let mut ledger = MemoryLedger::new(None);
         ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(2));
-        let mut pool = Entries::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
+        let mut pool = Holder::new(MemoryClass::Transient, MemoryHolderKind::Buffers);
         pool.entries.push((DrawTick(0), 64));
         let _ = ledger.measure(&mut [&mut pool]);
         drop(pool);
         let mut survivor = ledger.survivor();
-        assert_eq!(
-            survivor.snapshot().holder(MemoryHolderKind::Buffers),
-            64
-        );
+        assert_eq!(survivor.snapshot().holder(MemoryHolderKind::Buffers), 64);
         survivor.sweep(SubmissionSerial::new(2), SubmissionSerial::new(2));
         assert_eq!(survivor.snapshot().total(), 0);
     }

@@ -295,6 +295,10 @@ impl GpuContext {
             }
             painter.memory_mut().set_explicit_budget(self.memory_budget);
             self.painter = Some(painter);
+            #[cfg(test)]
+            if self.faults.take_setup_refusal() {
+                super::faults::refused_allocation(self.domain.device());
+            }
         }
         let painter = self
             .painter

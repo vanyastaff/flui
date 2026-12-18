@@ -155,6 +155,13 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             false,
         ),
         FrameFailureKind::DeviceLost { .. } => (LogEntryKind::DeviceLost, None, None, None, false),
+        FrameFailureKind::GpuFault { fault } => (
+            LogEntryKind::GpuFault,
+            None,
+            Some(fault.name().to_owned()),
+            None,
+            false,
+        ),
     };
     let mut entry = LogEntry::new(seq, kind, frame_dropped)
         .internal_invariant(internal_invariant)
@@ -505,6 +512,13 @@ mod tests {
                 },
                 FrameFailureDetail::Verbatim,
                 (LogEntryKind::DeviceLost, None, None, false),
+            ),
+            (
+                FrameFailureKind::GpuFault {
+                    fault: flui_foundation::GpuFault::OutOfMemory,
+                },
+                FrameFailureDetail::Verbatim,
+                (LogEntryKind::GpuFault, Some("out_of_memory"), None, false),
             ),
         ];
         for (seq, (kind, detail, (entry_kind, site, message, invariant))) in (1_u64..).zip(cases) {

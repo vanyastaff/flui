@@ -298,10 +298,12 @@ impl FramePainter {
         self.frame_scope = None;
         self.region_pass = 0;
     }
-    /// Create a FramePainter with shared device and queue.
-    ///
-    /// Use this when the device/queue are already wrapped in Arc
-    /// (e.g., shared with another painter on the same device).
+    /// A painter on `device` and `queue`, which no other painter or
+    /// blitter draws on: its device domain takes the device's error
+    /// handler, so a painter built earlier on the device has every frame
+    /// refused with [`Error::GpuErrorHandlerReplaced`](crate::error::Error::GpuErrorHandlerReplaced)
+    /// (ADR-0460 §1). A second painter on the device is built with
+    /// [`Self::beside`].
     #[must_use]
     #[cfg(feature = "testing")]
     pub fn with_shared_device(
@@ -315,6 +317,14 @@ impl FramePainter {
             surface_format,
             size,
         )
+    }
+
+    /// A painter on `other`'s device, sharing its device domain and the
+    /// record of the device's errors.
+    #[must_use]
+    #[cfg(feature = "testing")]
+    pub fn beside(other: &Self, surface_format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+        Self::with_domain(Arc::clone(&other.domain), surface_format, size)
     }
 
     #[cfg(any(test, feature = "testing"))]

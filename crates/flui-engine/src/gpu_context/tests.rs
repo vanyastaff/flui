@@ -41,7 +41,7 @@ fn a_refusal_outlives_the_attempt_that_found_it() {
 
 /// A scene that draws `texture` over `side`×`side` logical pixels at the
 /// origin, the way `RenderTexture` paints one.
-fn texture_scene(texture: flui_painting::paint::TextureId, side: f64) -> Scene {
+pub(super) fn texture_scene(texture: flui_painting::paint::TextureId, side: f64) -> Scene {
     let mut canvas = Canvas::new();
     canvas.draw_texture(
         texture,
@@ -113,7 +113,7 @@ pub(super) fn drawn_frame() -> FrameStamp {
 
 /// A 32×32 version of one chunk, a red square.
 #[cfg(feature = "testing")]
-fn one_chunk_scene() -> Scene {
+pub(super) fn one_chunk_scene() -> Scene {
     use std::sync::Arc;
 
     use flui_foundation::RenderId;
@@ -2052,7 +2052,7 @@ fn noop_context_with_a_window(
     use crate::testing::{FakeWindow, RefusedCalls};
 
     let (mut context, factory) = noop_context();
-    let refused = RefusedCalls::of(context.domain.device());
+    let refused = RefusedCalls::of(&context.domain);
     let shown = Arc::new(FakeWindow::new(7));
     let surface = factory
         .create(Arc::<FakeWindow>::clone(&shown))
@@ -2095,7 +2095,7 @@ pub(super) fn noop_context_with_a_scripted_window(
 /// When wgpu refused any other call: a pass, a pipeline or a binding of a
 /// frame that does not fit the textures it was given.
 #[cfg(feature = "testing")]
-fn configures_refused(refused: &crate::testing::RefusedCalls) -> usize {
+pub(super) fn configures_refused(refused: &crate::testing::RefusedCalls) -> usize {
     let (configures, other): (Vec<String>, Vec<String>) = refused
         .take()
         .into_iter()
@@ -2141,8 +2141,7 @@ pub(super) fn window_frame(
 ///
 /// Red-check: drop the `pre_present_notify` call from `WindowSlot::present`
 /// and no present is announced; pass it `None` and the present names no
-/// frame; drop `self.frame.presented()` and the frame owing nothing presents
-/// again.
+/// frame; drop `owed.paid()` and the frame owing nothing presents again.
 #[cfg(feature = "testing")]
 #[test]
 fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
@@ -2194,9 +2193,17 @@ fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
         [Some(first)],
         "a frame owing nothing presents nothing"
     );
+    let counters = counters.expect("a frame with no damage still reports");
+    assert_ne!(
+        counters.memory,
+        flui_foundation::EngineMemory::default(),
+        "it carries what the ledger holds"
+    );
+    let mut drew = counters;
+    drew.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        counters,
-        Some(crate::frame::protocol::RasterCounters::default()),
+        drew,
+        crate::frame::protocol::RasterCounters::default(),
         "and reports that it drew nothing"
     );
     assert_eq!(

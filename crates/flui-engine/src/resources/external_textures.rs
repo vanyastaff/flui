@@ -224,6 +224,11 @@ pub struct ExternalTextureRegistry {
     generation: u64,
     domain: Weak<DeviceDomain>,
     max_dimension: u32,
+    /// The fault the next upload raises: a `Validation` one is wgpu's own
+    /// refusal of an allocation of no texels; wgpu cannot be made to run out
+    /// of memory or fail inside, so those are handed to the device's handler.
+    #[cfg(test)]
+    refusal: Option<flui_foundation::GpuFault>,
 }
 
 impl ExternalTextureRegistry {
@@ -234,6 +239,8 @@ impl ExternalTextureRegistry {
             generation: 0,
             domain: Arc::downgrade(domain),
             max_dimension: domain.device().limits().max_texture_dimension_2d,
+            #[cfg(test)]
+            refusal: None,
         }
     }
 
@@ -297,9 +304,23 @@ impl ExternalTextureRegistry {
         }
         // Refuse before allocating: wgpu rejects these extents itself.
         check_frame_size(self.max_dimension, (frame.width(), frame.height()))?;
+        #[cfg(test)]
+        let refusal = self.refusal.take();
+        #[cfg(test)]
+        let allocated = if refusal == Some(flui_foundation::GpuFault::Validation) {
+            wgpu::Extent3d {
+                width: 0,
+                height: 0,
+                depth_or_array_layers: 1,
+            }
+        } else {
+            size
+        };
+        #[cfg(not(test))]
+        let allocated = size;
         let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("external texture frame"),
-            size,
+            size: allocated,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -308,6 +329,11 @@ impl ExternalTextureRegistry {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        #[cfg(test)]
+        if let Some(fault) = refusal.filter(|fault| *fault != flui_foundation::GpuFault::Validation)
+        {
+            let _recorded = domain.frame_errors().inject(fault);
+        }
         domain.queue().write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -751,6 +777,9 @@ pub(crate) struct KeptTextures {
     waiting: FxHashMap<TextureId, KeptFrame>,
     /// How a surface's memory becomes textures of the device.
     importer: import::SurfaceImporter,
+    /// The fault the next waiting image's upload raises.
+    #[cfg(test)]
+    refusal: Option<flui_foundation::GpuFault>,
 }
 
 impl Default for KeptTextures {
@@ -760,11 +789,20 @@ impl Default for KeptTextures {
             drawn: FxHashMap::default(),
             waiting: FxHashMap::default(),
             importer: import::import_surface,
+            #[cfg(test)]
+            refusal: None,
         }
     }
 }
 
 impl KeptTextures {
+    /// Has the next waiting image's upload raise `fault`
+    /// ([`ExternalTextureRegistry`]'s `refusal`).
+    #[cfg(test)]
+    pub(crate) fn refuse_next_upload(&mut self, fault: flui_foundation::GpuFault) {
+        self.refusal = Some(fault);
+    }
+
     /// Kept textures whose surfaces `importer` imports, in place of the
     /// platform's.
     #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
@@ -885,6 +923,8 @@ impl KeptTextures {
             drawn,
             waiting,
             importer,
+            #[cfg(test)]
+            refusal,
         } = self;
         let mut wrote = false;
         let mut place = |registry: &mut ExternalTextureRegistry,
@@ -917,6 +957,10 @@ impl KeptTextures {
         let registry = registry
             .as_mut()
             .expect("BUG: the registry is on this device, made above if it was not");
+        #[cfg(test)]
+        {
+            registry.refusal = refusal.take();
+        }
         let ids: Vec<TextureId> = waiting.keys().copied().collect();
         for id in ids {
             let Some(frame) = waiting.get(&id) else {

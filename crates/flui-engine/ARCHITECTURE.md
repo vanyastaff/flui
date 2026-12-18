@@ -35,15 +35,22 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    and pressure and idle reach the backend through `RasterBackend::reclaim` and
    `reclaim_transient`.
 5. **An error says what happened, and one place decides what follows.**
-   `Error::recoverability` names every variant of `Error` with no wildcard arm, and `classify` in
-   `executor/draw.rs` turns an error into a frame verdict and a surface loss. A variant's text
-   (`reason`, `resource`) is for the reader; no production code matches on it.
+   `executor::verdict::status_of` names every variant of `Error` with no wildcard arm and turns
+   it into a frame status and a surface loss; a slot's `FaultStreak` raises the status of a
+   draw the GPU refused (`Error::Gpu`) by its place in the run of such draws, which only a
+   presented draw or a rebuilt device restarts, and the executor's `FaultRebuilds` stops the run
+   asking for a device rebuild past `FAULT_REBUILDS` without a presented draw, holding
+   `Error::GpuFaultPersists` once (ADR-0460 §2). A
+   variant's text (`reason`, `resource`, `message`) is for the reader; no production code
+   matches on it.
 6. **Threads follow [ADR-0323].** Owner-thread state is `Rc`, `Cell` and `RefCell` (the owner's
    slot table in `executor/sender.rs`, `HeadlessRenderer`'s `RefCell<Capture>`); `GpuContext` and
    `HeadlessRenderer` are `Send` and `!Sync` by assertion. State two threads share sits behind
    `parking_lot` mutexes held only to swap values (`executor/shared.rs`, `executor/inbox.rs`)
    and the submit gate of `device/domain.rs`, held across `queue.submit` to order submissions;
-   their move to `CrossThreadMutex` is open in
+   the device's error window (`device/frame_errors.rs`), which wgpu's handler writes from the
+   thread that raised the error, is a `CrossThreadMutex` (ADR-0323 §2's `handle`). The others'
+   move to `CrossThreadMutex` is open in
    [gaps](../../docs/gaps.md#crates-still-lock-with-raw-parking_lot-types). Code the engine does
    not own runs under `flui_foundation::panic` (`FirstPanic`, `discard_payload`); a site that
    catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]`.
@@ -210,9 +217,33 @@ worker records 3D scenes (ADR-0432).
   owes one too; a superseded frame's region folds into the frame that replaced it
   (`latest_frame_wins_and_superseded_damage_folds_into_the_survivor`), and the debt is cleared
   only when a frame or tick is presented.
+- **The raster side owes what its tracker holds.** A slot's `DamageTracker` holds the
+  rectangles and the full repaint (`Option<FullReason>`) its next frame must draw; planning a
+  frame reads it. A frame takes the debt out as an `OwedDamage` and pays it only once the frame
+  is shown; dropped unpaid (a fault, a refusal, an unwind, a surface that took no present) it
+  gives the debt back as a full repaint with its reason, and a mark made while the frame ran
+  stays owed to the next one (`a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`,
+  `an_uncommitted_frame_gives_its_debt_back_in_full`; ADR-0460 §3).
+- **A frame learns of the GPU errors its own work raised.** `DeviceDomain` installs the device's
+  uncaptured-error handler, `device::frame_errors::FrameErrors`, and every frame's submission
+  scope opens its window: the first error wgpu raises on the frame's thread while it is open is
+  kept, and the frame reads it after its last submit and before it commits
+  (`a_refused_call_fails_the_frame_only_on_the_frames_thread`). A frame with a fault
+  commits nothing, drops its retained target and spare, presents nothing, lets the painter and
+  the slot's external textures go (and, out of memory, reclaims as under `Critical` pressure),
+  and returns `Error::Gpu`; an unwound frame's fault, and one read before its cleanup panicked,
+  is kept for the executor (`RasterBackend::take_unwound_fault`). A window slot's uploads and
+  painter setup run under a window of their own (`GpuContext::prepare_window_frame`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`; ADR-0460 §1). A device has one
+  domain: a second one made on it takes the handler, and the first refuses its frames with
+  `Error::GpuErrorHandlerReplaced`. Metal's command-buffer execution errors and browser WebGPU's
+  reach no frame (`FaultReach::Unobserved`).
 - **A failed frame leaves no painter state.** The content step (`FrameSteps::content`) returns a
   `Result`; on error the painter's end-of-frame maintenance runs before the error propagates. A
-  panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint.
+  panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint;
+  with a GPU fault captured before it, the fault decides the status and the panic stays the
+  slot's held failure.
 - **A zero-sized resize mints nothing.** A `SlotChange::Size` with a side of zero answers
   `SendOutcome::Unconfigured`, and the caller keeps its last `SurfaceGeneration`: a window
   minimised to zero is a pause.
@@ -290,31 +321,41 @@ replaces the pipeline store with a cold cache and restarts the painter's reports
 One `resources::memory::MemoryLedger`, a plain value of `GpuResources`, counts every byte the
 engine keeps
 ([ADR-0461](../../docs/adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)).
-Each holder (the layer texture, buffer and uniform pools, the image cache, the glyph atlas, the
-recording and path caches, the colour LUTs, the 3D caches, the early-Z attachments, and a
-window's retained target and spare) charges its entries in one class: pinned (lent to the open
-frame), cache, transient or retained. A charge is a token handed back through the ledger, retired
-until the submission that may read its object completes, never released on drop. The budget
-bounds cache and transient: the larger of 256 MiB and twelve images of each shown window, or
-`GpuContext::set_memory_budget`.
+Each holder the painter owns (the layer texture, buffer and uniform pools, the image cache, the
+glyph atlas, the recording and path caches, the colour LUTs, the 3D caches, the early-Z
+attachments) keeps a running count of its bytes by class, changed where it makes or drops an
+entry, and reports it when the ledger measures; what it drops retires until the last submission
+completes. A window's retained target and spare and the offscreen slots' targets are `Charge`
+tokens, handed back through the ledger, retired until the submission that may read their object
+completes, never released on drop. The classes are pinned (lent to the open frame), cache,
+transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
+of each shown window, or `GpuContext::set_memory_budget`. Eviction takes only cache and
+transient; a draw that cannot fit without its own entries runs over and reports
+`EngineMemory::overrun`, and past four budgets a frame's foreground attachments are refused with
+`PreparedResourceLimit`.
 
 - **One clock.** `DrawTick` advances once per executor turn that draws
   (`RasterBackend::begin_turn`), per frame otherwise; entries record the tick of their last use,
   and ages are in ticks: 120 for idle layer textures, the uniform ring and cached paths, 60 for the
-  3D scenes' attachments (`the_slots_one_turn_draws_share_one_draw_tick`). A window frame that
-  ends with no damage still runs the pass
+  3D scenes' attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
+  pass runs once, at `RasterBackend::end_turn`, after every window drew
+  (`a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`);
+  a window frame that ends with no damage still closes its frame's memory
   (`a_window_whose_frames_end_with_no_damage_still_ages_its_entries`).
 - **One order.** `memory::evict_to` evicts transient before cache, the oldest tick first, never
-  what the current tick used; it runs in `FramePainter::memory_pass`, which `finish_frame` ends
-  each frame with, and at each chunk boundary over the path cache
-  (`a_frame_of_ten_thousand_distinct_paths_holds_the_budget_at_each_chunk_boundary`).
+  what the current tick used, across every holder; it runs in `FramePainter::memory_pass` and at
+  each chunk boundary (`FramePainter::hold_budget`,
+  `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`).
 - **What follows an eviction.** An eviction of texels a recording may sample advances the
-  recording cache's epoch, and the replay's image bind groups follow the texture cache's
-  bind-group epoch in the same pass
+  recording cache's epoch before the order goes on, and the replay's image bind groups follow the
+  texture cache's bind-group epoch in the same pass
   (`an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
-- **Reports.** `RasterCounters::memory` carries a frame's `EngineMemory`; `GpuContext::memory()`
-  and `HeadlessRenderer::memory()` read the ledger between frames
-  (`critical_is_read_from_the_ledger_not_from_the_next_frames_counters`).
+- **A torn painter.** A painter a panic or a refused frame lets go hands on
+  `MemoryLedger::survivor`, which the context sweeps until the next painter takes it
+  (`a_failed_or_unwound_frame_leaves_only_what_is_still_held`).
+- **Reports.** `RasterCounters::memory` carries a frame's `EngineMemory`, a skipped frame's
+  included; `GpuContext::memory()` and `HeadlessRenderer::memory()` read the ledger between
+  frames (`critical_is_read_from_the_ledger_not_from_the_next_frames_counters`).
 
 ### Idle and memory release
 
@@ -323,7 +364,7 @@ of the ledger with a target:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the fragment programs, batch and segment scratch, clip masks, each shown window's spare and both retained images of each hidden window, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a shown window's committed target stay |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the fragment programs, batch and segment scratch, clip masks, each shown window's spare, which no window keeps again until a `Moderate` notice, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
 | No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class |
 

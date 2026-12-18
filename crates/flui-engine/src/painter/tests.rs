@@ -2528,7 +2528,6 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
             let error = registry
                 .register(TextureId::new(15), make_texture(), descriptor)
                 .expect_err("unsupported import must be rejected before binding");
-            assert_eq!(error.recoverability(), crate::Recoverability::Unrecoverable);
             assert!(matches!(error, Error::ExternalTexture(_)));
             registry
                 .update(TextureId::new(14), make_texture())
@@ -3004,10 +3003,6 @@ fn featureless_direct_aa_refusal_recovers() {
             mode: BlendMode::Clear
         }
     ));
-    assert_eq!(
-        error.recoverability(),
-        crate::error::Recoverability::Unrecoverable
-    );
     drop(encoder);
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
@@ -4279,7 +4274,11 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
     // An earlier draw leaves an image in the texture cache.
     let mut canvas = Canvas::new();
     let image = Image::from_rgba8(300, 300, vec![90; 300 * 300 * 4]);
-    canvas.draw_image(image, flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 32.0, 32.0), None);
+    canvas.draw_image(
+        image,
+        flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        None,
+    );
     let imaged = scene(vec![canvas.finish()]);
     painter.begin_frame().expect("the frame begins");
     record(&mut painter, &imaged);
@@ -4435,10 +4434,13 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
 
 /// An image the ledger evicts takes its bind group with it in the same
 /// pass, so no binding keeps the evicted texture alive until the next frame
-/// that draws an image.
+/// that draws an image, and the recordings that sampled it go with the
+/// recording epoch.
 ///
 /// Red-check: drop the bind-group epoch sync from
-/// `FramePainter::follow_eviction` and the evicted image's binding stays.
+/// `FramePainter::follow_eviction` and the evicted image's binding stays;
+/// drop `follow_invalidation` from the eviction order and the recording
+/// epoch stays.
 #[test]
 fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     use crate::resources::texture_cache::TextureKey;
@@ -4497,9 +4499,16 @@ fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     );
 
     // The next draw uses neither image, and a budget of nothing evicts both.
+    let recorded_at = painter.recording_cache.epoch();
+    assert!(recorded_at.is_some(), "the picture's recording is kept");
     painter.begin_draw();
     painter.memory_mut().set_explicit_budget(Some(0));
     painter.memory_pass();
+    assert_ne!(
+        painter.recording_cache.epoch(),
+        recorded_at,
+        "the evicted texels advance the recording epoch"
+    );
     let cache = painter.texture_cache_mut();
     assert!(!cache.textures_contains_test(&TextureKey::from_image(&standalone)));
     assert!(!cache.textures_contains_test(&TextureKey::from_image(&icon)));

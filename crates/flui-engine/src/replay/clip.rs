@@ -140,25 +140,19 @@ impl ClipReplayState {
         }
     }
 
-    pub(super) fn reclaim(
-        &mut self,
-        level: flui_foundation::memory::MemoryPressureLevel,
-        pool: &mut TexturePool,
-    ) {
+    pub(super) fn reclaim(&mut self, pool: &mut TexturePool) {
         for mask in self.frame_masks.drain(..) {
             pool.release(mask);
         }
         self.bindings.clear();
+        self.bindings.shrink_to_fit();
         self.segment_bindings.clear();
+        self.segment_bindings.shrink_to_fit();
         self.segment_uses.clear();
-        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.bindings.shrink_to_fit();
-            self.segment_bindings.shrink_to_fit();
-            self.segment_uses.shrink_to_fit();
-            self.frame_masks.shrink_to_fit();
-            self.unclipped_bindings.clear();
-            self.tape = ClipTape::default();
-        }
+        self.segment_uses.shrink_to_fit();
+        self.frame_masks.shrink_to_fit();
+        self.unclipped_bindings.clear();
+        self.tape = ClipTape::default();
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1050,8 +1044,6 @@ mod tests {
 mod clip_state_tests {
     use std::sync::Arc;
 
-    use flui_foundation::memory::MemoryPressureLevel;
-
     use crate::{
         device::domain::DeviceDomain,
         pipelines::{PipelineDevice, set::PipelineSet},
@@ -1128,23 +1120,12 @@ mod clip_state_tests {
         replay.clips.segment_bindings.reserve(16);
         assert!(replay.retained_scratch_capacity() >= 176);
 
-        replay.reclaim(MemoryPressureLevel::Moderate, &mut pool);
+        replay.reclaim(&mut pool);
         assert_eq!(
             pool.idle_bytes(),
             mask_bytes + reclaim_mask_bytes,
             "reclaim must release held frame masks back to the texture pool"
         );
-        assert!(
-            replay.retained_scratch_capacity() >= 176,
-            "Moderate reclaim preserves warm clip scratch capacity"
-        );
-        assert_eq!(
-            replay.clips.unclipped_bindings.len(),
-            8,
-            "Moderate reclaim preserves cached unclipped bindings"
-        );
-
-        replay.reclaim(MemoryPressureLevel::Critical, &mut pool);
         assert_eq!(replay.retained_scratch_capacity(), 0);
         assert_eq!(replay.clips.unclipped_bindings.len(), 0);
     }

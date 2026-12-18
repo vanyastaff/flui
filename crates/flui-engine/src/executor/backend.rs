@@ -35,9 +35,10 @@ pub trait RasterBackend {
     ///
     /// # Errors
     /// The target cannot be made at `size`; the slot keeps its target. The
-    /// executor retries a transient refusal on its next turn
-    /// ([`Recoverability::Recoverable`](crate::error::Recoverability::Recoverable)),
-    /// and holds any other until the owner sends another size.
+    /// executor keeps the size pending and retries it on its next turn,
+    /// except a size past the device's limit
+    /// ([`Error::InvalidTargetSize`]), which it holds until the owner sends
+    /// another.
     fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()>;
 
     /// Drop the surface of window slot `slot`; its frames render nothing
@@ -91,7 +92,9 @@ pub trait RasterBackend {
     ///
     /// # Errors
     /// The frame's render, submission or present error, which the executor
-    /// classifies into the frame's verdict.
+    /// classifies into the frame's verdict. A frame whose work the device
+    /// refused answers [`Error::Gpu`], once the backend has reset what the
+    /// frame drew with (ADR-0460 §2).
     fn render(
         &mut self,
         slot: SlotId,
@@ -140,6 +143,23 @@ pub trait RasterBackend {
     /// [`Error::DeviceLost`] until a requested device is installed
     /// ([`install_requested_device`](Self::install_requested_device)).
     fn is_device_lost(&self) -> bool;
+
+    /// Treat the device as lost from now on, so
+    /// [`is_device_lost`](Self::is_device_lost) answers `true` until a
+    /// replacement is installed. The executor calls it when a frame settles
+    /// [`FrameStatus::DeviceLost`](super::FrameStatus::DeviceLost): an error
+    /// that names a lost device and that no device callback reported, or the
+    /// third frame in a row whose work the device refused (ADR-0460 §2).
+    fn lose_device(&mut self);
+
+    /// The GPU fault a frame raised before it unwound, taken once: the
+    /// executor asks after a render that panicked, and the fault, not the
+    /// panic, decides the frame's status (ADR-0460 §1). `None` for a frame
+    /// that raised none, and for a backend that keeps no record of the
+    /// device's errors, which the default answers.
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        None
+    }
 
     /// The device the backend draws on now, which the executor publishes
     /// for the host ([`DeviceReportReader`](super::DeviceReportReader)) each
@@ -306,6 +326,14 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn is_device_lost(&self) -> bool {
         (**self).is_device_lost()
+    }
+
+    fn lose_device(&mut self) {
+        (**self).lose_device();
+    }
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        (**self).take_unwound_fault()
     }
 
     fn device_report(&self) -> Option<DeviceReport> {

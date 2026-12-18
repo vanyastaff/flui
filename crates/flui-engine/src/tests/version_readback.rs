@@ -1556,8 +1556,16 @@ fn a_frame_counts_the_chunks_it_records() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the frame with no damage renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Skip));
+    let skipped = capture.counters();
+    assert_ne!(
+        skipped.memory,
+        flui_foundation::EngineMemory::default(),
+        "a skipped frame carries what the ledger holds"
+    );
+    let mut drew = skipped;
+    drew.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        capture.counters(),
+        drew,
         RasterCounters::default(),
         "a skipped frame keeps no count of the frame before it"
     );
@@ -3553,7 +3561,8 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         }
         let first = first.expect("every chunk is kept within a few frames");
         // Full from here on: each recording the cell adds pushes one out.
-        capture.set_memory_budget(first.memory.cache + first.memory.transient);
+        // The budget bounds every class, the frame's own targets included.
+        capture.set_memory_budget(first.memory.total());
         capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         capture
             .render_scene(&Scene::from_version(owner.current().clone()))

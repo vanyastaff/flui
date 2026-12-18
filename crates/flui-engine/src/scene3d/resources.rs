@@ -343,8 +343,7 @@ impl Scene3dResources {
             .is_some_and(|(_, _, used)| *used < before);
         if shadow_evicted {
             self.shadow_map = None;
-            self.dropped
-                .add(MemoryClass::Transient, shadow_map_bytes());
+            self.dropped.add(MemoryClass::Transient, shadow_map_bytes());
         }
         // A kept group holds the views it names alive: the evicted textures
         // are freed only once the groups over them go too.
@@ -801,7 +800,7 @@ mod tests {
         for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
             ledger.advance_tick();
             resources.begin_draw(ledger.tick());
-            let _ = crate::resources::memory::evict_aged(&mut ledger, &mut [&mut resources]);
+            let _ = crate::resources::memory::evict_aged(&ledger, &mut [&mut resources]);
         }
         assert!(resources.shadow_map.is_none() && resources.wboit_accum.is_empty());
         let _ = ledger.measure(&mut [&mut resources]);

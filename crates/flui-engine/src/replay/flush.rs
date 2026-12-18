@@ -69,13 +69,11 @@ impl ImageBindGroupCache {
         }
     }
 
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+    pub(crate) fn reclaim(&mut self) {
         self.entries.clear();
-        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.entries.shrink_to_fit();
-            self.atlas_pages.clear();
-            self.atlas_pages.shrink_to_fit();
-        }
+        self.entries.shrink_to_fit();
+        self.atlas_pages.clear();
+        self.atlas_pages.shrink_to_fit();
     }
 
     fn ensure_entry(
@@ -1301,7 +1299,6 @@ pub(super) mod ordered;
 
 #[cfg(all(test, feature = "testing"))]
 mod image_cache_tests {
-    use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::paint::Image;
 
     use super::{CachedImageBinding, ImageBindGroupCache};
@@ -1374,24 +1371,13 @@ mod image_cache_tests {
             Some(CachedImageBinding::Standalone(_))
         ));
 
-        let page_bg_before = cache.atlas_pages[0].clone().expect("page 0 populated");
-        cache.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!(cache.entry_count(), 0);
-        assert_eq!(
-            cache.atlas_pages[0].as_ref(),
-            Some(&page_bg_before),
-            "moderate reclaim retains shared atlas page bind groups"
-        );
-
-        cache.ensure_entry(&key_a, Some(0), &view, &device, &layout, &sampler);
-        assert_eq!(cache.entry_count(), 1);
-
         cache.sync_epoch(2);
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.atlas_pages.len(), 0);
 
         cache.ensure_entry(&key_standalone, None, &view, &device, &layout, &sampler);
-        cache.reclaim(MemoryPressureLevel::Critical);
+        cache.ensure_entry(&key_a, Some(0), &view, &device, &layout, &sampler);
+        cache.reclaim();
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.entries.capacity(), 0);
         assert_eq!(cache.atlas_pages.capacity(), 0);

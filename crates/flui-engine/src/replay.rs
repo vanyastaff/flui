@@ -311,21 +311,18 @@ impl GpuReplay {
         self.image_bindings.entry_count()
     }
 
-    pub(crate) fn reclaim(
-        &mut self,
-        level: flui_foundation::memory::MemoryPressureLevel,
-        pool: &mut crate::resources::texture_pool::TexturePool,
-    ) {
-        self.clips.reclaim(level, pool);
-        self.image_bindings.reclaim(level);
+    /// Returns the frame's clip masks to `pool` and drops every binding and
+    /// scratch capacity the replay keeps between frames; the next frame
+    /// builds them again. The memory ledger decides when (ADR-0461 §4).
+    pub(crate) fn reclaim(&mut self, pool: &mut crate::resources::texture_pool::TexturePool) {
+        self.clips.reclaim(pool);
+        self.image_bindings.reclaim();
         self.external_bindings.clear();
-        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.glyph_bind_group = None;
-            self.external_bindings.shrink_to_fit();
-            self.gradient_stops.reclaim_critical();
-            self.early_z.release_scratch();
-            self.identity_tess_clip_bind_group = None;
-        }
+        self.external_bindings.shrink_to_fit();
+        self.glyph_bind_group = None;
+        self.gradient_stops.reclaim_critical();
+        self.early_z.release_scratch();
+        self.identity_tess_clip_bind_group = None;
     }
 
     pub(super) fn finish_external_frame(
@@ -990,20 +987,8 @@ mod tests {
         replay.gradient_stops.dirty_for_test();
         replay.early_z.reserve_run_bounds_for_test(128);
 
-        replay.reclaim(
-            flui_foundation::memory::MemoryPressureLevel::Moderate,
-            &mut pool,
-        );
+        replay.reclaim(&mut pool);
         assert_eq!(replay.clips.segment_bindings.len(), 0);
-        assert!(
-            replay.glyph_bind_group.is_some(),
-            "moderate reclaim keeps glyph atlas bind group"
-        );
-
-        replay.reclaim(
-            flui_foundation::memory::MemoryPressureLevel::Critical,
-            &mut pool,
-        );
         assert!(
             replay.glyph_bind_group.is_none(),
             "critical reclaim must drop glyph bind group so old atlas textures are freed"

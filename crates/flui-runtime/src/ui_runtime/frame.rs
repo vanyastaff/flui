@@ -6,10 +6,10 @@ use crate::frame_failure::{FrameFailureKind, SegmentPhase};
 use crate::held_input::HeldPointerReplay;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::{MemoryHolderKind, PresentationId};
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::panic::catch;
+use flui_foundation::{MemoryHolderKind, PresentationId};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -1205,12 +1205,17 @@ impl UiRuntime {
                 hover_panic.contain(|| {
                     raster_counters = sink.take_raster_counters();
                 });
+                let mut gpu_fault = None;
+                hover_panic.contain(|| {
+                    gpu_fault = sink.take_gpu_fault();
+                });
                 let held = std::mem::replace(&mut hover_panic, FirstPanic::new());
                 let tail = self.settle_pending_frame(
                     producer,
                     pending,
                     render_verdict,
                     raster_counters.as_ref(),
+                    gpu_fault,
                     held,
                 );
                 presented = tail.presented;

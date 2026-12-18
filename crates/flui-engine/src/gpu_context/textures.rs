@@ -64,9 +64,20 @@ impl GpuContext {
         else {
             return false;
         };
+        #[cfg(test)]
+        if let Some(fault) = self.faults.take_upload_fault() {
+            kept.refuse_next_upload(fault);
+        }
+        #[cfg(test)]
+        let upload_panics = self.faults.take_upload_panic();
         let domain = &self.domain;
         let mut caught = FirstPanic::new();
-        let wrote = caught.contain(|| kept.prepare(domain));
+        let wrote = caught.contain(|| {
+            let wrote = kept.prepare(domain);
+            #[cfg(test)]
+            assert!(!upload_panics, "injected panic after a slot's uploads");
+            wrote
+        });
         if wrote.is_none() {
             let _flushed = caught.contain(|| self.flush_texture_writes());
             caught.resume();

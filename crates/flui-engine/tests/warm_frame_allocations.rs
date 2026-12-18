@@ -184,6 +184,18 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 
+    // A frame's scope opens the device's error window and closes it: two
+    // uncontended locks, no allocation on a frame without a fault.
+    let window = flui_engine::testing::measure_frame_error_window(&painter, |step| {
+        let before = HeapCounts::now();
+        step();
+        HeapCounts::now().since(before)
+    });
+    assert_eq!(
+        window.allocations, 0,
+        "a frame's error window allocates nothing when no fault is raised: {window:?}"
+    );
+
     let rg_spent = flui_engine::testing::measure_warm_render_graph(&device, |step| {
         let before = HeapCounts::now();
         step();

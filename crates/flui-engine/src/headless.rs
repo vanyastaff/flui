@@ -205,8 +205,8 @@ impl HeadlessRenderer {
     /// The surface is cleared to opaque white before the scene is drawn, so
     /// any area the scene does not paint reads as white rather than
     /// uninitialized GPU memory. A capture returns once the work it submitted
-    /// has retired, refused or not, so the next one starts with the whole
-    /// prepared budget. A capture that failed or unwound costs the
+    /// has retired, refused or not, so the next one starts with no submission
+    /// pending and nothing retiring in the memory ledger. A capture that failed or unwound costs the
     /// next one a fresh painter, not a failure.
     ///
     /// # Errors
@@ -449,15 +449,9 @@ impl HeadlessRenderer {
         size: (u32, u32),
         limits: crate::device::domain::PreparedIrLimits,
     ) -> Result<RetainedCapture> {
-        let domain = Arc::clone(self.context().domain());
-        self.retained_capture_in_domain(
-            size,
-            crate::device::domain::DeviceDomain::with_limits(
-                Arc::clone(domain.device()),
-                Arc::clone(domain.queue()),
-                limits,
-            ),
-        )
+        let domain =
+            crate::device::domain::DeviceDomain::sharing_errors(self.context().domain(), limits);
+        self.retained_capture_in_domain(size, domain)
     }
 
     #[cfg(test)]
@@ -489,6 +483,7 @@ impl HeadlessRenderer {
             fail_after_begin: false,
             panic_after_record: false,
             fail_after_record: false,
+            refused_call: None,
             last_plan: None,
             last_ir: None,
             keep_ir: false,
@@ -716,6 +711,8 @@ pub(crate) struct RetainedCapture {
     /// When set, the next frame fails once its content is recorded, before
     /// it is submitted, and the flag clears itself.
     fail_after_record: bool,
+    /// A call wgpu refuses that the next frame's content makes, once.
+    refused_call: Option<RefusedCall>,
     last_plan: Option<crate::frame::damage::FramePlan>,
     /// The IR the last frame that recorded content recorded.
     last_ir: Option<Vec<u8>>,
@@ -749,8 +746,29 @@ pub(crate) enum SecondPass {
     NotShown,
 }
 
+/// A call wgpu refuses that a capture's frame makes in its content step
+/// ([`RetainedCapture::refuse_next_frame_call`]).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedCall {
+    /// A copy past the target's bounds, encoded on the frame's thread: the
+    /// frame's own work.
+    CopyOutOfBounds,
+    /// A texture of no size, created on another thread while the frame's
+    /// window is open: not the frame's work.
+    TextureOnAnotherThread,
+    /// [`Self::CopyOutOfBounds`] encoded and finished on another thread, as
+    /// the encode worker records, and submitted with the frame's commands.
+    CopyEncodedOnAnotherThread,
+}
+
 #[cfg(test)]
 impl RetainedCapture {
+    /// The next frame's content makes `call`, which wgpu refuses.
+    pub(crate) fn refuse_next_frame_call(&mut self, call: RefusedCall) {
+        self.refused_call = Some(call);
+    }
+
     /// The surface's pixels as tight RGBA8 rows, top row first.
     ///
     /// # Errors
@@ -1069,6 +1087,7 @@ struct CaptureFrame<'a> {
     fail: &'a mut bool,
     panic: &'a mut bool,
     fail_recorded: &'a mut bool,
+    refused_call: Option<RefusedCall>,
     /// The IR the frame recorded, read before it is replayed.
     ir: Option<&'a mut Option<Vec<u8>>>,
 }
@@ -1114,6 +1133,64 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         };
         self.painter
             .render_to_texture_with_load(texture, initial_load, encoder)?;
+        let copy_out_of_bounds = |encoder: &mut crate::frame::encoder::FrameEncoder| {
+            let size = texture.size();
+            encoder.copy_texture_to_texture(
+                texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: size.width,
+                        y: 0,
+                        z: 0,
+                    },
+                    ..texture.as_image_copy()
+                },
+                size,
+            );
+        };
+        match self.refused_call {
+            Some(RefusedCall::CopyOutOfBounds) => copy_out_of_bounds(encoder),
+            Some(RefusedCall::CopyEncodedOnAnotherThread) => {
+                let device = self.painter.domain().device();
+                let commands = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let mut worker =
+                                crate::frame::encoder::FrameEncoder::new(device, Some("worker"));
+                            copy_out_of_bounds(&mut worker);
+                            worker.finish()
+                        })
+                        .join()
+                        .expect("the worker encodes")
+                });
+                let at = encoder.split();
+                let _after =
+                    encoder.insert(at, commands, crate::frame::encoder::GpuWork::default());
+            }
+            Some(RefusedCall::TextureOnAnotherThread) => {
+                let device = self.painter.domain().device();
+                std::thread::scope(|scope| {
+                    let _refused = scope.spawn(|| {
+                        device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("refused on another thread"),
+                            size: wgpu::Extent3d {
+                                width: 0,
+                                height: 0,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: CAPTURE_FORMAT,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        })
+                    });
+                });
+            }
+            None => {}
+        }
         Ok(recorded)
     }
 
@@ -1191,6 +1268,7 @@ impl RetainedCapture {
             fail: &mut self.fail_after_begin,
             panic: &mut self.panic_after_record,
             fail_recorded: &mut self.fail_after_record,
+            refused_call: self.refused_call.take(),
             ir: self.keep_ir.then_some(&mut self.last_ir),
         };
         self.epoch = self.epoch.next();
@@ -1210,8 +1288,8 @@ impl RetainedCapture {
         if let Some(timer) = self.timer.as_mut() {
             timer.collect();
         }
-        ran?;
-        self.frame.presented();
+        let (_, owed) = ran?;
+        owed.paid();
         // As a window slot after a suboptimal present: the reconfigure owes
         // a full repaint, and the same scene is presented again as a second
         // pass of this frame, which a surface that hands out no texture ends
@@ -1273,6 +1351,27 @@ impl RetainedCapture {
 
     pub(crate) fn mark_full_repaint(&mut self) {
         self.frame.mark_full_repaint();
+    }
+
+    /// The next frame's error window records `fault` as it opens, as the
+    /// device's handler records an error of the frame's work.
+    pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
+        self.domain.frame_errors().arm(fault);
+    }
+
+    /// The fault of a frame that unwound, as its owner takes it.
+    pub(crate) fn take_unwound_fault(&self) -> Option<flui_foundation::GpuFault> {
+        self.domain.frame_errors().take_unwound()
+    }
+
+    /// Whether the frame protocol holds a retained target.
+    pub(crate) fn holds_retained_target(&self) -> bool {
+        self.frame.retained_texture().is_some()
+    }
+
+    /// Why the next frame repaints in full, when it does.
+    pub(crate) fn owed_full(&self) -> Option<flui_layer::FullReason> {
+        self.frame.owed_full()
     }
 
     /// The calls the capture's painter made into a lyon tessellator since it
@@ -1394,8 +1493,7 @@ mod target_size_tests {
     /// are reached even where `HeadlessRenderer::try_new` would fail.
     pub(super) fn zero_sized_capture_is_a_typed_error() {
         let Ok(renderer) = pollster::block_on(HeadlessRenderer::try_new()) else {
-            // No adapter on this host: the guard is still reachable through
-            // the error variant's own classification test in `error.rs`.
+            // No adapter on this host, so no renderer to ask.
             return;
         };
         let tree = LayerTree::default();
