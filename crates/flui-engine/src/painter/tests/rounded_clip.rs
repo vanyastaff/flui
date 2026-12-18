@@ -104,9 +104,10 @@ const FLATTENED: u8 = 40;
 /// corners their contours have, at a ratio of 1 and of 2, antialiased and
 /// hard. Their runs do not overlap, so the frame takes the early-Z path
 /// (ADR-0427 §3), where a run under one rounded link is clipped by the slot
-/// its instances name and reads no mask. The slot holds one radius a corner,
-/// no wider than half the shorter side: a clip with such corners keeps that
-/// route, and a clip with an elliptical corner or a wider one reads its mask.
+/// its instances name and reads no mask. The slot holds every rounded
+/// rectangle with area (`clip_geometry::rrect_slot`): circular corners no
+/// wider than half the shorter side as circles, and any other corners,
+/// elliptical ones up to 31:1 included, through the corner field.
 ///
 /// Red-check: with a slot laid out for every rounded rectangle, an elliptical
 /// corner as a circle of its longer radius, the elliptical rows are cut as
@@ -121,7 +122,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
     const SIZE: (u32, u32) = (400, 300);
     let all = |corner: Radius<f64>| [corner; 4];
     // The corners, and whether the slot holds them.
-    let rows: [(&str, [Radius<f64>; 4], bool); 6] = [
+    let rows: [(&str, [Radius<f64>; 4], bool); 7] = [
         ("circular corners", all(Radius::circular(14.0)), true),
         (
             "four circular corners up to half the shorter side",
@@ -146,6 +147,16 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 Radius::elliptical(20.0, 9.0),
                 Radius::circular(14.0),
                 Radius::circular(14.0),
+            ],
+            true,
+        ),
+        (
+            "four corners of 31:1, 8:1, 12:1 and 20:1",
+            [
+                Radius::elliptical(40.0, 1.3),
+                Radius::elliptical(2.0, 16.0),
+                Radius::elliptical(30.0, 2.5),
+                Radius::elliptical(20.0, 1.0),
             ],
             true,
         ),

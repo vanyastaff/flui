@@ -147,22 +147,23 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
 
     // The gradient's own rounded-box edge and the clip's edge are both partial
     // coverage, and both belong on the coverage channel rather than folded into
-    // the paint's alpha — see `include/coverage.wgsl`.
-    // (`ellipticalRoundedBoxCoverage` takes derivatives, so it must be reached
-    // from uniform control flow.)
-    let edge_alpha = gradientEdgeCoverage(
-        in.stop_count,
-        ellipticalRoundedBoxCoverage(
-            centered_pos,
-            in.rect_size * 0.5,
-            in.corner_radii,
-            in.corner_radii_y,
-        ),
-    );
+    // the paint's alpha — see `include/coverage.wgsl`. The box's derivatives
+    // are taken before the clip and the box's field, which branch per fragment.
+    let box_derivatives = screenDerivatives(centered_pos);
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
         in.clip_and_flags.x,
+    );
+    let edge_alpha = gradientEdgeCoverage(
+        in.stop_count,
+        ellipticalRoundedBoxCoverage(
+            centered_pos,
+            box_derivatives,
+            in.rect_size * 0.5,
+            in.corner_radii,
+            in.corner_radii_y,
+        ),
     );
 
     let parameter = radialParameter(in.local_pos, in.center, in.radius, in.focal);

@@ -115,7 +115,7 @@ pub(crate) fn clamp_tessellation_scale(max_scale: f32) -> f32 {
 /// Cleans finite non-positive corners to `Radius::ZERO` before calling
 /// [`RRect::normalized`], preserving any non-finite input so downstream finiteness
 /// checks reject invalid geometry instead of converting `NaN` into sharp corners.
-fn clean_and_normalize_rrect(rrect: &RRect) -> RRect {
+pub(crate) fn clean_and_normalize_rrect(rrect: &RRect) -> RRect {
     let corners = [
         rrect.top_left,
         rrect.top_right,
@@ -180,8 +180,9 @@ fn rect_contour(rect: Rect<f64>) -> [lyon::path::PathEvent; 5] {
 
 /// Conservative `O(1)` check that `inner` lies strictly inside `outer` (`inner ⊆ outer`),
 /// allowing [`Tessellator::tessellate_drrect`] to skip boolean polygon clipping in the
-/// common concentric-border case.
-fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
+/// common concentric-border case, and an elliptical ring to draw as one instance that takes
+/// the inner shape's coverage from the outer one's.
+pub(crate) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
     if !(inner.left() >= outer.left()
         && inner.top() >= outer.top()
         && inner.right() <= outer.right()
@@ -205,6 +206,11 @@ fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
         }
         if out_r.x > half_ow || out_r.y > half_oh {
             return false;
+        }
+        // The inner shape stops short of the outer corner's radius box on
+        // one axis, so no point of it reaches the outer arc.
+        if sx * (in_edge_x - out_edge_x) >= out_r.x || sy * (in_edge_y - out_edge_y) >= out_r.y {
+            return true;
         }
         let ocx = out_edge_x + sx * out_r.x;
         let ocy = out_edge_y + sy * out_r.y;

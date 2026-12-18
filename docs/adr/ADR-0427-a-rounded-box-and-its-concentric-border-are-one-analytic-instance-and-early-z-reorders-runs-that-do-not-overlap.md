@@ -85,10 +85,34 @@ outer shape and the outer shape deflated by `w`. The recorder routes there:
 - a stroked `draw_rrect` with a solid `SrcOver` paint, no dash, circular corners that are all
   rounded or a round join: the outer shape is the rounded box inflated by half the width.
 
-Every other ring keeps its route. Shadows keep their own pipeline ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)). A circle or oval
-is a rounded box whose radius is half its side and draws through the same instance, and an
-eccentric `DRRect` with four independent elliptical radii is a light variant beside it; both are
-listed in [`docs/gaps.md`](../gaps.md) until built.
+A box whose corners are not all circular draws through `EllipticalRectInstance`, the light
+variant beside `RectInstance` (`rect_elliptical.wgsl`), so a circular box keeps its one-radius
+field. It carries four independent `(rx, ry)` corners and draws three forms:
+
+- the fill of a solid `SrcOver` `draw_rrect`;
+- a stroked `draw_rrect` whose paint a band would take (solid `SrcOver`, no dash, corners all
+  rounded or a round join): its ink is every point within half the width of the contour,
+  `|d| <= w/2`. The offset of an ellipse is not an ellipse, so no deflated box bounds it, and
+  the field is the Euclidean distance on both sides of the contour: Chatfield's trig-free
+  iteration finds an arc's nearest point, and inside the box beside a narrow corner the distance
+  to the arc's tangent, since a point there can be nearer the arc than any side;
+- a solid `SrcOver` `draw_drrect` that is not the concentric band, when the inner shape provably
+  nests in the outer one (`rrect_strictly_nests`): the outer box's coverage less the inner box's.
+  A border whose inner radii are the outer ones less the width, sides inset by different widths
+  and inner corners of their own all take it; a ring that does not nest keeps the tessellated
+  difference.
+
+A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
+off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart keeps
+the tessellated route (`band_sides_stay_apart`). A ring is its box's coverage less its hole's,
+each box drawn as `subpixelShape` describes where it is thinner than a pixel. The instance grows to
+148 bytes for the hole's insets and radii and the stroke's width. The stroke of an inverted box,
+and a stroke whose width grid fitting or the cast to `f32` takes to zero, keep the tessellated
+route, as does every other ring and stroke; the stroke of a box with a coordinate that is not
+finite draws nothing, as its fill does. Shadows keep their own pipeline
+([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)).
+A circle or oval is a rounded box whose radius is half its side and draws through the same
+instance; it is listed in [`docs/gaps.md`](../gaps.md) until built.
 
 ### §2 Arcs read the clip table
 
@@ -129,7 +153,11 @@ fails the stroke.
 - Good, because a rounded rectangle's shader gains one flat varying; the shadow's registers stay
   in the shadow pipeline.
 - Bad, because `RectInstance` grows by 4 bytes on every rectangle, compact rounded instances by
-  16 and compact glyph instances by 12.
+  16 and compact glyph instances by 12, and an elliptical fill carries the 52 bytes of a ring
+  and a stroke it does not use.
+- Bad, because a fragment in an elliptical corner's radius box, or inside the box level with
+  one, runs three steps of the nearest-point iteration for each such corner, in the clip table's
+  elliptical field too.
 - Bad, because a segment with more than `MAX_REORDERED_RUNS` translucent runs, or whose overlaps
   make two families each draw before the other, still draws run by run.
 - Bad, because a segment holds at most 63 distinct clips (`MAX_SEGMENT_CLIPS`), so 100 cards
@@ -150,6 +178,23 @@ fails the stroke.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.
+- `crates/flui-engine/src/tests/elliptical_stroke_readback.rs` reads back a stroke
+  (`an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`), a border
+  (`an_elliptical_border_is_the_outer_box_less_the_inner_one`) and a ring with unequal sides and
+  corners (`a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`) of a box
+  with four independent corners, one square, at four pixel phases, upright, under a non-uniform
+  grid scale, turned and turned under a non-uniform scale, against the exact contour in `f64`,
+  and the same hard-edged (`a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink`),
+  under a scissor and a rounded clip (`a_clipped_elliptical_stroke_covers_the_clip_less_the_rest`,
+  `a_clipped_elliptical_ring_covers_the_clip_less_the_rest`), and one, two and 0.4 device pixels
+  wide on the grid (`thin_elliptical_borders_land_where_the_grid_fits_their_edges`);
+  `an_elliptical_fill_covers_its_box`, `an_elliptical_clip_cuts_at_its_box`,
+  `an_elliptical_gradient_fill_covers_its_box` and
+  `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` read the corner
+  field back through the fill, the clip, a gradient and a stroke, on corners up to 31:1;
+  `elliptical_strokes_and_nested_rings_draw_as_one_instance` and
+  `draws_an_elliptical_instance_cannot_draw_keep_their_routes` hold which strokes and rings leave
+  the tessellated route.
 - `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
   (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back three clipped cards a frame
   against their contours and counts the masks: none for a rounded rectangle the table names,
