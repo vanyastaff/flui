@@ -543,6 +543,7 @@ impl GpuContext {
                     crate::layers::walk::record_scene(scene, None, reads, &mut backend)?
                 };
                 painter.settle_recording_cache();
+                crate::layers::walk::report_left_out(&counters);
                 let mut encoder = crate::frame::encoder::FrameEncoder::new(
                     domain.device(),
                     Some("FLUI Slot Render Encoder"),
@@ -1127,6 +1128,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
 
 #[cfg(all(test, feature = "testing"))]
 mod ktx2_refusal_tests;
+#[cfg(all(test, feature = "testing"))]
+mod layer_walk_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod refusal_tests;
 #[cfg(all(test, feature = "testing"))]

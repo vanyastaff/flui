@@ -473,16 +473,18 @@ fn nested_mask_failure_recovers(renderer: &HeadlessRenderer) {
         1.0,
     );
     tree.push_child(mask, Layer::from(PictureLayer::new(canvas.finish())));
-    let error = renderer
-        .render_layer_tree(&tree, (SIDE, SIDE))
-        .expect_err("missing masked texture is not silently ignored");
-    assert!(
-        matches!(
-            error,
-            crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown { id: 99999 })
-        ),
-        "first record error remains authoritative: {error:?}"
+    tree.push_child(
+        tree.root(),
+        picture(Rect::from_xywh(40.0, 40.0, 16.0, 16.0), Color::GREEN),
     );
+    // The missing texture is the masked list's own fault: the list is left
+    // out, the mask composites nothing, and the sibling after the mask draws
+    // (ADR-0463 §1).
+    let frame = renderer
+        .render_layer_tree(&tree, (SIDE, SIDE))
+        .expect("a masked list that faults leaves the frame drawn");
+    expect_pixel(&frame, (16, 16), [255; 4]);
+    expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);
     let next = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
     expect_pixel(&capture(renderer, &next), (16, 16), [0, 255, 0, 255]);
 }
@@ -653,25 +655,22 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             for layer in pair {
                 tree.push_child(tree.root(), layer);
             }
-            let error = renderer
-                .render_layer_tree(&tree, (SIDE, SIDE))
-                .expect_err("competing errors refuse frame");
-            let correct = if missing_first {
-                matches!(
-                    error,
-                    crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown {
-                        id: 99999
-                    })
-                )
-            } else if shader_error {
-                matches!(error, crate::Error::UnsupportedMaskShader)
+            // The missing texture and the refused backdrop are their layers'
+            // own faults, left out in either order; a mask shader the engine
+            // cannot lower is the frame's (ADR-0463 §2), whichever came first.
+            let result = renderer.render_layer_tree(&tree, (SIDE, SIDE));
+            if shader_error {
+                assert!(
+                    matches!(result, Err(crate::Error::UnsupportedMaskShader)),
+                    "the mask fails the frame, case={case}, missing_first={missing_first}: {:?}",
+                    result.as_ref().map(Vec::len)
+                );
             } else {
-                matches!(error, crate::Error::UnsupportedBackdropFilter { .. })
-            };
-            assert!(
-                correct,
-                "chronological first error, case={case}, missing_first={missing_first}: {error:?}"
-            );
+                let frame = result.unwrap_or_else(|error| {
+                    panic!("both layers are left out, missing_first={missing_first}: {error:?}")
+                });
+                expect_pixel(&frame, (12, 12), [255; 4]);
+            }
             expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
         }
     }
@@ -786,6 +785,8 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Rect::from_xywh(0.0, 0.0, 4e-39, 4e-39),
         )),
     );
+    // The mask's gradient is packed when the mask closes, after its subtree
+    // recorded: an error raised there stays the frame's (ADR-0463 §2).
     assert!(
         matches!(
             renderer.render_layer_tree(&enormous, (SIDE, SIDE)),
@@ -1258,7 +1259,7 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
         expect_pixel(&frame, (16, 16), [255; 4]);
     }
     // Finite but unrepresentable or inconsistent values are the engine's
-    // typed refusal.
+    // typed refusal, a geometry fault of the list that holds them.
     let invalid = [
         (
             "unrepresentable radius",
@@ -1296,13 +1297,19 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
                     .with_blend_mode(mode);
                 paint.shader = Some(shader.clone());
                 canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 32.0, 32.0), &paint);
-                let tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-                let result = renderer.render_layer_tree(&tree, (SIDE, SIDE));
-                assert!(
-                    matches!(result, Err(crate::Error::InvalidGeometry(_))),
-                    "{name}, {mode:?}: invalid shader returns geometry error, got {:?}",
-                    result.as_ref().map(Vec::len)
+                // The list is refused and left out alone; the next sibling
+                // draws (ADR-0463 §1).
+                let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+                tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
+                tree.push_child(
+                    tree.root(),
+                    picture(Rect::from_xywh(32.0, 32.0, 32.0, 32.0), Color::GREEN),
                 );
+                let frame = renderer
+                    .render_layer_tree(&tree, (SIDE, SIDE))
+                    .unwrap_or_else(|error| panic!("{name}, {mode:?}: frame refused: {error:?}"));
+                expect_pixel(&frame, (16, 16), [255; 4]);
+                expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);
                 expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
             }));
             if outcome.is_err() {

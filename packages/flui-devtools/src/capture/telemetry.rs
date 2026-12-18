@@ -354,6 +354,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.ktx2_images_refused = value;
             }
+            "chunks_left_out" => {
+                self.has_raster = true;
+                self.raster.chunks_left_out = value;
+            }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
                 self.raster.glyph_atlas_occupancy_permille =

@@ -137,7 +137,9 @@ present                           the pre-present hook runs only for a frame tha
   boundary of many chunks replays only those under the damage
   (`a_partial_walk_enters_only_the_boundaries_its_damage_reaches`,
   `a_partial_walk_replays_only_the_chunks_its_damage_reaches`,
-  `a_partial_frame_of_a_version_draws_as_its_flattened_tree`). A hand-built tree reaches the
+  `a_partial_frame_of_a_version_draws_as_its_flattened_tree`), and a full frame skips one that
+  cannot reach its surface (`a_full_frame_does_not_enter_a_node_outside_the_window`). A
+  hand-built tree reaches the
   walk as `SceneVersion::from_tree`, so there is one walk and one damage closure.
 - **One recorder, two exhaustive matches.** `LayerDispatcher` is the only recorder between walk
   and painter, with no trait object or generic between them. `enter_layer` and `exit_layer`
@@ -151,7 +153,21 @@ present                           the pre-present hook runs only for a frame tha
   from the ambient layer CTM and does not save or restore clips; a clip lives until its own scope
   closes (`command_transform_changes_preserve_captured_clips`,
   `display_list_and_save_layer_scopes_own_their_clips`). A command `SaveLayer` owns a state scope
-  and compositor state, and `RestoreLayer` closes both. The scopes assume a balanced list.
+  and compositor state, and `RestoreLayer` closes both. A list records inside a `ChunkScope`
+  (ADR-0463 §1), which holds a floor below which the list's restores do nothing and closes what
+  the list left open where it ends, so an unbalanced list cannot move or swallow a sibling
+  (`an_unbalanced_list_is_closed_by_its_scope`).
+- **A list's own fault leaves the list out.** A layer-local error (`record::fault::error_scope`,
+  one total match) raised inside a `ChunkScope` goes to the budget's fault slot, never its
+  latch; the scope's `finish` rewinds the segment, the draw order, the compositor, the state
+  stack and the walk's scopes to its entry, and the frame counts it in
+  `RasterCounters::chunks_left_out` (`a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`).
+  An effect whose input is refused is not entered. Limits, closing errors and panics stay the
+  frame's.
+- **One stack of walk scopes.** The clips, transforms and followers the walk opens are one
+  `WalkScope` stack stored in the painter and cleared at each frame's start; a pop names the
+  scope it closes, and a pop without its push changes nothing in a release build
+  (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).
 - **The painter coordinates; the batcher records.** `FramePainter` holds `GpuStateStack`,
   `LayerCompositor`, `GpuResources`, `PipelineLibrary`, the open `DrawSegment`, `draw_order`, the
   `SegmentPool` and `GpuReplay`. Its draws split `self` (`FramePainter::recording`) and hand

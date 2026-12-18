@@ -129,6 +129,17 @@ pub(crate) struct LayerCompositor {
     /// Each entry captures draw state at `save_layer` time so the subtree can
     /// be rendered to an offscreen texture and composited with group opacity.
     layer_stack: Vec<SavedLayer>,
+    /// What a `restore_layer` may not close: the layers open where a chunk
+    /// was entered (ADR-0463 §1).
+    floor: LayerFloor,
+}
+
+/// The layers a `restore_layer` may not close while a chunk records: the
+/// compositor's depth and the painter's suppressed count where it began.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LayerFloor {
+    pub(crate) depth: usize,
+    pub(crate) suppressed: usize,
 }
 
 impl LayerCompositor {
@@ -136,6 +147,7 @@ impl LayerCompositor {
     pub(crate) fn new() -> Self {
         Self {
             layer_stack: Vec::new(),
+            floor: LayerFloor::default(),
         }
     }
 
@@ -145,6 +157,36 @@ impl LayerCompositor {
     /// Clears `layer_stack`.
     pub(crate) fn reset(&mut self) {
         self.layer_stack.clear();
+        self.floor = LayerFloor::default();
+    }
+
+    /// The layers a `restore_layer` may not close.
+    pub(crate) fn floor(&self) -> LayerFloor {
+        self.floor
+    }
+
+    /// Sets the floor and answers the one it replaces.
+    pub(crate) fn replace_floor(&mut self, floor: LayerFloor) -> LayerFloor {
+        std::mem::replace(&mut self.floor, floor)
+    }
+
+    /// Takes the top layer off without compositing it: what a chunk left out
+    /// opened goes, with the parent's segment and draw order it saved.
+    pub(crate) fn abandon_top(&mut self) -> Option<SavedLayer> {
+        self.layer_stack.pop()
+    }
+
+    /// The parent segments the layers above `depth` saved: an effect's entry
+    /// that opens a layer leaves its scope's fault slot open on the segment
+    /// the layer set aside, which the scope's end closes there too.
+    pub(crate) fn saved_segments_above(
+        &mut self,
+        depth: usize,
+    ) -> impl Iterator<Item = &mut crate::record::command_ir::DrawSegment> {
+        self.layer_stack
+            .iter_mut()
+            .skip(depth)
+            .map(|layer| &mut *layer.saved_segment)
     }
 
     /// Assert that the layer stack is empty — every `save_layer` was balanced

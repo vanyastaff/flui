@@ -257,8 +257,20 @@ impl FramePainter {
     /// Close the current compositing layer and composite or splice its recorded
     /// content onto the parent.
     pub(crate) fn restore_layer(&mut self) {
-        if self.suppressed_layer_depth != 0 {
+        let floor = self.compositor.floor();
+        if self.suppressed_layer_depth > floor.suppressed {
             self.suppressed_layer_depth -= 1;
+            return;
+        }
+        if self.suppressed_layer_depth != 0 || self.compositor.depth() <= floor.depth {
+            // A list with more restores than saves: closing a layer the walk
+            // opened around it would composite its siblings in the wrong
+            // layer (ADR-0463 §1).
+            tracing::warn!(
+                depth = self.compositor.depth(),
+                floor = floor.depth,
+                "FramePainter::restore_layer: no layer open above the floor"
+            );
             return;
         }
         let offscreen_final_segment = self.take_current_segment();

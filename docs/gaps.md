@@ -1065,10 +1065,31 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device · **Parity:** none (the engine)
 
-Six limits of `flui-engine`, each stated where the code holds it:
+The limits of `flui-engine`, each stated where the code holds it:
 
-- a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
-  changes the frame contract and needs its own ADR;
+- a panic in one layer's paint fails the whole frame, where a layer-local recording fault leaves
+  only its list out (ADR-0463): after an unwind the painter's state is not known, so the frame's
+  painter is torn down, and isolating a layer from a panic changes the frame contract and needs
+  its own ADR;
+- a list left out for a texture the external texture registry does not know draws again only
+  with the next frame that damages its region: the registry keeps no owed bounds per slot to
+  damage when the texture registers (ADR-0463 §3), which needs the registry to learn the slot
+  that sampled the id;
+- the glyph slots a left-out list retained stay retained for the rest of the frame: the atlas
+  logs slots only while a chunk is captured for the recording cache, so the rewind cannot tell
+  the list's slots from the ones its siblings retained, and an atlas full at the limit evicts
+  them a frame later (ADR-0463 §1);
+- an `ImageFilter` layer reaches its passes through two conversions (`flatten_compose` in
+  `layers/dispatcher.rs`, then `push_image_filter` in `layers/dispatcher/state_stack.rs`) where
+  one would do, and a segment and a pooled texture of `painter/offscreen.rs` go back to the pool
+  on each exit by hand rather than through a guard: both are restructures inside accepted
+  decisions that wait for the move of `compositor.rs`, `offscreen.rs` and `image_filter.rs`
+  (ADR-0458);
+- a list or an effect inside a mesh surface's subtree is left out through the same scope as
+  anywhere else, but no test draws a fault inside a surface yet;
+- the frame's `frame telemetry` event names `chunks_left_out` but not `first_left_out`, so a
+  development capture shows how many lists a frame left out and not which region: the event
+  carries flat numbers, and the first one is a kind and a rectangle;
 - a clip mask is not reused across frames: each takes a layer-pool texture and is resolved again by the frame that draws under its clip, and no atlas packs them. The device domain's prepared-resource budget bounds them: a mask's bytes are admitted before it is made and held until the GPU has run the submission that drew it, and a mask over the budget fails the frame with `PreparedResourceLimit`;
 - no cap covers the engine's whole memory: `DrawItem` metadata is admitted by no budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;

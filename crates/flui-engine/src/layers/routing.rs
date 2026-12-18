@@ -290,6 +290,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
 /// (ADR-0306 §5). A layer that calls a `render_*` method itself passes a
 /// matrix it owns for the call alone; the scene walk flushes the transform at
 /// each node's enter and exit, which bounds that address to the node.
+///
+/// A list whose scope has faulted stops there: its recording is taken back
+/// whole when the scope finishes (ADR-0463 §1).
 #[inline]
 pub(crate) fn dispatch_commands<'a, I>(commands: I, dispatcher: &mut LayerDispatcher<'_>)
 where
@@ -297,6 +300,9 @@ where
 {
     dispatcher.save_state();
     for command in commands {
+        if dispatcher.painter().scope_faulted() {
+            break;
+        }
         dispatch_command(command, dispatcher);
     }
     dispatcher.restore_state();

@@ -85,6 +85,42 @@ impl core::ops::AddAssign for GpuWork {
     }
 }
 
+/// Why a display list, or an effect layer with the subtree under it, was left
+/// out of its frame (ADR-0463 §2): a fault of that list or that layer's own
+/// input, which costs it and not the rest of the scene.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LayerFault {
+    /// Geometry the engine refuses: a non-finite or unrepresentable value, an
+    /// invalid extent or radius, a transform that cannot be inverted.
+    Geometry,
+    /// An image filter the engine refuses or has no lowering for.
+    ImageFilter,
+    /// A backdrop filter the adapter cannot draw.
+    Backdrop,
+    /// An external texture that is not registered or cannot be sampled.
+    External,
+}
+
+/// The first region a frame left out ([`RasterCounters::first_left_out`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LeftOut {
+    /// What the region's list or layer met.
+    pub kind: LayerFault,
+    /// The whole device pixels left undrawn, cut to the surface; empty when
+    /// the region's extent is not known.
+    pub bounds: crate::geometry::Rect<i32>,
+}
+
+impl LeftOut {
+    /// A region of `bounds` left out for `kind`.
+    #[must_use]
+    pub const fn new(kind: LayerFault, bounds: crate::geometry::Rect<i32>) -> Self {
+        Self { kind, bounds }
+    }
+}
+
 /// The raster side's work and queue timing for one frame (ADR-0304 §9).
 ///
 /// Carried by settled frames into [`FrameSnapshot`](https://docs.rs/flui-scheduler),
@@ -103,8 +139,8 @@ pub struct RasterCounters {
     pub nodes_entered: u64,
     /// The reaches the walk's cull tested (`flui_layer::SubtreeCull`): one per
     /// attached slot asked about, and one per block of chunks and per chunk a
-    /// run of chunks was tested by, the chunk a run stopped at counted once;
-    /// `0` for a full frame and for a tree, which are walked whole.
+    /// run of chunks was tested by, the chunk a run stopped at counted once.
+    /// A full frame is culled by its surface and counts its tests too.
     pub cull_tests: u64,
     /// The chunks of a version whose commands the frame recorded into the
     /// painter's IR; `0` for a tree, whose pictures are layers, not chunks.
@@ -158,6 +194,11 @@ pub struct RasterCounters {
     pub raster_cpu_us: u64,
     /// What the frame's encoding asked of the GPU.
     pub gpu: GpuWork,
+    /// The display lists and effect layers the frame left out, each for a
+    /// fault of its own (ADR-0463 §4): the rest of the scene drew.
+    pub chunks_left_out: u64,
+    /// The first of [`Self::chunks_left_out`]; a sum keeps the earlier one.
+    pub first_left_out: Option<LeftOut>,
 }
 
 impl core::ops::AddAssign for RasterCounters {
@@ -189,5 +230,7 @@ impl core::ops::AddAssign for RasterCounters {
         self.inbox_wait_us = self.inbox_wait_us.saturating_add(rhs.inbox_wait_us);
         self.raster_cpu_us = self.raster_cpu_us.saturating_add(rhs.raster_cpu_us);
         self.gpu += rhs.gpu;
+        self.chunks_left_out = self.chunks_left_out.saturating_add(rhs.chunks_left_out);
+        self.first_left_out = self.first_left_out.or(rhs.first_left_out);
     }
 }

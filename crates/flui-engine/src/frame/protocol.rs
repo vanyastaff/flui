@@ -43,6 +43,7 @@ pub(crate) fn record_frame_content(
 ) -> Result<RasterCounters> {
     let recorded = record_passes(painter, scene, partial, reads, clear)?;
     painter.settle_recording_cache();
+    crate::layers::walk::report_left_out(&recorded);
     Ok(recorded)
 }
 

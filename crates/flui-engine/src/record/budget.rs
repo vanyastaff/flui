@@ -10,8 +10,26 @@ pub(crate) struct RecordingBudget {
     used_bytes: usize,
     used_elements: usize,
     error: Option<RecordError>,
+    /// Where a layer-local error goes while a chunk or an effect's entry
+    /// records (ADR-0463 §1): never into `error`, whose first failure every
+    /// later charge refuses, so a fault of one list leaves its siblings free
+    /// to record.
+    faults: FaultSlot,
     bytes: usize,
     elements: usize,
+}
+
+/// The fault slot of an open [`crate::painter::ChunkScope`], carried by
+/// every segment the scope's recording branches off, so a fault raised in a
+/// layer's segment or a sibling's reaches the scope that owns it.
+#[derive(Debug, Clone)]
+enum FaultSlot {
+    /// No scope is open: a layer-local error is the frame's.
+    Closed,
+    /// A scope is open and nothing of it has faulted.
+    Open,
+    /// The kind of the scope's first fault.
+    Held(flui_foundation::LayerFault),
 }
 
 impl RecordingBudget {
@@ -21,6 +39,7 @@ impl RecordingBudget {
             used_bytes: 0,
             used_elements: 0,
             error: None,
+            faults: FaultSlot::Closed,
             bytes,
             elements,
         }
@@ -48,18 +67,61 @@ impl RecordingBudget {
         self.error.is_some()
     }
 
+    /// Keeps `error` as the first failure of the frame, or, while a scope's
+    /// fault slot is open and `error` is a fault of the layer being recorded
+    /// ([`RecordError::scope`]), as the scope's first fault: the frame's
+    /// latch never sees it, not even until the scope closes.
     pub(crate) fn record_error(&mut self, error: RecordError) {
+        if let crate::record::fault::ErrorScope::Layer(kind) = error.scope() {
+            match self.faults {
+                FaultSlot::Open => {
+                    tracing::debug!(?error, "a recording scope left out for its own fault");
+                    self.faults = FaultSlot::Held(kind);
+                    return;
+                }
+                FaultSlot::Held(_) => return,
+                FaultSlot::Closed => {}
+            }
+        }
         if self.error.is_none() {
             self.error = Some(error);
         }
     }
 
+    /// Takes `child`'s first failure, and its scope's first fault, when this
+    /// budget holds neither: a layer's segment or a discarded sibling hands
+    /// both back to the segment it branched off.
     pub(crate) fn adopt_error_from(&mut self, child: &Self) {
         if self.error.is_none()
             && let Some(err) = &child.error
         {
             self.error = Some(err.clone());
         }
+        if let (FaultSlot::Open, FaultSlot::Held(fault)) = (&self.faults, &child.faults) {
+            self.faults = FaultSlot::Held(*fault);
+        }
+    }
+
+    /// Opens the fault slot a [`crate::painter::ChunkScope`] owns.
+    pub(crate) fn open_faults(&mut self) {
+        debug_assert!(
+            matches!(self.faults, FaultSlot::Closed),
+            "BUG: a chunk scope opened inside another"
+        );
+        self.faults = FaultSlot::Open;
+    }
+
+    /// Closes the fault slot and answers the kind of the first fault it held.
+    pub(crate) fn close_faults(&mut self) -> Option<flui_foundation::LayerFault> {
+        match std::mem::replace(&mut self.faults, FaultSlot::Closed) {
+            FaultSlot::Held(fault) => Some(fault),
+            FaultSlot::Closed | FaultSlot::Open => None,
+        }
+    }
+
+    /// Whether the open scope has faulted: its list records nothing more.
+    pub(crate) fn has_fault(&self) -> bool {
+        matches!(self.faults, FaultSlot::Held(_))
     }
 
     pub(crate) fn charge_elements(&mut self, elements: usize) -> bool {
@@ -153,6 +215,7 @@ impl RecordingBudget {
         self.used_bytes = retained_bytes;
         self.used_elements = 0;
         self.error = None;
+        self.faults = FaultSlot::Closed;
     }
 
     fn allocation_failed(&mut self) {

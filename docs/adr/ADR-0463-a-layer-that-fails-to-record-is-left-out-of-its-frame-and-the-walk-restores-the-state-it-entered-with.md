@@ -1,10 +1,9 @@
 # ADR-0463: A layer that fails to record is left out of its frame, and the walk restores the state it entered with
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
-  (its context row "the layer walk returns that error, so the frame is not drawn" is the rule this
-  record changes; the change that builds it rewrites the row),
+  (its context row on a non-finite rectangle states the rule this record changes),
   [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)
   (`layers` at row 9: kept),
   [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
@@ -52,74 +51,121 @@ sibling drawn after it.
 3. Validate where the value is produced (the painting crate refuses a non-finite command), and
    keep the engine as it is.
 4. Leave out a failing subtree by unwinding to a mark taken at any node that opens state.
-5. Leave out a failing chunk: record it against its `ChunkEntry` and rewind to it on a fault,
-   check an effect's input when the walk enters it, and keep every other error the frame's.
+5. Leave out a failing chunk: record it against an entry taken where it begins and rewind to it
+   on a fault, check an effect's input when the walk enters it, and keep every other error the
+   frame's.
 
 ## Decision
 
 Chosen option: 5, because a chunk is a leaf of the walk, so rewinding it owes no ancestor an
-exit, and its `ChunkEntry` already records every arena a chunk grows.
+exit, and the mark the recording cache already took at a chunk's entry covers every arena a
+chunk grows.
 
 ### §1. A chunk records inside a `ChunkScope`
 
-`Painter::begin_chunk` returns a `#[must_use]` `ChunkScope` for every chunk it records, cached
-or not, holding its `ChunkEntry` and the glyph slots logged since; `ChunkScope::finish(self,
-painter, outcome)` is its only exit. The scope owns the chunk's faults: while it is open, a
-layer-local error goes into its fault slot, never into the segment's `record_error` or the
-budget's, so nothing of it outlives the chunk.
+Every display list the walk records, a scene's chunk or a layer tree's picture, and every effect
+layer's entry, records inside a `#[must_use]` `ChunkScope` (`painter/chunk_scope.rs`):
+`FramePainter::begin_chunk` answers `ChunkStart::Replayed` for a chunk spliced from the
+recording cache and `ChunkStart::Record(ChunkScope)` for every other, kept for the cache or not;
+`begin_list` opens a picture's scope and `begin_effect_entry` an effect's.
+`ChunkScope::finish(self, painter, origin) -> Option<LayerFault>` is its only exit; a scope a
+panic dropped is cleared when the next frame begins (`FramePainter::reset_frame_state`).
 
-On a fault, `finish` rewinds to the entry: it closes the compositor layers the list opened
-(their segments and pooled targets go back to the pool), truncates the draw order to the entry's
-length (if the list sealed the open segment, which a full clip table or a shader fill does, the
-segment the entry marked is taken back from the draw order as the open one), truncates every
-arena and tail of that segment to its `SegmentMark` (a
-`SegmentMark::rewind` beside the capture's slicing), restores the painter's save depth and
-clip, gives back the budget's charges for what it truncated, and releases the glyph slots the
-chunk retained. Clip-table entries the chunk added stay unreferenced and go with the frame.
+The scope's entry holds what a recording can grow: the open segment's `SegmentMark` and its
+address, the draw order's length, the compositor's depth and the layers it suppressed past the
+nesting limit, the state stack's `StateMark` (both stacks' depths, the transform, scissor, SDF
+clip and clip chain), and the depth of the walk's scopes (§5).
 
-Without a fault, `finish` restores the save depth and the compositor depth to the entry's in
-the same way, so a list left unbalanced by its producer is closed where it ends, as Skia
-restores to its save count around a picture's playback; a debug build also reports the
-imbalance.
+The scope owns its faults. `RecordingBudget` carries a fault slot (`FaultSlot`) that the scope
+opens and closes; while it is open, `record_error` puts a layer-local error (§2) in the slot and
+never in the budget's latch, whose first failure refuses every later charge, so nothing of the
+fault outlives the scope. The slot travels with the budget into every segment the recording
+branches off (a layer's, a seal's successor) and comes back through `adopt_error_from` when a
+layer closes. A list whose scope holds a fault records nothing more: `dispatch_commands` stops
+at the fault.
+
+On a fault, `finish` rewinds to the entry: the compositor layers the scope opened are taken off
+without compositing (`LayerCompositor::abandon_top`), each giving back the parent segment and
+draw order it saved, the suppressed count goes back, the draw order is truncated to the entry's
+length (when a seal moved the entry's segment into the draw order, which a full clip table or a
+shader fill does, that segment is taken back as the open one), every arena and tail of the open
+segment is truncated to its mark (`DrawSegment::rewind` beside the capture's slicing), which
+gives back the budget's charges for what it truncated, and the state stack and the walk's
+scopes are reinstalled as they were. Clip-table entries the list added stay unreferenced and go
+with the frame; the glyph slots it retained stay retained for the frame
+([gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).
+
+A list may not close what was open where it began: its scope holds a floor on the state stack
+(`GpuStateStack::hold_floor`) and on the compositor (`LayerFloor`), below which `restore` and
+`restore_layer` warn and do nothing. Without a fault, `finish` closes what the list left open,
+innermost layer first, and reinstalls the entry's state, so a list left unbalanced by its
+producer is closed where it ends, as Skia restores to its save count around a picture's
+playback; a debug build also warns of the imbalance. An effect's entry keeps what it opened for
+its subtree, which the walk's `exit` closes.
 
 ### §2. What a chunk may leave out, and what stays the frame's
 
-The layer-local faults are `Geometry` other than `PathCommandLimit`, `ImageFilter`, `Backdrop`
-and `External`, raised while the chunk's list is dispatched. Every `Limit`, `PathCommandLimit`,
-an error raised when an effect layer closes, and a panic stay the frame's errors, as today: a
-limit is shared and the chunk that meets it is not the one that filled it, a closing error
-belongs to a node whose children are already recorded, and after an unwind the painter's state
-is not known.
+One total match without a `_` arm (`record::fault::error_scope` over `crate::Error`,
+`RecordError::scope` over a recording error) splits every error into a layer-local fault of one
+of four `LayerFault` kinds or the frame's:
 
-An effect layer whose own input is refused (a non-finite transform or offset, a blur sigma or a
-filter matrix out of range, a backdrop the adapter cannot draw, an unknown `ColorFilter`
-variant) is refused when the walk enters it: `enter` answers `Step::SkipSubtree` before pushing
-anything, so no `exit` runs, and the layer counts as left out with its kind.
+- `Geometry`: every `GeometryError` but `PathCommandLimit`;
+- `External`: every `ExternalTextureError` but `GenerationExhausted`;
+- `Backdrop`: `UnsupportedBackdropFilter`;
+- `ImageFilter`: `UnsupportedImageFilter`.
+
+Every `Limit`, `PathCommandLimit`, `GenerationExhausted`, `PreparedResourceLimit`,
+`UnsupportedMaskShader` (a mask shader the engine has no lowering for is a gap of the engine,
+not of the layer's values), every device and surface error, an error raised when an effect
+layer closes, and a panic stay the frame's errors: a limit is shared and the list that meets it
+is not the one that filled it, a closing error belongs to a node whose children are already
+recorded, and after an unwind the painter's state is not known.
+
+An effect layer whose own input is refused (a non-finite transform or offset, a filter parameter
+out of range, a backdrop the adapter cannot draw, a `ColorFilter` variant the engine has no
+lowering for) is refused where the walk enters it: its entry scope takes back whatever the
+entry began, `enter` answers `Step::SkipSubtree`, so no `exit` runs, and the layer counts as
+left out with its kind.
 
 ### §3. Drawing it again
 
 A chunk left out is never cached. Its bounds go to the slot's `DamageTracker` as owed damage
 (ADR-0460 §3) only when its cause can clear without a change of the scene: an `External` fault
 for an unregistered texture is owed when the external texture registry registers that id, and
-the registry keeps those owed bounds per slot, replaced each frame the slot records. A fault of
-the content itself (`Geometry`, `ImageFilter`, `Backdrop`) is not owed: re-recording the same
-content fails the same way, and the node's next change damages its region as any change does.
+the registry keeps those owed bounds per slot, replaced each frame the slot records. The
+registry does not keep them yet ([gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)):
+until it does, a list left out for an unregistered texture draws again with the next frame that
+damages its region. A fault of the content itself (`Geometry`, `ImageFilter`, `Backdrop`) is not
+owed: re-recording the same content fails the same way, and the node's next change damages its
+region as any change does.
 
 ### §4. Report
 
-`RasterCounters::chunks_left_out` counts the chunks and effect layers left out in the frame, and
-the frame keeps the first one's `LeftOut { kind: LayerFault, bounds }`, `LayerFault` a
-`flui-foundation` enum of the four layer-local kinds and `bounds` the device rectangle left
-undrawn. A `tracing` warning carries the count and the first fault once per frame that has any;
-no state is kept across frames for it.
+`RasterCounters::chunks_left_out` counts the lists and effect layers left out in the frame, and
+`RasterCounters::first_left_out` keeps the first one's `LeftOut { kind: LayerFault, bounds }`,
+`LayerFault` a `flui-foundation` enum of the four layer-local kinds and `bounds` the whole device
+pixels left undrawn: the list's bounds, or the effect's own where it has them (a backdrop's, a
+mask's), mapped by the transform in force and cut by the scissor in force or the surface; the
+scissor alone for an effect without bounds of its own. Summing two frames' counters keeps the
+earlier first. A `tracing` warning carries the count and the first one once per frame that has
+any (`layers::walk::report_left_out`); no state is kept across frames for it.
 
 ### §5. One stack of open scopes
 
-`LayerDispatcher` keeps one stack of the scopes the walk opened, in place of `clip_frames`,
-`transform_scopes` and `followers`. Its storage lives in the painter, keeps its capacity across
-frames and is cleared when a frame begins, so a frame that failed or unwound leaves nothing for
-the next. A pop without a push is an engine bug: it is reported with `debug_assert!` and ignored
-in release, never a restore of another scope's save.
+The walk's open scopes are one stack of `WalkScope` (a clip's `ClipFrame`, a transform's
+`TransformScope`, a follower's resolved transform with its `EntryAddress`), in place of the
+dispatcher's `clip_frames` and `transform_scopes` and the recorder's `followers`. Its storage
+lives in the painter (`FramePainter::walk_scopes`), keeps its capacity across frames and is
+cleared when a frame begins, so a frame that failed or unwound leaves nothing for the next; a
+rewind truncates it to the scope's entry. Each pop names the scope it closes
+(`FramePainter::close_walk_scope`); a pop without its push is an engine bug that panics with
+`BUG:` in a debug build and is warned of and ignored in release, never a restore of another
+scope's save.
+
+### §6. A full frame is culled by its surface
+
+A full frame walks with the surface as its cull, as a partial frame walks with its damage: a
+slot or a chunk nothing of which lands on the surface, under the clips above it, is not entered.
 
 ### Consequences
 
@@ -130,34 +176,48 @@ in release, never a restore of another scope's save.
 - Bad, because a frame can show a scene with a region missing; an application that does not read
   the report sees a hole instead of a blank window.
 - Bad, because a content fault stays missing until its node changes.
-- Neutral, because a chunk already takes its entry when the cache captures it; the scope extends
-  that to chunks the cache does not keep.
-
-The change that builds this record rewrites ADR-0306's context row, `ARCHITECTURE.md:147` ("The
-scopes assume a balanced list"), and the first line of `docs/gaps.md`'s "The engine's limits its
-code does not lift yet", to say that a panic in one layer's paint still fails the whole frame
-and why; it moves the expectations of `tests/layer_effect.rs` that pin a frame failure for a
-layer-local fault (lines 473-481, 640-670, 790) to the left-out outcome, and keeps those that
-pin a `Limit`.
+- Neutral, because a chunk already took its entry when the cache captured it; the scope extends
+  that to every list and every effect's entry.
+- Neutral, because a row a scroll brings under a clip records on the draws that admit it to the
+  recording cache: a full frame no longer records what the surface or a clip hides whole
+  (`scroll_one_row_under_fixed_clip`).
 
 ### Confirmation
 
-- A test per layer-local kind through `HeadlessRenderer`: a chunk faulting after it drew a rect,
-  a circle and glyphs, followed by a sibling; the sibling draws at its own position, nothing of
-  the faulting chunk is drawn, the frame presents, `chunks_left_out` is 1.
-- The same with the fault after the chunk's list opened a `SaveLayer`, and inside a mesh
-  surface: the sibling draws into its parent's target.
-- A test with a display list built through `flui_painting::Canvas` that leaves one `Save` and one
-  `SaveLayer` open (a release build of the test, where `finish` only warns): the next sibling
-  draws untransformed and into the parent layer.
-- An effect layer with a non-finite transform: its subtree is not entered, its parent draws, no
-  `exit` runs for it.
-- `Limit` at 65 nested layers, a closing error and a panic still fail the frame
-  (`competing_effect_errors_and_limits_recover` keeps passing).
-- An external texture registered one frame after a chunk sampled it: the next frame redraws the
-  chunk's bounds; a geometry fault causes no further frame.
-- A pop without a push leaves the painter's save depth unchanged in a release build.
-- `rg` finds no `clip_frames`, `transform_scopes` or `followers` stack beside the dispatcher's.
+- One total match classifies every error
+  (`every_error_variant_is_classified_as_chunk_or_frame_by_one_total_match`).
+- A list faulting after it drew a rect, a circle and glyphs, for each kind a list can raise,
+  through a scene's chunks and a layer tree's pictures: nothing of it is drawn, the sibling draws
+  at its own position, the frame presents, `chunks_left_out` is 1 and `first_left_out` names the
+  kind and the device pixels (`a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`,
+  `a_picture_layer_that_faults_is_left_out`); the refused gradients and textures of
+  `layer_effects_capture_as_specified` leave their lists out with the same outcome.
+- The fault never reaches the latch, the charges go back and the next sibling charges
+  (`a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`); a fault after a
+  `SaveLayer` or after a seal takes the layer or the segment back
+  (`a_fault_after_a_save_layer_takes_the_layer_back`,
+  `a_fault_after_a_seal_takes_the_marked_segment_back`).
+- An unbalanced list is closed by its scope (`an_unbalanced_list_is_closed_by_its_scope`), and
+  one built through `flui_painting::Canvas` in a build without debug assertions, where `finish`
+  only warns, leaves the next sibling untransformed and in the parent's target
+  (`an_unbalanced_list_closes_where_it_ends_in_a_release_build`).
+- An effect whose input is refused, a non-finite transform, a negative blur sigma or a backdrop
+  the adapter cannot draw, is not entered and is counted with its kind
+  (`an_effect_whose_input_is_refused_is_not_entered`,
+  `quarter_turn_backdrops_match_baked_axes`); a `ColorFilter` variant without a lowering is an
+  `ImageFilter` fault of its entry
+  (`an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`).
+- `Limit` at 65 nested layers, a mask shader without a lowering and a closing error still fail
+  the frame (`competing_effect_errors_and_limits_recover` in `layer_effects_capture_as_specified`).
+- A panic inside a list's scope or at the frame's warning fails that frame alone, two keep the
+  first, and the next frame draws (`a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`,
+  `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
+  `two_panics_in_a_walk_keep_the_first`).
+- A pop without a push leaves the painter's save depth unchanged in a release build
+  (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).
+- A full frame does not enter a list outside the window
+  (`a_full_frame_does_not_enter_a_node_outside_the_window`).
+- `rg` finds no `clip_frames`, `transform_scopes` or `followers` field in `crates/flui-engine`.
 
 ## Pros and cons of the options
 
@@ -195,6 +255,7 @@ pin a `Limit`.
 
 - Flutter asserts on a non-finite transform in debug and has no per-layer recovery in its layer
   tree's paint; Skia restores to the saved count around `drawPicture` (both from knowledge).
-- The other findings of the audit of `layers/` are fixes inside accepted decisions, task T34 of
-  engine-capabilities. An opacity of zero keeps its walk: the follower resolver sums the
-  translations the walk pushes (`layers/dispatcher/layer_scope.rs:50-66`).
+- The other findings of the audit of `layers/` are fixes inside accepted decisions; the ones not
+  made yet are in [gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet). An opacity of
+  zero keeps its walk: the follower resolver sums the translations the walk pushes
+  (`layers/dispatcher/layer_scope.rs`).
