@@ -2109,6 +2109,8 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
 
     fn set_frame_latency(&mut self, _: SlotId, _: flui_engine::FrameLatency) {}
 
+    fn set_swap_mode(&mut self, _: SlotId, _: flui_engine::SwapMode) {}
+
     fn apply_textures(
         &mut self,
         _: SlotId,

@@ -357,7 +357,7 @@ impl GpuContext {
             &self.gpu(),
             surface,
             (config.surface_color, config.display_color),
-            config.frame_latency,
+            (config.frame_latency, config.swap_mode),
             config.may_show_material,
         )?;
         window.set_shown(config.visibility.is_shown());
@@ -1134,6 +1134,19 @@ impl RasterBackend for GpuContext {
         }
     }
 
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::present::SwapMode) {
+        if let Some((window, gpu)) = self.window_slot(slot) {
+            window.set_swap_mode(&gpu, mode);
+        }
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<flui_foundation::present::PresentGrant> {
+        match &self.slots.get(slot)?.target {
+            ContextSlot::Window(window) => window.present_grant(),
+            ContextSlot::Offscreen(_) => None,
+        }
+    }
+
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
         let shown = visibility.is_shown();
         if let Some(record) = self.slots.get_mut(slot) {
@@ -1327,6 +1340,8 @@ mod refusal_tests;
 mod sequence_tests;
 #[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod swap_mode_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]

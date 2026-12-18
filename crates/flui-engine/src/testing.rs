@@ -176,6 +176,8 @@ pub enum SlotCall {
     DisplayColor(SlotId, DisplayColor),
     /// `set_frame_latency`.
     FrameLatency(SlotId, FrameLatency),
+    /// `set_swap_mode`.
+    SwapMode(SlotId, flui_foundation::present::SwapMode),
     /// `apply_textures`; [`ScriptedSlots::textures`] holds what it applied.
     Textures(SlotId),
     /// `render`, with the damage it was asked to repaint.
@@ -266,6 +268,10 @@ struct Script {
     lose_device_panics: bool,
     /// Whether the next `take_unwound_fault` panics.
     take_unwound_fault_panics: bool,
+    /// The configuration each attach was given, oldest first.
+    attach_configs: Vec<(SlotId, SlotConfig)>,
+    /// What `present_grant` answers for every slot.
+    present_grant: Option<flui_foundation::present::PresentGrant>,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -560,6 +566,18 @@ impl ScriptedSlots {
         self.script.lock().rebuild_refusals.push((slot, error));
     }
 
+    /// The configuration each attach so far was given, oldest first.
+    #[must_use]
+    pub fn attach_configs(&self) -> Vec<(SlotId, SlotConfig)> {
+        self.script.lock().attach_configs.clone()
+    }
+
+    /// Answer `grant` to every `present_grant` from now on, as a window
+    /// slot's surface configured in its mode would.
+    pub fn answer_present_grant(&self, grant: Option<flui_foundation::present::PresentGrant>) {
+        self.script.lock().present_grant = grant;
+    }
+
     /// Every call so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<SlotCall> {
@@ -615,6 +633,7 @@ impl ScriptedSlots {
             SlotCall::Release(_)
             | SlotCall::DisplayColor(..)
             | SlotCall::FrameLatency(..)
+            | SlotCall::SwapMode(..)
             | SlotCall::NotPresented(_) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
@@ -636,7 +655,8 @@ impl ScriptedSlots {
 }
 
 impl RasterBackend for ScriptedSlots {
-    fn attach(&mut self, slot: SlotId, target: SlotTarget, _config: SlotConfig) -> Result<()> {
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
+        self.script.lock().attach_configs.push((slot, config));
         let attached = match target {
             SlotTarget::Window(_) => AttachedTarget::Window,
             SlotTarget::Offscreen { size, format } => AttachedTarget::Offscreen(size, format),
@@ -668,6 +688,14 @@ impl RasterBackend for ScriptedSlots {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         let _none = self.answer(SlotCall::FrameLatency(slot, latency));
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::present::SwapMode) {
+        let _none = self.answer(SlotCall::SwapMode(slot, mode));
+    }
+
+    fn present_grant(&self, _slot: SlotId) -> Option<flui_foundation::present::PresentGrant> {
+        self.script.lock().present_grant
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {

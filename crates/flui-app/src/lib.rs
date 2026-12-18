@@ -112,7 +112,7 @@ pub use app::{
     RootRenderElement, RootRenderView, UnsupportedSystem, run_app,
 };
 pub use flui_engine::{
-    FrameLatency, GpuBackend,
+    FrameLatency, GpuBackend, PresentGrant, PresentedMode, SwapMode,
     device::{AdapterKind, BackendFailure, BackendRefusal, DeviceReport, LimitReduction},
 };
 // The recording hook (ADR-0215 §1): `AppConfig::input_tap` installs a tap

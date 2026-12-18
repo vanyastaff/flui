@@ -17,6 +17,9 @@
 - **Supersedes:** [ADR-0254](ADR-0254-window-contract.md) §5's clause that the window's surface
   keeps ADR-0063's `WindowTarget` bound: it takes the surface target, which says who paces the
   surface.
+- **Superseded-by:** [ADR-0462](ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md)
+  §1 for the rule that a surface the display paces presents in `Fifo`: it presents in the mode the
+  application's swap mode resolves to. The rule for a surface its compositor paces stands.
 - **Related:** [ADR-0254](ADR-0254-window-contract.md) §5 (`SurfaceTarget::pre_present_notify`
   arms the frame callback), [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §5 (the window's slot configures its surface), [ADR-0243](ADR-0243-one-testing-kit-per-layer.md)
@@ -120,7 +123,7 @@ pub(crate) fn present_mode(pacing: FramePacing, offered: &[wgpu::PresentMode]) -
 - Bad, because a Wayland swapchain holds one image more under `Mailbox` than under `Fifo`.
 - Bad, because the GL fallback (ADR-0244 §1) is not covered: wgpu's GL backend offers only
   `Fifo` on Linux and sets no swap interval, so a hidden window drawn there may still wait in
-  `eglSwapBuffers` ([gaps](../gaps.md#no-present-mode-queue-depth-vrr-or-tearing-control)).
+  `eglSwapBuffers` ([gaps](../gaps.md#present-mode-and-tearing-control-has-run-on-no-device)).
 - Neutral, because `Immediate` is used only on a driver without `Mailbox`; a compositor still takes
   the committed buffer whole, so it does not tear on a composited desktop.
 

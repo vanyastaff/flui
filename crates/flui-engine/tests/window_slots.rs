@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    Error, FrameLatency, PendingSurface, RasterExecutor, RasterSender, SurfaceFactory,
+    Error, FrameLatency, PendingSurface, RasterExecutor, RasterSender, SurfaceFactory, SwapMode,
     device::DeviceHealth,
     executor::{
         FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
@@ -240,9 +240,12 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     );
 }
 
-/// The display colour and the latency coalesce in the slot's inbox: the
-/// backend sees each kind's latest value once, before the frame of the same
-/// turn, and a colour change repaints the frame in full.
+/// The display colour, the latency and the swap mode coalesce in the slot's
+/// inbox: the backend sees each kind's latest value once, before the frame of
+/// the same turn, and a colour change repaints the frame in full.
+///
+/// Red-check: drop the swap mode from the executor's turn and the backend is
+/// never asked for `Newest`.
 #[test]
 fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     let mut rig = rig();
@@ -255,8 +258,10 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     for change in [
         SlotChange::DisplayColor(first),
         SlotChange::FrameLatency(FrameLatency::Low),
+        SlotChange::SwapMode(SwapMode::Tearing),
         SlotChange::DisplayColor(latest),
         SlotChange::FrameLatency(FrameLatency::Balanced),
+        SlotChange::SwapMode(SwapMode::Newest),
     ] {
         assert_eq!(
             rig.send(RasterCommand::Configure { slot, change }),
@@ -271,6 +276,7 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
         rig.backend.calls()[before..],
         [
             SlotCall::FrameLatency(slot, FrameLatency::Balanced),
+            SlotCall::SwapMode(slot, SwapMode::Newest),
             SlotCall::DisplayColor(slot, latest),
             SlotCall::Render(slot, DamageRegion::Full(FullReason::SurfaceChanged)),
         ]
@@ -410,6 +416,14 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         self.inner.set_frame_latency(slot, latency);
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_engine::SwapMode) {
+        self.inner.set_swap_mode(slot, mode);
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<flui_engine::PresentGrant> {
+        self.inner.present_grant(slot)
     }
 
     fn apply_textures(

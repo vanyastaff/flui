@@ -79,7 +79,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Concern | Files | What lives there |
 |---|---|---|
 | Entry points | `gpu_context.rs`, `gpu_context/`, `device/adapter.rs`, `device/probe.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1) and its `SlotTable`; `SurfaceFactory`, the owner thread's `!Send` maker of `PendingSurface`s; `WindowSlot`, a window's surface, configuration and frame protocol; `OffscreenSlot`, a read-back texture and its frame protocol; the acquire and present path behind the `SurfaceAcquireBackend` seam; adapter and device negotiation (`GpuCapabilities`); `HeadlessRenderer`, a context with offscreen slots that rasterises a scene to bytes |
-| Window ownership | `surface/target.rs`, `surface/lease.rs`, `surface/pacing.rs` | The owned `'static` handle source a surface is created over; the lease that drops the surface before its target; the present mode a pacing picks |
+| Window ownership | `surface/target.rs`, `surface/lease.rs`, `surface/pacing.rs` | The owned `'static` handle source a surface is created over; the lease that drops the surface before its target; the present mode a swap mode and a pacing pick |
 | Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§8): slot ids, closed commands, per-slot inboxes and settlements, the inline step and the raster thread (`ExecutorHandle`), `RasterBackend`, `PresentOutcome`, `RasterCounters`, the device request a worker answers |
 | Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/routing.rs`, `layers/offscreen.rs`, `layers/compositor.rs`, `layers/image_filter.rs` | Iterative traversal; per-variant lowering of `Layer`; `DrawCommand` routing to the painter; offscreen layers and their composite |
 | Recording | `painter.rs`, `painter/`, `record/` | `FramePainter`, `DrawBatcher` (`record/batches/`), the Command IR (`record/command_ir.rs`), the state stack and `Ctm`, clip chains, the recording cache, the path cache and tessellator |
@@ -1182,10 +1182,17 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   and `SurfaceLease` drops the surface before the target (`surface_factory_rejects_borrowed_window`,
   `drop_order_is_surface_before_target`). The factory refuses a target on another display before
   wgpu sees it. A slot attaches unconfigured and its first size configures it.
-- **Pacing picks the present mode** (`surface::pacing::present_mode`,
+- **The swap mode and the pacing pick the present mode** (`surface::pacing::SwapChoice`,
+  [ADR-0462](../../docs/adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md),
   [ADR-0356](../../docs/adr/ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)):
-  `Fifo` where the display paces, `Mailbox` or else `Immediate` where the compositor does, read
-  once from `SurfaceTarget::frame_pacing`.
+  where the display paces, the first mode of the application's `SwapMode` row the surface offers
+  (`Paced` is `Fifo`, `Adaptive` `FifoRelaxed`, `Newest` `Mailbox`, `Tearing` `Immediate`, each
+  else down to `Fifo`); where the compositor does, `Mailbox` or else `Immediate` whatever was
+  asked. Who paces is read once from `SurfaceTarget::frame_pacing`. The slot owns the choice: a
+  configure or a present the surface refuses in a mode other than `Fifo`, inside a validation
+  error scope, drops that mode for the slot's life, and every configuration after (a resize, a
+  latency change, a restore, a rebuilt device) resolves without it. Neither refusal is a frame
+  fault. Each presented frame's `FrameOutcome::presented` names the grant.
 - **Acquisition escalates.** `Outdated`, `Lost` and `Validation` reconfigure and ask once more,
   and the second answer is the frame's. `surface::present::acquire_surface_texture_with` decides
   what that answer is: a texture with what its surface is owed once it is presented

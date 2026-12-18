@@ -183,8 +183,7 @@ where
             textures,
             gpu_loss,
             owner_wake: wake,
-            frame_latency: config.frame_latency,
-            surface_color: config.surface_color,
+            surface_request: super::raster_host::slot_lifecycle::SurfaceRequest::of(config),
         }))?;
 
         tracing::info!("Web platform initialized with callbacks");
@@ -253,10 +252,10 @@ pub(super) struct WebFrameDriver {
     /// Wakes the owner: the next turn draws on a rebuilt context without
     /// waiting for a frame.
     owner_wake: std::sync::Arc<dyn Fn() + Send + Sync>,
-    /// The swapchain latency the canvas's slot is given.
-    frame_latency: flui_engine::FrameLatency,
-    /// The colour capability the window asked of its surface.
-    surface_color: flui_engine::SurfaceColor,
+    /// What the application asked of the canvas's surface: its colour, its
+    /// swapchain latency and its swap mode, kept for the attach once the
+    /// device arrives.
+    surface_request: super::raster_host::slot_lifecycle::SurfaceRequest,
 }
 
 impl WebFrameDriver {
@@ -460,7 +459,7 @@ impl WebFrameDriver {
         let address = self.raster.address;
         let window = std::rc::Rc::clone(&self.window);
         let textures = self.textures.clone();
-        let (frame_latency, surface_color) = (self.frame_latency, self.surface_color);
+        let surface_request = self.surface_request;
         let wake = Arc::clone(&self.owner_wake);
         wasm_bindgen_futures::spawn_local(async move {
             if !authority.is_live() {
@@ -504,7 +503,7 @@ impl WebFrameDriver {
             let display = super::host::display_color_of(window.as_ref());
             let config = super::raster_host::slot_lifecycle::slot_config(
                 window.as_ref(),
-                (surface_color, frame_latency),
+                surface_request,
                 display,
             );
             let attached = host

@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use flui_foundation::FrameStamp;
+use flui_foundation::present::{PresentGrant, SwapMode};
 use flui_layer::{DamageRegion, Scene};
 use flui_platform::{DisplayColor, FramePacing, SurfaceTarget};
 
@@ -26,7 +27,7 @@ use crate::{
     surface::color::{ColorRequest, OutputEncoding, ResolvedSurfaceColor, SurfaceColor},
     surface::factory::PendingSurface,
     surface::lease::SurfaceLease,
-    surface::pacing::FrameLatency,
+    surface::pacing::{FrameLatency, SwapChoice},
     surface::present::{
         Acquired, SuboptimalEpisode, SurfaceAcquireBackend, SurfaceAcquireOutcome, SwapchainFrame,
         acquire_surface_texture_with,
@@ -49,6 +50,16 @@ struct Configured {
     /// this configuration's: one derived again from the surface's
     /// capabilities starts unanswered, and a released surface leaves none.
     suboptimal: SuboptimalEpisode,
+    /// Who paces the surface and the present modes it offers, which the
+    /// slot's mode is resolved against again when a mode is refused or the
+    /// application asks for another.
+    modes: ModeOffer,
+}
+
+/// What a configured surface offers a present mode from.
+struct ModeOffer {
+    pacing: FramePacing,
+    offered: Vec<wgpu::PresentMode>,
 }
 
 impl Configured {
@@ -101,6 +112,10 @@ pub(crate) struct WindowSlot {
     configured: Option<Configured>,
     color: ColorRequest,
     latency: FrameLatency,
+    /// The present mode the application asks for and the modes the slot's
+    /// surfaces refused (ADR-0462 §1): the slot's, so a resize, a latency
+    /// change, a release and a rebuilt device keep both.
+    swap: SwapChoice,
     frame: FrameProtocol,
     shown: bool,
     /// Whether the window can draw a material, given at attach: its surface
@@ -141,7 +156,7 @@ impl WindowSlot {
         gpu: &SlotDevice<'_>,
         surface: PendingSurface,
         (color, display): (SurfaceColor, Option<DisplayColor>),
-        latency: FrameLatency,
+        (latency, swap_mode): (FrameLatency, SwapMode),
         may_show_material: bool,
     ) -> Result<Self> {
         let PendingSurface { lease, target } = surface;
@@ -156,6 +171,7 @@ impl WindowSlot {
                 display,
             },
             latency,
+            swap: SwapChoice::new(swap_mode),
             frame: FrameProtocol::new(),
             shown: true,
             may_show_material,
@@ -223,9 +239,14 @@ impl WindowSlot {
                 color,
                 supports_copy_src: false,
                 suboptimal: SuboptimalEpisode::default(),
+                modes: ModeOffer {
+                    pacing: FramePacing::Display,
+                    offered: vec![wgpu::PresentMode::Fifo],
+                },
             }),
             color: color.request(),
             latency: FrameLatency::default(),
+            swap: SwapChoice::default(),
             frame: FrameProtocol::new(),
             shown: true,
             may_show_material: false,
@@ -284,7 +305,13 @@ impl WindowSlot {
                 !std::mem::take(&mut self.panic_in_next_configure),
                 "injected panic in a surface configure"
             );
-            surface.configure(gpu.device, &config);
+            configure_falling(
+                surface,
+                gpu.device,
+                &mut config,
+                &mut self.swap,
+                &configured.modes,
+            );
         }
         // Committed once the surface took it: a configure that unwinds
         // leaves the slot at its old size, so the retry configures again.
@@ -459,7 +486,13 @@ impl WindowSlot {
         let mut config = configured.config.clone();
         config.desired_maximum_frame_latency = latency.frames();
         if let Some(surface) = self.lease.surface() {
-            surface.configure(gpu.device, &config);
+            configure_falling(
+                surface,
+                gpu.device,
+                &mut config,
+                &mut self.swap,
+                &configured.modes,
+            );
         }
         // Committed once the surface took it, as a resize is. A reconfigured
         // swapchain may hold none of the pixels shown, so the next frame
@@ -469,6 +502,52 @@ impl WindowSlot {
             configured.config = config;
         }
         self.frame.surface_changed();
+    }
+
+    /// Ask for `mode` from now on (ADR-0462 §1). The request is the slot's
+    /// whatever it resolves to, so the grant of the next frame names it; a
+    /// configured surface is configured again only when the mode resolves to
+    /// another present mode than the one it holds.
+    pub(crate) fn set_swap_mode(&mut self, gpu: &SlotDevice<'_>, mode: SwapMode) {
+        self.swap.set_requested(mode);
+        let Some(configured) = self.configured.as_ref() else {
+            return;
+        };
+        let resolved = self
+            .swap
+            .resolve(configured.modes.pacing, &configured.modes.offered);
+        if resolved == configured.config.present_mode {
+            return;
+        }
+        let mut config = configured.config.clone();
+        config.present_mode = resolved;
+        if let Some(surface) = self.lease.surface() {
+            configure_falling(
+                surface,
+                gpu.device,
+                &mut config,
+                &mut self.swap,
+                &configured.modes,
+            );
+        }
+        // Committed once the surface took it, as a resize is, and the next
+        // frame repaints in full.
+        if let Some(configured) = self.configured.as_mut() {
+            configured.config = config;
+        }
+        self.frame.surface_changed();
+    }
+
+    /// What the slot's frames present with now: the mode asked for and the
+    /// mode the held surface is configured with (ADR-0462 §3); `None` while the
+    /// slot holds no configured surface.
+    pub(crate) fn present_grant(&self) -> Option<PresentGrant> {
+        self.lease.surface()?;
+        let configured = self.configured.as_ref()?;
+        Some(
+            self.swap
+                .grant(configured.config.present_mode, configured.modes.pacing),
+        )
     }
 
     /// What the window's surfaces are made over, which the slot tells of its
@@ -570,7 +649,9 @@ impl WindowSlot {
         let acquired = acquire_surface_texture_with(
             &mut Acquire {
                 surface,
-                config: &configured.config,
+                config: &mut configured.config,
+                swap: &mut self.swap,
+                modes: &configured.modes,
                 frame: &mut self.frame,
                 gpu,
                 #[cfg(all(test, feature = "testing"))]
@@ -643,7 +724,43 @@ impl WindowSlot {
         );
         #[cfg(all(test, feature = "testing"))]
         self.presented_damage.push(damage);
-        output.present(gpu.queue, &damage);
+        let mode = configured.config.present_mode;
+        let refused = if mode == wgpu::PresentMode::Fifo {
+            output.present(gpu.queue, &damage);
+            false
+        } else {
+            // As a configure is: a present refused in a mode other than
+            // `Fifo` is the mode's, never the frame's fault (ADR-0462 §1).
+            let refused = refused_in_scope(gpu.device, || output.present(gpu.queue, &damage));
+            #[cfg(all(test, feature = "testing"))]
+            let refused = self
+                .swap
+                .scripted_refusal(mode, crate::surface::pacing::Step::Present)
+                .unwrap_or(refused);
+            refused
+        };
+        if refused {
+            // Nothing was shown: the damage stays owed, the slot falls to the
+            // next mode of its row, and the same scene presents again in it.
+            // Each refusal drops a mode and a `Fifo` present is never
+            // refused here, so this ends.
+            drop(owed);
+            fall(
+                &mut self.swap,
+                &configured.modes,
+                &mut configured.config,
+                "present",
+            );
+            configure_falling(
+                surface,
+                gpu.device,
+                &mut configured.config,
+                &mut self.swap,
+                &configured.modes,
+            );
+            self.frame.surface_changed();
+            return self.present(gpu, painter, offscreen, scene, frame, None);
+        }
         tracing::trace!(
             target: "flui.gpu",
             event = "present_submitted",
@@ -656,7 +773,9 @@ impl WindowSlot {
         // pass is the same frame's: its counters add to this one's.
         let configured_again = after_present.settle(&mut Acquire {
             surface,
-            config: &configured.config,
+            config: &mut configured.config,
+            swap: &mut self.swap,
+            modes: &configured.modes,
             frame: &mut self.frame,
             gpu,
             #[cfg(all(test, feature = "testing"))]
@@ -728,9 +847,14 @@ impl WindowSlot {
         if width > max || height > max {
             return Err(Error::InvalidTargetSize { width, height });
         }
-        let (config, supports_copy_src, color) = derive_surface_config(
-            &self.offer(surface, gpu.adapter),
-            self.lease.pacing(),
+        let offer = self.offer(surface, gpu.adapter);
+        let modes = ModeOffer {
+            pacing: self.lease.pacing(),
+            offered: offer.capabilities.present_modes.clone(),
+        };
+        let (mut config, supports_copy_src, color) = derive_surface_config(
+            &offer,
+            self.swap.resolve(modes.pacing, &modes.offered),
             width,
             height,
             self.latency,
@@ -753,16 +877,91 @@ impl WindowSlot {
                 color.working_format(),
             )?;
         }
-        surface.configure(gpu.device, &config);
+        configure_falling(surface, gpu.device, &mut config, &mut self.swap, &modes);
         self.configured = Some(Configured {
             config,
             color,
             supports_copy_src,
             suboptimal: SuboptimalEpisode::default(),
+            modes,
         });
         self.frame.surface_changed();
         Ok(())
     }
+}
+
+/// Configure `surface` with `config`. A surface that refuses the
+/// configuration under a mode other than `Fifo` loses that mode for the
+/// slot's life, and the slot configures the next mode of its row, down to
+/// `Fifo` (ADR-0462 §1); `config` leaves holding the mode the surface took.
+///
+/// wgpu hands a refused configure to the device's error sink, so a mode other
+/// than `Fifo` is configured inside a validation scope that takes the refusal
+/// before the uncaptured handler can: it is never a frame's fault (ADR-0460).
+/// A `Fifo` configure is the end of the row and is not scoped, so its refusal
+/// reaches the handler as before.
+fn configure_falling(
+    surface: &wgpu::Surface<'static>,
+    device: &wgpu::Device,
+    config: &mut wgpu::SurfaceConfiguration,
+    swap: &mut SwapChoice,
+    modes: &ModeOffer,
+) {
+    loop {
+        let mode = config.present_mode;
+        if mode == wgpu::PresentMode::Fifo {
+            surface.configure(device, config);
+            return;
+        }
+        let refused = refused_in_scope(device, || surface.configure(device, config));
+        #[cfg(all(test, feature = "testing"))]
+        let refused = swap
+            .scripted_refusal(mode, crate::surface::pacing::Step::Configure)
+            .unwrap_or(refused);
+        if !refused {
+            return;
+        }
+        fall(swap, modes, config, "configure");
+    }
+}
+
+/// Drop the mode `config` holds, which the surface refused at `step`, and
+/// move `config` to the next mode of the slot's row.
+fn fall(
+    swap: &mut SwapChoice,
+    modes: &ModeOffer,
+    config: &mut wgpu::SurfaceConfiguration,
+    step: &'static str,
+) {
+    let refused = config.present_mode;
+    swap.refuse(refused);
+    config.present_mode = swap.resolve(modes.pacing, &modes.offered);
+    tracing::warn!(
+        target: "flui.gpu",
+        event = "present_mode_refused",
+        ?refused,
+        next = ?config.present_mode,
+        step,
+        "the surface refused a present mode; the slot falls to the next for the rest of its life"
+    );
+}
+
+/// Whether `device` refused `call` as invalid. A refusal is taken by a
+/// validation scope, so the device's uncaptured handler never sees it.
+#[cfg(not(target_arch = "wasm32"))]
+fn refused_in_scope(device: &wgpu::Device, call: impl FnOnce()) -> bool {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    call();
+    pollster::block_on(scope.pop()).is_some()
+}
+
+/// Whether `device` refused `call` as invalid. A browser answers a scope from
+/// an event the owner cannot wait for here, and a browser's surface offers
+/// only `Fifo`, whose configure is never scoped, so this is not reached there.
+#[cfg(target_arch = "wasm32")]
+fn refused_in_scope(_device: &wgpu::Device, call: impl FnOnce()) -> bool {
+    call();
+    false
 }
 
 /// Derive a [`wgpu::SurfaceConfiguration`] for `surface` from its own
@@ -783,7 +982,7 @@ impl WindowSlot {
 /// those is re-derived here rather than carried over.
 fn derive_surface_config(
     offer: &SurfaceOffer,
-    pacing: FramePacing,
+    present_mode: wgpu::PresentMode,
     width: u32,
     height: u32,
     latency: FrameLatency,
@@ -830,7 +1029,8 @@ fn derive_surface_config(
         color_space: surface_color.color_space(),
         width,
         height,
-        present_mode: select_present_mode(surface_caps, pacing),
+        // The slot's swap mode resolved against the surface (ADR-0462 §1).
+        present_mode,
         // Chosen from what the surface offers and whether the window can
         // draw a material, both fixed while the surface is held, so a held
         // surface never changes it: DX12 cannot change the alpha mode of a
@@ -890,40 +1090,6 @@ fn frame_clear(
     crate::frame::clear::ClearColor::of(background, shows_backdrop)
 }
 
-/// The present mode of a surface offering `surface_caps` and paced by
-/// `pacing` (`surface::pacing::present_mode`, ADR-0356).
-///
-/// A surface the display paces presents in `Fifo`, and on X11 and Win32 the
-/// blocking `get_current_texture()`/`present()` pair of a slot's frame is the
-/// steady-state pacer: a presented frame blocks at the display's cadence, so
-/// `flui-app`'s runner needs no frame-budget sleep (ADR-0353). That is a
-/// per-backend fact, not a property of `Fifo`: measured 2026-09-17 on the
-/// native AppKit backend, `queue.present()` returns in ~42 µs and the cadence
-/// comes from AppKit's display pass instead (ADR-0353's per-backend facts;
-/// Windows' native backend is unmeasured). An uncapped mode there would spin
-/// the wake-driven loop (~30 000 fps, observed). A Wayland surface is paced
-/// by its compositor's frame callback, which the host waits for before it
-/// asks for the next frame, so it presents without waiting on the compositor
-/// itself: a `Fifo` present there waits for a callback a compositor never
-/// sends a surface it does not draw.
-///
-/// No mode cures Windows' live-resize wobble: `Fifo` blocks on vsync and
-/// ghosts a stale frame during the modal resize loop, as `Mailbox`
-/// stretches the in-flight one. The wobble is inherent to flip-model DWM
-/// compositing; the only real fix is `DXGI_SCALING_NONE`, which wgpu 30
-/// still does not expose.
-fn select_present_mode(
-    surface_caps: &wgpu::SurfaceCapabilities,
-    pacing: FramePacing,
-) -> wgpu::PresentMode {
-    debug_assert!(
-        surface_caps
-            .present_modes
-            .contains(&wgpu::PresentMode::Fifo),
-        "BUG: wgpu guarantees Fifo is always a supported present mode"
-    );
-    crate::surface::pacing::present_mode(pacing, &surface_caps.present_modes)
-}
 /// Whether the context's adapter presents to the surface `lease` holds.
 fn presentable(gpu: &SlotDevice<'_>, lease: &SurfaceLease<wgpu::Surface<'static>>) -> Result<()> {
     match lease.surface() {
@@ -970,7 +1136,11 @@ impl SwapchainTexture {
 /// that surface was given, and the frame protocol a reconfigure invalidates.
 struct Acquire<'a, 'g> {
     surface: &'a wgpu::Surface<'static>,
-    config: &'a wgpu::SurfaceConfiguration,
+    config: &'a mut wgpu::SurfaceConfiguration,
+    /// The slot's mode choice and what the surface offers, which a
+    /// reconfigure the surface refuses falls through.
+    swap: &'a mut SwapChoice,
+    modes: &'a ModeOffer,
     frame: &'a mut FrameProtocol,
     gpu: &'a SlotDevice<'g>,
     /// What each acquire answers instead of the surface, in a test of a
@@ -988,7 +1158,7 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
             let texture = || {
                 SwapchainTexture::Scripted(crate::testing::scripted_surface_texture(
                     self.gpu.device,
-                    self.config,
+                    &*self.config,
                 ))
             };
             return match answer {
@@ -1006,7 +1176,13 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
     }
 
     fn reconfigure(&mut self) {
-        self.surface.configure(self.gpu.device, self.config);
+        configure_falling(
+            self.surface,
+            self.gpu.device,
+            self.config,
+            self.swap,
+            self.modes,
+        );
         self.frame.surface_changed();
     }
 }
@@ -1075,6 +1251,41 @@ impl WindowSlot {
         self.adopt(gpu, surface)
     }
 
+    /// [`Self::rebuild`] without the support check, which wgpu's no-op adapter
+    /// fails for every surface.
+    pub(crate) fn rebuild_unchecked(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
+        self.configured = None;
+        self.frame.release_target();
+        self.frame.surface_changed();
+        self.configure(gpu)
+    }
+
+    /// Have the slot's surfaces refuse to configure in each mode of
+    /// `configure` and to present in each of `present`, in place of what wgpu
+    /// answers; an empty script refuses nothing.
+    pub(crate) fn refuse_modes(
+        &mut self,
+        configure: &[wgpu::PresentMode],
+        present: &[wgpu::PresentMode],
+    ) {
+        self.swap.scripted = Some(crate::surface::pacing::ScriptedRefusals {
+            configure: configure.to_vec(),
+            present: present.to_vec(),
+        });
+    }
+
+    /// Ask for `mode` from the next configuration on, configuring nothing.
+    pub(crate) fn request_swap_mode(&mut self, mode: SwapMode) {
+        self.swap.set_requested(mode);
+    }
+
+    /// The present mode of the held configuration; `None` while unconfigured.
+    pub(crate) fn configured_present_mode(&self) -> Option<wgpu::PresentMode> {
+        self.configured
+            .as_ref()
+            .map(|configured| configured.config.present_mode)
+    }
+
     /// Whether the next frame of an unchanged scene would render.
     pub(crate) fn needs_frame(&self) -> bool {
         self.frame.plan(self.needs_intermediate()) != crate::frame::damage::FramePlan::Skip
@@ -1090,7 +1301,7 @@ mod background_tests {
     use flui_painting::styling::OpaqueColor;
     use wgpu::CompositeAlphaMode::{Auto, Inherit, Opaque, PostMultiplied, PreMultiplied};
 
-    use super::{FrameLatency, FramePacing, SurfaceOffer, derive_surface_config, frame_clear};
+    use super::{FrameLatency, SurfaceOffer, derive_surface_config, frame_clear};
     use crate::surface::color::{ColorRequest, SurfaceColor};
     use crate::tests::support::EventCounter;
 
@@ -1121,7 +1332,7 @@ mod background_tests {
     ) -> wgpu::CompositeAlphaMode {
         let (config, _, _) = derive_surface_config(
             &offer(alpha_modes),
-            FramePacing::Display,
+            wgpu::PresentMode::Fifo,
             16,
             16,
             FrameLatency::default(),

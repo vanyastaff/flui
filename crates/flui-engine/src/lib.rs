@@ -198,3 +198,6 @@ pub use headless::HeadlessRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
+// What a window slot's surface is asked to present with and what it granted
+// (ADR-0462); the types are foundation's, below the platform's frame request.
+pub use flui_foundation::present::{PresentGrant, PresentedMode, SwapMode};

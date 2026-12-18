@@ -188,6 +188,8 @@ pub mod geometry;
 mod id;
 mod key;
 pub mod memory;
+// What an application asks of a window's presentation and what it was granted (ADR-0462).
+pub mod present;
 mod text;
 // Input sequence identity and its owner-local mint (ADR-0207 §4)
 mod sequence;

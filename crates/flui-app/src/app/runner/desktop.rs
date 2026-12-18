@@ -564,6 +564,25 @@ impl DesktopFrameDriver {
         }
     }
 
+    /// A frame of the window presented at `at` in a mode whose present does
+    /// not wait for the refresh (`Mailbox`, `Immediate` on a surface the
+    /// display paces, ADR-0462 §2): nothing held the loop to the display's
+    /// cadence, so the next frame the window's own echo or input asks for
+    /// waits for the deadline a frame that presented nothing arms, anchored to
+    /// this present. Any other present paces itself and arms nothing.
+    fn pace_unblocked_present(
+        &self,
+        ui_runtime: &crate::app::ui_runtime::UiRuntime,
+        presentation: flui_foundation::PresentationId,
+        at: web_time::Instant,
+    ) {
+        if self.raster.paces_by_refresh() {
+            let _deadline = self
+                .deadlines
+                .defer_after_no_present(ui_runtime, presentation, at);
+        }
+    }
+
     pub(super) fn wake(
         &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
@@ -580,7 +599,11 @@ impl DesktopFrameDriver {
         // The reveal runs platform code: contained on its own, so a panic
         // there neither drops the settlements' first one nor skips the
         // wake's frame.
-        let _paced = caught.contain(|| self.after_settled(settled, crate::app::runner::run_now()));
+        let settled_at = crate::app::runner::run_now();
+        let _paced = caught.contain(|| self.after_settled(settled, settled_at));
+        if settled == ThreadSettled::Presented {
+            self.pace_unblocked_present(ui_runtime, presentation, settled_at);
+        }
         let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
         // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
@@ -793,7 +816,10 @@ impl DesktopFrameDriver {
         // and presented nothing (`FirstReveal`). A frame a raster thread
         // still holds is neither: its settlement wakes and paces the window.
         match after_pump(presented, self.raster.has_pending(), keeps_gate_open) {
-            AfterPump::Presented => self.after_presented(pace_now),
+            AfterPump::Presented => {
+                self.after_presented(pace_now);
+                self.pace_unblocked_present(ui_runtime, presentation, pace_now);
+            }
             AfterPump::Held => {}
             AfterPump::NotPresented { defer } => {
                 if defer {
