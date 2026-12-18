@@ -52,7 +52,7 @@
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), предложен | не начата | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана, кроме защиты глифов по отправке (код ADR-0305 §1, ниже) | нет |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
@@ -997,8 +997,7 @@
   - ADR-0067 (поправка ADR-0305 §1) обещает неприкосновенность последнего кадра старейшего окна,
     код защищает только текущий кадр (`glyph_atlas.rs:478`), и при давлении на атлас окно B
     вытесняет глифы последнего кадра окна A, которое растеризует их снова каждый кадр; строится
-    правило (штамп отправки и защита последнего показанного кадра), а не правится запись, по прочтению
-    `frame/encode_worker.rs`;
+    правило места в общем атласе (ADR-0480), а не правится запись (ниже, «Защита глифов»);
   - `docs/gaps.md`: долг внешних поверхностей записан дважды, а запись о NV12 молчит о P010;
   - `docs/gaps.md`: атлас масок отсечения ограничен на отправку; запись о сырых замках
     `parking_lot` не называет `flui-engine` (`device/domain.rs:6`);
@@ -1025,11 +1024,24 @@
     `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
     `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
     исправила T1.
-- **Не сделано:** запись ADR-0067 (поправка ADR-0305 §1) верна, код нет: `GlyphAtlas::end_frame`
-  идёт раз на показанный кадр, и защита `last_used >= frame` держит только текущий счётчик, так что
-  окно B вытесняет глифы, которые окно A рисовало в последнем кадре. Штамп отправки и защита
-  последнего показанного кадра строятся кодом (`resources/glyph_atlas.rs`, `frame/encode_worker.rs`)
-  остаются открытыми в T23; запись остаётся как есть.
+- **Защита глифов:** общий атлас окон освобождает место в порядке `DrawAtlas::addRect` Skia
+  (ADR-0480): свободное место страницы, иначе рост страницы, на пределе устройства самые давно
+  использованные глифы прежних кадров, иначе глиф теряется на кадр. До предела ничего не
+  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи (любое
+  вытеснение сбрасывает эпоху и с ней все записи). ADR-0480 заменяет правило ADR-0067 и пункт
+  ADR-0305 §1 об атласе глифов и взвешивает отвергнутые: вытеснение до роста, вытеснение
+  состарившихся до роста, порог по штампу старейшего показанного кадра, тот же порог с
+  вытеснением на пределе, списки последнего кадра каждого слота и вторую страницу каждого вида
+  (отложена). Проверка: `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`,
+  `at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`,
+  `at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evicted` и
+  `at_the_limit_a_glyph_no_freed_shelf_fits_is_dropped_and_the_evictions_stand`. Не сделано и
+  записано в `docs/gaps.md`: сжатие страницы, вторая страница, смена источника шрифтов, общая для
+  всех окон («A glyph page keeps the size it grew to»), и правило ADR-0305 §1 для кэша
+  изображений, который вытесняет изображения другого окна каждый кадр («Accepted ADR sections not
+  built yet»).
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 

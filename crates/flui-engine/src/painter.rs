@@ -913,10 +913,10 @@ impl FramePainter {
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
         self.state.recycle_frame_clips();
-        // Close the glyph atlas' frame: slots this frame did not touch become
-        // reclaimable. Must run here (the once-per-frame seam), not per
-        // `render` pass: advancing mid-frame would let an earlier
-        // backdrop-filter pass's glyphs be evicted under a later pass.
+        // Close the glyph atlas' frame: the slots this frame drew become
+        // evictable at a page's limit. Must run here (the once-per-frame
+        // seam), not per `render` pass: advancing mid-frame would let an
+        // earlier backdrop-filter pass's glyphs be evicted under a later pass.
         self.glyph_atlas.end_frame();
 
         // Rewind the filter/composite uniform pool for next-frame reuse. Same

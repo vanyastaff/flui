@@ -770,6 +770,16 @@ and a glyph run is a primitive family of the segment.
   `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
+- **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
+  space, else a grown page, else at the device limit the room of the least recently used slots
+  an earlier frame drew, else it is dropped for the frame. Below the limit nothing is evicted, so
+  windows sharing the atlas keep their glyphs and kept recordings across each other's frames
+  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
+  frame counter advances once per submitted frame of any slot and only protects the frame being
+  recorded (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`). A font-source switch
+  still replaces the atlas for every window ([gaps](../../docs/gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
 
 ## Layers, effects and compositing
 

@@ -432,6 +432,13 @@ impl GpuContext {
             .map(FramePainter::transient_scratch_bytes)
     }
 
+    /// The shared glyph atlas's misses, evictions, grows and closed frames
+    /// since it was made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn glyph_churn(&self) -> Option<crate::resources::glyph_atlas::GlyphChurn> {
+        self.painter.as_deref().map(FramePainter::glyph_churn)
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_atlas_occupancy_permille(&self) -> Option<u16> {
         self.painter
@@ -1067,6 +1074,8 @@ fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
     }
 }
 
+#[cfg(all(test, feature = "testing"))]
+mod shared_glyph_atlas_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
