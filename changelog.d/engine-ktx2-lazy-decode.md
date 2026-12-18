@@ -9,6 +9,9 @@
 - **`flui-foundation`**: `RasterCounters::ktx2_levels_decoded` and `ktx2_images_refused` count the
   `KTX 2.0` levels a frame's uploads decoded on the CPU and the images they refused; the frame
   telemetry event and devtools' timeline carry both.
+- **`flui-foundation`**: `testing::heap::peak_live_bytes_during` answers the most bytes a thread
+  held at once while a closure ran, above what it held when the closure began (re-exported by
+  `flui_testing::heap`).
 
 ### Changed
 
