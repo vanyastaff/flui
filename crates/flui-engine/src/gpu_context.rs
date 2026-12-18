@@ -4,8 +4,10 @@
 //! and one painter, whose pipeline library (one set per target format), glyph
 //! atlas, image and path caches every slot shares, and the presentation blit
 //! pipelines (one per surface format). What is keyed by the presentation is
-//! the slot's: an offscreen slot's target texture, or a window slot's
-//! surface, configuration and frame protocol (`surface::slot`).
+//! the slot's: an offscreen slot's target texture and frame protocol
+//! ([`offscreen`]), or a window slot's surface, configuration and frame
+//! protocol (`surface::slot`). Every frame of either kind runs one sequence,
+//! [`GpuContext::draw_slot`].
 //!
 //! Slots render one at a time on the context's one mutator, so sharing the
 //! caches takes no lock: the context is `Send`, so a raster thread can own it,
@@ -17,6 +19,7 @@
 //!
 //! Sub-concerns live in sibling modules:
 //! - [`slots`]: slot table and device-rebuild refusal tracking
+//! - [`offscreen`]: an offscreen slot and the steps of its frame
 //! - [`rebuild`]: [`DeviceRecipe`], loss diagnostics, and ADR-0305 §8 rebuild/adoption
 //! - [`warmup`]: pipeline cache persistence, worker warm-up, and shared [`FramePainter`] checkout
 //! - [`textures`]: per-slot external texture staging, flush containment, and painter lending
@@ -480,19 +483,6 @@ impl GpuContext {
             .unwrap_or_default()
     }
 
-    /// A frame of `slot`, as the executor's frame and tick ask of it.
-    #[cfg(all(test, feature = "testing"))]
-    fn render_window(
-        &mut self,
-        slot: SlotId,
-        frame: FrameStamp,
-        scene: &Scene,
-        damage: DamageRegion,
-        at: flui_layer::TrackTime,
-    ) -> Result<PresentOutcome> {
-        self.draw_slot(slot, scene, SlotDraw::Frame { damage, frame, at })
-    }
-
     /// Draws `scene` into `slot` as `draw` asks. Every frame of a slot runs
     /// this one sequence: a window's frame and tick, a scene lent to a
     /// window, an offscreen slot's frame and tick and a headless capture.
@@ -576,7 +566,7 @@ impl GpuContext {
             SlotDraw::Capture | SlotDraw::Lent { .. } => flui_layer::TrackTime::REST,
         });
         #[cfg(test)]
-        painter.fault_at_submit(self.injected_fault());
+        self.lend_submit_faults(&mut painter);
         self.note_lineage(slot, scene.version(), &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         let Self {
@@ -658,6 +648,8 @@ impl GpuContext {
             })
         });
         self.blit = Some(blit);
+        #[cfg(test)]
+        self.take_back_submit_faults(&mut painter);
         self.take_back_textures(slot, &mut painter, own_textures);
         let Some(rendered) = rendered else {
             self.keep_pipelines(painter, &mut caught);

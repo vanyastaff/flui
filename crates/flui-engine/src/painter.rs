@@ -159,14 +159,14 @@ pub struct FramePainter {
     /// largest recording a culling splice met, which the cache's budget
     /// bounds.
     splice_glyph_counts: Vec<usize>,
-    /// What the frame's last submission meets instead of the device, set by
-    /// the context for each frame a test injects a fault into.
+    /// The faults a test armed for the next submissions, lent by the context
+    /// for the frame it draws.
     #[cfg(test)]
-    submit_fault: Option<SubmitFault>,
+    submit_faults: SubmitFaults,
 }
 
-/// A fault a test injects into a frame at its last submission, after the
-/// frame recorded and encoded its content.
+/// A fault a test injects into a frame at its submission, after the frame
+/// recorded and encoded its content.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubmitFault {
@@ -174,6 +174,31 @@ pub(crate) enum SubmitFault {
     Panic,
     /// The frame fails, as a refused submission does.
     Error,
+}
+
+/// The submission faults a test armed: the context keeps them between
+/// frames and lends them to the painter for each frame it draws, and only a
+/// submission consumes one, so a frame that ends before it submits leaves
+/// them armed for the next.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SubmitFaults {
+    /// Submissions ahead that panic, met before `fail_next`.
+    pub(crate) panics_ahead: u32,
+    /// Whether the submission after them fails.
+    pub(crate) fail_next: bool,
+}
+
+#[cfg(test)]
+impl SubmitFaults {
+    /// The fault the next submission meets, consumed.
+    pub(crate) fn take(&mut self) -> Option<SubmitFault> {
+        if self.panics_ahead > 0 {
+            self.panics_ahead -= 1;
+            return Some(SubmitFault::Panic);
+        }
+        std::mem::take(&mut self.fail_next).then_some(SubmitFault::Error)
+    }
 }
 
 impl std::fmt::Debug for FramePainter {
@@ -222,7 +247,10 @@ impl FramePainter {
     /// Start a caller-owned frame before recording any drawing commands.
     ///
     /// After success, record draws, encode them with [`Self::render_to_view`],
-    /// submit with `submit_encoder`, then call [`Self::finish_frame`].
+    /// submit the encoder, then call [`Self::finish_frame`]. Inside the crate
+    /// a frame submits through the painter's managed submission
+    /// (`submit_frame_encoder`); a caller outside it submits to the queue
+    /// itself, outside the admission and quota below.
     /// Intermediate flushes and submissions share the same cumulative frame quota.
     /// If encoding or submission fails, discard any unsubmitted encoders and
     /// still finish the frame. A failed begin does not start a frame; do not finish
@@ -419,7 +447,7 @@ impl FramePainter {
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             #[cfg(test)]
-            submit_fault: None,
+            submit_faults: SubmitFaults::default(),
         }
     }
 
@@ -833,7 +861,8 @@ impl FramePainter {
     ///
     /// This encodes work; it neither submits nor finishes the frame. Begin with
     /// [`Self::begin_frame`] before recording, submit every encoder containing
-    /// prepared draws through `submit_encoder`, then finish with
+    /// prepared draws (inside the crate through the managed
+    /// `submit_frame_encoder`), then finish with
     /// [`Self::finish_frame`]. Multiple flushes may share one encoder. On error,
     /// discard that encoder and finish the frame; do not submit its partial work.
     /// Direct queue submission bypasses the painter's submission admission and
@@ -1569,12 +1598,17 @@ impl FramePainter {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
-    /// Makes this frame's last submission meet `fault`, or the device when
-    /// `None`. A frame that ends before it submits leaves `fault` set until
-    /// the next call replaces it.
+    /// Lends the painter the submission faults a test armed, for the frame
+    /// it draws next.
     #[cfg(test)]
-    pub(crate) fn fault_at_submit(&mut self, fault: Option<SubmitFault>) {
-        self.submit_fault = fault;
+    pub(crate) fn lend_submit_faults(&mut self, faults: SubmitFaults) {
+        self.submit_faults = faults;
+    }
+
+    /// The submission faults the painter's frames have not met, given back.
+    #[cfg(test)]
+    pub(crate) fn take_submit_faults(&mut self) -> SubmitFaults {
+        std::mem::take(&mut self.submit_faults)
     }
 
     pub(crate) fn submit_frame_encoder(
@@ -1583,7 +1617,7 @@ impl FramePainter {
         mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         #[cfg(test)]
-        match self.submit_fault.take() {
+        match self.submit_faults.take() {
             Some(SubmitFault::Panic) => {
                 panic!("injected panic between a slot's encoding and its submission")
             }

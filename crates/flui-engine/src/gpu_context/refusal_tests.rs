@@ -123,13 +123,26 @@ impl Rig {
         crate::error::Result<PresentOutcome>,
         Option<crate::frame::protocol::RasterCounters>,
     ) {
+        self.damaged_frame(path, DamageRegion::Full(FullReason::FirstFrame))
+    }
+
+    /// A frame on `path` that owes `damage`: what it answered, and the
+    /// counters it left for the executor.
+    pub(super) fn damaged_frame(
+        &mut self,
+        path: Path,
+        damage: DamageRegion,
+    ) -> (
+        crate::error::Result<PresentOutcome>,
+        Option<crate::frame::protocol::RasterCounters>,
+    ) {
         self.frame = frame_after(self.frame);
         let slot = self.slot(path);
         let answered = self.context.render(
             slot,
             self.frame,
             &self.scene,
-            DamageRegion::Full(FullReason::FirstFrame),
+            damage,
             flui_layer::TrackTime::REST,
         );
         (answered, self.context.take_last_counters(slot))
