@@ -10,7 +10,7 @@ use flui_painting::glyphs::Synthesis;
 use flui_painting::paint::Path;
 use flui_painting::styling::Color;
 use flui_painting::{
-    Canvas, DisplayList, DrawCommand, DrawOp, NonFiniteOps, PayloadId, paint::Paint,
+    Canvas, DisplayList, DrawCommand, DrawOp, PayloadId, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -726,7 +726,7 @@ fn extents_are_finite(list: &DisplayList) -> bool {
 /// Every recorded variant holding a non-finite value is refused by its kind,
 /// and so is every op under a non-finite transform: a draw is absent, a clip
 /// is empty, a save-layer is unbounded, the scope markers remain, the list's
-/// extents stay finite and `non_finite()` counts the reason (ADR-0306 §4).
+/// extents stay finite and `refused()` counts the reason (ADR-0306 §4).
 pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     use flui_painting::paint::ClipOp;
 
@@ -768,9 +768,9 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
                             && !paint.anti_alias))
             ),
         };
-        let counted = list.non_finite().geometry == 1 && list.non_finite().transform == 0;
+        let counted = list.refused().geometry == 1 && list.refused().transform == 0;
         if !kept || !counted || !extents_are_finite(&list) {
-            failures.push(format!("{name}: {ops:?}, {:?}", list.non_finite()));
+            failures.push(format!("{name}: {ops:?}, {:?}", list.refused()));
         }
     }
     assert!(failures.is_empty(), "refused by kind: {failures:#?}");
@@ -853,8 +853,8 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
             .all(|command| command.transform.m.iter().all(|value| value.is_finite())),
         "no recorded transform is non-finite"
     );
-    assert_eq!(list.non_finite().transform, 3);
-    assert_eq!(list.non_finite().geometry, 0);
+    assert_eq!(list.refused().transform, 3);
+    assert_eq!(list.refused().geometry, 0);
     assert_eq!(list.bounds(), Some(bounded), "only the finite draw counts");
     assert!(extents_are_finite(&list));
 
@@ -862,7 +862,7 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     let mut combined = DisplayList::new();
     combined.append_isolated(list.clone());
     combined.append(list);
-    assert_eq!(combined.non_finite().transform, 6);
+    assert_eq!(combined.refused().transform, 6);
 
     // A run whose every op was refused is empty, and an isolated append
     // still counts it.
@@ -874,8 +874,8 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     });
     assert!(refused.is_empty());
     combined.append_isolated(refused);
-    assert_eq!(combined.non_finite().geometry, 1);
-    assert_eq!(combined.non_finite().transform, 6);
+    assert_eq!(combined.refused().geometry, 1);
+    assert_eq!(combined.refused().transform, 6);
 }
 
 /// Font bytes whose destructor panics: user code a recorded paragraph's last
@@ -924,7 +924,7 @@ pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
     assert_eq!(list.bounds(), None);
     assert_eq!(list.damage_extent(), None);
     assert_eq!(list.volatile_extent(), None);
-    assert_eq!(list.non_finite(), NonFiniteOps::default());
+    assert_eq!(list.refused(), RefusedOps::default());
 
     let rect = Rect::from_xywh(1.0, 2.0, 3.0, 4.0);
     let mut next = Canvas::new();
@@ -964,7 +964,7 @@ pub(crate) fn a_destructor_that_panics_during_reset_leaves_the_canvas_empty() {
     assert!(canvas.is_empty());
     assert_eq!(canvas.bounds(), None);
     assert_eq!(canvas.display_list().damage_extent(), None);
-    assert_eq!(canvas.display_list().non_finite(), NonFiniteOps::default());
+    assert_eq!(canvas.display_list().refused(), RefusedOps::default());
     assert_eq!(canvas.save_count(), 1);
     assert_eq!(
         canvas.transform_matrix(),
@@ -2185,7 +2185,7 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
 
     let non_finite_miter = record(&base.with_stroke_miter_limit(f64::NAN));
     assert_eq!(
-        non_finite_miter.non_finite().geometry,
+        non_finite_miter.refused().geometry,
         1,
         "non-finite stroke_miter_limit must be refused as non-finite geometry"
     );

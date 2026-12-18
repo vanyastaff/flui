@@ -1251,7 +1251,7 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
             &Paint::fill(Color::GREEN),
         );
         let list = canvas.finish();
-        assert_eq!(list.non_finite().geometry, 1, "{name}: counted at record");
+        assert_eq!(list.refused().geometry, 1, "{name}: counted at record");
         let tree = LayerTree::new(Layer::from(PictureLayer::new(list)));
         let frame = capture(renderer, &tree);
         expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);

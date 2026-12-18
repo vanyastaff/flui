@@ -123,3 +123,38 @@ fn a_layer_seen_edge_on_records_nothing_and_fails_nothing() {
         "nothing is drawn for a plane folded onto a line"
     );
 }
+
+/// A canvas refuses every op under a perspective row (ADR-0465 §2), so a
+/// command matrix that has one is a recording defect: a debug build stops on
+/// it, and a release build draws nothing under it and records the frame.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a command matrix has a perspective row")]
+fn a_command_matrix_with_a_perspective_row_stops_a_debug_build() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Perspective command");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    painter.save();
+    painter.transform(&turned_card());
+}
+
+/// What a release build runs for a command matrix with a perspective row,
+/// reached in every profile: `transform` is its debug check and then
+/// `concat_command`.
+#[test]
+fn a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Perspective command");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    painter.save();
+    painter.concat_command(&turned_card());
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+        &Paint::fill(Color::RED),
+    );
+    painter.restore();
+    painter.recording_result().expect("the frame records");
+    painter.finish_current_segment();
+    assert!(
+        painter.draw_order.is_empty(),
+        "nothing is drawn under the collapsed transform"
+    );
+}

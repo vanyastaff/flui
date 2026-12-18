@@ -189,25 +189,26 @@ fn bicubicImage(img_px: vec2<f32>, img_size: vec2<f32>, headroom: f32) -> vec4<f
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
-    let raw_box_alpha = ellipticalRoundedBoxCoverage(
-        centered_pos,
-        img_u.bounds.zw * 0.5,
-        img_u.corner_radii,
-        img_u.corner_radii_y,
-    );
-    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & FLAG_MESH) != 0u);
-
     let canvas_pt = in.shader_pos + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
     );
     // wgsl-uniformity: the derivatives are taken before `clipAlphaFromTable`,
-    // which branches on the fragment and may `discard`, and before any branch
-    // below.
+    // which branches on the fragment and may `discard`, before the box's field,
+    // which branches per fragment, and before any branch below.
+    let box_derivatives = screenDerivatives(centered_pos);
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
     let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
+    let raw_box_alpha = ellipticalRoundedBoxCoverage(
+        centered_pos,
+        box_derivatives,
+        img_u.bounds.zw * 0.5,
+        img_u.corner_radii,
+        img_u.corner_radii_y,
+    );
+    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & FLAG_MESH) != 0u);
 
     let use_mip_lod = (img_u.flags.w & FLAG_MIP_LOD) != 0u;
     let is_standalone = (img_u.flags.w & FLAG_STANDALONE) != 0u;

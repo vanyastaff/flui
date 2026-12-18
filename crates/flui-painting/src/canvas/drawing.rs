@@ -117,7 +117,7 @@ impl Canvas {
     ///
     /// `TextPainter::paint` records one per shadow of a span, before the
     /// paragraph itself. A non-finite `offset` records nothing and is counted
-    /// in [`DisplayList::non_finite`](crate::DisplayList::non_finite).
+    /// in [`DisplayList::refused`](crate::DisplayList::refused).
     pub fn draw_paragraph_shadow(
         &mut self,
         paragraph: &Arc<ShapedParagraph>,

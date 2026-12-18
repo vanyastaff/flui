@@ -73,8 +73,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // `rect_instanced.wgsl`; a band's box is wide enough for its two sides to
     // stay apart and keeps its size.
     let band = in.stroke_width > 0.0;
+    let derivatives = screenDerivatives(p);
     let shape = subpixelShape(
         p,
+        derivatives,
         in.rect_size * 0.5,
         roundedBoxArea(in.rect_size * 0.5, in.corner_radii, false),
         false,
@@ -82,7 +84,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let half = select(shape.grown, in.rect_size * 0.5, band);
     let dist = sdRoundedBox(p, half, in.corner_radii);
     let normal = sdRoundedBoxNormal(p, half, in.corner_radii);
-    let coverage = bandCoverage(dist, in.stroke_width, p, normal);
+    let coverage = bandCoverage(dist, in.stroke_width, derivatives, normal);
     let alpha = select(subpixelCoverage(shape, coverage), coverage, band);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);

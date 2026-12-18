@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+  for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
+  no longer collapses one); §3 below states the current rule
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   (the `Transform3d` whose layer this draws), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (the frame graph the group lowers onto), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
@@ -114,10 +117,11 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
 ### §3 A command's matrix with a perspective row
 
 A canvas command's matrix is installed per command, outside the layer walk's push and pop, so no
-scope closes a group around it. `FramePainter::transform` collapses the transform for such a
-matrix: the command and the commands sharing its matrix draw nothing, and the frame records.
-`docs/gaps.md` ("A canvas transform with a perspective row draws nothing") holds what lowering it
-takes.
+scope closes a group around it. A canvas refuses an op recorded under such a matrix by its kind
+and counts it (ADR-0465 §2), so no command carries one; a matrix that does reach
+`FramePainter::transform` is a recording defect, which a debug build stops on and a release build
+collapses (ADR-0465 §3). A painter that draws under a camera wraps its subtree in a `Transform3d`
+layer, which §2 draws.
 
 ### Consequences
 
@@ -156,7 +160,7 @@ takes.
   card whose near part lies behind the camera records, draws up to its far edge and not past it,
   and a picture beside it draws).
 - `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
-  (§3).
+  (§3, through the recording refusal).
 - `painter::tests::projective::a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners`
   (one `DrawItem::Filter` with one `ImageFilterPass::Projective`; its output support is the
   projected corners' box grown by at most 6 px; its input frame exceeds the card's 200 x 100
