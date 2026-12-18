@@ -100,9 +100,9 @@ Native execution state (inactive vs background) is ADR-0072.
   the migration swapped types, not lifetime rules.
 - iOS runs on the simulator ([`cargo xtask device ios-sim`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs)); device builds need signing no CI
   runner has, and CI type-checks `aarch64-apple-ios` without executing it.
-- Running iOS for real exposed that the engine's `required_limits` (`adapter.rs`) started from
-  desktop defaults the simulator's Metal adapter rejects; requested limits are
-  now clamped to the adapter's.
+- Running iOS for real exposed that the engine's device limits (`negotiated_limits`,
+  `adapter.rs`) started from desktop defaults the simulator's Metal adapter rejects; requested
+  limits are now lowered to the adapter's.
 - The macOS behavior is exercised on a real Mac by the bundled `.app` probes
   ([`cargo xtask device macos-frame-pump`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs), `macos-close-path`, `macos-ime`,
   `macos-resize-jitter`); iOS by [`cargo xtask device ios-sim`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs), which asserts from the unified
