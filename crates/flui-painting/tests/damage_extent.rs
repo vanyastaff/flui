@@ -257,6 +257,83 @@ pub(crate) fn shadow_extent_spreads_by_the_largest_scale_on_both_axes() {
     );
 }
 
+/// A draw an engine route blurs through its paint's mask filter (a
+/// rectangle, an oval, a rounded rectangle and superellipse, a circle, a line,
+/// a path) covers three sigma of the blur and a pixel past its ink, spread on
+/// both axes of the target: under `scale(4, 0.25)` the compressed axis gets
+/// the full reach times four. An image, whose mask filter is dropped
+/// (ADR-0455 §2), and the same rectangle without a mask filter, spread
+/// nothing.
+///
+/// Red-check: return `extent` unchanged from `mask_blurred` and every blurred
+/// row covers its bare ink only.
+pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
+    use flui_foundation::geometry::{Point, RRect, RSuperellipse};
+    use flui_painting::DamageExtent;
+    use flui_painting::paint::{BlurStyle, Image, MaskFilter, Path};
+
+    let rect = Rect::from_xywh(10.0, 20.0, 30.0, 40.0);
+    let sigma = 4.0;
+    // Three sigma and a pixel.
+    let reach = 13.0;
+    let blurred = Paint::fill(Color::RED)
+        .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, sigma).expect("a positive sigma"));
+    type Draw<'a> = &'a dyn Fn(&mut flui_painting::Canvas, &Paint);
+    let draws: [(&str, Draw<'_>, Rect<f64>); 7] = [
+        ("rectangle", &|c, p| c.draw_rect(rect, p), rect),
+        ("oval", &|c, p| c.draw_oval(rect, p), rect),
+        (
+            "rounded rectangle",
+            &|c, p| c.draw_rrect(RRect::from_rect_circular(rect, 4.0), p),
+            rect,
+        ),
+        (
+            "rounded superellipse",
+            &|c, p| c.draw_rsuperellipse(RSuperellipse::from_rect_circular(rect, 4.0), p),
+            rect,
+        ),
+        (
+            "circle",
+            &|c, p| c.draw_circle(Point::new(25.0, 40.0), 15.0, p),
+            Rect::from_ltrb(10.0, 25.0, 40.0, 55.0),
+        ),
+        (
+            "line",
+            &|c, p| c.draw_line(Point::new(10.0, 20.0), Point::new(40.0, 20.0), p),
+            // A fill-style line reaches two stroke widths of at least one pixel.
+            Rect::from_ltrb(8.0, 18.0, 42.0, 22.0),
+        ),
+        ("path", &|c, p| c.draw_path(&Path::rectangle(rect), p), rect),
+    ];
+    for (name, draw, ink) in draws {
+        let list = flui_painting::testing::record(|canvas| draw(canvas, &blurred));
+        assert_eq!(
+            list.damage_extent(),
+            Some(DamageExtent::Bounded {
+                rect: ink,
+                spread: reach
+            }),
+            "{name}"
+        );
+        let scaled = flui_painting::testing::record(|canvas| {
+            canvas.scale(4.0, 0.25);
+            draw(canvas, &blurred);
+        });
+        let device = Matrix4::scaling(4.0, 0.25, 1.0).transform_rect(&ink);
+        assert_eq!(
+            bounded(&scaled),
+            device.expand(4.0 * reach),
+            "{name} under scale(4, 0.25)"
+        );
+    }
+
+    let sharp = flui_painting::testing::record(|canvas| {
+        canvas.draw_rect(rect, &Paint::fill(Color::RED));
+        canvas.draw_image(Image::from_rgba8(1, 1, vec![255; 4]), rect, Some(&blurred));
+    });
+    assert_eq!(sharp.damage_extent(), Some(DamageExtent::rect(rect)));
+}
+
 /// A line and a point are stroked whatever the paint's style: the renderer
 /// draws a fill-style `draw_line` at its raw `stroke_width`, and a point as a
 /// circle of half of it, so their extents reach that far too rather than
