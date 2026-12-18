@@ -97,7 +97,9 @@ pub(crate) fn each_png_form_decodes_to_its_pixels() {
         row
     };
     let palette: &[u8] = &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
-    let cases: [(&str, Vec<u8>, &[[u8; 4]]); 9] = [
+    /// What a case is, its PNG, and the RGBA8 pixels it decodes to.
+    type Case<'a> = (&'a str, Vec<u8>, &'a [[u8; 4]]);
+    let cases: [Case<'_>; 9] = [
         (
             "a two-bit palette with an alpha per entry",
             png_of_rows(
