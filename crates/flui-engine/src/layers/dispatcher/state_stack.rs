@@ -12,13 +12,11 @@ use flui_painting::{
 };
 use smallvec::SmallVec;
 
-use super::{
-    ClipFrame, LayerDispatcher, clip_is_disabled, flatten_compose, transform_pass,
-    validate_image_filter_parameters,
-};
+use super::{ClipFrame, LayerDispatcher, clip_is_disabled, validate_image_filter_parameters};
 use crate::record::command_ir::{
     GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp,
 };
+use crate::record::filter_chain;
 
 // Layer scopes operate on the ambient CTM. Each push and pop flushes the
 // command override before changing a scope, leaving captured command clips
@@ -361,14 +359,16 @@ impl LayerDispatcher<'_> {
                     .save_layer_with_image_filter(ImageFilterSpec::Lut(lut.clone()));
             }
             ImageFilter::Compose(filters) => {
-                // Flatten the AST at record time (depth-first, left-to-right =
-                // inner-first).  The resulting flat `passes` vec is
-                // carried by `ImageFilterSpec::Chain` and handed to `restore_layer`,
-                // which emits a single `DrawItem::Filter` with `cumulative_growth`
-                // bounds and the full ordered chain.
+                // Lowered at record time, depth first: the flat chain rides
+                // `ImageFilterSpec::Chain` to `restore_layer`, which emits one
+                // `DrawItem::Filter`. A layer's lengths are device pixels, so
+                // its base lengths map is the identity.
                 let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-                if let Err(error) = flatten_compose(filters, &matrix, &mut passes) {
-                    self.painter.reject_image_filter(error);
+                if let Err(refusal) =
+                    filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes)
+                {
+                    self.painter
+                        .reject_image_filter(refusal.into_record_error());
                     passes.clear();
                 }
 
@@ -390,21 +390,20 @@ impl LayerDispatcher<'_> {
                     );
                 }
             }
-            ImageFilter::Transform {
-                transform,
-                sampling,
-            } => match transform_pass(transform, *sampling, &matrix) {
-                Ok(pass) => self
-                    .painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
-                        pass
-                    ])),
-                Err(error) => {
-                    // The frame fails; a plain group keeps save/restore balanced.
-                    self.painter.reject_image_filter(error);
-                    self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+            ImageFilter::Transform { .. } => {
+                let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
+                match filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes) {
+                    Ok(()) => self
+                        .painter
+                        .save_layer_with_image_filter(ImageFilterSpec::Chain(passes)),
+                    Err(refusal) => {
+                        // The frame fails; a plain group keeps save/restore balanced.
+                        self.painter
+                            .reject_image_filter(refusal.into_record_error());
+                        self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+                    }
                 }
-            },
+            }
             #[cfg(debug_assertions)]
             ImageFilter::OverflowIndicator {
                 overflow_h,

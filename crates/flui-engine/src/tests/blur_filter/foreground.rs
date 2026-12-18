@@ -111,11 +111,11 @@ impl Filter {
                     tile_mode: TileMode::Decal,
                 },
                 ImageFilterPass::Morph {
-                    radius: 2.0,
+                    radius: [2.0; 2],
                     op: MorphOp::Dilate
                 },
                 ImageFilterPass::Morph {
-                    radius: 1.0,
+                    radius: [1.0; 2],
                     op: MorphOp::Erode
                 },
                 ImageFilterPass::Blur {

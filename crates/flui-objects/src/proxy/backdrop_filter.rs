@@ -5,9 +5,9 @@
 //!
 //! The surface is `filter: ImageFilter`, `blend_mode: BlendMode`,
 //! `enabled: bool` and an optional [`BackdropGroupKey`]: filters of one group
-//! on one compositing surface sample a single shared backdrop (ADR-0230). There
-//! is no layout-aware filter (bounded blur, tile mode, compose), because
-//! `flui_painting::paint::ImageFilter` has no bounded or tile-mode blur variant.
+//! on one compositing surface sample a single shared backdrop (ADR-0230). The
+//! filter is in this object's space; nothing in it depends on the child's
+//! layout.
 //!
 //! # Rust-native shape
 //!
@@ -17,11 +17,13 @@
 //!
 //! # Engine note
 //!
-//! The engine records backdrop sampling in the ordered command stream.
-//! Its supported blur path and composition rules determine which filters
-//! can execute; an unsupported filter produces the typed
-//! `flui_engine::Error::UnsupportedBackdropFilter` rather than silently painting
-//! only the child. This object's filter surface remains variant-agnostic.
+//! The engine records backdrop sampling in the ordered command stream and
+//! runs any image filter chain a layer filter runs over one copy of the
+//! backdrop (ADR-0468). What the host cannot draw, a target format outside
+//! RGBA8, BGRA8 and Rgba16Float, a length that is not finite, or a kernel a
+//! rotation or shear moves off the device axes, produces the typed
+//! `flui_engine::Error::UnsupportedBackdropFilter` rather than silently
+//! painting only the child.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::Offset;

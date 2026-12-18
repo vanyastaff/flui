@@ -1685,8 +1685,8 @@ impl FramePainter {
 }
 
 // ===== Submodule declarations =====
-mod backdrop;
-pub(crate) use backdrop::{BackdropGeometry, BackdropPlan, backdrop_backing};
+pub(crate) mod backdrop;
+pub(crate) use backdrop::backdrop_backing;
 mod bounds;
 mod draw;
 mod image_filter;
