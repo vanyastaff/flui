@@ -170,8 +170,9 @@ Targets, each held by a test in Confirmation:
 
 - `flui-engine`:
   - `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
-    `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds` and
-    `bicubic_weights_premultiplied_taps_at_a_transparent_edge` (`painter/tests/image_sampling.rs`):
+    `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
+    `bicubic_weights_premultiplied_taps_at_a_transparent_edge` and
+    `image_shader_high_quality_matches_mitchell_weights` (`painter/tests/image_sampling.rs`):
     readbacks under a rotation and a scale that differs per axis against the Mitchell kernel
     computed in `f64`.
   - `trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`

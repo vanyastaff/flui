@@ -83,7 +83,7 @@ pub(crate) const EXTERNAL_LINEAR: wgpu::SamplerDescriptor<'static> = wgpu::Sampl
 
 /// Every descriptor above, by name, for the test that holds each one's
 /// anisotropy.
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 pub(crate) const ALL: [(&str, &wgpu::SamplerDescriptor<'static>); 4] = [
     ("TRILINEAR_IMAGE", &TRILINEAR_IMAGE),
     ("LINEAR", &LINEAR),

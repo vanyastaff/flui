@@ -116,13 +116,13 @@ impl Placement {
         let origin = self.matrix.transform_point3([0.0, 0.0, 0.0]);
         let along_x = self.matrix.transform_point3([1.0, 0.0, 0.0]);
         let along_y = self.matrix.transform_point3([0.0, 1.0, 0.0]);
-        let (a, b) = (along_x[0] - origin[0], along_x[1] - origin[1]);
-        let (c, d) = (along_y[0] - origin[0], along_y[1] - origin[1]);
-        let determinant = a * d - b * c;
-        let (dx, dy) = (x - origin[0], y - origin[1]);
+        let x_axis = [along_x[0] - origin[0], along_x[1] - origin[1]];
+        let y_axis = [along_y[0] - origin[0], along_y[1] - origin[1]];
+        let determinant = x_axis[0] * y_axis[1] - x_axis[1] * y_axis[0];
+        let offset = [x - origin[0], y - origin[1]];
         (
-            (d * dx - c * dy) / determinant,
-            (a * dy - b * dx) / determinant,
+            (y_axis[1] * offset[0] - y_axis[0] * offset[1]) / determinant,
+            (x_axis[0] * offset[1] - x_axis[1] * offset[0]) / determinant,
         )
     }
 }
@@ -204,16 +204,19 @@ fn draw_placed(
     canvas.restore();
 }
 
+/// A pixel that misses its oracle: its position, what it read and what was expected.
+type Miss = (u32, u32, [u8; 4], [u8; 4]);
+
 /// Compares each pixel whose centre lies half a texel or more inside the image with
 /// `expected` (premultiplied) composited over `clear` (premultiplied). Answers how many
-/// pixels it compared and how many differ by more than one code.
+/// pixels it compared and the ones that differ by more than one code.
 fn compare(
     pixels: &[u8],
     placement: &Placement,
     texels: &Texels,
     clear: [f64; 4],
     expected: impl Fn(f64, f64) -> [f64; 4],
-) -> (usize, Vec<(u32, u32, [u8; 4], [u8; 4])>) {
+) -> (usize, Vec<Miss>) {
     let mut compared = 0;
     let mut differing = Vec::new();
     for y in 0..SIZE {
@@ -305,7 +308,7 @@ fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
         a: 1.0,
     };
     let over_grey = render(&mut high, &device, &queue, grey, |canvas| {
-        draw_placed(canvas, image, &placement, FilterQuality::High, None)
+        draw_placed(canvas, image, &placement, FilterQuality::High, None);
     });
     let cleared = pixel_at(&over_grey.pixels, SIZE, 0, 0).map(|c| f64::from(c) / 255.0);
     let (compared, differing) = compare(&over_grey.pixels, &placement, &texels, cleared, oracle);
@@ -483,7 +486,7 @@ fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
                 &placement,
                 FilterQuality::High,
                 None,
-            )
+            );
         },
     );
     let mut covered = 0;
@@ -526,7 +529,7 @@ fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
                 &placement,
                 FilterQuality::High,
                 None,
-            )
+            );
         },
     );
     for pixel in white.pixels.as_chunks::<4>().0 {
@@ -658,7 +661,7 @@ fn oversized_image_tiles_are_charged_and_evicted_as_one_entry() {
                 &tiled_placement(),
                 FilterQuality::Low,
                 None,
-            )
+            );
         },
     );
     let key = TextureKey::with_options(&image, false);

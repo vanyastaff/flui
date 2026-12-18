@@ -388,6 +388,7 @@
   (`bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
   `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
   `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
+  `image_shader_high_quality_matches_mitchell_weights`,
   `oversized_image_tiles_without_seams`,
   `oversized_image_tiles_are_charged_and_evicted_as_one_entry`), `painter/tests/textured_vertices.rs`
   (`textured_vertex_mesh_above_65536_vertices_samples_image`,
