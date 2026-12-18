@@ -68,8 +68,12 @@ and stay.
 ### §2. The canvas refuses
 
 ```rust
-pub(crate) enum CtmRefusal { NonFinite, Perspective }   // flui_painting::display_list::finite
-impl CtmRefusal { pub(crate) fn of(matrix: &Matrix4) -> Option<Self>; }
+// flui_painting::display_list::finite
+pub(crate) enum TransformRefusal { NonFinite, Perspective }
+impl TransformRefusal { pub(crate) fn of(matrix: &Matrix4) -> Option<Self>; }
+pub(crate) enum RefusalReason { Transform, Geometry, Perspective }
+pub(crate) enum Replacement { Omitted, Replaced(DrawOp), Marker(DrawOp) }
+pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement;
 
 #[non_exhaustive]
 pub struct RefusedOps {
@@ -81,8 +85,8 @@ impl RefusedOps { pub const fn is_empty(&self) -> bool; pub const fn non_finite(
 impl DisplayList { pub fn refused(&self) -> RefusedOps; }
 ```
 
-The canvas keeps one field, `ctm_refusal: Option<CtmRefusal>`, in place of a finiteness flag:
-`CtmRefusal::of(&transform)`, set by every operation that sets the transform (`translate`,
+The canvas keeps one field, `transform_refusal: Option<TransformRefusal>`, in place of a finiteness
+flag: `TransformRefusal::of(&transform)`, set by every operation that sets the transform (`translate`,
 `scale`, `rotate`, `skew`, `transform`, `set_transform`), saved and restored with the transform by
 `save`, `save_layer` and `restore`, and cleared by `take_recording` and `reset`. A non-finite
 matrix stays non-finite under any later factor; a perspective row can leave (a factor that cancels
@@ -91,14 +95,14 @@ op's values, so an op under a refused transform counts under the transform's rea
 holds, and a draw a painter refuses before building its op (`refuse_non_finite_draw`, used by the
 box decoration) counts the same way.
 
-An op under a perspective row is refused by `finite::refusal`, by its kind, and counted under
+An op under a perspective row is refused by `finite::replacement`, by its kind, and counted under
 `perspective`:
 
 | Op | Under a perspective row |
 |---|---|
 | a draw (every painting variant, `Color` and `Paint` included) | omitted: a colour fill reads no matrix, yet the canvas is under a camera, which only a layer draws |
 | a clip, of either `ClipOp` | an intersection with an empty rectangle keeping its clip behaviour: what follows draws nothing until its scope's restore |
-| `SaveLayer` | unbounded, with a transparent `SrcOver` paint in place of its own: its restore changes no pixel whatever its blend mode or content, as the engine's collapse left it, and its `RestoreLayer` stays paired |
+| `SaveLayer` | unbounded, with a transparent `SrcOver` paint in place of its own: its restore changes no pixel whatever its blend mode, colour filter or content, and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | kept, uncounted |
 
 Every replacement and marker is recorded under the identity, so no command of a list holds a
@@ -111,9 +115,9 @@ two reasons: a 3D surface whose picture refused an op under a perspective row st
 
 `FramePainter::transform` receives only command matrices without a perspective row: a canvas is
 the only recorder of a display list (its `record` is `pub(crate)`, and a list has no
-deserializer). Its projective arm is a recording defect: a `debug_assert!` stops a debug build,
-and a release build collapses the transform so the commands under it draw nothing and the frame
-records. `Canvas::transform`'s documentation names the `Transform3d` layer as the way to draw under
+deserializer). A matrix with one there is a recording defect: a `debug_assert!` stops a debug
+build, and past it `FramePainter::concat_command` collapses the transform, so the commands under it
+draw nothing and the frame records. `Canvas::transform`'s documentation names the `Transform3d` layer as the way to draw under
 a camera.
 
 ### Consequences
@@ -131,7 +135,11 @@ a camera.
   `tests/perspective_refusal.rs`: `a_canvas_op_under_a_perspective_row_is_refused_by_its_kind` (a
   rect, a path, a clip and a save layer after `transform(camera * turn)` are refused by their
   kinds and counted under `perspective`; after `restore` the next op records; a turn about Y
-  without a camera records), `a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation`,
+  without a camera records),
+  `every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op` (`translate`,
+  `scale`, `rotate`, `skew` over a camera, `transform` after an affine factor and `set_transform`),
+  `a_non_finite_op_under_a_perspective_row_counts_under_perspective`,
+  `a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation`,
   `refused_ops_under_a_perspective_row_are_recorded_under_the_identity`,
   `a_save_layer_under_a_perspective_row_composites_nothing`,
   `a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore`,
@@ -139,15 +147,18 @@ a camera.
   `a_decoration_refused_under_a_perspective_row_counts_one_refusal` and
   `refused_ops_count_a_perspective_refusal_in_every_reader`.
 - `has_perspective_row_reads_the_w_row_of_a_finite_matrix` (`flui-foundation`) and
-  `record::plane_map::tests::has_perspective_row_agrees_with_plane_map_over_edge_matrices`
+  `record::plane_map::tests::plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`
   (`flui-engine`), over `m[15]` 2, 0 and -1, a `1e-17` residue, NaN, `m[11]`, turns without a
-  camera and a cancelled camera.
+  camera and a cancelled camera, each row against its stated answer and the `w` row read off the
+  array.
 - In `flui-engine`: `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
   passes through the recording refusal;
   `tests::projective_layer_readback::a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`
   reads back the pixels under a `Src` layer refused under a camera; and
-  `painter::tests::projective::a_command_matrix_with_a_perspective_row_stops_a_debug_build_and_draws_nothing_in_release`
-  holds §3.
+  `painter::tests::projective::a_command_matrix_with_a_perspective_row_stops_a_debug_build` and
+  `painter::tests::projective::a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`
+  hold §3, the second in every profile. That the debug check compiles out of a release build is
+  the compiler's `debug_assert!`, which no test of a debug profile reaches.
 
 ## Pros and cons of the options
 

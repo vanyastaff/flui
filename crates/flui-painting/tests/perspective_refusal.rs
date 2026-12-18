@@ -100,6 +100,85 @@ pub(crate) fn a_canvas_op_under_a_perspective_row_is_refused_by_its_kind() {
     );
 }
 
+/// A row's name and the transform operations it runs on a fresh canvas.
+type TransformRow = (&'static str, fn(&mut Canvas));
+
+/// Every transform operation recomputes the refusal from the product it
+/// leaves: an affine factor over a camera keeps the row, and `set_transform`
+/// to a matrix with one sets it. The op after each is refused and counted
+/// under `perspective`.
+pub(crate) fn every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op() {
+    let rows: [TransformRow; 6] = [
+        ("translate", |canvas| {
+            canvas.transform(camera_over_a_turn());
+            canvas.translate(5.0, 3.0);
+        }),
+        ("scale", |canvas| {
+            canvas.transform(camera_over_a_turn());
+            canvas.scale(2.0, 3.0);
+        }),
+        ("rotate", |canvas| {
+            canvas.transform(camera_over_a_turn());
+            canvas.rotate(0.3);
+        }),
+        ("skew", |canvas| {
+            canvas.transform(camera_over_a_turn());
+            canvas.skew(0.2, 0.1);
+        }),
+        ("transform after an affine factor", |canvas| {
+            canvas.translate(5.0, 3.0);
+            canvas.transform(camera_over_a_turn());
+        }),
+        ("set_transform", |canvas| {
+            canvas.set_transform(camera_over_a_turn());
+        }),
+    ];
+    for (name, operation) in rows {
+        let list = flui_painting::testing::record(|canvas| {
+            operation(canvas);
+            canvas.draw_rect(rect(), &fill());
+        });
+        assert!(list.is_empty(), "{name}: {:?}", ops(&list));
+        assert_eq!(counts(&list), (0, 0, 1), "{name}");
+    }
+}
+
+/// An op holding a non-finite value under a perspective row is refused for
+/// the transform first: it counts under `perspective`, not `geometry`, and
+/// its replacement is recorded under the identity, not the camera.
+pub(crate) fn a_non_finite_op_under_a_perspective_row_counts_under_perspective() {
+    let nan = Rect::from_xywh(f64::NAN, 0.0, 1.0, 1.0);
+    let list = flui_painting::testing::record(|canvas| {
+        canvas.transform(camera_over_a_turn());
+        canvas.save();
+        canvas.clip_rect(nan);
+        canvas.draw_rect(nan, &fill());
+        canvas.restore();
+    });
+    let ops = ops(&list);
+    assert!(
+        matches!(
+            ops.as_slice(),
+            [
+                DrawOp::Save,
+                DrawOp::ClipRect {
+                    rect: clipped,
+                    clip_op: ClipOp::Intersect,
+                    ..
+                },
+                DrawOp::Restore,
+            ] if *clipped == Rect::ZERO
+        ),
+        "the clip is replaced and the draw omitted: {ops:?}"
+    );
+    assert!(
+        list.iter()
+            .all(|command| *command.transform == Matrix4::IDENTITY),
+        "the replacement and the markers are under the identity"
+    );
+    assert_eq!(counts(&list), (0, 0, 2), "the clip and the draw");
+}
+
 /// The refusal is read from each product, not carried: it holds through a
 /// nested save, leaves with the restore that brings back the matrix, leaves
 /// when a later factor cancels the row, and a new recording starts without

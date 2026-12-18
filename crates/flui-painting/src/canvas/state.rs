@@ -9,7 +9,7 @@ use crate::{paint::BlendMode, styling::Color};
 use flui_foundation::geometry::{Matrix4, Rect};
 
 use super::Canvas;
-use crate::display_list::{CtmRefusal, DrawOp, Paint};
+use crate::display_list::{DrawOp, Paint, TransformRefusal};
 
 /// Saved canvas state (for save/restore).
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ pub(crate) struct CanvasState {
     /// Saved transform matrix.
     pub(crate) transform: Matrix4,
     /// Saved refusal `transform` imposes, restored with it.
-    pub(crate) ctm_refusal: Option<CtmRefusal>,
+    pub(crate) transform_refusal: Option<TransformRefusal>,
     /// Whether this save created a layer (for save_layer).
     pub(crate) is_layer: bool,
 }
@@ -34,7 +34,7 @@ impl Canvas {
     pub fn save(&mut self) {
         self.save_stack.push(CanvasState {
             transform: self.transform,
-            ctm_refusal: self.ctm_refusal,
+            transform_refusal: self.transform_refusal,
             is_layer: false,
         });
         // The backend needs the scope marker too, not just this stack: a clip
@@ -64,7 +64,7 @@ impl Canvas {
             }
 
             self.transform = state.transform;
-            self.ctm_refusal = state.ctm_refusal;
+            self.transform_refusal = state.transform_refusal;
         }
     }
 
@@ -132,7 +132,7 @@ impl Canvas {
     pub fn save_layer(&mut self, bounds: Option<Rect<f64>>, paint: &Paint) {
         self.save_stack.push(CanvasState {
             transform: self.transform,
-            ctm_refusal: self.ctm_refusal,
+            transform_refusal: self.transform_refusal,
             is_layer: true,
         });
 

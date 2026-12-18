@@ -28,8 +28,8 @@ pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
 pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
-pub(crate) use finite::{CtmRefusal, paint_finite};
-use finite::{Refusal, Refused, payload_finite};
+use finite::{RefusalReason, Replacement, payload_finite};
+pub(crate) use finite::{TransformRefusal, paint_finite};
 pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{
@@ -231,9 +231,10 @@ impl DisplayList {
     ///
     /// A refused draw is absent from the list, a refused clip clips
     /// everything until its scope's restore, a refused save-layer opens
-    /// unbounded, and the list's [`bounds`](Self::bounds) and
-    /// [`damage_extent`](Self::damage_extent) hold only finite values under
-    /// affine maps of the plane. [`Self::append`] sums the counts.
+    /// unbounded, and no command of the list holds a non-finite matrix or a
+    /// perspective row, so its [`bounds`](Self::bounds) and
+    /// [`damage_extent`](Self::damage_extent) hold only finite values.
+    /// [`Self::append`] sums the counts.
     #[must_use]
     pub fn refused(&self) -> RefusedOps {
         self.refused
@@ -331,19 +332,19 @@ impl DisplayList {
 
     /// Records `op` under `ctm`: the canvas's one way in.
     ///
-    /// An op under a `ctm` the canvas refuses (`ctm_refusal`, which it keeps
-    /// equal to [`CtmRefusal::of`] of `ctm`), or holding a non-finite value,
+    /// An op under a `ctm` the canvas refuses (`transform_refusal`, which it keeps
+    /// equal to [`TransformRefusal::of`] of `ctm`), or holding a non-finite value,
     /// is refused by its kind and counted in [`Self::refused`] (ADR-0306 §4,
     /// ADR-0465 §2); `paint_finite` answers for the op's paint. Nothing here
     /// runs user code.
     pub(crate) fn record(
         &mut self,
         ctm: &Matrix4,
-        ctm_refusal: Option<CtmRefusal>,
+        transform_refusal: Option<TransformRefusal>,
         op: DrawOp,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        self.record_parts(ctm, ctm_refusal, op, None, paint_finite);
+        self.record_parts(ctm, transform_refusal, op, None, paint_finite);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -353,7 +354,7 @@ impl DisplayList {
     pub(crate) fn record_with<T: Payload>(
         &mut self,
         ctm: &Matrix4,
-        ctm_refusal: Option<CtmRefusal>,
+        transform_refusal: Option<TransformRefusal>,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
@@ -363,11 +364,11 @@ impl DisplayList {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, ctm_refusal, op, None, paint_finite);
+                self.record_parts(ctm, transform_refusal, op, None, paint_finite);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, ctm_refusal, op, Some(stored), paint_finite);
+                self.record_parts(ctm, transform_refusal, op, Some(stored), paint_finite);
             }
         }
     }
@@ -377,19 +378,19 @@ impl DisplayList {
     fn record_parts(
         &mut self,
         ctm: &Matrix4,
-        ctm_refusal: Option<CtmRefusal>,
+        transform_refusal: Option<TransformRefusal>,
         op: DrawOp,
         payload: Option<StoredPayload>,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        debug_assert_eq!(ctm_refusal, CtmRefusal::of(ctm));
+        debug_assert_eq!(transform_refusal, TransformRefusal::of(ctm));
         // The transform is answered before the op's values, so an op under a
         // refused transform counts under the transform's reason whatever it
         // holds, as `refuse_non_finite_draw` counts it.
-        let reason = if let Some(refusal) = ctm_refusal {
+        let reason = if let Some(refusal) = transform_refusal {
             refusal.reason()
         } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
-            Refusal::Geometry
+            RefusalReason::Geometry
         } else {
             self.payloads.extend(payload);
             self.push(ctm, op);
@@ -401,25 +402,25 @@ impl DisplayList {
         // non-finite matrix or a perspective row. No replacement names a
         // payload, so the refused op's is dropped.
         let transform = match reason {
-            Refusal::Transform | Refusal::Perspective => IDENTITY,
-            Refusal::Geometry => ctm,
+            RefusalReason::Transform | RefusalReason::Perspective => IDENTITY,
+            RefusalReason::Geometry => ctm,
         };
-        match finite::refusal(op, reason) {
-            Refused::Omitted => self.refused.count(reason),
-            Refused::Replaced(op) => {
+        match finite::replacement(op, reason) {
+            Replacement::Omitted => self.refused.count(reason),
+            Replacement::Replaced(op) => {
                 self.refused.count(reason);
                 self.push(transform, op);
             }
-            Refused::Marker(op) => self.push(transform, op),
+            Replacement::Marker(op) => self.push(transform, op),
         }
     }
 
     /// Counts a draw refused before constructing its op (for instance, a shadow
     /// whose blur radius is not finite), under the reason `record_parts` would
     /// count it under: the transform's refusal first, then the value.
-    pub(crate) fn refuse_non_finite_draw(&mut self, ctm_refusal: Option<CtmRefusal>) {
+    pub(crate) fn refuse_non_finite_draw(&mut self, transform_refusal: Option<TransformRefusal>) {
         self.refused
-            .count(ctm_refusal.map_or(Refusal::Geometry, CtmRefusal::reason));
+            .count(transform_refusal.map_or(RefusalReason::Geometry, TransformRefusal::reason));
     }
 
     /// Stores `op` under `ctm`, which is finite: the identity takes no

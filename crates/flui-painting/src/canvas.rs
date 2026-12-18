@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
 use crate::display_list::{
-    CtmRefusal, DisplayList, DrawOp, Paint, Payload, PayloadId, paint_finite,
+    DisplayList, DrawOp, Paint, Payload, PayloadId, TransformRefusal, paint_finite,
 };
 use crate::paint::Shader;
 
@@ -62,8 +62,8 @@ pub struct Canvas {
     pub(crate) transform: Matrix4,
 
     /// Why every op recorded under `transform` is refused, `None` when ops
-    /// record: `CtmRefusal::of(&transform)`, set wherever `transform` is.
-    pub(crate) ctm_refusal: Option<CtmRefusal>,
+    /// record: `TransformRefusal::of(&transform)`, set wherever `transform` is.
+    pub(crate) transform_refusal: Option<TransformRefusal>,
 
     /// Save/restore stack (stores previous states).
     pub(crate) save_stack: Vec<CanvasState>,
@@ -164,7 +164,7 @@ impl Canvas {
         Self {
             display_list: DisplayList::new(),
             transform: Matrix4::identity(),
-            ctm_refusal: None,
+            transform_refusal: None,
             save_stack: Vec::new(),
             paint_pool: SmallVec::new(),
             last_paint_index: 0,
@@ -181,7 +181,7 @@ impl Canvas {
         let pool = &self.paint_pool;
         let last_index = self.last_paint_index;
         self.display_list
-            .record(&self.transform, self.ctm_refusal, op, |paint| {
+            .record(&self.transform, self.transform_refusal, op, |paint| {
                 pooled_paint_finite(pool, last_index, paint)
             });
     }
@@ -195,17 +195,21 @@ impl Canvas {
     ) {
         let pool = &self.paint_pool;
         let last_index = self.last_paint_index;
-        self.display_list
-            .record_with(&self.transform, self.ctm_refusal, payload, op, |paint| {
-                pooled_paint_finite(pool, last_index, paint)
-            });
+        self.display_list.record_with(
+            &self.transform,
+            self.transform_refusal,
+            payload,
+            op,
+            |paint| pooled_paint_finite(pool, last_index, paint),
+        );
     }
 
     /// Counts a draw refused before constructing its [`DrawOp`], under the
     /// transform's refusal when it has one, as [`Self::record`] counts it.
     #[inline]
     pub(crate) fn refuse_non_finite_draw(&mut self) {
-        self.display_list.refuse_non_finite_draw(self.ctm_refusal);
+        self.display_list
+            .refuse_non_finite_draw(self.transform_refusal);
     }
 
     /// Returns an `Arc<Paint>` from the per-canvas interning pool,
@@ -296,7 +300,7 @@ impl Canvas {
         self.report_finished();
         let recording = std::mem::take(&mut self.display_list);
         self.transform = Matrix4::identity();
-        self.ctm_refusal = None;
+        self.transform_refusal = None;
         self.placement_used.set(false);
         self.save_stack.clear();
         self.paint_pool
@@ -381,7 +385,7 @@ impl Canvas {
         let paint_index = self.paint_index.take();
         self.last_paint_index = 0;
         self.transform = Matrix4::identity();
-        self.ctm_refusal = None;
+        self.transform_refusal = None;
         self.placement_used.set(false);
         self.save_stack.clear();
         drop(paint_index);

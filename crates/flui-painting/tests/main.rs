@@ -708,6 +708,14 @@ fn perspective_refusal_contract() {
                 pr::a_canvas_op_under_a_perspective_row_is_refused_by_its_kind,
             ),
             (
+                "every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op",
+                pr::every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op,
+            ),
+            (
+                "a_non_finite_op_under_a_perspective_row_counts_under_perspective",
+                pr::a_non_finite_op_under_a_perspective_row_counts_under_perspective,
+            ),
+            (
                 "a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation",
                 pr::a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation,
             ),

@@ -76,7 +76,7 @@ An op under a finite transform with a perspective row
 ([ADR-0465](../../docs/adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
 §2), except that its save-layer composites a transparent `SrcOver` paint, so
 no command of a list holds a perspective row; a `Transform3d` layer draws under
-a camera. The canvas keeps one `ctm_refusal` beside its matrix, read from each
+a camera. The canvas keeps one `transform_refusal` beside its matrix, read from each
 product, since a later factor can clear a perspective row.
 `DisplayList::refused` counts the refusals by reason, `append` sums them and
 `Canvas::finish` warns once when one is not zero. The canvas has no

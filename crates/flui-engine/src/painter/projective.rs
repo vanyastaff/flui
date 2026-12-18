@@ -76,13 +76,20 @@ impl FramePainter {
     /// replacements under the identity (ADR-0465 §2), and a subtree drawn
     /// under a camera is a `Transform3d` layer ([`Self::open_transform_layer`]).
     /// A matrix that has one here is a recording defect: a debug build stops
-    /// on it, and a release build collapses the transform, so the draws under
-    /// it are empty and the rest of the frame records.
+    /// on it, and a release build goes on through [`Self::concat_command`].
     pub(crate) fn transform(&mut self, matrix: &Matrix4) {
         debug_assert!(
             !matrix.has_perspective_row(),
             "BUG: a command matrix has a perspective row, which the canvas refuses at record (ADR-0465 §2)"
         );
+        self.concat_command(matrix);
+    }
+
+    /// What [`Self::transform`] does past its debug check: concatenate the
+    /// plane's affine map, or, for a matrix with a perspective row, collapse
+    /// the transform, so the draws under it are empty and the rest of the
+    /// frame records.
+    pub(super) fn concat_command(&mut self, matrix: &Matrix4) {
         match PlaneMap::of(matrix) {
             PlaneMap::Affine(planar) => self.state.concat(&planar, Motion::AtRest),
             PlaneMap::Projective(_) => self.state.concat(&collapse(), Motion::AtRest),

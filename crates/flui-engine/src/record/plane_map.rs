@@ -109,14 +109,20 @@ mod tests {
         assert_eq!(PlaneMap::of(&camera), PlaneMap::Affine(Matrix4::identity()));
     }
 
-    /// `Matrix4::has_perspective_row`, which the canvas refuses by, names
-    /// exactly the matrices this map makes projective (ADR-0465 §1).
+    /// This map and `Matrix4::has_perspective_row`, which the canvas refuses
+    /// by, both answer the `w` row of a finite matrix (ADR-0465 §1): each row
+    /// states its answer, and the row read straight off the column-major
+    /// array, apart from both, agrees with it.
     #[test]
-    fn has_perspective_row_agrees_with_plane_map_over_edge_matrices() {
+    fn plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices() {
         let with = |index: usize, value: f64| {
             let mut matrix = Matrix4::identity();
             matrix.m[index] = value;
             matrix
+        };
+        let w_row_is_projective = |matrix: &Matrix4| {
+            let m = &matrix.m;
+            m.iter().all(|value| value.is_finite()) && (m[3] != 0.0 || m[7] != 0.0 || m[15] <= 0.0)
         };
         let mut camera = Matrix4::identity();
         camera.m[11] = -1.0 / 800.0;
@@ -125,26 +131,50 @@ mod tests {
             * turned
                 .try_inverse()
                 .expect("a camera over a turn is invertible");
-        for (name, matrix) in [
-            ("w constant 2", with(15, 2.0)),
-            ("w constant 0", with(15, 0.0)),
-            ("w constant -1", with(15, -1.0)),
-            ("w row reads x by 1e-17", with(3, 1e-17)),
-            ("NaN in the w row", with(3, f64::NAN)),
-            ("camera row m[11]", camera),
-            ("turn about Y without a camera", Matrix4::rotation_y(1.0)),
-            ("turn about X without a camera", Matrix4::rotation_x(1.0)),
-            ("camera over a turn about Y", turned),
-            ("a camera cancelled by its inverse", cancelled),
+        for (name, matrix, projective) in [
+            ("w constant 2", with(15, 2.0), false),
+            ("w constant 0", with(15, 0.0), true),
+            ("w constant -1", with(15, -1.0), true),
+            ("w row reads x by 1e-17", with(3, 1e-17), true),
+            ("w row reads y", with(7, 0.5), true),
+            ("NaN in the w row", with(3, f64::NAN), false),
+            ("camera row m[11]", camera, false),
+            (
+                "turn about Y without a camera",
+                Matrix4::rotation_y(1.0),
+                false,
+            ),
+            (
+                "turn about X without a camera",
+                Matrix4::rotation_x(1.0),
+                false,
+            ),
+            ("camera over a turn about Y", turned, true),
+            (
+                "a camera cancelled by its inverse",
+                cancelled,
+                cancelled.m[3] != 0.0 || cancelled.m[7] != 0.0 || cancelled.m[15] <= 0.0,
+            ),
             (
                 "translation and turn",
                 Matrix4::translation(3.0, 4.0, 0.0) * Matrix4::rotation_z(0.3),
+                false,
             ),
         ] {
             assert_eq!(
+                w_row_is_projective(&matrix),
+                projective,
+                "{name}: the w row"
+            );
+            assert_eq!(
                 matrix.has_perspective_row(),
+                projective,
+                "{name}: has_perspective_row"
+            );
+            assert_eq!(
                 matches!(PlaneMap::of(&matrix), PlaneMap::Projective(_)),
-                "{name}"
+                projective,
+                "{name}: PlaneMap::of"
             );
         }
     }

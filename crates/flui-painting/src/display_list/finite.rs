@@ -1,9 +1,9 @@
 //! What a list refuses when it records it (ADR-0306 §4, ADR-0465 §2).
 //!
 //! [`DrawOp::is_finite`] checks every `f64` an op holds, its path's points and
-//! its paint's values; [`refusal`] decides, by the op's kind, what a list
+//! its paint's values; [`replacement`] decides, by the op's kind, what a list
 //! records in place of an op that fails the check or arrives under a
-//! transform it refuses ([`CtmRefusal`]). Both match every variant with no
+//! transform it refuses ([`TransformRefusal`]). Both match every variant with no
 //! wildcard, so a new variant states its check and its refusal.
 
 use std::sync::Arc;
@@ -61,19 +61,19 @@ impl RefusedOps {
         }
     }
 
-    pub(crate) fn count(&mut self, reason: Refusal) {
+    pub(crate) fn count(&mut self, reason: RefusalReason) {
         let slot = match reason {
-            Refusal::Transform => &mut self.transform,
-            Refusal::Geometry => &mut self.geometry,
-            Refusal::Perspective => &mut self.perspective,
+            RefusalReason::Transform => &mut self.transform,
+            RefusalReason::Geometry => &mut self.geometry,
+            RefusalReason::Perspective => &mut self.perspective,
         };
         *slot = slot.saturating_add(1);
     }
 }
 
-/// Why an op was refused.
+/// Why an op was refused: the count of [`RefusedOps`] it lands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub(crate) enum RefusalReason {
     /// The transform it was recorded under has a non-finite element.
     Transform,
     /// The op holds a non-finite value.
@@ -83,10 +83,10 @@ pub(crate) enum Refusal {
     Perspective,
 }
 
-/// Why every op recorded under a transform is refused: what a canvas keeps
+/// Why a transform refuses every op recorded under it: what a canvas keeps
 /// beside its matrix, recomputed whenever the matrix changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CtmRefusal {
+pub(crate) enum TransformRefusal {
     /// An element is not finite. A product with such a matrix stays non-finite
     /// until a restore or `set_transform` replaces it.
     NonFinite,
@@ -96,7 +96,7 @@ pub(crate) enum CtmRefusal {
     Perspective,
 }
 
-impl CtmRefusal {
+impl TransformRefusal {
     /// The refusal `matrix` imposes, `None` when ops record under it. A
     /// non-finite matrix is answered first: `has_perspective_row` reads only
     /// finite ones.
@@ -111,16 +111,16 @@ impl CtmRefusal {
     }
 
     /// The reason an op refused under this transform counts under.
-    pub(crate) const fn reason(self) -> Refusal {
+    pub(crate) const fn reason(self) -> RefusalReason {
         match self {
-            Self::NonFinite => Refusal::Transform,
-            Self::Perspective => Refusal::Perspective,
+            Self::NonFinite => RefusalReason::Transform,
+            Self::Perspective => RefusalReason::Perspective,
         }
     }
 }
 
 /// What a list records in place of a refused op, and whether the refusal counts.
-pub(crate) enum Refused {
+pub(crate) enum Replacement {
     /// Nothing is recorded; the refusal counts.
     Omitted,
     /// `op` is recorded under the identity; the refusal counts.
@@ -137,20 +137,19 @@ pub(crate) enum Refused {
 /// rectangle, so what follows it draws nothing until its scope's restore. A
 /// save-layer opens unbounded and keeps its `RestoreLayer` paired; under a
 /// perspective row its paint is transparent `SrcOver`, so its restore changes
-/// no pixel whatever its blend mode, colour filter or content, as the
-/// engine's collapse of that matrix left it.
-pub(crate) fn refusal(op: DrawOp, reason: Refusal) -> Refused {
+/// no pixel whatever its blend mode, colour filter or content.
+pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
     match op {
         DrawOp::ClipRect { clip_behavior, .. }
         | DrawOp::ClipRRect { clip_behavior, .. }
         | DrawOp::ClipRSuperellipse { clip_behavior, .. }
-        | DrawOp::ClipPath { clip_behavior, .. } => Refused::Replaced(DrawOp::ClipRect {
+        | DrawOp::ClipPath { clip_behavior, .. } => Replacement::Replaced(DrawOp::ClipRect {
             rect: Rect::ZERO,
             clip_op: ClipOp::Intersect,
             clip_behavior,
         }),
-        DrawOp::SaveLayer { .. } if reason == Refusal::Perspective => {
-            Refused::Replaced(DrawOp::SaveLayer {
+        DrawOp::SaveLayer { .. } if reason == RefusalReason::Perspective => {
+            Replacement::Replaced(DrawOp::SaveLayer {
                 bounds: None,
                 paint: Arc::new(Paint::fill(Color::TRANSPARENT)),
             })
@@ -165,14 +164,14 @@ pub(crate) fn refusal(op: DrawOp, reason: Refusal) -> Refused {
                         .with_anti_alias(paint.anti_alias),
                 )
             };
-            Refused::Replaced(DrawOp::SaveLayer {
+            Replacement::Replaced(DrawOp::SaveLayer {
                 bounds: None,
                 paint,
             })
         }
-        DrawOp::Save => Refused::Marker(DrawOp::Save),
-        DrawOp::Restore => Refused::Marker(DrawOp::Restore),
-        DrawOp::RestoreLayer => Refused::Marker(DrawOp::RestoreLayer),
+        DrawOp::Save => Replacement::Marker(DrawOp::Save),
+        DrawOp::Restore => Replacement::Marker(DrawOp::Restore),
+        DrawOp::RestoreLayer => Replacement::Marker(DrawOp::RestoreLayer),
         DrawOp::Line { .. }
         | DrawOp::Rect { .. }
         | DrawOp::RRect { .. }
@@ -197,7 +196,7 @@ pub(crate) fn refusal(op: DrawOp, reason: Refusal) -> Refused {
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
         | DrawOp::Atlas { .. }
-        | DrawOp::Spatial { .. } => Refused::Omitted,
+        | DrawOp::Spatial { .. } => Replacement::Omitted,
     }
 }
 
