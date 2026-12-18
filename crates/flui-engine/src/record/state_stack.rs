@@ -432,6 +432,29 @@ impl GpuStateStack {
         col_x.max(col_y)
     }
 
+    /// The device standard deviations, along x and along y, of a local
+    /// Gaussian of standard deviation 1: the norms of the rows of the CTM's
+    /// 2D linear part `M`.
+    ///
+    /// A local Gaussian of covariance `I` lands in device space with
+    /// covariance `M Mᵀ`, whose diagonal these are. A blur separable along the
+    /// device axes that uses them is exact under a uniform scale with any
+    /// rotation and under any scale along the axes; under a rotation with a
+    /// non-uniform scale it keeps each device axis's variance and drops the
+    /// covariance. Not finite when the CTM is not.
+    pub(crate) fn device_blur_scales(&self) -> [f64; 2] {
+        let m = &self.current_transform_matrix().m;
+        // Column-major: device x = m[0]·x + m[4]·y, device y = m[1]·x + m[5]·y.
+        let row = |a: f64, b: f64| {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else {
+                a.hypot(b)
+            }
+        };
+        [row(m[0], m[4]), row(m[1], m[5])]
+    }
+
     // =========================================================================
     // Scissor / SDF clip reads (Copy)
     // =========================================================================

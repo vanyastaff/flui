@@ -5,6 +5,8 @@
 //! records in place of an op that fails the check or arrives under a
 //! transform it refuses ([`TransformRefusal`]). Both match every variant with no
 //! wildcard, so a new variant states its check and its refusal.
+//! [`DrawOp::drops_mask_filter`] names the ops a list keeps without their
+//! paint's mask filter (ADR-0455 §2), with no wildcard either.
 
 use std::sync::Arc;
 
@@ -16,12 +18,16 @@ use crate::paint::ColorFilter;
 use crate::paint::{ClipOp, DashPattern, ImageShader, Paint, Shader};
 use crate::styling::Color;
 
-/// How many ops a list refused at record, by reason.
+/// What a list did not record as given: the ops it refused at record, by
+/// reason, and the draws it kept but whose mask filter no engine route
+/// draws.
 ///
 /// A refused draw is left out, a refused clip clips everything until its
 /// scope's restore, a refused save-layer opens unbounded, and a scope marker
 /// under a refused transform is kept under the identity (ADR-0306 §4,
-/// ADR-0465 §2). The counts saturate.
+/// ADR-0465 §2). A draw counted in
+/// [`dropped_mask_filters`](Self::dropped_mask_filters) is not refused: it is
+/// recorded whole and draws sharp (ADR-0455 §2). The counts saturate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RefusedOps {
@@ -34,13 +40,22 @@ pub struct RefusedOps {
     /// an affine map of its plane, and a `Transform3d` layer draws a subtree
     /// under a camera (ADR-0437 §2).
     pub perspective: usize,
+    /// Draws the list kept whole whose paint's mask filter no engine route
+    /// draws, so each draws sharp: an image, an atlas, a vertex mesh, an arc
+    /// or a double rounded rectangle (ADR-0455 §2). None of them is refused. A paragraph holds no paint, so
+    /// no mask filter reaches text.
+    pub dropped_mask_filters: usize,
 }
 
 impl RefusedOps {
-    /// Whether nothing was refused.
+    /// Whether the list refused no op and kept no draw without its mask
+    /// filter: every count is zero.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.transform == 0 && self.geometry == 0 && self.perspective == 0
+        self.transform == 0
+            && self.geometry == 0
+            && self.perspective == 0
+            && self.dropped_mask_filters == 0
     }
 
     /// How many ops were refused for a value that is not finite, in the
@@ -58,6 +73,9 @@ impl RefusedOps {
             transform: self.transform.saturating_add(other.transform),
             geometry: self.geometry.saturating_add(other.geometry),
             perspective: self.perspective.saturating_add(other.perspective),
+            dropped_mask_filters: self
+                .dropped_mask_filters
+                .saturating_add(other.dropped_mask_filters),
         }
     }
 
@@ -68,6 +86,12 @@ impl RefusedOps {
             RefusalReason::Perspective => &mut self.perspective,
         };
         *slot = slot.saturating_add(1);
+    }
+
+    /// Counts a kept draw whose paint's mask filter is not drawn
+    /// ([`DrawOp::drops_mask_filter`]).
+    pub(crate) fn count_dropped_mask_filter(&mut self) {
+        self.dropped_mask_filters = self.dropped_mask_filters.saturating_add(1);
     }
 }
 
@@ -279,6 +303,49 @@ impl DrawOp {
                 bounds.as_ref().is_none_or(rect_finite) && paint_finite(paint)
             }
             DrawOp::RestoreLayer | DrawOp::Save | DrawOp::Restore => true,
+        }
+    }
+
+    /// Whether this op's paint holds a mask filter no engine route draws: an
+    /// image, an atlas, a vertex mesh, an arc or a double rounded rectangle.
+    /// ADR-0455 §2 blurs the other shapes, paths and lines; such an op draws
+    /// sharp and counts in [`RefusedOps::dropped_mask_filters`].
+    pub(crate) fn drops_mask_filter(&self) -> bool {
+        let blurs = |paint: &Paint| paint.mask_filter.is_some();
+        match self {
+            DrawOp::Image { paint, .. }
+            | DrawOp::ImageRegion { paint, .. }
+            | DrawOp::ImageRepeat { paint, .. }
+            | DrawOp::ImageNineSlice { paint, .. }
+            | DrawOp::ImageFiltered { paint, .. }
+            | DrawOp::Atlas { paint, .. } => paint.as_deref().is_some_and(blurs),
+            DrawOp::Vertices { paint, .. }
+            | DrawOp::Arc { paint, .. }
+            | DrawOp::DRRect { paint, .. } => blurs(paint),
+            DrawOp::ClipRect { .. }
+            | DrawOp::ClipRRect { .. }
+            | DrawOp::ClipRSuperellipse { .. }
+            | DrawOp::ClipPath { .. }
+            | DrawOp::Line { .. }
+            | DrawOp::Rect { .. }
+            | DrawOp::RRect { .. }
+            | DrawOp::RSuperellipse { .. }
+            | DrawOp::Circle { .. }
+            | DrawOp::Oval { .. }
+            | DrawOp::Path { .. }
+            | DrawOp::Paragraph { .. }
+            | DrawOp::ParagraphShadow { .. }
+            | DrawOp::Texture { .. }
+            | DrawOp::Shadow { .. }
+            | DrawOp::InsetShadow { .. }
+            | DrawOp::Points { .. }
+            | DrawOp::Color { .. }
+            | DrawOp::Paint { .. }
+            | DrawOp::Spatial { .. }
+            | DrawOp::SaveLayer { .. }
+            | DrawOp::RestoreLayer
+            | DrawOp::Save
+            | DrawOp::Restore => false,
         }
     }
 }

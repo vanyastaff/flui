@@ -177,11 +177,13 @@ impl Inspect for DisplayList {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("commands", &self.commands.len());
         out.field("bounds", &self.bounds).unit(Unit::LogicalPx);
-        // Printed only when something was refused, so a clean list reads as before.
+        // Printed only when something was refused or dropped, so a clean list
+        // reads as before.
         if !self.refused.is_empty() {
             out.field("refused_transform", &self.refused.transform);
             out.field("refused_geometry", &self.refused.geometry);
             out.field("refused_perspective", &self.refused.perspective);
+            out.field("dropped_mask_filters", &self.refused.dropped_mask_filters);
         }
     }
 }
@@ -227,7 +229,10 @@ impl DisplayList {
     }
 
     /// The ops refused at record, by reason: a value that is not finite
-    /// (ADR-0306 §4) or a transform with a perspective row (ADR-0465 §2).
+    /// (ADR-0306 §4) or a transform with a perspective row (ADR-0465 §2);
+    /// and the draws kept whole whose paint's mask filter no engine route
+    /// draws: an image, an atlas, a vertex mesh, an arc or a double rounded
+    /// rectangle (ADR-0455 §2).
     ///
     /// A refused draw is absent from the list, a refused clip clips
     /// everything until its scope's restore, a refused save-layer opens
@@ -392,6 +397,9 @@ impl DisplayList {
         } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
             RefusalReason::Geometry
         } else {
+            if op.drops_mask_filter() {
+                self.refused.count_dropped_mask_filter();
+            }
             self.payloads.extend(payload);
             self.push(ctm, op);
             return;
