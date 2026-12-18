@@ -524,7 +524,7 @@ impl GpuContext {
     }
 
     /// What `slot`'s last offscreen frame walk and recording did.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn slot_counters(&self, slot: SlotId) -> crate::frame::protocol::RasterCounters {
         self.slots
             .get(slot)

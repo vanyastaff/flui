@@ -1,7 +1,7 @@
 //! A backdrop filter runs an image filter chain over one copy of its
 //! backdrop, with its lengths in its layer's space (ADR-0468).
 use super::*;
-use flui_foundation::geometry::Point;
+use flui_foundation::{LayerFault, geometry::Point};
 use flui_layer::ImageFilterLayer;
 use flui_painting::paint::{ColorMatrix, ImageSampling, ImageTransform};
 
@@ -20,6 +20,18 @@ fn bands() -> Layer {
         &Paint::fill(Color::BLACK).with_anti_alias(false),
     );
     Layer::from(PictureLayer::new(canvas.finish()))
+}
+
+/// The last capture left one list out, of `kind`: the refusal happened, and
+/// it was the backdrop's, not the frame's.
+fn expect_left_out_once(renderer: &HeadlessRenderer, kind: LayerFault, case: &str) {
+    let counters = renderer.last_counters();
+    assert_eq!(counters.chunks_left_out, 1, "{case}");
+    assert_eq!(
+        counters.first_left_out.map(|left| left.kind),
+        Some(kind),
+        "{case}"
+    );
 }
 
 /// The bands under `filter` as a backdrop filter over the whole surface.
@@ -151,6 +163,7 @@ pub(super) fn a_backdrop_morphology_under_a_turn_is_refused_like_a_blur(
             left_out == without,
             "{filter:?} under a turn is left out, not drawn axis-snapped"
         );
+        expect_left_out_once(renderer, LayerFault::Backdrop, &format!("{filter:?}"));
     }
     // A quarter turn keeps the axes, so its morphology runs, along the
     // swapped ones.
@@ -198,11 +211,18 @@ pub(super) fn a_backdrop_compose_past_the_step_limit_is_refused_before_planning(
     let mut without = LayerTree::new(Layer::from(OffsetLayer::zero()));
     without.push_child(without.root(), bands());
     let without = capture(renderer, &without);
-    for (case, filter) in [("long", long), ("deep", deep), ("growing", growing)] {
+    // A bound the chain passes is the backdrop's own refusal; a sigma the
+    // magnifier carries past the finite range is a geometry fault of it.
+    for (case, filter, kind) in [
+        ("long", long, LayerFault::Backdrop),
+        ("deep", deep, LayerFault::Backdrop),
+        ("growing", growing, LayerFault::Geometry),
+    ] {
         let left_out = renderer
             .render_layer_tree(&as_backdrop(filter), (SIDE, SIDE))
             .unwrap_or_else(|error| panic!("{case} chain: the frame draws: {error}"));
         assert!(left_out == without, "{case} chain is left out");
+        expect_left_out_once(renderer, kind, case);
     }
     // Sixteen steps in eight nested compositions are within both limits.
     let mut nested = ImageFilter::Compose(vec![identity(); 15]);

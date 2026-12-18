@@ -232,6 +232,16 @@ impl HeadlessRenderer {
         )
     }
 
+    /// What the last SDR capture's walk and recording did: zero before the
+    /// first capture and after one that failed.
+    #[cfg(test)]
+    pub(crate) fn last_counters(&self) -> crate::frame::protocol::RasterCounters {
+        let capture = self.capture.borrow();
+        capture
+            .slot
+            .map_or_else(Default::default, |slot| capture.context.slot_counters(slot))
+    }
+
     /// The adapter this renderer draws on, as wgpu reports it: its name and
     /// driver info are how a golden names the one adapter its references
     /// were drawn on (ADR-0400 §6).
