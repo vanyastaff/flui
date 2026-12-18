@@ -849,7 +849,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.churn.misses += 1;
         }
 
-        let generation = self.generations.next()?;
+        let generation = self.generations.next().ok()?;
         let image = self.rasterizer.rasterize(key)?;
         let kind = GlyphSlotKind::from_content(image.content());
         let color_page = kind.uses_color_page();

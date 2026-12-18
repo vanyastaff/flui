@@ -19,7 +19,11 @@ use crate::{
     pipelines::variants::PipelineKey,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    resources::{GpuResources, generation::Generation, image_range::ImageRangeBinding},
+    resources::{
+        GpuResources,
+        generation::{Generation, PageGeneration},
+        image_range::ImageRangeBinding,
+    },
 };
 
 /// Target, sampling, blend mode, and scissor for a texture-batch flush.
@@ -68,7 +72,7 @@ struct PreparedTess {
 /// that generation, or one of its own.
 #[derive(Clone)]
 enum CachedImageBinding {
-    Atlas(Generation),
+    Atlas(PageGeneration),
     Standalone(wgpu::BindGroup),
 }
 
@@ -79,7 +83,7 @@ enum CachedImageBinding {
 /// none keeps an evicted texture alive.
 pub(crate) struct ImageBindGroupCache {
     /// The shared bind group of each atlas page, by the page's generation.
-    atlas_pages: rustc_hash::FxHashMap<Generation, wgpu::BindGroup>,
+    atlas_pages: rustc_hash::FxHashMap<PageGeneration, wgpu::BindGroup>,
     /// Each image's binding and the generation of the entry it was made for.
     entries: rustc_hash::FxHashMap<
         crate::resources::texture_cache::TextureKey,
@@ -133,7 +137,7 @@ impl ImageBindGroupCache {
     fn ensure_entry(
         &mut self,
         (key, generation): (&crate::resources::texture_cache::TextureKey, Generation),
-        atlas_page: Option<Generation>,
+        atlas_page: Option<PageGeneration>,
         source: (&wgpu::Sampler, &wgpu::TextureView),
         range: &ImageRangeBinding,
         device: &wgpu::Device,
@@ -168,6 +172,12 @@ impl ImageBindGroupCache {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// How many atlas pages have a shared bind group.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn atlas_page_count(&self) -> usize {
+        self.atlas_pages.len()
     }
 }
 
@@ -555,7 +565,7 @@ impl GpuReplay {
             {
                 self.image_bindings.ensure_entry(
                     (&draw.key, draw.generation),
-                    cached.atlas_page(),
+                    cached.atlas_page_generation(),
                     (self.image_sampler.bind(), view),
                     cached.range.as_ref().unwrap_or(&sdr),
                     device,
@@ -594,7 +604,7 @@ impl GpuReplay {
     ) {
         enum BoundTexture<'a> {
             None,
-            Atlas(Generation),
+            Atlas(PageGeneration),
             Standalone(&'a crate::resources::texture_cache::TextureKey),
         }
 
@@ -1394,7 +1404,8 @@ mod image_cache_tests {
         let key_standalone = TextureKey::from_image(&Image::from_rgba8(2, 2, vec![0; 16]));
 
         let mint = GenerationMint::default();
-        let [page, a, b, standalone, a_again, page_again] =
+        let [page, page_again] = std::array::from_fn(|_| mint.next_page().expect("a fresh mint"));
+        let [a, b, standalone, a_again] =
             std::array::from_fn(|_| mint.next().expect("a fresh mint"));
 
         let mut cache = ImageBindGroupCache::new();

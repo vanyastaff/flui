@@ -13,22 +13,36 @@
 
 use std::num::NonZeroU64;
 
-use flui_foundation::IdMint;
+use flui_foundation::{IdExhausted, IdMint};
 
-/// One placement of an entry's texels. Minted only by a [`GenerationMint`],
-/// so two placements of one holder never share one.
+/// One placement of an entry's texels: an image entry or a glyph slot.
+/// Minted only by a [`GenerationMint`], so two placements of one holder
+/// never share one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Generation(NonZeroU64);
+
+/// One image atlas page's texture: a page made after another went answers
+/// a new one. A type of its own, so a page's generation is never taken for
+/// the generation of an entry placed on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PageGeneration(Generation);
 
 /// The generations one holder mints, increasing, never one twice.
 #[derive(Debug, Default)]
 pub(crate) struct GenerationMint(IdMint<NonZeroU64>);
 
 impl GenerationMint {
-    /// The generation of the next placement; `None` once the mint is spent,
-    /// after `u64::MAX` placements, and the holder then places nothing more.
-    pub(crate) fn next(&self) -> Option<Generation> {
-        self.0.next().ok().map(Generation)
+    /// The generation of the next placement, or [`IdExhausted`] once the
+    /// mint is spent, after `u64::MAX` placements: the holder then places
+    /// nothing more.
+    pub(crate) fn next(&self) -> Result<Generation, IdExhausted> {
+        self.0.next().map(Generation)
+    }
+
+    /// The generation of the next page, from the same sequence as
+    /// [`Self::next`].
+    pub(crate) fn next_page(&self) -> Result<PageGeneration, IdExhausted> {
+        self.next().map(PageGeneration)
     }
 }
 
@@ -46,7 +60,8 @@ mod tests {
         assert_ne!(first, second);
 
         let spent = GenerationMint(flui_foundation::IdMint::starting_after(u64::MAX - 1));
-        assert!(spent.next().is_some(), "the last generation");
-        assert_eq!(spent.next(), None, "a spent mint places nothing");
+        assert!(spent.next().is_ok(), "the last generation");
+        assert!(spent.next().is_err(), "a spent mint places nothing");
+        assert!(spent.next_page().is_err(), "nor a page");
     }
 }

@@ -48,11 +48,12 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
-use super::generation::{Generation, GenerationMint};
+use super::generation::{Generation, GenerationMint, PageGeneration};
 use super::image_range::ImageRangeBinding;
 use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use super::mipmap::GpuMipmapGenerator;
 use super::small_lru::SmallLru;
+use flui_foundation::IdExhausted;
 
 mod tiles;
 
@@ -151,7 +152,7 @@ pub(crate) struct AtlasSlotRef {
     pub page: usize,
     /// The generation of the page's texture: a page made after another went
     /// at the same index answers a new one.
-    pub page_generation: Generation,
+    pub page_generation: PageGeneration,
     pub image_id: crate::resources::atlas::AtlasImageId,
 }
 
@@ -244,7 +245,7 @@ impl CachedTexture {
     /// The generation of the atlas page that holds the texture; `None` for a
     /// texture of its own.
     #[must_use]
-    pub(crate) fn atlas_page(&self) -> Option<Generation> {
+    pub(crate) fn atlas_page_generation(&self) -> Option<PageGeneration> {
         self.atlas_slot.map(|s| s.page_generation)
     }
 
@@ -272,6 +273,21 @@ pub(crate) enum TextureLoadError {
     /// not their format. The cache warned when it stored the refusal and
     /// answers this, without decoding again, while frames draw the image.
     Refused(Ktx2DecodeError),
+    /// The cache placed the last generation it can mint (ADR-0461 §3) and
+    /// places no texture more.
+    GenerationsSpent(IdExhausted),
+}
+
+impl From<IdExhausted> for TextureLoadError {
+    fn from(spent: IdExhausted) -> Self {
+        Self::GenerationsSpent(spent)
+    }
+}
+
+/// [`TextureLoadError::GenerationsSpent`]'s text, for the upload paths that
+/// still answer a `String`.
+fn spent_message(spent: IdExhausted) -> String {
+    TextureLoadError::from(spent).to_string()
 }
 
 impl std::fmt::Display for TextureLoadError {
@@ -287,6 +303,9 @@ impl std::fmt::Display for TextureLoadError {
                 "a {width}x{height} image exceeds the {max_side}-texel texture side; only an image draw tiles it"
             ),
             Self::Refused(error) => write!(f, "KTX2 image refused: {error}"),
+            Self::GenerationsSpent(spent) => {
+                write!(f, "the texture cache placed its last generation: {spent}")
+            }
         }
     }
 }
@@ -452,14 +471,6 @@ impl TextureCache {
         }
     }
 
-    /// The generation of the next placement, or the refusal of a cache whose
-    /// generations are spent.
-    fn next_generation(&self) -> Result<Generation, String> {
-        self.generations
-            .next()
-            .ok_or_else(|| "the texture cache placed its last generation".to_string())
-    }
-
     /// Whether an entry or an atlas page went since the last call, which
     /// clears it: the bindings over what went are then to be dropped.
     pub(crate) fn take_placements_gone(&mut self) -> bool {
@@ -475,7 +486,7 @@ impl TextureCache {
     }
 
     /// Whether an atlas page of generation `page` is still one of the cache's.
-    pub(crate) fn holds_page(&self, page: Generation) -> bool {
+    pub(crate) fn holds_page(&self, page: PageGeneration) -> bool {
         self.atlas_pages
             .iter()
             .any(|atlas| atlas.generation() == page)
@@ -543,7 +554,7 @@ impl TextureCache {
             ));
         };
         self.cache_misses += 1;
-        let generation = self.next_generation().map_err(TextureLoadError::Invalid)?;
+        let generation = self.generations.next()?;
         let tiles::UploadedTiles { grid, size_bytes } =
             TileGrid::upload(&self.device, &self.queue, image, bytes, self.max_side)
                 .map_err(TextureLoadError::Invalid)?;
@@ -758,8 +769,7 @@ impl TextureCache {
             Entry::Vacant(entry) => {
                 self.cache_misses += 1;
                 let queue = &self.queue;
-                let spent = || "the texture cache placed its last generation".to_string();
-                let generation = self.generations.next().ok_or_else(spent)?;
+                let generation = self.generations.next().map_err(spent_message)?;
 
                 if crate::resources::atlas::fits_in_atlas(width, height) {
                     let mut packed: Option<(
@@ -780,7 +790,7 @@ impl TextureCache {
                             crate::resources::atlas::ATLAS_DEFAULT_SIZE,
                             crate::resources::atlas::ATLAS_DEFAULT_SIZE,
                             IMAGE_TEXTURE_FORMAT,
-                            self.generations.next().ok_or_else(spent)?,
+                            self.generations.next_page().map_err(spent_message)?,
                         );
                         if let Some((image_id, rect)) = new_page.allocate(width, height) {
                             packed = Some((page_idx, image_id, rect));
@@ -875,7 +885,7 @@ impl TextureCache {
             other => return Err(format!("no texture format uploads {other:?} pixels")),
         };
         let expected_size = self.validate_extent(width, height, data.len(), pixels)?;
-        let generation = self.next_generation()?;
+        let generation = self.generations.next().map_err(spent_message)?;
         let mip_count = if mip_chain {
             width.max(height).ilog2() + 1
         } else {
@@ -960,7 +970,7 @@ impl TextureCache {
                 "KTX2 dimensions exceed the texture side".to_string(),
             ));
         }
-        let generation = self.next_generation().map_err(TextureLoadError::Invalid)?;
+        let generation = self.generations.next()?;
 
         let native_format = ktx2_native_format(ktx2, self.device.features());
 

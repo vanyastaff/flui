@@ -2222,7 +2222,7 @@ fn publish_root(
     owner.current().clone()
 }
 
-fn paint_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
+pub(super) fn paint_text(canvas: &mut Canvas, word: &str, at: Offset<f64>) {
     use flui_foundation::TextDirection;
     use flui_painting::TextPainter;
     use flui_painting::typography::{TextSpan, TextStyle};

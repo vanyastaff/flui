@@ -23,7 +23,6 @@ mod mask_filter_miter_points;
 mod projective;
 mod rounded_clip;
 mod solid_shader;
-mod texture_generations;
 mod textured_vertices;
 mod thin_early_z;
 mod vertex_alpha;

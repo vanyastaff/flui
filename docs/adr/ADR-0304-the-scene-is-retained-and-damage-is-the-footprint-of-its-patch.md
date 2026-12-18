@@ -658,9 +658,9 @@ opacity it is entered at is not in it, since a translucent layer records into a 
 and is composited at replay. The scissor, the SDF clip and the clip chain it is entered under are
 not in it either: ADR-0306 §2 records a chunk with none of them and applies the entry's where the recording
 is spliced, so a chunk scrolled by whole pixels under a fixed clip replays. A chunk under a
-projective transform is not cached. `ResourceEpoch` advances when the texels of every recording go
-at once: a font-source switch, whose new glyph atlas packs from its first texel, and device
-recovery. A glyph or image evicted or placed again leaves it: a recording holds the generation of
+projective transform is not cached. `ResourceEpoch` advances when every recording goes at once: a
+font-source switch, whose new glyph atlas packs from its first texel, and a raster panic (§10). A
+rebuilt device brings a new painter, whose recording cache starts empty. A glyph or image evicted or placed again leaves it: a recording holds the generation of
 each glyph and image it names, and its splice misses when one changed (ADR-0461 §3). No kept recording reads the surface
 format (a backdrop, which does, is a draw item and is never kept), so a format change keeps them.
 A chunk's recording is captured only when the chunk is drawn under one key on a second frame:

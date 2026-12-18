@@ -377,11 +377,15 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   (`an_image_animated_over_a_full_budget_keeps_the_other_recordings`, by the hits of every
   frame); a recording over an image placed again since, on the atlas over another image's texels
   and standalone, records again and draws it
-  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`); a glyph placed again
-  takes a new generation and a grown page keeps it
-  (`a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`); the image no draw
-  used longest goes first (`the_image_not_drawn_longest_is_evicted_first`), and an atlas page is
-  charged (`an_atlas_page_is_in_the_accounting`); float images at their own size:
+  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`), and a replayed draw of
+  another placement takes no texture (`a_draw_of_another_placement_takes_no_texture`); a glyph
+  placed again takes a new generation and a grown page keeps it
+  (`a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`), and a kept text
+  recording records again once its glyphs were evicted or placed again
+  (`a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`); the image no
+  draw used longest goes first (`the_image_not_drawn_longest_is_evicted_first`), and an atlas page
+  is charged, and its bind group goes with it
+  (`an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`); float images at their own size:
   `a_float_image_is_charged_at_eight_bytes_a_pixel`.
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes

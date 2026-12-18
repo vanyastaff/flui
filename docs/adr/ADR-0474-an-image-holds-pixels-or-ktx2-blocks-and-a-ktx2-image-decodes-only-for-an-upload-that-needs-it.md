@@ -123,8 +123,8 @@ impl Ktx2Image {
   `MAX_REFUSALS` (32) most recently drawn, and a refusal past them evicts the least recently
   drawn, whose image is tried again at its next draw. The cap bounds the blocks the kept keys
   hold alive after the application drops a refused image; a `Critical` reclaim drops them all. A
-  refusal holds no texture, so dropping one is not an eviction and moves no recording or
-  bind-group epoch. A KTX2 image's key ignores the quality that draws it
+  refusal holds no texture and no generation, so dropping one is not an eviction: no kept
+  recording misses at its splice and no image binding goes. A KTX2 image's key ignores the quality that draws it
   (`TextureKey::with_options`), so one refusal answers draws at every quality.
 - **Decoded levels are counted** in `RasterCounters::ktx2_levels_decoded`, context-wide work since
   the previous report as `pipeline_builds` is.

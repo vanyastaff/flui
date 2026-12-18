@@ -13,7 +13,7 @@ use std::num::NonZeroU64;
 use etagere::{AllocId, AtlasAllocator, size2};
 use flui_foundation::IdMint;
 
-use super::generation::Generation;
+use super::generation::PageGeneration;
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Queue, Texture, TextureDescriptor, TextureDimension, TextureFormat,
@@ -97,7 +97,7 @@ pub(crate) struct TextureAtlas {
     image_ids: IdMint<NonZeroU64>,
     /// The placement of this page's texture: a page made after another went
     /// is another texture, whose bindings are not the old page's.
-    generation: Generation,
+    generation: PageGeneration,
 }
 
 impl TextureAtlas {
@@ -106,7 +106,7 @@ impl TextureAtlas {
         width: u32,
         height: u32,
         format: TextureFormat,
-        generation: Generation,
+        generation: PageGeneration,
     ) -> Self {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("Texture Atlas"),
@@ -138,7 +138,7 @@ impl TextureAtlas {
     }
 
     /// The placement of this page's texture.
-    pub(crate) fn generation(&self) -> Generation {
+    pub(crate) fn generation(&self) -> PageGeneration {
         self.generation
     }
 
@@ -280,7 +280,7 @@ mod tests {
     fn every_allocation_keeps_a_four_sided_gutter_inset() {
         let (device, _queue) = crate::tests::support::test_device_and_queue("Atlas Gutter Layout");
         let generation = crate::resources::generation::GenerationMint::default()
-            .next()
+            .next_page()
             .expect("a fresh mint");
         let mut atlas = TextureAtlas::new(&device, 64, 64, TextureFormat::Rgba8Unorm, generation);
 
