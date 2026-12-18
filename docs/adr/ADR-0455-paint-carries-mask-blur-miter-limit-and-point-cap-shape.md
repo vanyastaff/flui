@@ -164,7 +164,7 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
   extent, and the layer composites with the paint's blend mode and alpha. A fragment program's
   `uv` spans the geometry's own box over that extent, clamped to the box's edge past it, as it
   does without the blur. The layer's bounds size its offscreen and join no clip, and the extent is
-  cut to the clip's preimage, so a nearly singular transform cannot fail the frame. At the layer
+  cut to the clip's preimage, so a nearly singular transform cannot refuse the draw. At the layer
   nesting limit the draw takes its route without the layer, and the recording fails on that limit
   as any layer past it does.
 - **Images, atlases, vertex meshes, arcs and double rounded rectangles**: no route blurs them.

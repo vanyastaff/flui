@@ -63,7 +63,7 @@
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `AppHandle::device_report`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_the_adapter_and_limits_it_was_granted`, `the_handle_reports_the_device_the_windows_draw_on`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
-| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), предложен | не начата | нет |
+| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), принят | сделана, кроме долга внешней текстуры у реестра (§3), освобождения слотов глифов, одного преобразования `ImageFilter`, охранника `offscreen.rs` и теста в поверхности сетки: записи в `docs/gaps.md`; проверка в разделе задачи | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | не начата | T1 |
@@ -1729,15 +1729,71 @@
     (`layers/dispatcher/state_stack.rs:212-280`), и это поведение меняется на пропуск слоя с
     предупреждением
     → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`;
-  - обе проверки дисбаланса недостижимы в отладочной сборке, где идёт nextest: `Canvas::finish`
-    держит `debug_assert!` на пустой стек (`flui-painting/src/canvas.rs:331`), так что через
-    публичный `Canvas` несбалансированного списка не получить, а `debug_assert!` на «pop без push»
-    (§5) паникует раньше утверждения; список строится руками, оба теста идут под
-    `#[cfg(not(debug_assertions))]`, и PR называет прогон, где они выполнены
-    → `an_unbalanced_list_closes_where_it_ends_in_a_release_build` и
+  - через публичный `Canvas` несбалансированного списка в отладочной сборке не получить
+    (`Canvas::finish` держит `debug_assert!` на пустой стек), поэтому закрытие и полы проверяются
+    на художнике, а «pop без push» предупреждает и ничего не меняет в любой сборке
+    → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
     `a_pop_without_a_push_leaves_the_save_depth_unchanged`.
 - **Проверка:** раздел Confirmation ADR-0463; тест полного кадра, где узел вне окна не входит в
   обход; счётный тест тёплого кадра без аллокаций диспетчера.
+- **Сделано:** `ChunkScope` (`painter/chunk_scope.rs`) на каждый список, картинку дерева и вход
+  эффекта; слот ошибок у `RecordingBudget` (`FaultSlot`); деление ошибок
+  (`record/fault.rs`); `DrawSegment::rewind`, `GpuStateStack::mark`/`rewind`/`hold_floor`,
+  `LayerFloor` и `LayerCompositor::abandon_top`; `RasterCounters::chunks_left_out`,
+  `first_left_out`, `LeftOut`, `LayerFault` во `flui-foundation`; одно предупреждение на кадр
+  (`walk::report_left_out`); стопка `WalkScope` в художнике вместо `clip_frames`,
+  `transform_scopes` и `followers`; полный кадр отсекается поверхностью. Ловушки:
+  - защёлка → `a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`
+    (`painter/tests/chunk_scope.rs`); второй путь, возврат из `Recorder`, классифицирует
+    `Recorder::refuse` в `layers/walk.rs`, а `record_backdrop_filter` пишет ошибку подложки в
+    слот через `record_error`;
+  - деление → `every_error_variant_is_classified_as_chunk_or_frame_by_one_total_match`
+    (`record/fault.rs`);
+  - неизвестный `ColorFilter` → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`,
+    который зовёт `LayerDispatcher::refuse_color_filter`, единственное тело ветви `_` в
+    `push_color_filter`;
+  - дисбаланс → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
+    `a_pop_without_a_push_leaves_the_save_depth_unchanged` (`painter/tests/chunk_scope.rs`);
+  - очистка кадра после раскрутки → `a_frame_begun_after_an_unwound_scope_starts_with_none_open`;
+  - откат после печати слоя и вина внутри слоя списка →
+    `content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made`,
+    `a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore`;
+  - заряды соседнего сегмента → `a_rewind_gives_back_what_a_kept_sibling_segment_charged`;
+  - границы в пикселях кадра (проективная группа, меш-поверхность, проективное преобразование) →
+    `left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others`;
+  - один счёт на список за кадр из нескольких проходов →
+    `a_list_two_damage_rects_reach_is_left_out_once` (`tests/layer_walk_readback.rs`);
+  - `break` после вины и предупреждение пути `record_frame_content` →
+    `a_list_records_nothing_after_its_fault`, `a_frame_that_left_a_list_out_warns_once`.
+- **Тесты:** `a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`,
+  `a_picture_layer_that_faults_is_left_out`, `an_effect_whose_input_is_refused_is_not_entered`,
+  `a_full_frame_does_not_enter_a_node_outside_the_window` (`tests/layer_walk_readback.rs`);
+  `a_fault_after_a_save_layer_takes_the_layer_back`,
+  `a_fault_after_a_seal_takes_the_marked_segment_back`,
+  `an_entered_effect_keeps_its_layer_and_closes_its_slot`,
+  `an_unbalanced_list_is_closed_by_its_scope` (`painter/tests/chunk_scope.rs`);
+  `a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`,
+  `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
+  `two_panics_in_a_walk_keep_the_first` (`gpu_context/layer_walk_tests.rs`);
+  `a_warm_walk_of_nested_clips_and_transforms_allocates_nothing`
+  (`tests/warm_frame_allocations.rs`); тёплые кадры `dashboard_grid_early_z_scaling_allocs_and_gpu_work`
+  и `warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing` держат ноль аллокаций
+  под отсечением полного кадра, для чего путь `SubtreeCull` держит восемь узлов на стеке.
+  Ожидания `layer_effects_capture_as_specified`, `a_frame_counts_the_chunks_it_records`,
+  `scroll_one_row_under_fixed_clip`, `twin_renderers_tear_down_without_blocking`,
+  `registry_frames_upload_replace_resize_and_retire`,
+  `save_layer_output_preserves_damage_and_recovers_after_invalid_clip`,
+  `clip_layers_read_back_as_the_clip_contract_specifies`,
+  `surface_selection_and_layer_compositing_read_back_as_specified`,
+  `foreground_filter_invalid_parameters_refuse_and_recover` и
+  `rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_radii` переведены
+  с ошибки кадра на исход «вне кадра» (кадр показан, список не нарисован) и на отсечение полного
+  кадра; ожидания `Limit`, маски без понижения и ошибки закрытия маски оставлены.
+- **Не сделано (в `docs/gaps.md`):** долг границ внешней текстуры у реестра (§3), освобождение
+  слотов глифов, одно преобразование `ImageFilter`, охранник `offscreen.rs`, тест ошибки в
+  поверхности сетки, `first_left_out` в событии телеметрии, путь отсечения глубже восьми узлов.
 
 ### T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра
 

@@ -128,8 +128,9 @@ Targets, each held by a test in Confirmation:
 - Recording expands a strip or a fan to a triangle list (a strip's odd triangles wound back, a fan
   about its first index); a list drops a trailing partial triangle. The list's length is checked
   against the recording budget before it is built, and a list past it, or past `u32::MAX`, fails
-  the frame with a `Limit`. An index not below the vertex count fails the frame with
-  `GeometryError::VertexIndexOutOfRange`.
+  the frame with a `Limit`. An index not below the vertex count is a
+  `GeometryError::VertexIndexOutOfRange` fault of the mesh's display list, which leaves that
+  list out of the frame (ADR-0463 §2).
 - A paint whose shader is `Shader::Image` draws the mesh as a shader fill of the image shader
   (`ShaderFillMesh::Textured`, vertex entry `vs_textured_mesh`): each vertex carries its position,
   its texture coordinate (its position where the mesh has none, as in Flutter) and its colour,

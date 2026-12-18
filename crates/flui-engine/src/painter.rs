@@ -156,7 +156,7 @@ pub struct FramePainter {
     /// glyphs are then recorded whole, unculled by the scissor it is entered
     /// under, since the recording is spliced under other scissors and culled
     /// there (ADR-0306 §2). Set by `begin_chunk`, cleared by the next
-    /// `begin_chunk`, `end_chunk` and `finish_frame`.
+    /// `begin_chunk`, the chunk's `ChunkScope::finish` and `finish_frame`.
     capturing: bool,
     /// The mesh surfaces the frame's walk is inside and the ones it recorded for the scenes
     /// that sample them (ADR-0438).
@@ -166,6 +166,11 @@ pub struct FramePainter {
     /// largest recording a culling splice met, which the cache's budget
     /// bounds.
     splice_glyph_counts: Vec<usize>,
+    /// The scopes the layer walk opened, innermost last (ADR-0463 §5): what
+    /// each pop that takes no argument closes. Kept here so its capacity
+    /// outlives the dispatcher of one pass, and cleared when a frame begins,
+    /// so a frame that failed or unwound leaves nothing for the next.
+    walk_scopes: Vec<walk_scope::WalkScope>,
     /// The faults a test armed for the next submissions, lent by the context
     /// for the frame it draws.
     #[cfg(test)]
@@ -215,30 +220,6 @@ impl std::fmt::Debug for FramePainter {
             .field("size", &self.size)
             .finish_non_exhaustive()
     }
-}
-
-/// What [`FramePainter::begin_chunk`] did with a chunk.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a short-lived per-frame value dominated by one variant; boxing it would add an allocation on the frame path"
-)]
-pub(crate) enum ChunkStart {
-    /// Its kept recording was spliced into the segment: nothing to record.
-    Replayed,
-    /// Its commands are to be recorded; with an entry, the recording is kept
-    /// once [`FramePainter::end_chunk`] finds it complete.
-    Record(Option<ChunkEntry>),
-}
-
-/// A chunk being recorded for the cache: its key and where its recording
-/// began.
-pub(crate) struct ChunkEntry {
-    key: crate::record::cache::RecordingKey,
-    mark: crate::record::cache::SegmentMark,
-    items: usize,
-    layer_depth: usize,
-    clip: crate::record::state_stack::ResolvedClip,
-    origin: crate::record::pixel_shift::PixelOrigin,
 }
 
 // GPU rendering routinely converts between numeric types for pixel coordinates,
@@ -524,6 +505,7 @@ impl FramePainter {
             capturing: false,
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
+            walk_scopes: Vec::new(),
             #[cfg(test)]
             submit_faults: SubmitFaults::default(),
         }
@@ -703,8 +685,11 @@ impl FramePainter {
         self.state.reset();
         self.compositor.reset();
         self.suppressed_layer_depth = 0;
-        // A chunk whose recording unwound left its glyph log open.
+        self.walk_scopes.clear();
+        // A chunk whose recording unwound left its glyph log open, and its
+        // fault slot.
         drop(self.glyph_atlas.take_slot_log());
+        let _ = self.current_segment.budget.close_faults();
 
         // A contained replay panic can bypass a nested attachment restore.
         self.replay.update_viewport(self.size.0, self.size.1);
@@ -1250,129 +1235,6 @@ impl FramePainter {
         }
     }
 
-    /// Opens `chunk` at the current state: splices its kept recording when
-    /// one matches and `reads` allows it, and otherwise answers that its
-    /// commands are to be recorded, with the entry [`Self::end_chunk`] keeps
-    /// the recording under when the chunk can be kept at all: no external
-    /// texture, a finite planar transform in range, a live resource epoch,
-    /// and a key drawn on enough frames to be admitted ([`Admission`]), outside
-    /// a mesh surface, whose subtree records anew each time it is walked. The
-    /// scissor and SDF clip it is entered under are not in the key: a
-    /// recording takes the entry's at the splice (ADR-0306 §2).
-    ///
-    /// [`Admission`]: crate::record::cache::Admission
-    pub(crate) fn begin_chunk(
-        &mut self,
-        chunk: &flui_layer::Chunk,
-        policy: crate::record::cache::CachePolicy,
-    ) -> ChunkStart {
-        use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey, RecordingKey};
-        self.capturing = false;
-        self.hold_budget();
-        #[cfg(test)]
-        self.note_chunk_boundary();
-        if policy == CachePolicy::Bypass
-            || !chunk.textures().is_empty()
-            || self.suppressed_layer_depth != 0
-            || self.mesh_surfaces.is_recording()
-        {
-            return ChunkStart::Record(None);
-        }
-        self.sync_resource_epoch();
-        let ctm = self.state.ctm();
-        let (Some(epoch), Some((raster, origin))) =
-            (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
-        else {
-            return ChunkStart::Record(None);
-        };
-        let key = RecordingKey {
-            content: chunk.version(),
-            raster,
-            ambient: AmbientKey::new(self.size),
-            epoch,
-        };
-        if let Some(recording) = self.recording_cache.get(&key) {
-            // Its glyphs stay placed for the rest of the frame, as drawing
-            // them would keep them; one evicted since means a miss.
-            if self.glyph_atlas.retain(recording.glyph_keys()) {
-                let active_clip = self.state.active_clip();
-                if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
-                    // `recording` borrows the cache, so the target is built
-                    // from the fields it names rather than by `Self::recording`.
-                    RecordTarget {
-                        segment: &mut self.current_segment,
-                        order: &mut self.draw_order,
-                        pool: &mut self.segment_pool,
-                    }
-                    .seal();
-                }
-                let chain = self.state.clip_chain();
-                self.current_segment.splice(
-                    recording,
-                    &crate::record::cache::SpliceAmbient {
-                        scissor: self.state.current_scissor(),
-                        clip: active_clip,
-                        chain: &chain,
-                        origin,
-                    },
-                    &mut self.splice_glyph_counts,
-                );
-                return ChunkStart::Replayed;
-            }
-            self.recording_cache.remove(&key);
-        }
-        if self.recording_cache.admission(key) == Admission::RecordOnly {
-            return ChunkStart::Record(None);
-        }
-        let _ = self.state.take_clip_opened();
-        self.glyph_atlas.log_slots();
-        self.capturing = true;
-        ChunkStart::Record(Some(ChunkEntry {
-            key,
-            mark: self.current_segment.mark(),
-            items: self.draw_order.len(),
-            layer_depth: self.compositor.depth(),
-            clip: self.state.active_clip(),
-            origin,
-        }))
-    }
-
-    /// Closes the chunk `entry` opened once its commands are recorded, and
-    /// keeps the recording when it completed and stayed one fragment of the
-    /// segment: no clip of its own, no draw item or layer, no refusal, every
-    /// glyph it asked for placed, and the resources it names unchanged since
-    /// it began. `origin` is where the chunk was drawn, which files the
-    /// recording under its slot and node.
-    pub(crate) fn end_chunk(
-        &mut self,
-        entry: &ChunkEntry,
-        origin: Option<crate::record::cache::ChunkOrigin<'_>>,
-    ) {
-        self.capturing = false;
-        let glyph_keys = self.glyph_atlas.take_slot_log();
-        let clip_opened = self.state.take_clip_opened();
-        let Some(glyph_keys) = glyph_keys else {
-            return;
-        };
-        if clip_opened
-            || self.draw_order.len() != entry.items
-            || self.compositor.depth() != entry.layer_depth
-            || self.current_segment.recording_result().is_err()
-        {
-            return;
-        }
-        self.sync_resource_epoch();
-        if self.recording_cache.epoch() != Some(entry.key.epoch) {
-            return;
-        }
-        if let Some(recording) =
-            self.current_segment
-                .capture_since(&entry.mark, entry.clip, entry.origin, glyph_keys)
-        {
-            self.recording_cache.insert_at(entry.key, origin, recording);
-        }
-    }
-
     /// Evicts cached recordings of scene nodes retired on `scene`'s lineage.
     pub(crate) fn evict_retired_scene_nodes(&mut self, scene: &flui_layer::SceneVersion) {
         self.recording_cache.evict_retired_nodes(scene);
@@ -1656,6 +1518,10 @@ impl FramePainter {
 pub(crate) mod backdrop;
 pub(crate) use backdrop::backdrop_backing;
 mod bounds;
+mod chunk_scope;
+pub(crate) use chunk_scope::{ChunkScope, ChunkStart};
+mod walk_scope;
+pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
 mod image_filter;
 mod layer;

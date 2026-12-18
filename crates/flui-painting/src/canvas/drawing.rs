@@ -349,8 +349,9 @@ impl Canvas {
     /// has none. The paint's blend mode composites the result.
     ///
     /// Indices are `u32`, so one mesh may name more than 65 536 vertices; an
-    /// index at or past the vertex count fails the frame with a typed error, so
-    /// none of the frame's draws is shown (ADR-0457 §2).
+    /// index at or past the vertex count is refused by the engine with a typed
+    /// error, which leaves the display list it is in out of the frame
+    /// (ADR-0457 §2, ADR-0463 §2).
     pub fn draw_vertices(
         &mut self,
         mesh: crate::display_list::VertexMesh,

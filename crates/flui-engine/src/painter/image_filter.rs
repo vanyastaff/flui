@@ -143,7 +143,9 @@ impl FramePainter {
         ))
     }
 
-    /// Fail the frame for a layer filter that cannot be recorded.
+    /// Refuse a layer filter that cannot be recorded: inside an open
+    /// [`super::ChunkScope`] its layer is left out, outside one the frame
+    /// fails (ADR-0463 §2).
     pub(crate) fn reject_image_filter(&mut self, error: RecordError) {
         self.current_segment.budget.record_error(error);
     }

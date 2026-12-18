@@ -962,12 +962,15 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
                 primitive: Primitive::Rect,
                 visible: true,
             };
-            let recorded_error = renderer
+            // Through the walk the filter layer is refused where it is
+            // entered and left out with its subtree (ADR-0463 §2).
+            let left_out = renderer
                 .render_scene(&scene(c, 0.0, true), (32, 32))
-                .expect_err("invalid filter must be refused through replay");
-            assert!(
-                matches!(recorded_error, crate::Error::InvalidGeometry(_)),
-                "{name}: unexpected replay error {recorded_error}"
+                .unwrap_or_else(|error| panic!("{name}: the frame presents: {error}"));
+            assert_eq!(
+                &left_out[(10 * 32 + 10) * 4..(10 * 32 + 10) * 4 + 4],
+                &[255, 255, 255, 255],
+                "{name}: nothing under the refused filter is drawn"
             );
             if !matches!(filter, Filter::PublicSigma(_)) {
                 painter.begin_frame().expect("invalid direct frame begins");

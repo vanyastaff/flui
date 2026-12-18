@@ -1658,6 +1658,7 @@ impl UiRuntime {
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
+            chunks_left_out = raster.map(|raster| raster.chunks_left_out),
             color_glyphs_unplaced = raster.map(|raster| raster.color_glyphs_unplaced),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),

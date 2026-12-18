@@ -264,6 +264,9 @@ pub use notifier::{
 };
 pub use present::{PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{EngineMemory, GpuWork, MemoryHolderKind, RasterCounters};
+pub use raster_counters::{
+    EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
+};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,

@@ -180,7 +180,8 @@ pub struct VertexMesh {
     /// in the canvas's local coordinates (must match vertices length).
     pub tex_coords: Option<Vec<Point<f64>>>,
     /// Indices into [`Self::vertices`], read as `mode` says. Each is below the
-    /// vertex count, or the engine fails the frame with a typed error.
+    /// vertex count, or the engine leaves the list out of the frame with a
+    /// typed error.
     pub indices: Vec<u32>,
 }
 

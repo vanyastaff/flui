@@ -247,11 +247,19 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
                         .with_shader(shader.clone())
                         .with_blend_mode(mode),
                 );
-                let tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-                assert!(matches!(
-                    renderer.render_layer_tree(&tree, (SIDE, SIDE)),
-                    Err(crate::Error::InvalidGeometry(_))
-                ));
+                // The list is refused and left out alone; the next sibling
+                // draws (ADR-0463 §1).
+                let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+                tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
+                tree.push_child(
+                    tree.root(),
+                    picture(Rect::from_xywh(48.0, 48.0, 16.0, 16.0), Color::GREEN),
+                );
+                let frame = renderer
+                    .render_layer_tree(&tree, (SIDE, SIDE))
+                    .expect("a refused radial leaves the frame drawn");
+                expect_pixel(&frame, (24, 24), [255; 4]);
+                expect_pixel(&frame, (56, 56), [0, 255, 0, 255]);
                 expect_pixel(&capture(renderer, &healthy), (24, 24), [0, 255, 0, 255]);
             }));
             if outcome.is_err() {
