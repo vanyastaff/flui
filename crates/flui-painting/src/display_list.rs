@@ -30,7 +30,7 @@ pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
 use finite::{RefusalReason, Replacement, payload_finite};
 pub(crate) use finite::{TransformRefusal, paint_finite};
-pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
+pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,

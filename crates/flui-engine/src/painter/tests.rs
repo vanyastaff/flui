@@ -6,12 +6,14 @@ use flui_painting::paint::BlendMode;
 use super::FramePainter;
 
 mod band_route;
+mod colour_glyph_route;
 mod command_transform;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;
 mod elliptical_corners;
 mod external_surface;
 mod frame_graph;
+mod glyph_coverage;
 mod glyph_route;
 mod image_boundary;
 mod image_mip_chain;

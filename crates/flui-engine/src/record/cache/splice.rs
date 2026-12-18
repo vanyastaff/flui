@@ -589,20 +589,27 @@ fn extend_moved<T: Shift>(
 mod tests {
     use super::*;
     use crate::pixel_space::RootRect;
+    use crate::record::instancing::{GlyphPage, GlyphPageKind};
 
     #[test]
     fn outside_scissor_culls_affine_glyphs_like_recording() {
         let scissor = Some(RootRect::new(0, 0, 100, 100));
-        let inside = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
-            .with_affine([2.0, 0.0, 0.0, 2.0], [20.0, 20.0]);
+        let mask = |origin: [f32; 2]| {
+            GlyphInstance::with_rgba(
+                [0.0, 0.0, 10.0, 10.0],
+                [0; 2],
+                GlyphPage::new(GlyphPageKind::Mask),
+                [1.0; 4],
+            )
+            .with_affine([2.0, 0.0, 0.0, 2.0], origin)
+        };
+        let inside = mask([20.0, 20.0]);
         assert!(!outside_scissor(&inside, scissor));
 
-        let outside = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
-            .with_affine([2.0, 0.0, 0.0, 2.0], [200.0, 20.0]);
+        let outside = mask([200.0, 20.0]);
         assert!(outside_scissor(&outside, scissor));
 
-        let non_finite = GlyphInstance::with_rgba([0.0, 0.0, 10.0, 10.0], [0; 2], false, [1.0; 4])
-            .with_affine([2.0, 0.0, 0.0, 2.0], [f32::NAN, 20.0]);
+        let non_finite = mask([f32::NAN, 20.0]);
         assert!(outside_scissor(&non_finite, scissor));
     }
 }
