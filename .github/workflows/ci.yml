@@ -868,7 +868,10 @@ jobs:
       # Vulkan first, then the GLES fallback it takes without one. The
       # fallback runs on main only: pull requests take the Vulkan pass.
       # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The
-      # engine's readbacks and path-recording allocations, then the facade's
+      # engine's readbacks and path-recording allocations, the readbacks of
+      # shapes thinner than a pixel against their area (`engine_it`'s
+      # `thin_shape_coverage`, which the workspace partitions skip without an
+      # adapter), then the facade's
       # composited-layer, image-paint and sliver-clip readbacks, which need
       # the render pipeline and the headless renderer together and are
       # `#[ignore]`d in runs without an adapter. One test at a time: each
@@ -884,6 +887,8 @@ jobs:
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
+          cargo nextest run -p flui-engine --features testing --test engine_it \
+            -E 'test(/^thin_shape_coverage::/)' --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
