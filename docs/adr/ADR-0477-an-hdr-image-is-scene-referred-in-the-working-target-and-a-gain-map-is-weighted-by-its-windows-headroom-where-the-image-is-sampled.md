@@ -188,8 +188,9 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
   - At `W = 0` the base is returned and the map is not sampled.
   - The texture cache uploads the map (`R8Unorm` or `Rgba8Unorm`) beside its image's texture in
     the same entry, under the same key, and counts its bytes in the entry's size. An image with a
-    range is never packed into the atlas. The charge to ADR-0461's ledger, and a
-    `gain_maps_missing` count for a map evicted apart from its base, wait on that record.
+    range is never packed into the atlas. The entry's size, its map and range parameters
+    included, is what the texture cache charges to ADR-0461's ledger, and the ledger's order
+    evicts the entry whole, so no map is evicted apart from its base.
 - **For `Hdr` at `h = 1`.** The texel takes ADR-0256 §5's curve with `h = 1`, a hue-preserving
   scale by its peak, so an SDR window does not clamp per channel. On a window with headroom the
   texel is returned as it is, and the blit maps it.

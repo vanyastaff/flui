@@ -253,14 +253,6 @@ impl DrawBatcher {
         self.isolated_state.shrink_to_fit();
     }
 
-    /// Reclaim the tessellation cache and, above `Moderate`, the scratch containers.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        self.path_cache.reclaim(level);
-        if level != flui_foundation::memory::MemoryPressureLevel::Moderate {
-            self.reclaim_scratch();
-        }
-    }
-
     // ===== Segment accumulation primitives =====
 
     /// Fast-path SDF clip interning from `state`: returns `0` in one 1-byte load

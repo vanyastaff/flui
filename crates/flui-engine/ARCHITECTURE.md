@@ -30,8 +30,8 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    and `SceneVisitor`, whose other implementations are test doubles); `SideRecording`,
    implemented only by `Scene3dRecording`, is the encode worker's job type.
 4. **The executor owns time, not frames.** Rebuild backoff, track ticks and the idle release
-   read the executor's `MonotonicClock`; caches age by frames (`EVICTION_THRESHOLD`,
-   `IDLE_EVICTION_FRAMES`). An idle executor gives its transient pools back (`executor/idle.rs`),
+   read the executor's `MonotonicClock`; caches age by the memory ledger's `DrawTick`, which a
+   turn that draws advances once (ADR-0461 §2). An idle executor gives its transient pools back (`executor/idle.rs`),
    and pressure and idle reach the backend through `RasterBackend::reclaim` and
    `reclaim_transient`.
 5. **An error says what happened, and one place decides what follows.**
@@ -316,21 +316,63 @@ While the device is lost every frame settles `FrameStatus::DeviceLost`. A rebuil
 slot's external textures again on the new device (`SlotRecord::leave_device` keeps the images),
 replaces the pipeline store with a cold cache and restarts the painter's reports.
 
+### Memory ledger
+
+One `resources::memory::MemoryLedger`, a plain value of `GpuResources`, counts every byte the
+engine keeps
+([ADR-0461](../../docs/adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)).
+Each holder the painter owns (the layer texture, buffer and uniform pools, the image cache, the
+glyph atlas, the recording and path caches, the colour LUTs, the 3D caches, the early-Z
+attachments) keeps a running count of its bytes by class, changed where it makes or drops an
+entry, and reports it when the ledger measures; what it drops retires until the last submission
+completes. A window's retained target and spare and the offscreen slots' targets are `Charge`
+tokens, handed back through the ledger, retired until the submission that may read their object
+completes, never released on drop. The classes are pinned (lent to the open frame), cache,
+transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
+of each shown window, or `GpuContext::set_memory_budget`. Eviction takes only cache and
+transient; a draw that cannot fit without its own entries runs over and reports
+`EngineMemory::overrun`, and past four budgets a frame's foreground attachments are refused with
+`PreparedResourceLimit`.
+
+- **One clock.** `DrawTick` advances once per executor turn that draws
+  (`RasterBackend::begin_turn`), per frame otherwise; entries record the tick of their last use,
+  and ages are in ticks: 120 for idle layer textures, the uniform ring and cached paths, 60 for the
+  3D scenes' attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
+  pass runs once, at `RasterBackend::end_turn`, after every window drew
+  (`a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`);
+  a window frame that ends with no damage still closes its frame's memory
+  (`a_window_whose_frames_end_with_no_damage_still_ages_its_entries`).
+- **One order.** `memory::evict_to` evicts transient before cache, the oldest tick first, never
+  what the current tick used, across every holder; it runs in `FramePainter::memory_pass` and at
+  each chunk boundary (`FramePainter::hold_budget`,
+  `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`).
+- **What follows an eviction.** An eviction of texels a recording may sample advances the
+  recording cache's epoch before the order goes on, and the replay's image bind groups follow the
+  texture cache's bind-group epoch in the same pass
+  (`an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
+- **A torn painter.** A painter a panic or a refused frame lets go hands on
+  `MemoryLedger::survivor`, which the context sweeps until the next painter takes it
+  (`a_failed_or_unwound_frame_leaves_only_what_is_still_held`).
+- **Reports.** `RasterCounters::memory` carries a frame's `EngineMemory`, a skipped frame's
+  included; `GpuContext::memory()` and `HeadlessRenderer::memory()` read the ledger between
+  frames (`critical_is_read_from_the_ledger_not_from_the_next_frames_counters`).
+
 ### Idle and memory release
 
-Three triggers release memory between frames, each on the executor's mutator:
+Three triggers release memory between frames, each on the executor's mutator, each an eviction
+of the ledger with a target:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | At either level the recording epoch advances, which evicts every kept recording. `Moderate`: spare vertex, index and uniform buffers, idle layer targets, cached paths, the colour LUTs and 3D scenes not drawn recently, standalone image textures not drawn in the last frame. `Critical`: the painter's pools and caches (buffers, uniform rings, layer targets, colour LUTs, 3D scenes, cached paths, batch and segment scratch, clip masks), the glyph atlas, every image texture with its atlas pages and the fragment programs, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a presentation's retained target stay |
-| No slot is shown | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | The transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and replay's transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and 3D scenes |
-| No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient pools |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the fragment programs, batch and segment scratch, clip masks, each shown window's spare once, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
+| No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
+| No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class, and each window's spare while a `Critical` notice holds: until a `Moderate` notice, or until `IDLE_EVICTION_DRAWS` draws pass with no new `Critical`. A window drawing under the notice keeps its one new candidate as the spare at the commit, so the notice costs one allocation, not one a frame |
 
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
   pipelines and the image textures, so the next frame refills the pools and records nothing again
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
-  not a `Moderate` reclaim, whose epoch advance would make a caret blink after an idle stretch
-  record and upload the whole scene.
+  not a `Moderate` reclaim, which may evict images and so advance the recording epoch, making a
+  caret blink after an idle stretch record and upload the whole scene.
 - **A draw is one that reached the painter** (`Drawn::painted`): shown, panicked, or refused with
   its surface kept. A frame of a hidden slot or one the surface turned away is none
   (`a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter`).
@@ -346,14 +388,14 @@ Three triggers release memory between frames, each on the executor's mutator:
   `a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
   `an_inline_executors_idle_release_is_the_owners_turns_and_no_frames`,
   `the_owners_turn_at_the_idle_release_gives_the_pools_back`.
-- **Frame-aged pools.** A pooled texture idle for `IDLE_EVICTION_FRAMES` frames, and a cached
-  path unused for `EVICTION_THRESHOLD` frames, are evicted. The offscreen texture pool keeps the
-  most recently returned allocations and evicts the oldest when full, so a resized working set
-  replaces the old dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an
-  allocation never touches a texture a submitted command references.
-- **The image texture cache evicts by size, not by age.** At a frame's end, over its byte budget,
-  it drops the textures the frame did not draw, the largest first, until the overshoot is freed;
-  a texture drawn that frame is never dropped, and an atlas entry gives its slot back to its page.
+- **Tick-aged pools.** A pooled texture idle for `IDLE_EVICTION_DRAWS` draws, and a cached path
+  unused as long, are evicted. The offscreen texture pool keeps the most recently returned
+  allocations and evicts the oldest when full, so a resized working set replaces the old
+  dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an allocation never
+  touches a texture a submitted command references.
+- **The image texture cache evicts by age, under the budget.** The ledger's order drops the
+  textures the oldest draws used first; a texture the current draw used is never dropped, an
+  atlas entry gives its slot back to its page, and a page goes with its last entry.
 
 ## Recording and replay
 
@@ -430,11 +472,12 @@ chunk replays it instead of recording again.
   clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
 - **Invalidation.** Whatever moves texels a recording names (a glyph slot evicted, an atlas
   reset, a font-source switch, an image evicted, a reclaim) advances the epoch, which drops every
-  entry, as a raster panic does (ADR-0304 §10). The target format is not an input: no recording
+  entry, as a raster panic does (ADR-0304 §10). ADR-0461 §3's per-entry generations, which keep
+  the recordings an eviction does not touch, are not built yet. The target format is not an input: no recording
   names a pipeline. A hit marks its glyphs used (`GlyphAtlas::retain`); a glyph gone since is a
   miss. An admitted capture that is refused starts its key over.
-- **Eviction.** Entries past `BUDGET_BYTES` (64 MiB) or past `PER_CONTENT` per chunk are evicted
-  least recently rastered first, from a `RecencyList` indexed by content version, lineage, chunk
+- **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
+  entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,
   each a `TalliedMap` that counts every entry they touch in a test build; an eviction touches only
   what it evicts (`a_cache_over_its_budget_looks_only_at_what_each_frame_evicts`,
@@ -899,8 +942,9 @@ and a glyph run is a primitive family of the segment.
   windows sharing the atlas keep their glyphs and kept recordings across each other's frames
   (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
   `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
-  frame counter advances once per submitted frame of any slot and only protects the frame being
-  recorded (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  frame counter advances in each frame's memory pass, once per frame of any slot, and only
+  protects the frame being recorded; the pages' age to the memory ledger is the ledger's draw tick
+  of their last glyph, a separate clock (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
   `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`). A font-source switch
   still replaces the atlas for every window ([gaps](../../docs/gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
 

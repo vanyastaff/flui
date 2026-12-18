@@ -59,6 +59,8 @@ mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;
 #[cfg(feature = "testing")]
+mod memory_ledger;
+#[cfg(feature = "testing")]
 mod mipmap_readback;
 #[cfg(feature = "testing")]
 mod mode_filter_readback;

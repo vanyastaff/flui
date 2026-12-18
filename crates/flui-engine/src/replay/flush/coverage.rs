@@ -282,11 +282,9 @@ impl GpuReplay {
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, crop.region, encoder)?;
                 let bytes = bytemuck::bytes_of(instance);
-                if let Err(err) = resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: bytes.len(),
-                    cpu_bytes: bytes.len(),
-                    objects: 2,
-                }) {
+                if let Err(err) =
+                    resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
+                {
                     scratch.release(resources.layer_texture_pool_mut());
                     return Err(err);
                 }

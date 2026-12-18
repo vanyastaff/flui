@@ -20,9 +20,9 @@
 //! [`GpuResources::layer_texture_pool_mut`].
 //!
 //! **Lifecycle:** `PooledTexture` returns explicitly through `TexturePool::release`, `BufferPool`
-//! resets its per-bucket allocation cursors on `BufferPool::reset()`, and callers run
-//! `TextureCache::end_frame_maintenance` through
-//! [`GpuResources::texture_cache_mut`].
+//! resets its per-bucket allocation cursors on `BufferPool::reset()`, and every pool and cache
+//! here is a holder of [`memory::MemoryLedger`], whose one order the painter's memory pass runs
+//! over [`GpuResources::memory_holders`] (ADR-0461).
 //!
 //! ## Borrow-split safety
 //!
@@ -40,6 +40,7 @@ pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
 pub(crate) mod glyph_coverage;
 pub(crate) mod image_range;
+pub(crate) mod memory;
 pub(crate) mod mipmap;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;
@@ -56,23 +57,15 @@ use crate::{
     resources::uniform_pool::UniformPool,
 };
 
-/// Policy driving [`GpuResources::reclaim`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReclaimMode {
-    /// OS memory-pressure callback (`Moderate` or `Critical`).
-    Pressure(flui_foundation::memory::MemoryPressureLevel),
-    /// The transient pools, which the next frame refills: dropped when no
-    /// slot is shown and when the executor stands idle, keeping decoded image
-    /// textures and the glyph atlas warm for the next frame.
-    Transient,
-}
-
 /// Single owner of the GPU resource pools and caches used by [`crate::painter::FramePainter`].
 ///
 /// Provides `pub(crate)` accessors for each sub-pool so call sites reach them
 /// without coupling to the other pools.
 pub(crate) struct GpuResources {
     domain: Arc<crate::device::domain::DeviceDomain>,
+    /// The book every holder of the painter charges what it keeps to
+    /// (ADR-0461).
+    pub(crate) memory: memory::MemoryLedger,
     prepared: Vec<Arc<crate::device::domain::PreparedPermit>>,
     // Identifies the pending ownership bundle, not a frame or content revision.
     // Exhaustion disables cache enrollment reuse rather than wrapping identity.
@@ -85,12 +78,8 @@ pub(crate) struct GpuResources {
     /// the painter's lifetime.
     buffer_pool: BufferPool,
 
-    /// Image texture cache with atlas packing for small images; over its byte
-    /// budget it evicts the largest textures a frame did not draw first.
-    ///
-    /// `end_frame_maintenance` must be called **exactly once per frame** after
-    /// the final `FramePainter::render` invocation. The painter forwards this
-    /// call via `FramePainter::end_frame_maintenance`.
+    /// Image texture cache with atlas packing for small images, a cache-class
+    /// holder of `memory`.
     texture_cache: TextureCache,
 
     /// Pool of offscreen textures used for opacity-layer compositing.
@@ -109,7 +98,7 @@ pub(crate) struct GpuResources {
     /// Reusable uniform-buffer pool for the filter/composite passes.
     ///
     /// `reset_frame` must run **exactly once per frame** (after the final
-    /// submit) via `FramePainter::end_frame_maintenance`, NOT at the per-`render`
+    /// submit) via `FramePainter::finish_frame`, NOT at the per-`render`
     /// `buffer_pool` reset, which would alias a backdrop-flush uniform with a
     /// final-render uniform in the same frame. See [`UniformPool`].
     uniform_pool: UniformPool,
@@ -167,6 +156,7 @@ impl GpuResources {
 
         Self {
             domain,
+            memory: memory::MemoryLedger::default(),
             prepared: Vec::new(),
             prepared_epoch: Some(0),
             pending_external_leases: Vec::new(),
@@ -236,13 +226,12 @@ impl GpuResources {
         }
     }
 
-    /// Admit a foreground filter before any offscreen allocation or GPU pass.
-    /// Charges conservative H/V destination storage and per-pass preparation;
-    /// reusable idle pool residency remains a separate accounting scope.
+    /// Admit a foreground filter before any offscreen allocation or GPU pass:
+    /// its sampling work and per-pass objects. Its destinations are loans of
+    /// the layer pool, which the memory ledger counts.
     pub(crate) fn admit_foreground_filter(
         &mut self,
         input_dim: (u32, u32),
-        format: wgpu::TextureFormat,
         passes: &[crate::record::command_ir::ImageFilterPass],
         pass_frames: &[crate::record::command_ir::FilterFrame],
     ) -> crate::error::Result<()> {
@@ -261,13 +250,12 @@ impl GpuResources {
                 .ok_or(crate::error::Error::PreparedResourceOverflow)
         };
         let overflow = || crate::error::Error::PreparedResourceOverflow;
-        let mut max_pixels = check_dim(input_dim)?;
+        check_dim(input_dim)?;
         let mut work = 0usize;
         let mut subpasses = 0usize;
         for (idx, pass) in passes.iter().enumerate() {
             let pass_dim = pass_frames.get(idx).map_or(input_dim, |frame| frame.dim);
             let pass_pixels = check_dim(pass_dim)?;
-            max_pixels = max_pixels.max(pass_pixels);
             let (rx, ry) = pass.support_radius()?;
             let (pass_work, count) = match pass {
                 ImageFilterPass::Blur {
@@ -305,30 +293,22 @@ impl GpuResources {
             subpasses = subpasses.checked_add(count).ok_or_else(overflow)?;
         }
         self.admit_effect_work(work)?;
-        let texel_bytes = format.block_copy_size(None).ok_or_else(overflow)? as usize;
-        let uniform_bytes = subpasses.checked_mul(80).ok_or_else(overflow)?;
-        let destinations = if subpasses == 0 { 0 } else { 2 };
-        let bytes = max_pixels
-            .checked_mul(texel_bytes)
-            .and_then(|v| v.checked_mul(destinations))
-            .and_then(|v| v.checked_add(uniform_bytes))
-            .ok_or_else(overflow)?;
         let objects = subpasses.checked_mul(6).ok_or_else(overflow)?;
-        self.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: subpasses.checked_mul(64).ok_or_else(overflow)?,
-            objects,
-        })
+        self.reserve_prepared(crate::device::domain::PreparedCost::objects(objects))
     }
 
-    /// Admit attachment storage for an input or nested target in a foreground
-    /// filter domain. The caller separately admits pass work and metadata.
+    /// Admit `count` targets of `dimensions` for a foreground filter domain:
+    /// the dimension the device allows, their objects, and their bytes under
+    /// the memory ledger's hard limit, at eight bytes a texel, the widest
+    /// format a layer target takes. Their bytes are loans of the layer pool,
+    /// which the ledger counts; the caller separately admits pass work and
+    /// metadata.
     pub(crate) fn admit_foreground_target(
         &mut self,
         dimensions: (u32, u32),
-        format: wgpu::TextureFormat,
         count: usize,
     ) -> crate::error::Result<()> {
+        const WIDEST_TEXEL_BYTES: u64 = 8;
         let limit = self.domain.device().limits().max_texture_dimension_2d;
         if dimensions.0 == 0 || dimensions.1 == 0 || dimensions.0.max(dimensions.1) > limit {
             return Err(crate::error::Error::PreparedResourceLimit {
@@ -337,18 +317,16 @@ impl GpuResources {
                 limit: limit as usize,
             });
         }
-        let overflow = || crate::error::Error::PreparedResourceOverflow;
-        let texel_bytes = format.block_copy_size(None).ok_or_else(overflow)? as usize;
-        let bytes = (dimensions.0 as usize)
-            .checked_mul(dimensions.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(texel_bytes))
-            .and_then(|bytes| bytes.checked_mul(count))
-            .ok_or_else(overflow)?;
-        self.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: 0,
-            objects: count.checked_mul(2).ok_or_else(overflow)?,
-        })
+        let bytes = u64::from(dimensions.0)
+            .saturating_mul(u64::from(dimensions.1))
+            .saturating_mul(WIDEST_TEXEL_BYTES)
+            .saturating_mul(u64::try_from(count).unwrap_or(u64::MAX));
+        self.memory.admit("foreground attachment bytes", bytes)?;
+        self.reserve_prepared(crate::device::domain::PreparedCost::objects(
+            count
+                .checked_mul(2)
+                .ok_or(crate::error::Error::PreparedResourceOverflow)?,
+        ))
     }
 
     pub(crate) fn prepared_epoch(&self) -> Option<u64> {
@@ -405,15 +383,7 @@ impl GpuResources {
         } else {
             capacity
         };
-        let bytes = target
-            .saturating_sub(capacity)
-            .checked_mul(std::mem::size_of::<ExternalAllocationLease>())
-            .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-        self.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: bytes,
-            objects: 1,
-        })?;
+        self.reserve_prepared(crate::device::domain::PreparedCost::objects(1))?;
         if target > capacity {
             self.pending_external_leases
                 .try_reserve_exact(target - self.pending_external_leases.len())
@@ -453,33 +423,16 @@ impl GpuResources {
             .checked_add(1)
             .ok_or(crate::error::Error::PreparedResourceOverflow)?;
         if needed > capacity {
-            // Growth also needs a slot for its own infallible retirement charge.
             let target = capacity
                 .checked_mul(2)
-                .and_then(|grown| {
-                    needed
-                        .checked_add(1)
-                        .map(|minimum| grown.max(minimum).max(4))
-                })
+                .map(|grown| grown.max(needed).max(4))
                 .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            let bytes = target
-                .saturating_sub(capacity)
-                .checked_mul(std::mem::size_of::<
-                    Arc<crate::device::domain::PreparedPermit>,
-                >())
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            let metadata = self.domain.reserve(crate::device::domain::PreparedCost {
-                gpu_bytes: 0,
-                cpu_bytes: bytes,
-                objects: 0,
-            })?;
             self.prepared
                 .try_reserve_exact(target - self.prepared.len())
                 .map_err(|source| crate::error::Error::PreparedResourceAllocation {
                     resource: "prepared external binding references",
                     source,
                 })?;
-            self.prepared.push(metadata);
         }
         self.prepared.push(Arc::clone(permit));
         Ok(())
@@ -592,44 +545,36 @@ impl GpuResources {
         )
     }
 
-    /// Advance frame recency clocks and sweep idle attachments.
-    pub(crate) fn end_frame_caches(&mut self) {
-        self.luts.end_frame();
-        self.layer_texture_pool.end_frame();
-        self.scene3d.end_frame();
+    /// The ledger and the holders these resources keep, borrowed apart so the
+    /// painter's memory pass runs the ledger's one order over them and its
+    /// own holders together (ADR-0461).
+    pub(crate) fn memory_holders(
+        &mut self,
+    ) -> (
+        &mut memory::MemoryLedger,
+        [&mut dyn memory::MemoryHolder; 6],
+    ) {
+        (
+            &mut self.memory,
+            [
+                &mut self.layer_texture_pool,
+                &mut self.buffer_pool,
+                &mut self.uniform_pool,
+                &mut self.texture_cache,
+                &mut self.luts,
+                &mut self.scene3d,
+            ],
+        )
     }
 
-    /// Reclaim GPU resource pools in the required ownership order:
-    /// return filter transients and replay-held clip masks to
-    /// `layer_texture_pool` before trimming `layer_texture_pool`.
-    pub(crate) fn reclaim(
-        &mut self,
-        mode: ReclaimMode,
-        release_replay: impl FnOnce(&mut TexturePool),
-    ) {
-        use flui_foundation::memory::MemoryPressureLevel;
-        match mode {
-            ReclaimMode::Pressure(level) => {
-                self.texture_cache.reclaim(level);
-                self.uniform_pool.reclaim(level);
-                self.luts.reclaim(level);
-                self.frame_graph.release(&mut self.layer_texture_pool);
-                self.scene3d.reclaim(level);
-                release_replay(&mut self.layer_texture_pool);
-                self.layer_texture_pool.reclaim(level);
-                self.buffer_pool.reclaim(level);
-            }
-            ReclaimMode::Transient => {
-                self.buffer_pool.reclaim(MemoryPressureLevel::Critical);
-                self.uniform_pool.reclaim(MemoryPressureLevel::Critical);
-                self.luts.reclaim(MemoryPressureLevel::Moderate);
-                self.frame_graph.release(&mut self.layer_texture_pool);
-                self.scene3d.reclaim(MemoryPressureLevel::Moderate);
-                release_replay(&mut self.layer_texture_pool);
-                self.layer_texture_pool
-                    .reclaim(MemoryPressureLevel::Critical);
-            }
-        }
+    /// The frame ended: every texture the layer pool lent it is back or gone.
+    pub(crate) fn end_frame_loans(&mut self) {
+        self.layer_texture_pool.end_frame();
+    }
+
+    /// Lets the 3D scenes' scratch go, under critical memory pressure.
+    pub(crate) fn release_scene3d_scratch(&mut self) {
+        self.scene3d.release_scratch();
     }
 
     /// Holds a texture of the layer pool as a filter transient, as a filter
@@ -647,7 +592,7 @@ impl GpuResources {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
         (
-            self.layer_texture_pool.idle_bytes(),
+            usize::try_from(self.layer_texture_pool.idle_bytes()).unwrap_or(usize::MAX),
             self.buffer_pool.total_capacity_bytes(),
         )
     }
