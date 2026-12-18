@@ -648,7 +648,7 @@ struct Expected {
 /// where both are partial. A hard-edged pixel is the oracle's verdict at its
 /// centre, exactly, where the centre lies `HARD_EDGE_MARGIN` or farther from
 /// the ink's edge, and anything nearer.
-fn expected(case: Case, placement: Placement) -> Vec<Expected> {
+fn expected(case: &Case, placement: Placement) -> Vec<Expected> {
     let to_device = placement.to_device();
     let to_local = to_device.inverse();
     let matrix = to_local.matrix2;
@@ -741,7 +741,7 @@ fn gpu() -> Gpu {
 /// What `case` drew under `placement`: the alpha of every pixel and the
 /// rounded boxes the segment recorded (`RectInstance`, `EllipticalRectInstance`,
 /// tessellated vertices).
-fn render(case: Case, placement: Placement, gpu: &Gpu) -> (Vec<u8>, (usize, usize, usize)) {
+fn render(case: &Case, placement: Placement, gpu: &Gpu) -> (Vec<u8>, (usize, usize, usize)) {
     let (device, queue) = gpu;
     let (texture, view) = crate::tests::support::create_target(
         device,
@@ -758,7 +758,7 @@ fn render(case: Case, placement: Placement, gpu: &Gpu) -> (Vec<u8>, (usize, usiz
         FORMAT,
         (SIDE, SIDE),
     );
-    if let Under::Scissor = case.under {
+    if matches!(case.under, Under::Scissor) {
         let side = f64::from(SIDE);
         painter.clip_rect(
             Rect::from_ltrb(f64::from(SCISSOR_LEFT), 0.0, side, side),
@@ -828,7 +828,7 @@ const SCALED: [Frame; 2] = [FRAMES[1], FRAMES[3]];
 /// Draws `case` at every frame of `frames` and every phase and holds each
 /// readback against the oracle, and a solid draw to one
 /// `EllipticalRectInstance` with no tessellation.
-fn assert_matches_the_contour(label: &str, case: Case, frames: &[Frame]) {
+fn assert_matches_the_contour(label: &str, case: &Case, frames: &[Frame]) {
     let gpu = gpu();
     let mut failures = Vec::new();
     for &(frame, angle, scale) in frames {
@@ -931,7 +931,7 @@ fn unequal_ring() -> Ink {
 fn an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour() {
     assert_matches_the_contour(
         "stroke",
-        Case {
+        &Case {
             ink: Ink::Stroke {
                 shape: SHAPE,
                 width: 12.0,
@@ -950,7 +950,7 @@ fn an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour()
 fn an_elliptical_border_is_the_outer_box_less_the_inner_one() {
     assert_matches_the_contour(
         "border",
-        Case {
+        &Case {
             ink: Ink::Ring {
                 outer: SHAPE,
                 inner: deflated(SHAPE, 5.0),
@@ -968,7 +968,7 @@ fn an_elliptical_border_is_the_outer_box_less_the_inner_one() {
 fn a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one() {
     assert_matches_the_contour(
         "unequal ring",
-        Case {
+        &Case {
             ink: unequal_ring(),
             brush: MITER,
             under: Under::Nothing,
@@ -994,7 +994,7 @@ fn a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink() {
     ] {
         assert_matches_the_contour(
             label,
-            Case {
+            &Case {
                 ink,
                 brush: HARD_EDGED,
                 under: Under::Nothing,
@@ -1014,7 +1014,7 @@ fn thin_elliptical_borders_land_where_the_grid_fits_their_edges() {
     for width in [1.0, 2.0, 0.4] {
         assert_matches_the_contour(
             &format!("stroke {width} wide"),
-            Case {
+            &Case {
                 ink: Ink::Stroke {
                     shape: SHAPE,
                     width,
@@ -1040,7 +1040,7 @@ fn thin_elliptical_borders_land_where_the_grid_fits_their_edges() {
     );
     assert_matches_the_contour(
         "ring of sides 1, 2, 0.4 and 1.5",
-        Case {
+        &Case {
             ink: Ink::Ring {
                 outer: SHAPE,
                 inner: thin_ring,
@@ -1061,7 +1061,7 @@ fn thin_elliptical_borders_land_where_the_grid_fits_their_edges() {
     };
     assert_matches_the_contour(
         "stroke wider than its box",
-        Case {
+        &Case {
             ink: Ink::Stroke {
                 shape: small,
                 width: 14.0,
@@ -1090,7 +1090,7 @@ fn assert_fills_match_the_contour(label: &str, brush: Brush, frames: &[Frame]) {
     for (name, shape) in [("shape", SHAPE), ("eccentric", ECCENTRIC)] {
         assert_matches_the_contour(
             &format!("{name} {label}"),
-            Case {
+            &Case {
                 ink: Ink::Fill { shape },
                 brush,
                 under: Under::Nothing,
@@ -1127,7 +1127,7 @@ fn an_elliptical_gradient_fill_covers_its_box() {
 fn an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour() {
     assert_matches_the_contour(
         "eccentric stroke",
-        Case {
+        &Case {
             ink: Ink::Stroke {
                 shape: ECCENTRIC,
                 width: 4.0,
@@ -1155,7 +1155,7 @@ fn a_clipped_elliptical_stroke_covers_the_clip_less_the_rest() {
     for (label, under) in [("scissor", Under::Scissor), ("clip", Under::Clip(CLIP))] {
         assert_matches_the_contour(
             &format!("stroke under a {label}"),
-            Case {
+            &Case {
                 ink: Ink::Stroke {
                     shape: SHAPE,
                     width: 12.0,
@@ -1174,7 +1174,7 @@ fn a_clipped_elliptical_ring_covers_the_clip_less_the_rest() {
     for (label, under) in [("scissor", Under::Scissor), ("clip", Under::Clip(CLIP))] {
         assert_matches_the_contour(
             &format!("ring under a {label}"),
-            Case {
+            &Case {
                 ink: unequal_ring(),
                 brush: ROUND,
                 under,
@@ -1419,7 +1419,7 @@ fn a_stroke_too_thin_for_the_instance_does_not_fill_its_box() {
             under: Under::Nothing,
         };
         let (alpha, (_, elliptical, _)) = render(
-            case,
+            &case,
             Placement {
                 phase: (0.25, 0.5),
                 angle,
