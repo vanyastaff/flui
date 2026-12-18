@@ -617,6 +617,29 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   an optimisation. Fractional `Plus` always takes the portable path. Scratch textures crop to
   conservative bounds and the scissor, keeping the attachment's 2×2 derivative grid, and each
   logical primitive composites before the next overlapping one.
+- **An analytic shape covers its area at any size.** The SDF edge (`sdfToAlpha`) is one device
+  pixel wide, so a shape thinner than that would tend to half coverage. A rectangle, rounded
+  rectangle or oval with an axis under a device pixel is drawn one pixel across on that axis and
+  its coverage scaled by its true area over the drawn one (`subpixelShape`); a shape under two
+  pixels on both axes blends toward its area spread evenly over its device bounding box, each
+  side at least a pixel (`point_coverage`), so a dot sums to its area at every phase. Between one
+  and two pixels the field's smoothstep edge still aliases with the phase, a tenth of a pixel per
+  row an edge crosses, so such a shape sums within a third of its area. A band under a pixel is
+  drawn one pixel wide about its centre line and scaled by its width (`bandCoverage`); each side
+  so drawn reaches a pixel either way, so `bands.rs` (`band_sides_stay_apart`) keeps an instance
+  only where the box is at least `2 + width` device pixels across, and sends a narrower one to the
+  tessellated route. That route draws the band a pixel wide at the alpha of its width
+  (ADR-0454 §5), and where the widened stroke folds over itself its triangles blend more than
+  once: its sums miss by up to 29% with the phase. Readbacks against the exact area in each
+  pixel are in `tests/thin_shape_coverage.rs`
+  (`a_rectangle_thinner_than_a_pixel_covers_its_area`, `a_band_thinner_than_a_pixel_covers_its_area`,
+  `a_band_whose_sides_meet_draws_its_weight_through_the_tessellated_route`,
+  `a_circle_or_oval_thinner_than_a_pixel_covers_its_area`,
+  `a_shape_one_to_two_pixels_across_covers_its_area`,
+  `a_shaded_fill_thinner_than_a_pixel_covers_its_area`); the route:
+  `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`; the early-Z shaders:
+  `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`,
+  `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`.
 - **One classification of blend modes.** Every routing predicate (`destination_alpha_scale_for`,
   `coverage_must_not_fold`) matches `BlendMode::coverage_class` from
   `flui-painting` exhaustively
