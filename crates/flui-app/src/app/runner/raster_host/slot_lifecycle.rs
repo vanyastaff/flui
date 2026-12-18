@@ -77,11 +77,7 @@ impl RasterHost {
                 redraw,
             },
             address,
-            slot_config(
-                window,
-                (config.surface_color, config.frame_latency),
-                display,
-            ),
+            slot_config(window, SurfaceRequest::of(config), display),
             textures,
             display,
             None,
@@ -107,7 +103,7 @@ impl RasterHost {
                 redraw,
             },
             address,
-            surface_config((config.surface_color, config.frame_latency), display),
+            surface_config(SurfaceRequest::of(config), display),
             textures,
             display,
             None,
@@ -183,7 +179,8 @@ impl RasterHost {
         } = window;
         // The target's word, read before anything is placed or attached: it
         // is the platform's code.
-        let limit = in_flight_limit(self.placement, surface_target.frame_pacing());
+        let pacing = surface_target.frame_pacing();
+        let limit = in_flight_limit(self.placement, pacing);
         let target = if let Some(placed) = self.placed.as_ref() {
             SlotTarget::Window(placed.surfaces.create(Arc::clone(&surface_target))?)
         } else {
@@ -292,10 +289,12 @@ impl RasterHost {
                 panic: caught,
                 redraw,
                 in_flight_limit: limit,
+                pacing,
                 pending: Vec::with_capacity(self.placement.depth().get()),
                 painters: placed.sender.device().painter_epoch,
                 last_counters: None,
                 last_fault: None,
+                present_grant: None,
             },
         );
         placed.redraws.follow(&placed.slots);
@@ -642,28 +641,47 @@ impl RasterHost {
     }
 }
 
-/// The slot configuration of `window` for an application asking for
-/// `surface_color` and `frame_latency`, on a display reporting `display`:
-/// every runner's window slot, the web's included, is configured here.
-pub(crate) fn slot_config(
-    window: &dyn PlatformWindow,
-    (surface_color, frame_latency): (flui_engine::SurfaceColor, flui_engine::FrameLatency),
-    display: Option<DisplayColor>,
-) -> SlotConfig {
-    surface_config((surface_color, frame_latency), display)
-        .may_show_material(may_show_material(window))
+/// What an application asks of every window's surface: the part of its
+/// [`AppConfig`](crate::app::AppConfig) a window slot is configured from, kept
+/// whole by a runner that attaches after the configuration is gone (the
+/// web's, whose device arrives later).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SurfaceRequest {
+    pub(crate) color: flui_engine::SurfaceColor,
+    pub(crate) latency: flui_engine::FrameLatency,
+    pub(crate) swap_mode: flui_engine::SwapMode,
 }
 
-/// What a slot asks of its surface for an application asking for
-/// `surface_color` and `frame_latency` on a display reporting `display`.
-fn surface_config(
-    (surface_color, frame_latency): (flui_engine::SurfaceColor, flui_engine::FrameLatency),
+impl SurfaceRequest {
+    /// What `config` asks of every window's surface.
+    pub(crate) fn of(config: &crate::app::AppConfig) -> Self {
+        Self {
+            color: config.surface_color,
+            latency: config.frame_latency,
+            swap_mode: config.swap_mode,
+        }
+    }
+}
+
+/// The slot configuration of `window` for an application asking `request`
+/// of its surface, on a display reporting `display`: every runner's window
+/// slot, the web's included, is configured here.
+pub(crate) fn slot_config(
+    window: &dyn PlatformWindow,
+    request: SurfaceRequest,
     display: Option<DisplayColor>,
 ) -> SlotConfig {
+    surface_config(request, display).may_show_material(may_show_material(window))
+}
+
+/// What a slot asks of its surface for an application asking `request` on a
+/// display reporting `display`.
+fn surface_config(request: SurfaceRequest, display: Option<DisplayColor>) -> SlotConfig {
     SlotConfig::new()
-        .surface_color(surface_color)
+        .surface_color(request.color)
         .display_color(display)
-        .frame_latency(frame_latency)
+        .frame_latency(request.latency)
+        .swap_mode(request.swap_mode)
 }
 
 /// Whether `window` can draw a material behind its content: its material

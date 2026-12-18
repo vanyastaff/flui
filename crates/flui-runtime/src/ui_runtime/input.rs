@@ -1234,7 +1234,10 @@ impl UiRuntime {
     /// showed ([`FrameRequest::content_lost`]) has the frame draw the whole window
     /// from the held scene; the recording keeps no
     /// mark of it, since it changes where the frame draws and nothing of the
-    /// tree's state.
+    /// tree's state. The grant a request carries
+    /// ([`FrameRequest::present_grant`]) is held by the window's handle, where
+    /// the application reads it; the recording keeps none, since no swapchain
+    /// stands behind a replayed frame.
     ///
     /// The showing the report names reaches the frame clock and a running
     /// performance span first, so a `perf.stop` the inbox holds counts the frame
@@ -1275,6 +1278,14 @@ impl UiRuntime {
         let recording = self.begin_recorded_input();
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));
+            // What the window's last presented frame was presented with reaches the application
+            // through its window's handle (ADR-0462 §3); a request with none keeps the last.
+            if let Some(grant) = request.present_grant {
+                let window = presentation.window_control.borrow().clone();
+                if let Some(window) = window {
+                    window.note_present_grant(grant);
+                }
+            }
             // A frame of a covered window's own window, its owed instant come, serves the frame
             // it owes (ADR-0389): the window asked for it through its timed request.
             presentation.note_owed_frame_served();

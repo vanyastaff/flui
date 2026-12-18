@@ -1,6 +1,6 @@
 //! What a host reports when it asks for a frame, and what it learned about the frames it showed.
 
-use flui_foundation::FrameStamp;
+use flui_foundation::{FrameStamp, PresentGrant};
 
 use crate::{EventTime, RefreshPeriod};
 
@@ -39,6 +39,10 @@ use crate::{EventTime, RefreshPeriod};
 /// let earlier = FramePresented::new(frame, EventTime::from_nanos(9_000_000));
 /// let request = FrameRequest::new(vsync).presented(earlier);
 /// assert_eq!(request.presented, Some(earlier));
+///
+/// use flui_foundation::{PresentGrant, PresentedMode, SwapMode};
+/// let grant = PresentGrant::new(SwapMode::Newest, PresentedMode::Fifo, false);
+/// assert_eq!(FrameRequest::new(vsync).present_grant(grant).present_grant, Some(grant));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -60,6 +64,12 @@ pub struct FrameRequest {
     /// later frame until one is shown. No layer is painted or recorded again. A platform whose
     /// compositor keeps the window's last frame never sets it.
     pub content_lost: bool,
+    /// The present mode the window's last presented frame was presented with, and the mode the
+    /// application asked for (ADR-0462 §3). The application's host fills it from the settlement
+    /// of the window's frames, and the UI runtime hands it to the window's handle, where the
+    /// application reads it (`WindowHandle::present_grant`); `None` before the window presented
+    /// a frame, and where the host's renderer holds no surface.
+    pub present_grant: Option<PresentGrant>,
 }
 
 impl FrameRequest {
@@ -71,7 +81,16 @@ impl FrameRequest {
             target_present: None,
             presented: None,
             content_lost: false,
+            present_grant: None,
         }
+    }
+
+    /// The same request carrying `grant`, what the window's last presented frame was presented
+    /// with.
+    #[must_use]
+    pub const fn present_grant(mut self, grant: PresentGrant) -> Self {
+        self.present_grant = Some(grant);
+        self
     }
 
     /// The same request with the platform's target present time.

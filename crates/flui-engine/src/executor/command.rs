@@ -7,8 +7,8 @@
 use std::fmt;
 
 use flui_foundation::{
-    FrameEpoch, PresentationAddress, SurfaceGeneration, geometry::DeviceSize,
-    memory::MemoryPressureLevel,
+    FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
+    geometry::DeviceSize, memory::MemoryPressureLevel,
 };
 use flui_layer::SceneSnapshot;
 use flui_platform::DisplayColor;
@@ -144,14 +144,16 @@ impl SlotTarget {
 ///
 /// ```
 /// use flui_engine::executor::{SlotConfig, SlotVisibility};
-/// use flui_engine::{FrameLatency, SurfaceColor};
+/// use flui_engine::{FrameLatency, SurfaceColor, SwapMode};
 ///
 /// let config = SlotConfig::new()
 ///     .visibility(SlotVisibility::Shown)
 ///     .surface_color(SurfaceColor::Srgb8)
 ///     .display_color(None)
-///     .frame_latency(FrameLatency::Low);
+///     .frame_latency(FrameLatency::Low)
+///     .swap_mode(SwapMode::Newest);
 /// assert_eq!(config.frame_latency, FrameLatency::Low);
+/// assert_eq!(config.swap_mode, SwapMode::Newest);
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,6 +168,10 @@ pub struct SlotConfig {
     /// How many frames a window slot's swapchain holds ahead of the display
     /// (ADR-0347).
     pub frame_latency: FrameLatency,
+    /// How a window slot's frames reach the screen: the mode its surface is
+    /// configured with is this request resolved against what the surface
+    /// offers (ADR-0462 §1). An offscreen slot ignores it.
+    pub swap_mode: SwapMode,
     /// Whether the window can draw a material behind its content: its
     /// capabilities report the material available, on this platform, device
     /// and host. A window slot then asks its
@@ -176,8 +182,8 @@ pub struct SlotConfig {
 }
 
 impl SlotConfig {
-    /// A slot that starts shown, in sRGB, at balanced latency, without a
-    /// material.
+    /// A slot that starts shown, in sRGB, at balanced latency, paced by the
+    /// display, without a material.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -185,8 +191,16 @@ impl SlotConfig {
             surface_color: SurfaceColor::Srgb8,
             display_color: None,
             frame_latency: FrameLatency::Balanced,
+            swap_mode: SwapMode::Paced,
             may_show_material: false,
         }
+    }
+
+    /// The configuration asking for `swap_mode`.
+    #[must_use]
+    pub const fn swap_mode(mut self, swap_mode: SwapMode) -> Self {
+        self.swap_mode = swap_mode;
+        self
     }
 
     /// The configuration of a window that can draw a material behind its
@@ -242,6 +256,9 @@ pub enum SlotChange {
     /// How many frames the window's swapchain holds ahead of the display. An
     /// offscreen slot ignores it.
     FrameLatency(FrameLatency),
+    /// How the window's frames reach the screen from now on (ADR-0462). An
+    /// offscreen slot ignores it.
+    SwapMode(SwapMode),
 }
 
 /// Whether a slot's presentation reaches the screen: the window's visible,
@@ -435,6 +452,10 @@ pub struct FrameOutcome {
     /// slot's streak of such frames gave it. The host hands it to the runtime,
     /// which reports it as the frame's failure.
     pub fault: Option<flui_foundation::GpuFault>,
+    /// The present mode the frame was presented with and the mode asked for
+    /// (ADR-0462 §3), for a frame that settled [`FrameStatus::Presented`] on a
+    /// window slot; `None` for any other status and for an offscreen slot.
+    pub grant: Option<PresentGrant>,
 }
 
 pub(crate) use flui_foundation::GpuFrameTime;

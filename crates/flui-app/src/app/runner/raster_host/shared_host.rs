@@ -244,6 +244,28 @@ impl SharedRasterHost {
             .unwrap_or(true)
     }
 
+    /// What `address`'s last presented frame was presented with (ADR-0462
+    /// §3); `None` while the host is turning, which a platform's frame
+    /// request does not reach.
+    pub(crate) fn present_grant(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_engine::PresentGrant> {
+        self.try_read(|host| host.present_grant(address)).flatten()
+    }
+
+    /// Whether the host paces `address`'s frames by the refresh period
+    /// ([`RasterHost::paces_by_refresh`]); `false` while the host is turning.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self, address: PresentationAddress) -> bool {
+        self.try_read(|host| host.paces_by_refresh(address))
+            .unwrap_or(false)
+    }
+
     /// Release `address`'s slot now, or when the turn that holds the host
     /// ends.
     pub(crate) fn detach(&self, address: PresentationAddress) {

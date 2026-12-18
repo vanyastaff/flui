@@ -48,7 +48,7 @@
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `filter_chain::lower`, `backdrop::Geometry::plan` по цепочке, `chain::apply`, `pass_target_sizes`, `chain_cost`; проверка в разделе задачи | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
-| T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
+| T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), выполнен | код сделан на ветке `engine/swap-mode` (`surface::pacing::SwapChoice`, `swap_mode_tests`, `a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing`); прогоны на устройствах открыты (строки `swap-mode-*` в `platform-parity.toml`); перевод хостов на растровый поток не начат | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), принят | сделана (`resources::glyph_coverage::tests`, `painter::tests::glyph_coverage`, `painter::tests::colour_glyph_route`, `tests::colour_glyph_readback`, `text_zoom_readback` с эмодзи; строка паритета `text-weight-against-the-platforms-text`; золотые кадры текста ниже) | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
@@ -100,7 +100,7 @@
 | 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | G: запись принята, код и тесты на ветке `engine/frame-gpu-errors`; wasm32 открыт | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
 | 5 | Бэкенды | 21 | M46 | T32 | D: запись не нужна, код T32 | KEEP | нет |
-| 6 | Поверхности и показ | 22 | M43–M45 | T19 | E: запись предложена | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
+| 6 | Поверхности и показ | 22 | M43–M45 | T19 | G: запись выполнена, код на ветке `engine/swap-mode`; прогоны на устройствах открыты | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
 | 7 | Шейдеры, кэш конвейеров, прогрев | 10, 14 | M48 | T2, T26 | D: новая запись не нужна | IMPROVE (одна нумерация смешивания) | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) |
 | 8 | Граф сцены у движка | 3 | M34 | T34 | E: запись предложена | IMPROVE (швы обхода) | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md) |
 | 9 | Запись и воспроизведение | 4 | нет | T35, T13 | D: новая запись не нужна, инвалидация в ADR-0461 | IMPROVE | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §3 |
@@ -1012,10 +1012,11 @@
 ### T19. Режим показа от приложения и растровый поток хостов
 
 - **Что:** код ADR-0462: `SwapMode` (`Paced`, `Adaptive`, `Newest`, `Tearing`), `PresentGrant` и
-  `PresentedMode` в `flui_foundation::present`; разрешение в слоте по `FramePacing`, предложенным
-  режимам и периоду обновления, со спуском по строке при отказе конфигурации или показа;
-  `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
-  `RasterBackend::set_swap_mode`; выдача в расчёте кадра и `FrameRequest::present_grant`;
+  `PresentedMode` в корне `flui_foundation`; разрешение в слоте по `FramePacing`, предложенным
+  режимам и периоду обновления, со спуском по строке при отказе конфигурации, названном в ошибке
+  режимом; `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
+  `RasterBackend::set_swap_mode`; выдача в расчёте кадра (`FrameOutcome::grant`),
+  `FrameRequest::present_grant` и `WindowHandle::present_grant`;
   пейсер по сроку обновления у хоста для `Mailbox` и `Immediate` на окне с темпом дисплея.
   Отдельно прогон темпа двух окон на Windows и macOS, по которому `desktop_placement` переводит
   хост на растровый поток (цель EC18); прогоны, которых требует `docs/gaps.md` до перевода хоста:
@@ -1044,9 +1045,37 @@
     не задаёт: `SlotConfig` при прикреплении (`raster_host/slot_lifecycle.rs:97`), копия веб-
     раннера (`runner/web.rs:187,258,464,509`) и `set_swap_mode` при смене; пропущенный путь
     молча теряет настройку, и ни один тест на `HeadlessHost` его не видит
-    → `app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner`.
+    → `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`,
+    `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`;
+  - потерянная или устаревшая поверхность под `Immediate` не отказ режима: отказ только в ошибке,
+    назвавшей режим, иначе слот навсегда теряет режим после первой потери поверхности
+    → `a_surface_lost_under_immediate_keeps_immediate_after_recovery`,
+    `only_an_error_naming_the_present_mode_refuses_it`;
+  - срок обновления после показа без ожидания взводится только пока окно хочет кадр и до
+    показа первого кадра окна, иначе неподвижное окно гоняет лишний кадр, а паника в показе
+    оставляет кадр без темпа
+    → `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`.
 - **Проверка:** раздел Confirmation ADR-0462; прогоны выше становятся строками
   `platform-parity.toml`.
+- **Состояние:** код ADR-0462 сделан на ветке `engine/swap-mode`; каждая ловушка держится
+  названным тестом, и каждый тест падает со снятым исправлением (снятия в отчёте ветки):
+  `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`,
+  `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested` и
+  `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`,
+  `a_surface_lost_under_immediate_keeps_immediate_after_recovery` и
+  `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`
+  (`crates/flui-engine/src/gpu_context/swap_mode_tests.rs`),
+  `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`
+  (`crates/flui-app/src/app/runner/raster_host/tests.rs`),
+  `a_desktop_windows_grant_reaches_the_application_through_its_handle` и
+  `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`
+  (`crates/flui-app/src/app/runner/frame_driver/tests.rs`); таблица разрешения
+  `a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`. Период обновления не
+  исключает `Mailbox` и `Immediate`: хост берёт период дисплея или 60 Гц, как запасной путь
+  ADR-0353. Открыто: прогоны на устройствах (строки `swap-mode-tearing-on-windows`,
+  `swap-mode-newest-on-x11`, `swap-mode-tearing-on-macos`, `swap-mode-adaptive-on-android`),
+  смена режима окна после открытия (запись в `docs/gaps.md`), прогон темпа двух окон и перевод
+  `desktop_placement` на растровый поток.
 
 ### T20. Гамма и контраст текста, маршрут цветных глифов
 

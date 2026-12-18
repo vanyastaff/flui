@@ -1,7 +1,7 @@
 //! Application configuration.
 
 pub use flui_animation::MotionOverride;
-use flui_engine::FrameLatency;
+use flui_engine::{FrameLatency, SwapMode};
 use flui_foundation::AppId;
 use flui_foundation::geometry::{Point, Size};
 use flui_log::identity::AppIdentity;
@@ -49,8 +49,11 @@ impl Default for DiagnosticsProfile {
 ///
 /// A frame-configuration field here is wired end to end or does not exist:
 /// there is no `vsync` or `target_fps`. Frames follow the refresh of the
-/// display the window is on (ADR-0353), and the one pacing choice an
-/// application makes is the swapchain's [`frame_latency`](Self::frame_latency).
+/// display the window is on (ADR-0353). An application chooses how deep the
+/// swapchain is, [`frame_latency`](Self::frame_latency), and how its frames
+/// reach the screen, [`swap_mode`](Self::swap_mode): the engine grants the
+/// closest mode each window's surface offers, and each frame request reports
+/// what it granted (ADR-0462).
 ///
 /// # Example
 ///
@@ -121,6 +124,9 @@ pub struct AppConfig {
 
     /// Swapchain depth of every window; see [`Self::frame_latency`].
     pub(crate) frame_latency: FrameLatency,
+
+    /// How every window's frames reach the screen; see [`Self::swap_mode`].
+    pub(crate) swap_mode: SwapMode,
 
     /// How early pointer samples reach every window; see [`Self::input_latency`].
     pub(crate) input_latency: flui_platform::InputLatency,
@@ -234,6 +240,7 @@ impl Default for AppConfig {
             os_options: flui_platform::window::os_options::OsWindowOptions::default(),
             show_performance_overlay: false,
             frame_latency: FrameLatency::Balanced,
+            swap_mode: SwapMode::Paced,
             input_latency: flui_platform::InputLatency::Balanced,
             dev_reload: None,
             dev_agent: None,
@@ -510,6 +517,28 @@ impl AppConfig {
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn frame_latency(mut self, latency: FrameLatency) -> Self {
         self.frame_latency = latency;
+        self
+    }
+
+    /// Set how every window's frames reach the screen (ADR-0462).
+    ///
+    /// [`SwapMode::Paced`] by default: each frame waits for the display's
+    /// refresh. A window's surface grants the closest mode it offers, down to
+    /// `Paced`, and a window paced by its compositor (Wayland) presents as
+    /// that compositor allows whatever is asked. What a window's last presented
+    /// frame was granted reaches the application through the window's handle
+    /// ([`WindowHandle::present_grant`](flui_view::WindowHandle::present_grant)).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flui_app::{AppConfig, SwapMode};
+    ///
+    /// let _config = AppConfig::new().swap_mode(SwapMode::Newest);
+    /// ```
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn swap_mode(mut self, mode: SwapMode) -> Self {
+        self.swap_mode = mode;
         self
     }
 
