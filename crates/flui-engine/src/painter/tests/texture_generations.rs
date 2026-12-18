@@ -194,8 +194,10 @@ fn an_image_animated_over_a_full_budget_keeps_the_other_recordings() {
 /// The ledger's order evicts the image no draw used longest first: not the
 /// one uploaded first, which a later draw used again.
 ///
-/// Red-check: sort the texture cache's eviction candidates newest first,
-/// and the image drawn last goes.
+/// Red-check: let `TextureCache::evict` take every entry older than the
+/// current draw, newest first, rather than those before the tick the order
+/// names, and the image drawn last goes. Either half alone keeps the order:
+/// the ledger names the oldest tick, and the cache sorts its candidates.
 #[test]
 fn the_image_not_drawn_longest_is_evicted_first() {
     const IMAGE_SIDE: u32 = 300;
@@ -276,8 +278,7 @@ fn an_atlas_page_is_in_the_accounting() {
 /// another image took, and as a standalone texture uploaded anew.
 ///
 /// Red-check: let `TextureCache::retain` check only that each key is
-/// placed, and the recording splices: its draw names a generation the
-/// cache no longer holds, and nothing is drawn where the image was.
+/// placed, and the recording splices rather than recording again.
 #[test]
 fn a_recording_over_an_image_placed_again_records_again_and_draws_it() {
     const RED: [u8; 4] = [255, 0, 0, 255];
