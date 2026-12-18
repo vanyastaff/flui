@@ -100,7 +100,8 @@ scene with `PartialEq`, so a hash collision renders again.
   succeeds, and only when its recording skipped no mesh, material or pipeline. A frame that fails
   or unwinds leaves nothing keyed.
 - **Owned by the slot.** The kept images belong to the window's slot, not to the painter that
-  windows share. They are charged to the ledger's cache class under a new `Holder::SceneImages`.
+  windows share. They are charged to the ledger's cache class under a new `flui_foundation::MemoryHolderKind`
+  variant, `SceneImages`.
   They age by `DrawTick` like other cache entries (120 ticks), a hit marks the tick, and the
   budget evicts the oldest first. A scene that a partial frame does not walk keeps its image.
 - **Dropped on loss.** A device loss drops them all; a format change leaves them to miss and age

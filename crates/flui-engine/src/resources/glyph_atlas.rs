@@ -53,18 +53,31 @@
 //! evicted: one painter records one frame at a time, and an instance it
 //! recorded names its slot's texels until the frame submits. An earlier
 //! frame's slot may be: the upload into its texels is written at the next
-//! submit, after every submission that read them, in queue order. A page
-//! keeps the size it reached until memory pressure resets the atlas
-//! ([`GlyphAtlas::reset`]); at 4096 a mask page holds 16 MiB and a colour page
-//! 64 MiB on the GPU, each with a CPU shadow of the same size.
+//! submit, after every submission that read them, in queue order.
+//!
+//! # Charge to the memory ledger
+//!
+//! The pages at their first size are a pinned charge of the ledger
+//! (ADR-0461), since every text frame binds them; what they grew past it is
+//! a cache-class charge, aged by the ledger's draw tick of the last glyph
+//! used. A page keeps the size it reached until the ledger's one order frees
+//! the growth, whole, by [`GlyphAtlas::reset`]: over the budget, under memory
+//! pressure, and only once no glyph on the pages was used in the current
+//! draw. At 4096 a mask page holds 16 MiB and a colour page 64 MiB on the
+//! GPU, each with a CPU shadow of the same size.
 
 use std::sync::Arc;
 
 use super::glyph_coverage::CoverageTable;
 use etagere::{AllocId, BucketedAtlasAllocator, size2};
+use flui_foundation::MemoryHolderKind;
 use flui_painting::glyphs::FontRasterizer;
 use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRasterizer};
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+};
 
 /// Transparent texel moat reserved on each side of a packed glyph slot when
 /// `size + 2 * GUTTER_TEXELS` fits inside `max_page_dimension`.
@@ -334,6 +347,11 @@ impl Page {
         }
     }
 
+    /// The bytes of the page's texture.
+    fn bytes(&self) -> u64 {
+        u64::from(self.size) * u64::from(self.size) * u64::from(self.bytes_per_texel())
+    }
+
     /// Writes `data` into the shadow at `texel`, zeroing its `pad` gutter,
     /// and marks the rectangle for the next [`Self::flush`].
     fn stage(&mut self, texel: [u32; 2], size: [u32; 2], pad: u32, data: &[u8]) {
@@ -593,8 +611,20 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// not place, which drew their field image instead (ADR-0471 §2), since
     /// [`Self::take_color_glyphs_unplaced`] last read them.
     color_glyphs_unplaced: u64,
-    /// The current frame; slots used this frame are immune to eviction.
+    /// The frame counter [`Self::end_frame`] advances: a slot the current
+    /// frame used is immune to eviction (ADR-0480).
     frame: u64,
+    /// The memory ledger's current draw tick, which
+    /// `MemoryHolder::begin_draw` hands the atlas.
+    draw_tick: DrawTick,
+    /// The draw tick a glyph on the pages was last used in: the pages' age to
+    /// the ledger, which frees their growth only whole.
+    drawn_at: DrawTick,
+    /// The bytes of both pages at their first size.
+    initial_bytes: u64,
+    /// The page textures dropped since the last report, outgrown or reset,
+    /// which work already submitted may still sample.
+    dropped: DroppedBytes,
     /// Whether a glyph was dropped this frame because a page could not grow.
     reported_full: bool,
     /// Whether a slot was freed (evicted, or the atlas reset) since
@@ -670,6 +700,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         let coverage_view = coverage_table.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group =
             create_bind_group(&device, layout, &mask, &color, &sampler, &coverage_view);
+        let initial_bytes = mask.bytes() + color.bytes();
         Self {
             coverage_table,
             coverage_view,
@@ -686,6 +717,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             layout: layout.clone(),
             bind_group,
             frame: 0,
+            draw_tick: DrawTick::default(),
+            drawn_at: DrawTick::default(),
+            initial_bytes,
+            dropped: DroppedBytes::default(),
             reported_full: false,
             slots_lost: false,
             slot_log: SlotLog::default(),
@@ -740,6 +775,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
 
     #[inline]
     fn touch_node(&mut self, idx: u32) -> GlyphSlot {
+        self.drawn_at = self.draw_tick;
         let frame = self.frame;
         let (slot, color_page, needs_relink) = {
             let node = self.arena.nodes[idx as usize]
@@ -766,6 +802,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         alloc: Option<AllocId>,
         color_page: bool,
     ) {
+        self.drawn_at = self.draw_tick;
         let node = AtlasNode {
             key,
             slot,
@@ -883,7 +920,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if let Some(allocation) = page.packer.allocate(wanted) {
                 return Some((allocation, pad));
             }
+            let outgrown = page.bytes();
             if page.grow(&self.device) {
+                // The smaller texture goes; work already submitted may read it.
+                self.dropped.add(MemoryClass::Cache, outgrown);
                 self.bind_group = create_bind_group(
                     &self.device,
                     &self.layout,
@@ -970,6 +1010,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.churn.evictions += self.arena.entries.len() as u64;
         }
         self.arena.clear();
+        self.dropped.add(MemoryClass::Cache, self.page_bytes());
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);
         self.bind_group = create_bind_group(
@@ -1101,6 +1142,65 @@ fn create_bind_group(
             },
         ],
     })
+}
+
+impl<R: GlyphRasterizer> GlyphAtlas<R> {
+    /// The bytes of both pages' textures.
+    pub(crate) fn page_bytes(&self) -> u64 {
+        self.mask.bytes() + self.color.bytes()
+    }
+
+    /// Closes the frame and moves to the next draw, as a painter frame that
+    /// advances the ledger's tick does.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn next_draw(&mut self) {
+        self.end_frame();
+        let next = self.draw_tick.next();
+        MemoryHolder::begin_draw(self, next);
+    }
+}
+
+impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
+    /// The first pages, which every text frame binds, are pinned; what the
+    /// pages grew past their first size is the cache class.
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.page_bytes();
+        let kind = MemoryHolderKind::Glyphs;
+        report.held(kind, MemoryClass::Pinned, self.initial_bytes);
+        report.held(
+            kind,
+            MemoryClass::Cache,
+            bytes.saturating_sub(self.initial_bytes),
+        );
+        report.dropped(kind, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.draw_tick = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache || self.page_bytes() <= self.initial_bytes {
+            return None;
+        }
+        // The pages go whole, so their age is their newest glyph's.
+        (self.drawn_at < now).then_some(self.drawn_at)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+        if class != MemoryClass::Cache || self.page_bytes() <= self.initial_bytes {
+            return Evicted::default();
+        }
+        if self.drawn_at >= before {
+            return Evicted::default();
+        }
+        let held = self.page_bytes();
+        self.reset();
+        Evicted {
+            bytes: held.saturating_sub(self.page_bytes()),
+            invalidates: true,
+        }
+    }
 }
 
 /// The atlas over rasterizers other than the default: a scripted fake that
@@ -1352,7 +1452,7 @@ mod rasterizer_tests {
             atlas.slot(0).expect("next valid bitmap retries").size,
             [1, 1]
         );
-        atlas.end_frame();
+        atlas.next_draw();
         assert!(atlas.slot(0).is_some(), "retry survives frame retirement");
     }
 
@@ -1457,6 +1557,86 @@ mod rasterizer_tests {
         assert_eq!(atlas.churn().evictions, 0, "a grow drops no glyph");
     }
 
+    /// The first pages are a pinned charge and what they grew past them a
+    /// cache-class charge. The ledger frees the growth whole once the draw
+    /// tick of the pages' last glyph is older than the current draw's, and
+    /// keeps it while a glyph on them is used in the current draw, however
+    /// many atlas frames have closed in it.
+    ///
+    /// Red-check: stamp no draw tick in `touch_node`, and the hit row's
+    /// growth is freed under the glyph its draw uses; age the pages by the
+    /// atlas frame counter, and the frames closed in one draw free the
+    /// growth of the hit row too.
+    #[test]
+    fn a_grown_page_is_freed_whole_only_after_a_draw_that_uses_none_of_its_glyphs() {
+        use crate::resources::memory::{MemoryClass, MemoryHolder, MemoryLedger};
+
+        /// Every key is a 700-texel square.
+        struct Tiles;
+        impl GlyphRasterizer for Tiles {
+            type Key = usize;
+
+            fn rasterize(&mut self, _key: usize) -> Option<GlyphImage> {
+                GlyphImage::try_new(0, 0, 700, 700, GlyphContent::Mask, vec![255; 700 * 700]).ok()
+            }
+        }
+
+        for (row, used_in_the_next_draw) in [("idle draw", false), ("hit in the draw", true)] {
+            let mut atlas = atlas(Tiles);
+            let mut ledger = MemoryLedger::default();
+            let first = atlas.page_bytes();
+            atlas.next_draw();
+            let mut key = 0;
+            while atlas.page_bytes() == first {
+                assert!(atlas.slot(key).is_some(), "{row}: tile {key} is placed");
+                key += 1;
+            }
+            let grown = atlas.page_bytes();
+            // The outgrown pages retire at the report and go at the sweep.
+            let _ = ledger.measure(&mut [&mut atlas]);
+            let done = crate::device::domain::SubmissionSerial::default();
+            ledger.sweep(done, done);
+            let memory = ledger.measure(&mut [&mut atlas]);
+            assert_eq!(
+                (memory.pinned, memory.cache),
+                (first, grown - first),
+                "{row}: the first pages are pinned, the growth is cache"
+            );
+
+            atlas.next_draw();
+            if used_in_the_next_draw {
+                assert!(atlas.slot(0).is_some(), "{row}: tile 0 is a hit");
+            }
+            for _ in 0..3 {
+                atlas.end_frame();
+            }
+            let now = atlas.draw_tick;
+            let evicted = atlas.evict_oldest(MemoryClass::Cache, now, u64::MAX);
+            if used_in_the_next_draw {
+                assert_eq!(
+                    (atlas.oldest(MemoryClass::Cache, now), evicted.bytes),
+                    (None, 0),
+                    "{row}: a glyph of this draw keeps the growth"
+                );
+                assert_eq!(atlas.page_bytes(), grown, "{row}");
+            } else {
+                assert_eq!(
+                    (evicted.bytes, evicted.invalidates),
+                    (grown - first, true),
+                    "{row}: the growth goes whole"
+                );
+                let _ = ledger.measure(&mut [&mut atlas]);
+                ledger.sweep(done, done);
+                let memory = ledger.measure(&mut [&mut atlas]);
+                assert_eq!(
+                    (atlas.page_bytes(), memory.pinned, memory.cache),
+                    (first, first, 0),
+                    "{row}: the first pages stay pinned"
+                );
+            }
+        }
+    }
+
     #[test]
     fn generational_lru_evicts_oldest_frame_first_and_keeps_recent_frames_cached() {
         struct CountedTile {
@@ -1503,7 +1683,7 @@ mod rasterizer_tests {
                 overflow_key = Some(key);
                 break;
             }
-            atlas.end_frame();
+            atlas.next_draw();
         }
         let k = overflow_key.expect("512x512 page overflows within 16 tiles");
         assert!(
@@ -1527,7 +1707,7 @@ mod rasterizer_tests {
                 "recent multi-frame glyph {recent} stayed cached across LRU eviction"
             );
         }
-        atlas.end_frame();
+        atlas.next_draw();
         assert!(atlas.slot(0).is_some());
         assert_eq!(
             atlas.rasterizer.calls[0], 2,
@@ -1692,12 +1872,12 @@ mod rasterizer_tests {
         // Place glyphs 0, 1, 2, 3 on frames 0, 1, 2, 3 (fits 4 single-tile shelves of 262x112 on 512x512).
         for key in 0..4 {
             assert!(atlas.slot(key).is_some());
-            atlas.end_frame();
+            atlas.next_draw();
         }
         // Frame 4: touch glyph 0 via `slot` and glyph 1 via `retain`, leaving glyph 2 as the oldest!
         assert!(atlas.slot(0).is_some());
         assert!(atlas.retain(&[1]));
-        atlas.end_frame();
+        atlas.next_draw();
 
         // Frame 5: placing glyph 4 overflows 512x512 and must evict glyph 2 first, keeping 0, 1, 3.
         assert!(atlas.slot(4).is_some());
@@ -1718,7 +1898,7 @@ mod rasterizer_tests {
             "retained glyph 1 stayed cached"
         );
         assert_eq!(atlas.rasterizer.calls[3], 1, "newer glyph 3 stayed cached");
-        atlas.end_frame();
+        atlas.next_draw();
         assert!(atlas.slot(2).is_some());
         assert_eq!(
             atlas.rasterizer.calls[2], 2,

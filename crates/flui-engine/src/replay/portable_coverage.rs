@@ -233,20 +233,7 @@ impl PreparedCoverage {
                 height: size.1,
             });
         }
-        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
-        let bytes_per_pixel = bpp.saturating_mul(2).saturating_add(1);
-        let bytes = (size.0 as usize)
-            .checked_mul(size.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
-            .and_then(|bytes| bytes.checked_add(48))
-            .ok_or_else(|| limit("coverage prepared bytes", usize::MAX, usize::MAX - 1))?;
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: std::mem::size_of::<Self>()
-                + 48
-                + 5 * std::mem::size_of::<wgpu::BindGroupEntry<'_>>(),
-            objects: 10,
-        })?;
+        resources.reserve_prepared(PreparedCost::objects(10))?;
         let pool = resources.layer_texture_pool_mut();
         let source = pool.acquire(size.0, size.1, format);
         let coverage = pool.acquire(size.0, size.1, wgpu::TextureFormat::R8Unorm);

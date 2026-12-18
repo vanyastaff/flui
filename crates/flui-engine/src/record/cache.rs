@@ -39,16 +39,14 @@ pub(crate) use self::splice::SpliceAmbient;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
 
-use flui_foundation::IdMint;
+use flui_foundation::{IdMint, MemoryHolderKind};
 use flui_layer::{BoundaryContent, ContentVersion, Lineage, SceneNodeId, SceneVersion};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::record::recency::{EntryId, RecencyList};
 use crate::record::tallied_map::TalliedMap;
-
-/// The bytes a painter's recording cache holds at a frame's end, at most.
-pub(crate) const BUDGET_BYTES: usize = 64 * 1024 * 1024;
+use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 
 /// The lineage of the scene version each target of a painter last drew.
 ///
@@ -141,9 +139,9 @@ const ENTRY_OVERHEAD: usize = std::mem::size_of::<Entry>() - std::mem::size_of::
 /// fill the budget alone.
 const PER_CONTENT: usize = 2;
 
-/// The recordings a painter keeps, keyed by [`RecordingKey`], under
-/// [`BUDGET_BYTES`] at each frame's end, the least recently rastered evicted
-/// first.
+/// The recordings a painter keeps, keyed by [`RecordingKey`]: a cache-class
+/// holder of the memory ledger (ADR-0461), whose one order evicts the least
+/// recently rastered first.
 ///
 /// Each recording sits boxed in a [`RecencyList`] in the order it was last
 /// rastered, so an eviction takes the oldest without looking at the others
@@ -151,7 +149,7 @@ const PER_CONTENT: usize = 2;
 /// its place: by content version, by lineage, by logical chunk slot (so a
 /// repainted chunk evicts its replaced content version on admission), and by
 /// scene node (so an unmounted node or removed chunk slot evicts its stale
-/// recordings without waiting for the 64 MiB byte budget). Every recording
+/// recordings without waiting for the ledger's budget). Every recording
 /// leaves through [`Self::evict`], which keeps the four, the bytes and the
 /// eviction count together. Every step through the list and the maps counts
 /// what it touches in a test build (`take_visits`). Once the cache is empty
@@ -169,13 +167,12 @@ pub(crate) struct RecordingCache {
     recency: RecencyList<Box<Entry>>,
     /// What the kept recordings hold, each with [`ENTRY_OVERHEAD`].
     bytes: usize,
-    budget: usize,
-    /// The frame now being drawn, counted from 0.
+    /// The ledger's draw tick now being drawn.
     frame: u64,
     mint: IdMint<NonZeroU64>,
     /// `None` once the mint is spent: nothing is kept after that.
     epoch: Option<ResourceEpoch>,
-    /// Recordings dropped since [`Self::take_counts`] last reported.
+    /// Recordings dropped since [`Self::take_evictions`] last reported.
     evictions: u64,
     /// The keys drawn but not kept yet, which a recording is captured under
     /// only once they are drawn on enough frames, at most
@@ -185,10 +182,6 @@ pub(crate) struct RecordingCache {
 
 impl RecordingCache {
     pub(crate) fn new() -> Self {
-        Self::with_budget(BUDGET_BYTES)
-    }
-
-    pub(crate) fn with_budget(budget: usize) -> Self {
         let mint = IdMint::new();
         let epoch = mint.next().ok().map(ResourceEpoch);
         Self {
@@ -200,7 +193,6 @@ impl RecordingCache {
             retired_scan: Vec::new(),
             recency: RecencyList::new(),
             bytes: 0,
-            budget,
             frame: 0,
             mint,
             epoch,
@@ -532,44 +524,19 @@ impl RecordingCache {
         self.release_if_empty();
     }
 
-    /// Evicts the least recently rastered recordings until the cache is
-    /// within its budget.
-    pub(crate) fn settle(&mut self) {
-        self.evict_over_budget();
-    }
-
     /// How many recordings left the cache since this was last asked, which
-    /// starts the count again, and the bytes it holds now: gathered by the
-    /// context's `PainterReports` before a report and before the painter is
-    /// torn down.
+    /// starts the count again, and the bytes it holds now.
+    #[cfg(test)]
     pub(crate) fn take_counts(&mut self) -> (u64, u64) {
         let evictions = std::mem::take(&mut self.evictions);
         (evictions, u64::try_from(self.bytes).unwrap_or(u64::MAX))
     }
 
-    /// Evicts over the budget, ages the candidates the frame did not draw,
-    /// and starts the next frame.
-    pub(crate) fn end_frame(&mut self) {
-        self.evict_over_budget();
-        self.candidates.end_frame(self.frame);
-        self.frame = self.frame.saturating_add(1);
-    }
-
-    /// Takes the oldest recordings out until the bytes are within the
-    /// budget.
-    fn evict_over_budget(&mut self) {
-        while self.bytes > self.budget {
-            let Some(oldest) = self.recency.oldest() else {
-                break;
-            };
-            self.evict(oldest);
-        }
-        self.release_if_empty();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_budget(&mut self, budget: usize) {
-        self.budget = budget;
+    /// How many recordings left the cache since this was last asked, which
+    /// starts the count again: gathered by the context's `PainterReports`
+    /// before a report and before the painter is torn down.
+    pub(crate) fn take_evictions(&mut self) -> u64 {
+        std::mem::take(&mut self.evictions)
     }
 
     /// How many recordings the cache holds.
@@ -689,6 +656,59 @@ impl RecordingCache {
     }
 }
 
+impl MemoryHolder for RecordingCache {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = u64::try_from(self.bytes).unwrap_or(u64::MAX);
+        report.held(MemoryHolderKind::Recordings, MemoryClass::Cache, bytes);
+    }
+
+    /// An evicted image or glyph slot may sit under a kept recording's
+    /// texels: every recording goes, and later ones key a new epoch.
+    fn follow_invalidation(&mut self) {
+        self.advance_epoch();
+    }
+
+    /// Ages the candidates the last draw did not draw, and starts `now`.
+    fn begin_draw(&mut self, now: DrawTick) {
+        if now.count() != self.frame {
+            self.candidates.end_frame(self.frame);
+            self.frame = now.count();
+        }
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
+        }
+        let oldest = DrawTick::from_count(self.recency.peek_oldest()?.last_rastered);
+        (oldest < now).then_some(oldest)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        if class != MemoryClass::Cache {
+            return Evicted::default();
+        }
+        let held = self.bytes;
+        while u64::try_from(held - self.bytes).unwrap_or(u64::MAX) < need
+            && let Some(entry) = self.recency.peek_oldest()
+            && entry.last_rastered < before.count()
+        {
+            let oldest = self
+                .recency
+                .oldest()
+                .expect("BUG: the list peeked an oldest entry");
+            self.evict(oldest);
+        }
+        self.release_if_empty();
+        // A recording names no GPU object: dropping one leaves every other
+        // recording valid.
+        Evicted {
+            bytes: u64::try_from(held - self.bytes).unwrap_or(u64::MAX),
+            invalidates: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -705,6 +725,7 @@ mod tests {
     };
     use crate::record::pixel_shift::PixelOrigin;
     use crate::record::state_stack::ResolvedClip;
+    use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger, evict_to};
 
     fn translated(x: f64, y: f64) -> Matrix4 {
         Matrix4::translation(x, y, 0.0)
@@ -964,12 +985,33 @@ mod tests {
         assert_ne!(AmbientKey::new((64, 64)), AmbientKey::new((32, 64)), "size");
     }
 
-    /// Over its budget the cache evicts the least recently rastered
-    /// recordings first, and its counts report each eviction once with the
-    /// bytes it holds.
+    /// The ledger a test's cache is charged to, and its draws.
+    struct Draws(MemoryLedger);
+
+    impl Draws {
+        fn new() -> Self {
+            Self(MemoryLedger::default())
+        }
+
+        /// Ends the draw and begins the next.
+        fn next(&mut self, cache: &mut RecordingCache) {
+            self.0.advance_tick();
+            cache.begin_draw(self.0.tick());
+        }
+
+        /// Holds the ledger's one order to `budget` bytes.
+        fn hold(&mut self, cache: &mut RecordingCache, budget: u64) {
+            let _ = evict_to(&mut self.0, &mut [cache], budget);
+        }
+    }
+
+    /// Over the ledger's budget the cache evicts the least recently
+    /// rastered recordings first, and its counts report each eviction once
+    /// with the bytes it holds.
     #[test]
     fn the_cache_evicts_the_least_recently_rastered_over_its_budget() {
-        let mut cache = RecordingCache::with_budget(2_500);
+        let mut draws = Draws::new();
+        let mut cache = RecordingCache::new();
         let [a, b, c] = versions(3)[..] else {
             unreachable!("BUG: three versions were minted")
         };
@@ -980,7 +1022,7 @@ mod tests {
         );
         cache.insert(a, recording(1_000));
         cache.insert(b, recording(1_000));
-        cache.end_frame();
+        draws.next(&mut cache);
         assert!(cache.get(&a).is_some(), "a is rastered in the next frame");
         cache.insert(c, recording(1_000));
         assert_eq!(
@@ -988,7 +1030,7 @@ mod tests {
             (0, 3_000),
             "over budget until it settles"
         );
-        cache.settle();
+        draws.hold(&mut cache, 2_500);
         assert!(cache.get(&b).is_none(), "b was rastered least recently");
         assert!(cache.get(&a).is_some() && cache.get(&c).is_some());
         assert_eq!(cache.take_counts(), (1, 2_000));
@@ -1003,12 +1045,13 @@ mod tests {
     /// rastered one.
     #[test]
     fn a_chunk_keeps_two_recordings() {
+        let mut draws = Draws::new();
         let mut cache = RecordingCache::new();
         let content = versions(1)[0];
         let [first, second, third] = [0.0, 0.25, 0.5].map(|x| key(&cache, content, x));
         cache.insert(first, recording(1_000));
         cache.insert(second, recording(1_000));
-        cache.end_frame();
+        draws.next(&mut cache);
         assert!(cache.get(&first).is_some(), "first is rastered again");
         cache.insert(third, recording(1_000));
         assert!(
@@ -1048,14 +1091,17 @@ mod tests {
     fn an_eviction_looks_only_at_the_recordings_it_evicts() {
         let mut work = Vec::new();
         for kept in [1_000, 10_000] {
-            let mut cache = RecordingCache::with_budget(kept * UNIT);
+            let mut draws = Draws::new();
+            let budget = (kept * UNIT) as u64;
+            let mut cache = RecordingCache::new();
             let keys: Vec<RecordingKey> = versions(kept + 3)
                 .into_iter()
                 .map(|content| key(&cache, content, 0.0))
                 .collect();
             for &key in &keys[..kept] {
                 cache.insert(key, recording(UNIT));
-                cache.end_frame();
+                draws.hold(&mut cache, budget);
+                draws.next(&mut cache);
             }
             assert_eq!(cache.take_counts(), (0, (kept * UNIT) as u64), "at {kept}");
             let frames: Vec<u64> = keys[kept..]
@@ -1065,7 +1111,8 @@ mod tests {
                     let _ = cache.take_visits();
                     assert!(cache.get(&keys[kept - 1]).is_some());
                     cache.insert(fresh, recording(UNIT));
-                    cache.end_frame();
+                    draws.hold(&mut cache, budget);
+                    draws.next(&mut cache);
                     let visits = cache.take_visits();
                     assert_eq!(
                         (cache.take_counts(), cache.len()),
@@ -1154,8 +1201,11 @@ mod tests {
             (
                 "an eviction",
                 |cache, _| {
-                    cache.set_budget(0);
-                    cache.settle();
+                    let _ = cache.evict_oldest(
+                        MemoryClass::Cache,
+                        DrawTick::from_count(u64::MAX),
+                        u64::MAX,
+                    );
                 },
                 false,
             ),

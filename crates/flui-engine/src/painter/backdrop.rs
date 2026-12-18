@@ -602,7 +602,6 @@ impl GpuReplay {
                         backing,
                         &snapshot,
                         geometry.snapshot_extent,
-                        surface_format,
                         resources,
                         encoder,
                     )?;
@@ -614,7 +613,7 @@ impl GpuReplay {
         let Some(draw) = geometry.draw else {
             return Ok(());
         };
-        Self::admit_backdrop(op, &draw, surface_format, resources)?;
+        Self::admit_backdrop(op, &draw, resources)?;
 
         let (root_x, root_y) = (
             self.attachment_origin.x as f64,
@@ -790,22 +789,19 @@ impl GpuReplay {
         )
     }
 
-    /// Charges the effect work and the textures of `draw` to the frame.
+    /// Charges the effect work and the objects of `draw` to the frame; its
+    /// textures are the layer pool's loans, which the memory ledger counts.
     fn admit_backdrop(
         op: &BackdropOp,
         draw: &BackdropDraw,
-        surface_format: wgpu::TextureFormat,
         resources: &mut GpuResources,
     ) -> Result<()> {
         let texture_size = draw.texture_size;
-        let pixels = (texture_size.0 as usize)
-            .checked_mul(texture_size.1 as usize)
-            .ok_or(Error::PreparedResourceOverflow)?;
         let out_size = draw.out_size();
         let covered = (out_size.0 as usize)
             .checked_mul(out_size.1 as usize)
             .ok_or(Error::PreparedResourceOverflow)?;
-        let (effect_work, textures, objects) = match op.effect {
+        let (effect_work, objects) = match op.effect {
             // Source, H and V textures (or Dual Kawase mips within the same cap).
             BackdropEffect::Blur { sigma, tile_mode } => {
                 let (blur_work, subpasses) =
@@ -821,30 +817,20 @@ impl GpuReplay {
                     .checked_mul(6)
                     .and_then(|n| n.checked_add(4))
                     .ok_or(Error::PreparedResourceOverflow)?;
-                (blur_work, pixels.checked_mul(3), objects.max(14))
+                (blur_work, objects.max(14))
             }
             // The copy and the resampled output.
             BackdropEffect::Resample { .. } => (
                 covered
                     .checked_mul(draw.taps)
                     .ok_or(Error::PreparedResourceOverflow)?,
-                pixels.checked_add(covered),
                 14,
             ),
         };
         resources.admit_effect_work(effect_work)?;
-        let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
-        let bytes = textures
-            .and_then(|texels| texels.checked_mul(bpp))
-            .and_then(|bytes| bytes.checked_add(64))
-            .ok_or(Error::PreparedResourceOverflow)?;
         // Textures and views, the immutable uniforms, samplers, bindings and
         // the generated per-pass bind-group layouts.
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: 0,
-            objects,
-        })
+        resources.reserve_prepared(PreparedCost::objects(objects))
     }
 }
 
@@ -855,21 +841,10 @@ fn capture_snapshot(
     backing: &wgpu::Texture,
     snapshot: &PassTarget,
     extent: (u32, u32),
-    format: wgpu::TextureFormat,
     resources: &mut GpuResources,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> Result<()> {
-    let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
-    let bytes = (extent.0 as usize)
-        .checked_mul(extent.1 as usize)
-        .and_then(|pixels| pixels.checked_mul(bpp))
-        .and_then(|bytes| bytes.checked_add(64))
-        .ok_or(Error::PreparedResourceOverflow)?;
-    resources.reserve_prepared(PreparedCost {
-        gpu_bytes: bytes,
-        cpu_bytes: 0,
-        objects: 2,
-    })?;
+    resources.reserve_prepared(PreparedCost::objects(2))?;
     encoder.copy_texture_to_texture(
         wgpu::TexelCopyTextureInfo {
             texture: backing,

@@ -153,6 +153,9 @@ impl FramePainter {
     ) -> ChunkStart {
         use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey};
         self.capturing = false;
+        self.hold_budget();
+        #[cfg(test)]
+        self.note_chunk_boundary();
         if policy == CachePolicy::Bypass
             || !chunk.textures().is_empty()
             || self.suppressed_layer_depth != 0

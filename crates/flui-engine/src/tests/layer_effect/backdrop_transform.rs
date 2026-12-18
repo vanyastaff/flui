@@ -227,8 +227,10 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
 
     // A magnifier costs its output, not the texels it copies: a pane of
     // 4096 x 4096 magnified 1024 times copies a few texels but resamples
-    // them into a 64 MiB texture over its output. Three such panes fit the
-    // 256 MiB the frame may prepare; five take 320 MiB, past it.
+    // them into a 64 MiB texture over its output. Its textures are loans of
+    // the layer pool, which the memory ledger counts and no byte cap
+    // refuses (ADR-0461): five panes, 320 MiB, render, as do three under a
+    // blend that also copies the destination, 384 MiB.
     let side = 4096.0;
     let zoomed = |panes: usize, blend: BlendMode| {
         let mut tree = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, side, side), Color::WHITE));
@@ -245,34 +247,14 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
         }
         renderer.render_layer_tree(&tree, (4096, 4096))
     };
-    let fits = zoomed(3, BlendMode::SrcOver);
-    assert!(fits.is_ok(), "{:?}", fits.map(|bytes| bytes.len()));
-    let outcome = zoomed(5, BlendMode::SrcOver);
-    assert!(
-        matches!(
-            outcome,
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
-                ..
-            })
-        ),
-        "{:?}",
-        outcome.map(|bytes| bytes.len())
-    );
-    // Under a blend that reads the destination, each pane also copies the
-    // destination under its output: three panes then take 384 MiB.
-    let outcome = zoomed(3, BlendMode::Multiply);
-    assert!(
-        matches!(
-            outcome,
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
-                ..
-            })
-        ),
-        "{:?}",
-        outcome.map(|bytes| bytes.len())
-    );
+    for (panes, blend) in [(5, BlendMode::SrcOver), (3, BlendMode::Multiply)] {
+        let outcome = zoomed(panes, blend);
+        assert!(
+            outcome.is_ok(),
+            "{panes} panes under {blend:?}: {:?}",
+            outcome.map(|bytes| bytes.len())
+        );
+    }
 }
 
 /// A transform turning by `angle` about the middle of the pane.

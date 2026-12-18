@@ -2199,9 +2199,17 @@ fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
         [Some(first)],
         "a frame owing nothing presents nothing"
     );
+    let counters = counters.expect("a frame with no damage still reports");
+    assert_ne!(
+        counters.memory,
+        flui_foundation::EngineMemory::default(),
+        "it carries what the ledger holds"
+    );
+    let mut drew = counters;
+    drew.memory = flui_foundation::EngineMemory::default();
     assert_eq!(
-        counters,
-        Some(crate::frame::protocol::RasterCounters::default()),
+        drew,
+        crate::frame::protocol::RasterCounters::default(),
         "and reports that it drew nothing"
     );
     assert_eq!(
@@ -3278,7 +3286,7 @@ fn a_change_of_headroom_drops_the_slots_copies() {
 
 /// Attach one RGBA offscreen slot of 32×16 to `sender`'s executor.
 #[cfg(not(target_arch = "wasm32"))]
-fn attach_rgba(
+pub(super) fn attach_rgba(
     sender: &crate::executor::RasterSender,
 ) -> (SlotId, PresentationAddress, SurfaceGeneration) {
     let slot = sender.mint_slot().expect("a slot id is left");
@@ -3894,9 +3902,9 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
 /// frame would rebuild: the glyph atlas, and the recordings, which the next
 /// frame replays to the same pixels.
 ///
-/// Red-check: drop the painter's `reclaim_transient_pools` from
-/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at a
-/// pressure level in its place and the next frame records its chunk again.
+/// Red-check: drop the painter's `release_transient` from
+/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at
+/// `Critical` in its place and the next frame records its chunk again.
 #[cfg(feature = "testing")]
 #[test]
 fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
@@ -4272,7 +4280,7 @@ fn fragment_scene() -> Scene {
 /// Send `slot` a frame of `scene`, turn the executor and answer what the
 /// frame settled as.
 #[cfg(not(target_arch = "wasm32"))]
-fn draw_settled(
+pub(super) fn draw_settled(
     executor: &mut RasterExecutor<GpuContext>,
     sender: &crate::executor::RasterSender,
     (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),
@@ -4559,10 +4567,9 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// back to the layer texture pool before it trims the pool, so the pool ends
 /// empty: on a critical reclaim and on the one when every slot is hidden.
 ///
-/// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
-/// `release_replay` in `GpuResources::reclaim` and the critical
-/// (`ReclaimMode::Pressure`) or transient (`ReclaimMode::Transient`) case
-/// keeps idle textures.
+/// Red-check: run the ledger's eviction in `FramePainter::reclaim` or
+/// `release_transient` before `return_frame_textures` and the critical or
+/// transient case keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {

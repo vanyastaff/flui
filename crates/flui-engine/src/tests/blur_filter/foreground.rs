@@ -1020,6 +1020,10 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
     );
 }
 
+/// Prepared objects that admit the frame's targets but not a wide blur's
+/// passes.
+const FILTER_REFUSING_OBJECTS: usize = 24;
+
 #[test]
 fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
@@ -1028,10 +1032,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
         Arc::clone(&device),
         Arc::clone(&queue),
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 256 * 1024,
-                ..PreparedIrLimits::default().cost
-            },
+            cost: PreparedCost::objects(FILTER_REFUSING_OBJECTS),
             ..Default::default()
         },
     );
@@ -1079,7 +1080,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 matches!(
                     result,
                     Err(crate::Error::PreparedResourceLimit {
-                        resource: "GPU payload bytes",
+                        resource: "prepared objects",
                         ..
                     })
                 ),

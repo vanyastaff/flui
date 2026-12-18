@@ -3,18 +3,24 @@
 //! Manages GPU texture allocation and reuse across offscreen passes. Textures
 //! are created via `wgpu::Device` and returned explicitly through
 //! [`TexturePool::release`] without locks or background return queues.
+//!
+//! The pool is a holder of the memory ledger (ADR-0461): the textures lent
+//! to the open frame are its pinned bytes, the idle ones its transient bytes,
+//! each idle texture aged by the draw that returned it. A texture the pool
+//! drops, evicted or pushed out by a full pool, may still be read by work
+//! already submitted: its bytes are retired, not released.
 
 use std::sync::Arc;
 
-use flui_foundation::memory::MemoryPressureLevel;
+use flui_foundation::MemoryHolderKind;
 
-/// Maximum idle GPU memory retained by [`TexturePool`] before older attachments
-/// are evicted (64 MiB).
-pub(crate) const DEFAULT_IDLE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+};
 
-/// Number of completed frames an unused pooled texture may sit idle before
-/// [`TexturePool::end_frame`] evicts it, matching `UniformPool`'s idle window.
-pub(crate) const IDLE_EVICTION_FRAMES: u64 = 120;
+/// The draws an idle pooled texture may sit unused before the memory pass
+/// evicts it, matching `UniformPool`'s idle window.
+pub(crate) const IDLE_EVICTION_DRAWS: u64 = 120;
 
 /// Texture descriptor key for matching pooled textures
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,10 +38,12 @@ pub(crate) struct TextureDesc {
 }
 
 impl TextureDesc {
-    /// Get total size in bytes (approximate)
-    pub(crate) fn size_bytes(&self) -> usize {
-        let bpp = self.format.block_copy_size(None).unwrap_or(4) as usize;
-        (self.width as usize) * (self.height as usize) * bpp * (self.sample_count as usize)
+    /// The texture's bytes: every sample of every texel. A transient
+    /// attachment counts its samples too, though a tile-based GPU may back
+    /// them with no memory.
+    pub(crate) fn size_bytes(&self) -> u64 {
+        let bpp = u64::from(self.format.block_copy_size(None).unwrap_or(4));
+        u64::from(self.width) * u64::from(self.height) * bpp * u64::from(self.sample_count)
     }
 }
 
@@ -99,24 +107,26 @@ impl PooledTexture {
     }
 }
 
-/// Idle pooled texture tagged with the frame it was returned to the pool.
+/// Idle pooled texture tagged with the draw that returned it to the pool.
 struct IdleTexture {
     texture: GpuTexture,
-    last_used_frame: u64,
+    returned: DrawTick,
 }
 
 /// Internal texture pool state
 struct TexturePoolInner {
-    /// Available (idle) textures keyed by descriptor
+    /// Available (idle) textures, the least recently returned first.
     available: Vec<IdleTexture>,
     /// Maximum number of idle textures to keep in the pool
     max_pool_size: usize,
-    /// Maximum byte footprint of idle textures kept in `available`
-    max_idle_bytes: usize,
     /// Total memory used by idle textures currently in `available` (bytes)
-    idle_memory_bytes: usize,
-    /// Monotonic frame counter advanced by [`TexturePool::end_frame`]
-    current_frame: u64,
+    idle_memory_bytes: u64,
+    /// The bytes of the textures lent out since the last [`TexturePool::end_frame`].
+    lent_bytes: u64,
+    /// The draw the pool serves now.
+    now: DrawTick,
+    /// The idle textures dropped since the last report.
+    dropped: DroppedBytes,
 }
 
 // Manual Debug because GpuTexture uses manual Debug
@@ -125,10 +135,10 @@ impl std::fmt::Debug for TexturePoolInner {
         f.debug_struct("TexturePoolInner")
             .field("available_count", &self.available.len())
             .field("max_pool_size", &self.max_pool_size)
-            .field("max_idle_bytes", &self.max_idle_bytes)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
-            .field("current_frame", &self.current_frame)
-            .finish()
+            .field("lent_bytes", &self.lent_bytes)
+            .field("now", &self.now)
+            .finish_non_exhaustive()
     }
 }
 
@@ -137,9 +147,10 @@ impl TexturePoolInner {
         Self {
             available: Vec::new(),
             max_pool_size,
-            max_idle_bytes: DEFAULT_IDLE_BUDGET_BYTES,
             idle_memory_bytes: 0,
-            current_frame: 0,
+            lent_bytes: 0,
+            now: DrawTick::default(),
+            dropped: DroppedBytes::default(),
         }
     }
 
@@ -155,63 +166,50 @@ impl TexturePoolInner {
         }
     }
 
-    fn drop_retired(&mut self, retired: IdleTexture) {
-        let bytes = retired.texture.desc.size_bytes();
-        drop(retired);
-        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
-    }
-
     /// Return a texture to the pool for future reuse
     fn return_texture(&mut self, gpu_tex: GpuTexture) {
         let incoming_bytes = gpu_tex.desc.size_bytes();
-        if self.max_pool_size > 0 && incoming_bytes <= self.max_idle_bytes {
-            while (!self.available.is_empty())
-                && (self.available.len() >= self.max_pool_size
-                    || self.idle_memory_bytes.saturating_add(incoming_bytes) > self.max_idle_bytes)
-            {
-                // The front is the least recently returned idle allocation.
-                // Admit the new descriptor so a resized working set can warm
-                // up instead of allocating forever behind obsolete textures.
-                let retired = self.available.remove(0);
-                self.drop_retired(retired);
-            }
-            tracing::trace!("Texture returned to pool: {:?}", gpu_tex.desc);
-            self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(incoming_bytes);
-            self.available.push(IdleTexture {
-                texture: gpu_tex,
-                last_used_frame: self.current_frame,
-            });
-        } else {
-            // Pool full or texture exceeds idle byte cap: discard GPU resource.
+        self.lent_bytes = self.lent_bytes.saturating_sub(incoming_bytes);
+        if self.max_pool_size == 0 {
             tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
+            self.dropped.add(MemoryClass::Transient, incoming_bytes);
+            return;
         }
-    }
-
-    fn trim_to_bytes(&mut self, target_bytes: usize) {
-        while !self.available.is_empty() && self.idle_memory_bytes > target_bytes {
+        if self.available.len() >= self.max_pool_size {
+            // The front is the least recently returned idle allocation.
+            // Admit the new descriptor so a resized working set can warm
+            // up instead of allocating forever behind obsolete textures.
             let retired = self.available.remove(0);
-            self.drop_retired(retired);
+            let bytes = retired.texture.desc.size_bytes();
+            self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
+            self.dropped.add(MemoryClass::Transient, bytes);
         }
-        if target_bytes == 0 {
-            self.available.shrink_to_fit();
-        }
+        tracing::trace!("Texture returned to pool: {:?}", gpu_tex.desc);
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(incoming_bytes);
+        self.available.push(IdleTexture {
+            texture: gpu_tex,
+            returned: self.now,
+        });
     }
 
-    fn end_frame(&mut self) {
-        self.current_frame = self.current_frame.saturating_add(1);
-        let current = self.current_frame;
-        let mut evicted_bytes = 0usize;
-        self.available.retain(|entry| {
-            let keep = current.saturating_sub(entry.last_used_frame) < IDLE_EVICTION_FRAMES;
-            if !keep {
-                evicted_bytes = evicted_bytes.saturating_add(entry.texture.desc.size_bytes());
-            }
-            keep
-        });
-        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(evicted_bytes);
+    /// Drops idle textures returned before `before`, the oldest first,
+    /// until `need` bytes are gone.
+    fn evict(&mut self, before: DrawTick, need: u64) -> u64 {
+        let mut freed = 0u64;
+        while freed < need
+            && let Some(oldest) = self.available.first()
+            && oldest.returned < before
+        {
+            let retired = self.available.remove(0);
+            let bytes = retired.texture.desc.size_bytes();
+            freed = freed.saturating_add(bytes);
+            self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
+            self.dropped.add(MemoryClass::Transient, bytes);
+        }
         if self.available.is_empty() {
             self.available.shrink_to_fit();
         }
+        freed
     }
 }
 
@@ -281,6 +279,7 @@ impl TexturePool {
             transient,
         };
 
+        self.inventory.lent_bytes = self.inventory.lent_bytes.saturating_add(desc.size_bytes());
         // Try to reuse an existing texture
         let gpu_texture = if let Some(existing) = self.inventory.take_matching(&desc) {
             existing
@@ -298,8 +297,9 @@ impl TexturePool {
         PooledTexture { gpu_texture }
     }
 
-    /// Return a finished [`PooledTexture`] to the idle inventory, subject to
-    /// slot count and byte budget limits.
+    /// Return a finished [`PooledTexture`] to the idle inventory, which keeps
+    /// at most its slot count: a full inventory drops its least recently
+    /// returned texture. The memory ledger bounds the bytes.
     pub(crate) fn release(&mut self, tex: PooledTexture) {
         self.inventory.return_texture(tex.gpu_texture);
     }
@@ -348,26 +348,55 @@ impl TexturePool {
         }
     }
 
-    /// Advance the frame clock and evict textures that have sat idle for
-    /// [`IDLE_EVICTION_FRAMES`] frames.
+    /// The frame ended: every texture it did not hand back went with it.
     pub(crate) fn end_frame(&mut self) {
-        self.inventory.end_frame();
-    }
-
-    /// Evict idle offscreen textures according to `level`.
-    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        if level == MemoryPressureLevel::Moderate {
-            self.inventory
-                .trim_to_bytes(self.inventory.max_idle_bytes / 4);
-        } else {
-            self.inventory.trim_to_bytes(0);
-        }
+        self.inventory.lent_bytes = 0;
     }
 
     /// Idle GPU bytes currently retained by the pool.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn idle_bytes(&self) -> usize {
+    pub(crate) fn idle_bytes(&self) -> u64 {
         self.inventory.idle_memory_bytes
+    }
+}
+
+impl MemoryHolder for TexturePool {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let inventory = &mut self.inventory;
+        let kind = MemoryHolderKind::LayerTextures;
+        report.held(kind, MemoryClass::Transient, inventory.idle_memory_bytes);
+        report.held(kind, MemoryClass::Pinned, inventory.lent_bytes);
+        report.dropped(kind, &mut inventory.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.inventory.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Transient {
+            return None;
+        }
+        self.inventory
+            .available
+            .first()
+            .map(|idle| idle.returned)
+            .filter(|returned| *returned < now)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        if class != MemoryClass::Transient {
+            return Evicted::default();
+        }
+        let bytes = self.inventory.evict(before, need);
+        Evicted {
+            bytes,
+            invalidates: false,
+        }
+    }
+
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Transient).then_some(IDLE_EVICTION_DRAWS)
     }
 }
 
@@ -375,46 +404,75 @@ impl TexturePool {
 mod tests {
     use super::*;
 
+    use crate::{device::domain::SubmissionSerial, resources::memory::MemoryLedger};
+
     #[test]
-    fn idle_budget_caps_retained_bytes_and_reclaim_releases_memory() {
+    fn idle_textures_are_transient_and_lent_ones_pinned() {
         let device = crate::tests::support::noop_device();
         let mut pool = TexturePool::with_capacity(device, 32);
-        // Each 2048x2048 RGBA8 texture is 16 MiB; 5 textures = 80 MiB > 64 MiB idle cap.
-        let mut held = Vec::new();
-        for _ in 0..5 {
-            held.push(pool.acquire(2048, 2048, wgpu::TextureFormat::Rgba8Unorm));
-        }
-        for tex in held {
-            pool.release(tex);
-        }
-        assert!(
-            pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES,
-            "idle bytes {} exceeded budget {}",
-            pool.idle_bytes(),
-            DEFAULT_IDLE_BUDGET_BYTES
-        );
-        assert_eq!(pool.idle_bytes(), 4 * 2048 * 2048 * 4);
-
-        pool.reclaim(MemoryPressureLevel::Moderate);
-        assert!(pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES / 4);
-
-        pool.reclaim(MemoryPressureLevel::Critical);
-        assert_eq!(pool.idle_bytes(), 0);
+        let ledger = &mut MemoryLedger::default();
+        let lent = pool.acquire(64, 64, wgpu::TextureFormat::Rgba8Unorm);
+        let memory = ledger.measure(&mut [&mut pool]);
+        assert_eq!((memory.pinned, memory.transient), (64 * 64 * 4, 0));
+        pool.release(lent);
+        let memory = ledger.measure(&mut [&mut pool]);
+        assert_eq!((memory.pinned, memory.transient), (0, 64 * 64 * 4));
     }
 
     #[test]
-    fn idle_textures_evict_after_idle_eviction_frames() {
+    fn idle_textures_evict_after_idle_eviction_draws() {
         let device = crate::tests::support::noop_device();
         let mut pool = TexturePool::with_capacity(device, 8);
+        let ledger = &mut MemoryLedger::default();
         let tex = pool.acquire(256, 256, wgpu::TextureFormat::Rgba8Unorm);
         pool.release(tex);
-        assert_eq!(pool.idle_bytes(), 256 * 256 * 4);
-
-        for _ in 0..(IDLE_EVICTION_FRAMES - 1) {
-            pool.end_frame();
+        for _ in 0..IDLE_EVICTION_DRAWS {
+            ledger.advance_tick();
+            crate::resources::memory::evict_aged(ledger, &mut [&mut pool]);
             assert_eq!(pool.idle_bytes(), 256 * 256 * 4);
         }
-        pool.end_frame();
+        ledger.advance_tick();
+        crate::resources::memory::evict_aged(ledger, &mut [&mut pool]);
         assert_eq!(pool.idle_bytes(), 0);
+        ledger.sweep(SubmissionSerial::default(), SubmissionSerial::default());
+        assert_eq!(ledger.measure(&mut [&mut pool]).transient, 0);
+    }
+
+    /// A pooled texture the pool drops, evicted or pushed out by a full
+    /// pool, stays counted until the submission that may read it completes.
+    ///
+    /// Red-check: drop the `dropped.add` in `evict` or in `return_texture`,
+    /// and the transient class reads 0 while submission 4 is in flight.
+    #[test]
+    fn a_dropped_pool_texture_stays_counted_until_its_submission_completes() {
+        let device = crate::tests::support::noop_device();
+        let bytes = 64 * 64 * 4;
+        for (row, drop_it) in [
+            (
+                "evicted",
+                (|pool: &mut TexturePool| {
+                    let _ = pool.inventory.evict(DrawTick::default().next(), u64::MAX);
+                }) as fn(&mut TexturePool),
+            ),
+            ("pushed out by a full pool", |pool| {
+                let other = pool.acquire(32, 32, wgpu::TextureFormat::Rgba8Unorm);
+                pool.release(other);
+            }),
+        ] {
+            let mut pool = TexturePool::with_capacity(device.clone(), 1);
+            let ledger = &mut MemoryLedger::default();
+            ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(4));
+            let lent = pool.acquire(64, 64, wgpu::TextureFormat::Rgba8Unorm);
+            pool.release(lent);
+            drop_it(&mut pool);
+            let held = pool.idle_bytes();
+            assert_eq!(
+                ledger.measure(&mut [&mut pool]).transient,
+                held + bytes,
+                "{row}: the dropped texture is counted while submission 4 may read it"
+            );
+            ledger.sweep(SubmissionSerial::new(4), SubmissionSerial::new(4));
+            assert_eq!(ledger.measure(&mut [&mut pool]).transient, held, "{row}");
+        }
     }
 }

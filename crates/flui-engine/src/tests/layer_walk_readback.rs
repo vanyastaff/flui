@@ -15,7 +15,6 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::frame::protocol::RasterCounters;
 use crate::headless::RetainedCapture;
 
 const SIDE: u32 = 64;
@@ -129,8 +128,9 @@ fn scene_around(faulting: impl FnOnce(&mut SceneBuilder)) -> Scene {
     builder.build()
 }
 
-/// The frame's counters with the fields this file does not assert zeroed.
-fn left_out_of(counters: RasterCounters) -> (u64, Option<LeftOut>) {
+/// What the last frame of `capture` left out: its count and its first.
+fn left_out_of(capture: &RetainedCapture) -> (u64, Option<LeftOut>) {
+    let counters = capture.counters();
     (counters.chunks_left_out, counters.first_left_out)
 }
 
@@ -169,7 +169,7 @@ fn a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position() {
             "{kind:?}: the sibling where it stands"
         );
         assert_eq!(
-            left_out_of(capture.counters()),
+            left_out_of(&capture),
             (1, Some(LeftOut::new(kind, covered(bounds, AT)))),
             "{kind:?}"
         );
@@ -178,7 +178,7 @@ fn a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position() {
         capture
             .render_scene(&scene_around(|_| {}))
             .expect("the next frame presents");
-        assert_eq!(left_out_of(capture.counters()), (0, None), "{kind:?}");
+        assert_eq!(left_out_of(&capture), (0, None), "{kind:?}");
     }
 }
 
@@ -266,7 +266,7 @@ fn an_effect_whose_input_is_refused_is_not_entered() {
             "{case}: the subtree is not entered"
         );
         assert_eq!(px(&pixels, 41, 41), GREEN, "{case}: the sibling draws");
-        let (count, first) = left_out_of(capture.counters());
+        let (count, first) = left_out_of(&capture);
         assert_eq!(count, 1, "{case}");
         assert_eq!(first.map(|left| left.kind), Some(kind), "{case}");
     }
@@ -393,7 +393,7 @@ fn a_list_records_nothing_after_its_fault() {
     let pixels = capture.read_rgba().expect("readback");
     assert_eq!(px(&pixels, 16, 16), BLACK);
     assert_eq!(px(&pixels, 41, 41), GREEN);
-    assert_eq!(left_out_of(capture.counters()).0, 1, "the list is left out");
+    assert_eq!(left_out_of(&capture).0, 1, "the list is left out");
 }
 
 /// The frame content path the headless capture and a window's present share
@@ -419,7 +419,7 @@ fn a_frame_that_left_a_list_out_warns_once() {
             builder.add_picture(faulting_list(LayerFault::Geometry));
         });
         capture.render_scene(&scene).expect("the frame presents");
-        assert_eq!(left_out_of(capture.counters()).0, 2);
+        assert_eq!(left_out_of(&capture).0, 2);
         assert_eq!(warnings.load(Ordering::Relaxed), 1, "one warning a frame");
         capture.mark_full_repaint();
         capture

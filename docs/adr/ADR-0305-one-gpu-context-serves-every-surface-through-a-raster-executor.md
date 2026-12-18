@@ -32,7 +32,10 @@
   orders, and when the pipeline cache is saved).
   [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
   for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
-  glyph page makes room, and which glyphs a frame may evict); the image cache keeps the clause.
+  glyph page makes room, and which glyphs a frame may evict).
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  for the same clause for the image cache (an image entry ages by the ledger's draw tick, and
+  only an entry the current turn used is immune from the budget).
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -205,15 +208,17 @@ pub struct GpuContext {
   lost device's data is not saved, and a rebuild starts a cold cache on the new device. This is
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
-- **An atlas entry ages by queue submission.** The glyph atlas and the image cache stamp an entry
-  with the submission that last used it; the counter advances once per `queue.submit`, and an
-  entry used at or after the start of the oldest shown slot's latest frame is immune from
-  eviction. Work recorded and not yet submitted therefore never loses an entry, every shown
-  window keeps its working set, and an upload into an evicted region reaches the GPU after every
-  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged. For the glyph
-  atlas this clause is superseded by [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md): a full glyph page grows
-  before it evicts, and only at the device limit evicts the least recently used glyphs an earlier
-  frame drew.
+- **An atlas entry ages by the memory ledger's clock.** The glyph atlas follows
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md):
+  a full glyph page grows before it evicts, and only at the device limit evicts the least
+  recently used glyphs an earlier frame drew. The image cache follows
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  §2 and §3: an entry records the draw tick of its last use, the tick advances once per executor
+  turn, and the budget's order never takes an entry the current turn used. Work recorded and not
+  yet submitted therefore never loses an entry; a window that drew on an earlier turn can lose
+  entries to another window's turn when their working sets together pass the budget. An upload
+  into an evicted region reaches the GPU after every submission that read it, in queue order. The
+  growth rule of ADR-0067 is unchanged.
 
 §2. **The owner makes surfaces through a factory over the context's instance, and the instance's
 display is the platform's connection.**
