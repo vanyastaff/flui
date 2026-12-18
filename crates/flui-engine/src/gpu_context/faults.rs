@@ -273,17 +273,20 @@ impl GpuContext {
 
     /// The next frame's error window records `fault` as it opens, as the
     /// device's handler records an error of the frame's work.
+    #[cfg(feature = "testing")]
     pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
         self.domain.frame_errors().arm(fault);
     }
 
     /// The next window slot's uploads raise `fault`.
+    #[cfg(feature = "testing")]
     pub(crate) fn fault_next_upload(&mut self, fault: flui_foundation::GpuFault) {
         self.faults.upload_fault = Some(fault);
     }
 
     /// How often a frame out of GPU memory gave back what `Critical`
     /// pressure does.
+    #[cfg(feature = "testing")]
     pub(crate) fn critical_reclaims(&self) -> usize {
         self.faults.critical_reclaims
     }

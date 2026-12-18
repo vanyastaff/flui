@@ -82,7 +82,7 @@ struct ErrorState {
     unwound: Option<GpuFault>,
     /// Every error the handler saw, kept for a test that reads what wgpu
     /// refused (`RefusedCalls`).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     log: Vec<String>,
     /// Faults the next frame's window records as it opens, in order
     /// ([`FrameErrors::arm`]).
@@ -183,7 +183,7 @@ impl FrameErrors {
         let thread = std::thread::current().id();
         let kept = {
             let mut state = self.state.lock();
-            #[cfg(test)]
+            #[cfg(all(test, feature = "testing"))]
             state.log.push(error.to_string());
             match state.open.as_mut() {
                 Some(window) if window.thread == thread && window.first.is_none() => {
@@ -246,7 +246,7 @@ impl FrameErrors {
     }
 
     /// Every error the handler saw since the last call, in order.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn take_log(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().log)
     }
