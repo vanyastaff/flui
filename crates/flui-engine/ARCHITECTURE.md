@@ -35,15 +35,22 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    and pressure and idle reach the backend through `RasterBackend::reclaim` and
    `reclaim_transient`.
 5. **An error says what happened, and one place decides what follows.**
-   `Error::recoverability` names every variant of `Error` with no wildcard arm, and `classify` in
-   `executor/draw.rs` turns an error into a frame verdict and a surface loss. A variant's text
-   (`reason`, `resource`) is for the reader; no production code matches on it.
+   `executor::verdict::status_of` names every variant of `Error` with no wildcard arm and turns
+   it into a frame status and a surface loss; a slot's `FaultStreak` raises the status of a
+   draw the GPU refused (`Error::Gpu`) by its place in the run of such draws, which only a
+   presented draw or a rebuilt device restarts, and the executor's `FaultRebuilds` stops the run
+   asking for a device rebuild past `FAULT_REBUILDS` without a presented draw, holding
+   `Error::GpuFaultPersists` once (ADR-0460 §2). A
+   variant's text (`reason`, `resource`, `message`) is for the reader; no production code
+   matches on it.
 6. **Threads follow [ADR-0323].** Owner-thread state is `Rc`, `Cell` and `RefCell` (the owner's
    slot table in `executor/sender.rs`, `HeadlessRenderer`'s `RefCell<Capture>`); `GpuContext` and
    `HeadlessRenderer` are `Send` and `!Sync` by assertion. State two threads share sits behind
    `parking_lot` mutexes held only to swap values (`executor/shared.rs`, `executor/inbox.rs`)
    and the submit gate of `device/domain.rs`, held across `queue.submit` to order submissions;
-   their move to `CrossThreadMutex` is open in
+   the device's error window (`device/frame_errors.rs`), which wgpu's handler writes from the
+   thread that raised the error, is a `CrossThreadMutex` (ADR-0323 §2's `handle`). The others'
+   move to `CrossThreadMutex` is open in
    [gaps](../../docs/gaps.md#crates-still-lock-with-raw-parking_lot-types). Code the engine does
    not own runs under `flui_foundation::panic` (`FirstPanic`, `discard_payload`); a site that
    catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]`.
@@ -210,9 +217,33 @@ worker records 3D scenes (ADR-0432).
   owes one too; a superseded frame's region folds into the frame that replaced it
   (`latest_frame_wins_and_superseded_damage_folds_into_the_survivor`), and the debt is cleared
   only when a frame or tick is presented.
+- **The raster side owes what its tracker holds.** A slot's `DamageTracker` holds the
+  rectangles and the full repaint (`Option<FullReason>`) its next frame must draw; planning a
+  frame reads it. A frame takes the debt out as an `OwedDamage` and pays it only once the frame
+  is shown; dropped unpaid (a fault, a refusal, an unwind, a surface that took no present) it
+  gives the debt back as a full repaint with its reason, and a mark made while the frame ran
+  stays owed to the next one (`a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`,
+  `an_uncommitted_frame_gives_its_debt_back_in_full`; ADR-0460 §3).
+- **A frame learns of the GPU errors its own work raised.** `DeviceDomain` installs the device's
+  uncaptured-error handler, `device::frame_errors::FrameErrors`, and every frame's submission
+  scope opens its window: the first error wgpu raises on the frame's thread while it is open is
+  kept, and the frame reads it after its last submit and before it commits
+  (`a_refused_call_fails_the_frame_only_on_the_frames_thread`). A frame with a fault
+  commits nothing, drops its retained target and spare, presents nothing, lets the painter and
+  the slot's external textures go (and, out of memory, reclaims as under `Critical` pressure),
+  and returns `Error::Gpu`; an unwound frame's fault, and one read before its cleanup panicked,
+  is kept for the executor (`RasterBackend::take_unwound_fault`). A window slot's uploads and
+  painter setup run under a window of their own (`GpuContext::prepare_window_frame`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`; ADR-0460 §1). A device has one
+  domain: a second one made on it takes the handler, and the first refuses its frames with
+  `Error::GpuErrorHandlerReplaced`. Metal's command-buffer execution errors and browser WebGPU's
+  reach no frame (`FaultReach::Unobserved`).
 - **A failed frame leaves no painter state.** The content step (`FrameSteps::content`) returns a
   `Result`; on error the painter's end-of-frame maintenance runs before the error propagates. A
-  panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint.
+  panic in the backend settles `FrameStatus::Retry` and leaves the slot owing a full repaint;
+  with a GPU fault captured before it, the fault decides the status and the panic stays the
+  slot's held failure.
 - **A zero-sized resize mints nothing.** A `SlotChange::Size` with a side of zero answers
   `SendOutcome::Unconfigured`, and the caller keeps its last `SurfaceGeneration`: a window
   minimised to zero is a pause.

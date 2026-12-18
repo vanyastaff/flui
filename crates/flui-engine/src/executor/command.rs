@@ -429,6 +429,12 @@ pub struct FrameOutcome {
     pub panicked: bool,
     /// Raster and GPU work counters when the frame rendered on a GPU backend.
     pub counters: Option<crate::frame::protocol::RasterCounters>,
+    /// The kind of the first GPU error the frame's own work raised, when the
+    /// device refused it (ADR-0460 §2): the frame was neither committed nor
+    /// presented, and `status` is the retry, failure or device loss its
+    /// slot's streak of such frames gave it. The host hands it to the runtime,
+    /// which reports it as the frame's failure.
+    pub fault: Option<flui_foundation::GpuFault>,
 }
 
 pub(crate) use flui_foundation::GpuFrameTime;

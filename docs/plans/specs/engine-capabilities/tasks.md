@@ -53,7 +53,7 @@
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
-| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
+| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана на native (ветка `engine/frame-gpu-errors`); половина wasm32 §1 открыта в `docs/gaps.md` | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
@@ -97,7 +97,7 @@
 |---|---|---|---|---|---|---|---|
 | 1 | Архитектура движка: модули, владельцы, направление зависимостей | 1 | нет | T31, T23 | E: запись предложена; код после слияния T1 | REDESIGN (модули) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) |
 | 2 | Измерение и диагностика | 23 | M50–M54 | T5, T14, T15, T33 | E: запись предложена | IMPROVE | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md) |
-| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | E: запись предложена; код после слияния T1 | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
+| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | G: запись принята, код и тесты на ветке `engine/frame-gpu-errors`; wasm32 открыт | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
 | 5 | Бэкенды | 21 | M46 | T32 | D: запись не нужна, код T32 | KEEP | нет |
 | 6 | Поверхности и показ | 22 | M43–M45 | T19 | E: запись предложена | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
@@ -1081,7 +1081,7 @@
     (`executor/draw.rs:105-118`), включая варианты, попавшие в `Retry` и `Failed` через
     `recoverability()`; таблица пишется из вывода старой функции до её удаления, расхождение
     `SurfaceValidation` (`Unrecoverable` против `SurfaceStale`) решено в её пользу осознанно →
-    `status_of_keeps_every_variants_classify_status`; пользователи `recoverability` в
+    `status_of_answers_each_variants_status`; пользователи `recoverability` в
     `painter/tests.rs:2534,3011` и ссылки в доках `executor/backend.rs:39`, `error.rs:316` и
     `ARCHITECTURE.md` уходят вместе
   - `DeviceLost` из `GpuProgress` и `GpuUnavailable` не помечает домен потерянным, если ошибка
@@ -1093,24 +1093,87 @@
     обработчике на потоке рабочего, будет залогирована и дойдёт до отправки как `Validation`;
     тест на реальном wgpu идёт с рабочим потоком, а не со встроенным запасным путём (один
     процессор, переполненная очередь, wasm32), иначе проходит по числу ядер →
-    `a_worker_encoding_refused_by_wgpu_settles_retry_with_validation` и комментарий у
-    `frame/encode_worker.rs:40`
+    `a_copy_encoded_on_another_thread_fails_the_frame_with_validation` и комментарий у
+    `SideRecording`
   - `RefusedCalls::of` заменяет обработчик через `device.on_uncaptured_error`, а не цепляет:
     существующие тесты набора читают отказы через журнал окна, иначе тест с `RefusedCalls` снимает
     запись `FrameErrors` и кадр остаётся `Presented` →
     `refused_calls_read_the_window_log_and_keep_the_frame_errors_writer`
-  - Позиция `CrossThreadMutex<Option<OpenWindow>>` вносится в перечень позиций ADR-0323 §3 с
-    `crosses = "handle"` в том же изменении, иначе шлюз её не принимает →
-    `send_positions_list_entry_names_one_of_the_kinds_that_cross`
+  - Позиция `CrossThreadMutex` окна ошибок пересекает поток как `handle` ADR-0323 §2; шлюза с
+    перечнем позиций на `main` больше нет (правило держит читатель, AGENTS.md «Rules a reader
+    holds») → комментарий у поля `FrameErrors::state` (`device/frame_errors.rs`) и правило 6
+    `ARCHITECTURE.md` движка
   - сброс после `OutOfMemory` (строка 1 таблицы §2) идёт, пока пейнтер взят из контекста на
     время кадра (`gpu_context.rs:94`, `Option<Box<FramePainter>>`), а `GpuContext::reclaim`
     достаёт его через `if let Some(painter) = self.painter.as_mut()` (`gpu_context.rs:964-967`):
     вызванный до возврата пейнтера, он молча освобождает только цели слотов; на пути раскрутки с
-    пойманной ошибкой пейнтер не возвращается вовсе, поэтому освобождение идёт после возврата
-    пейнтера на каждом выходе кадра
-    → `an_out_of_memory_frame_reclaims_the_painters_caches_once_it_is_back_on_every_exit`.
+    пойманной ошибкой пейнтер не возвращается вовсе, поэтому освобождение после отказа отдаёт то,
+    что держит контекст (конвейеры блиттера, завершённая работа устройства), на каждом выходе
+    кадра → `an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`
+  - успешная перестройка сбрасывает счёт ADR-0267, и отказ в каждом кадре перестраивал бы
+    устройство вечно → `FaultRebuilds` и `FAULT_REBUILDS` (`executor/verdict.rs`),
+    `a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`
+  - второй `DeviceDomain` на том же устройстве молча забирает обработчик ошибок у первого →
+    `Error::GpuErrorHandlerReplaced`, `a_second_record_on_a_device_displaces_the_first`
+  - пейнтер, атлас и конвейеры окна строятся до окна протокола кадра →
+    `GpuContext::prepare_window_frame`,
+    `a_painter_setup_the_device_refuses_fails_the_window_frame`
+  - уже прочитанный отказ теряется, если очистка пейнтера паникует, а паника загрузки после
+    отказа пропускает `after_fault` → `GpuContext::resume_refused`,
+    `a_fault_read_before_a_panic_in_its_cleanup_is_kept`,
+    `an_upload_that_panics_after_its_refusal_lets_the_textures_go`.
 - **Проверка:** раздел Confirmation ADR-0460. Ошибки исполнения буфера команд на Metal (wgpu
   9545) становятся строкой `platform-parity.toml`.
+- **Сделано (native):** ADR-0460 принят и переписан по коду (`FrameSubmissionScope::fault`,
+  `arm` и `inject`, окно загрузок, долг платит показанный кадр); `Recoverability`,
+  `Error::recoverability`, `classify`, `force_full_next_frame`, `presented()` и
+  `DamageTracker::reset` удалены вместе с пользователями; правила 5 и 6, правило долга и окно
+  ошибок в `ARCHITECTURE.md` движка, упоминание в ADR-0447 переписаны; строка
+  `gpu-errors-reach-the-frame` в `platform-parity.toml`; протокол 0.51 с видом журнала
+  `gpu_fault`. Тесты Confirmation: `a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`,
+  `an_uncommitted_frame_gives_its_debt_back_in_full`,
+  `a_faulted_damage_off_frame_gives_damage_off_back`,
+  `a_gpu_fault_streak_retries_then_fails_then_loses_the_device` (исполнитель),
+  `a_fault_streak_escalates_to_a_lost_device_while_rebuilds_remain` (`FaultStreak`),
+  `a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`,
+  `an_unshown_frame_neither_breaks_nor_extends_a_fault_run`,
+  `a_lent_scene_the_device_refused_counts_in_the_slots_run`,
+  `a_tick_that_cannot_draw_ends_the_ticks` (строка `GpuFault`),
+  `a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own`,
+  `a_panic_losing_the_device_after_a_refused_tick_is_held`,
+  `status_of_device_lost_variants_mark_the_domain_lost`,
+  `a_faulted_window_frame_is_neither_presented_nor_committed`,
+  `a_faulted_frame_drops_its_retained_candidate_and_spare`,
+  `an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
+  `an_upload_that_runs_out_of_memory_settles_as_out_of_memory`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`,
+  `a_fault_read_before_a_panic_in_its_cleanup_is_kept`,
+  `an_upload_that_panics_after_its_refusal_lets_the_textures_go`,
+  `the_first_fault_of_a_frame_names_its_cause`,
+  `the_handler_keeps_the_first_error_by_its_kind_and_counts_the_rest`,
+  `a_second_record_on_a_device_displaces_the_first`,
+  `metal_and_browser_webgpu_leave_a_frames_errors_unobserved`,
+  `a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic`,
+  `a_frame_that_unwinds_after_a_fault_keeps_the_fault_for_its_owner`,
+  `a_refused_call_fails_the_frame_only_on_the_frames_thread`,
+  `a_copy_encoded_on_another_thread_fails_the_frame_with_validation`,
+  `refused_calls_read_the_window_log_and_keep_the_frame_errors_writer`,
+  `a_headless_capture_returns_the_frames_gpu_fault`,
+  `warm_rect_gradient_text_record_allocates_nothing` (окно без выделений),
+  `status_of_answers_each_variants_status`,
+  `each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count`,
+  `a_settlement_carrying_a_gpu_fault_delivers_gpu_fault`,
+  `a_refused_frame_without_a_fault_reports_no_gpu_fault`,
+  `an_unshown_frame_is_recovered_as_its_reason_says` (строка `GpuFault`, `flui-testing`),
+  `an_inline_frame_the_gpu_refused_reports_its_fault_to_the_runtime`,
+  `a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime` (хост `flui-app`).
+  Ожидание `every_render_outcome_settles_its_frame` изменено: кадр `DeviceLost` теперь помечает
+  устройство потерянным, следующий ход его перестраивает и слот получает новое поколение.
+- **Не сделано:** половина wasm32 §1 (три области ошибок и ответы, которые исправляют
+  завершённый кадр): будильника кадра слота, через который §1 шлёт поздний ответ, нет; запись
+  в `docs/gaps.md`, «ADR-0460 §1, a frame's GPU errors on wasm32». Прогон окна с отказом GPU на
+  каждом native-хосте за строкой паритета.
 
 ### T25. Одна последовательность кадра
 

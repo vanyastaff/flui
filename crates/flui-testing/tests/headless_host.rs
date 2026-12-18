@@ -1243,35 +1243,51 @@ fn closing_the_focused_window_moves_the_focus_to_a_survivor() {
 
 /// A frame the sink leaves unshown is not presented, whatever the reason a
 /// real surface gives, and the UI runtime recovers as it does on screen: a
-/// surface not ready, withdrawn or lost, and a lost device or a failed frame,
-/// are retried and the next frame is shown; a refused surface retries nothing
-/// until the window asks for a frame again.
+/// surface not ready, withdrawn or lost, a lost device, a failed frame and a
+/// frame the GPU refused are retried and the next frame is shown; a refused
+/// surface retries nothing until the window asks for a frame again. A lost
+/// device and a GPU fault are dropped frames, which the pump raises with
+/// their report.
 ///
 /// Fails against a sink that presents every frame: the unshown frame counts
-/// as a submit.
+/// as a submit; and against one that answers no GPU fault: the pump raises
+/// nothing for it.
 #[test]
 fn an_unshown_frame_is_recovered_as_its_reason_says() {
+    use flui_foundation::GpuFault;
     use flui_testing::host::UnshownFrame;
 
-    // (reason, retried by itself, raised by the pump as a dropped frame)
+    // (reason, retried by itself, the dropped frame the pump raises)
     for (how, retried, dropped) in [
-        (UnshownFrame::NotReady, true, false),
-        (UnshownFrame::Withdrawn, true, false),
-        (UnshownFrame::SurfaceLost, true, false),
-        (UnshownFrame::DeviceLost, true, true),
-        (UnshownFrame::Failed, true, false),
-        (UnshownFrame::Refused, false, false),
+        (UnshownFrame::NotReady, true, None),
+        (UnshownFrame::Withdrawn, true, None),
+        (UnshownFrame::SurfaceLost, true, None),
+        (UnshownFrame::DeviceLost, true, Some("DeviceLost")),
+        (UnshownFrame::Failed, true, None),
+        (UnshownFrame::Refused, false, None),
+        (
+            UnshownFrame::GpuFault(GpuFault::OutOfMemory),
+            true,
+            Some("GpuFault { fault: OutOfMemory }"),
+        ),
     ] {
         let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24));
         host.attach(&flui_widgets::SizedBox::new(10.0, 10.0))
             .expect("a fresh host has no root");
         host.leave_unshown(1, how);
         let first = catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)));
-        assert_eq!(
-            first.is_err(),
-            dropped,
-            "{how:?}: the pump raises the dropped frame: {dropped}"
-        );
+        let raised = first.err().map(|payload| {
+            let text = flui_foundation::panic::payload_text(payload.as_ref())
+                .unwrap_or_default()
+                .to_owned();
+            flui_foundation::panic::discard_payload(payload);
+            text
+        });
+        match (dropped, &raised) {
+            (Some(kind), Some(text)) => assert!(text.contains(kind), "{how:?}: {text}"),
+            (None, None) => {}
+            _ => panic!("{how:?}: the pump raised {raised:?}, expected {dropped:?}"),
+        }
         assert_eq!(
             host.sink().submits(),
             0,

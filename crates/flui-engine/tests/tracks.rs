@@ -305,16 +305,18 @@ enum Ending {
     Refused,
     SurfaceLost,
     Panicked,
+    GpuFault,
 }
 
 /// A tick that cannot draw ends the slot's ticks: a hidden or resized slot draws nothing more
 /// until the owner's next frame, a tick the backend answers "not shown" ends them with nothing
 /// held, and a render that fails or panics leaves its failure in the slot's record and wakes the
-/// owner; a refusal that lost the surface mints the slot's next generation, and only a panic lets
-/// the painter go. The owner's next frame is drawn in full at its own tick.
+/// owner; a refusal that lost the surface mints the slot's next generation, and only a panic or
+/// a GPU fault lets the painter go. The owner's next frame is drawn in full at its own tick.
 ///
 /// Red-check: with the generation check out of `tick` the resized slot keeps drawing the scene
-/// sized for the surface it no longer has.
+/// sized for the surface it no longer has; without the painter reset of a fault the GPU fault
+/// row keeps the painter epoch.
 #[test]
 fn a_tick_that_cannot_draw_ends_the_ticks() {
     for ending in [
@@ -324,6 +326,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
         Ending::Refused,
         Ending::SurfaceLost,
         Ending::Panicked,
+        Ending::GpuFault,
     ] {
         let mut rig = rig();
         let _spring = rig.send_spring();
@@ -365,6 +368,10 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 .backend
                 .script_render(ScriptedAnswer::Fail(Error::GpuBackpressure)),
             Ending::Panicked => rig.backend.script_render(ScriptedAnswer::Panic),
+            Ending::GpuFault => rig.backend.script_render(ScriptedAnswer::Fail(Error::Gpu {
+                fault: flui_foundation::GpuFault::OutOfMemory,
+                message: "the device refused the tick".to_owned(),
+            })),
         }
         rig.clock.advance(INTERVAL);
         let ended = rig.executor.step();
@@ -423,12 +430,26 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 flui_foundation::panic::discard_payload(payload);
                 assert_eq!(woken, 1, "the owner is woken for the failure");
             }
+            Ending::GpuFault => {
+                assert!(
+                    matches!(
+                        failure,
+                        Some(SlotFailure::Refused(Error::Gpu {
+                            fault: flui_foundation::GpuFault::OutOfMemory,
+                            ..
+                        }))
+                    ),
+                    "{failure:?}"
+                );
+                assert_eq!(woken, 1, "the owner is woken for the failure");
+            }
         }
         assert_eq!(rig.sender.take_track_settled(rig.slot), None, "{ending:?}");
         assert_eq!(
             rig.sender.device().painter_epoch != painter,
-            matches!(ending, Ending::Panicked),
-            "{ending:?}: a tick that panicked, and no other, let the painter go"
+            matches!(ending, Ending::Panicked | Ending::GpuFault),
+            "{ending:?}: a tick that panicked or that the device refused, and no other, let the \
+             painter go"
         );
         rig.clock.advance(INTERVAL * 3);
         assert_eq!(rig.executor.step().ticks, 0, "{ending:?}: the ticks ended");
@@ -453,6 +474,52 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
             "{ending:?}: the ticks run again"
         );
     }
+}
+
+/// A tick the device refused counts in its slot's run of faults like a frame: after two refused
+/// lent scenes and a frame that presented nothing, a refused tick is the third and loses the
+/// device, and a panic of that loss is the slot's held failure, in place of the tick's refusal.
+///
+/// Red-check: drop the panic of the call after a tick's draw and the slot holds the refusal.
+#[test]
+fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
+    let refused = || {
+        ScriptedAnswer::Fail(Error::Gpu {
+            fault: flui_foundation::GpuFault::OutOfMemory,
+            message: "the device refused the draw".to_owned(),
+        })
+    };
+    let mut rig = rig();
+    for _ in 0..2 {
+        rig.backend.script_render(refused());
+        let lent = rig.executor.render_immediate(
+            rig.slot,
+            &tracked_scene(track(rig.now())),
+            flui_engine::executor::FontReset::Keep,
+        );
+        assert!(matches!(lent, Err(Error::Gpu { .. })), "{lent:?}");
+    }
+    let start = rig.now();
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
+    let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
+    assert_eq!(
+        rig.send(tracked_scene(track(start)), Some(cadence)),
+        FrameStatus::NoPresent
+    );
+    rig.backend.script_render(refused());
+    rig.backend.panic_in_next_lose_device();
+    rig.clock.advance(INTERVAL);
+    let _ = rig.executor.step();
+    let failure = rig.sender.take_failure(rig.slot);
+    let Some(SlotFailure::Panicked(payload)) = failure else {
+        panic!("the loss's panic is held: {failure:?}");
+    };
+    assert_eq!(
+        flui_foundation::panic::payload_text(payload.as_ref()),
+        Some("scripted lose_device panic")
+    );
+    flui_foundation::panic::discard_payload(payload);
 }
 
 /// The owner sends one frame of a spring to a raster thread and then does nothing for 80 ms, as

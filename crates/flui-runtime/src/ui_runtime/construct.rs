@@ -509,6 +509,34 @@ impl UiRuntime {
         }
     }
 
+    /// The report of a frame whose work the GPU refused. A frame its verdict
+    /// already counted into the streak (a failed frame, a lost device) is
+    /// reported with the streak as it stands; an `uncounted` one, a dropped
+    /// frame its verdict retries at once, is counted here, so the report
+    /// carries every frame of the run.
+    pub(super) fn gpu_fault_report(
+        &self,
+        presentation: &PresentationState,
+        fault: flui_foundation::GpuFault,
+        uncounted: bool,
+    ) -> FrameFailureReport {
+        let kind = FrameFailureKind::GpuFault { fault };
+        let consecutive_failures = if uncounted {
+            presentation.note_frame_failure()
+        } else {
+            presentation.frame_failure_streak()
+        };
+        FrameFailureReport {
+            address: flui_foundation::PresentationAddress {
+                ui_runtime_id: self.id,
+                presentation_id: presentation.id(),
+            },
+            disposition: kind.disposition(),
+            kind,
+            consecutive_failures,
+        }
+    }
+
     pub(super) fn queue_sampling_failure(
         &self,
         presentation: &PresentationState,
@@ -653,6 +681,17 @@ impl UiRuntime {
                     ?recovery,
                     "GPU device lost; frame dropped, retried after the backoff while the \
                      renderer's owner rebuilds the device"
+                );
+            }
+            FrameFailureKind::GpuFault { fault } => {
+                tracing::warn!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    consecutive_failures,
+                    %fault,
+                    "the GPU refused the frame's work; frame dropped and retried, the device \
+                     rebuilt after a run of refused frames"
                 );
             }
             FrameFailureKind::RecoveredPanic {

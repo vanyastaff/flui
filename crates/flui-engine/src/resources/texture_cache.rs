@@ -235,6 +235,14 @@ pub(crate) struct TextureCache {
     pending_mipmaps: Vec<(wgpu::Texture, u32)>,
     /// Mip chains encoded since the cache was built: one per chained texture.
     mip_chains_encoded: usize,
+    /// A fault the next decoded `KTX2` upload raises on its thread as it
+    /// allocates, as wgpu raises a refusal of the allocation: only an error
+    /// window open on that thread keeps it.
+    #[cfg(test)]
+    fault_next_decoded_upload: Option<(
+        Arc<crate::device::frame_errors::FrameErrors>,
+        flui_foundation::GpuFault,
+    )>,
 }
 
 impl TextureCache {
@@ -259,6 +267,8 @@ impl TextureCache {
             mip_generator,
             pending_mipmaps: Vec::new(),
             mip_chains_encoded: 0,
+            #[cfg(test)]
+            fault_next_decoded_upload: None,
         }
     }
 
@@ -311,6 +321,17 @@ impl TextureCache {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn refusals_kept(&self) -> usize {
         self.refused.len()
+    }
+
+    /// The next `KTX2` image decoded for its upload raises `fault` into
+    /// `errors` as its texture is allocated.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn fault_next_decoded_upload(
+        &mut self,
+        errors: Arc<crate::device::frame_errors::FrameErrors>,
+        fault: flui_foundation::GpuFault,
+    ) {
+        self.fault_next_decoded_upload = Some((errors, fault));
     }
 
     /// Loads `image` into the GPU texture cache: a `KTX2` image with its own
@@ -741,6 +762,10 @@ impl TextureCache {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        #[cfg(test)]
+        if let Some((errors, fault)) = self.fault_next_decoded_upload.take() {
+            let _kept = errors.inject(fault);
+        }
 
         let mut first = Some(first);
         let mut total_bytes = 0usize;

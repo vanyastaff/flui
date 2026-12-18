@@ -9,7 +9,9 @@
   [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
   (`ImagePixels`, the stored format of decoded pixels),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
-  (the texture cache's entries)
+  (the texture cache's entries),
+  [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
+  (the frame's error window an upload runs in)
 
 ## Context and problem statement
 
@@ -97,7 +99,9 @@ impl Ktx2Image {
   - **The texture cache** uploads the blocks where the device has the format. Otherwise it decodes
     level 0, creates the texture, and writes each level as it decodes it, so one level's pixels
     live at a time and a format with no decoder is refused before a GPU object exists. A BC1 RGB
-    image with a 3-colour block (ADR-0431 §3) takes this path too.
+    image with a 3-colour block (ADR-0431 §3) takes this path too. Either upload runs while the
+    frame records, on the frame's thread inside its error window (ADR-0460 §1), so an allocation
+    or a write the device refuses fails that frame.
   - **The external-texture upload** takes RGBA8 pixels only: a KTX2 frame is refused with
     `ExternalTextureError::Ktx2Frame` when the slot keeps it, as a frame of the wrong size is.
   - **The fingerprint** hashes the form, then the pixels, or the format, the levels and their
@@ -163,6 +167,8 @@ impl Ktx2Image {
 - `a_fallback_upload_decodes_each_level_once`.
 - `a_decoding_upload_holds_one_decoded_level_at_a_time`: on wgpu's no-op backend, under the
   counting allocator.
+- `a_decoded_ktx2_upload_the_device_refuses_fails_its_frame_on_each_path`: the window and
+  offscreen frames of a no-op context.
 - The refusal tests take their expectation from `Ktx2Format::supports_cpu_decode`, since
   `flui-painting`'s `ktx2-software-decode` switches the decoder whichever crate turns it on.
 - `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`: in a build without a `BC7` decoder, a

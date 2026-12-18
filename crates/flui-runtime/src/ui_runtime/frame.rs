@@ -1205,12 +1205,17 @@ impl UiRuntime {
                 hover_panic.contain(|| {
                     raster_counters = sink.take_raster_counters();
                 });
+                let mut gpu_fault = None;
+                hover_panic.contain(|| {
+                    gpu_fault = sink.take_gpu_fault();
+                });
                 let held = std::mem::replace(&mut hover_panic, FirstPanic::new());
                 let tail = self.settle_pending_frame(
                     producer,
                     pending,
                     render_verdict,
                     raster_counters,
+                    gpu_fault,
                     held,
                 );
                 presented = tail.presented;

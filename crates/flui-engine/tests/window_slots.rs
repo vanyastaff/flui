@@ -466,6 +466,14 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         self.inner.is_device_lost()
     }
 
+    fn lose_device(&mut self) {
+        self.inner.lose_device();
+    }
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        self.inner.take_unwound_fault()
+    }
+
     fn request_device(
         &mut self,
         ticket: flui_engine::device::DeviceRequestId,
