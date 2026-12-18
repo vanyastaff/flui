@@ -1086,7 +1086,7 @@ const ECCENTRIC: RoundedBox = RoundedBox {
 
 /// `SHAPE` and `ECCENTRIC`, whose narrow corners bend sharper than a pixel,
 /// filled by `brush` and held to the contour.
-fn assert_fills_match_the_contour(label: &str, brush: Brush) {
+fn assert_fills_match_the_contour(label: &str, brush: Brush, frames: &[Frame]) {
     for (name, shape) in [("shape", SHAPE), ("eccentric", ECCENTRIC)] {
         assert_matches_the_contour(
             &format!("{name} {label}"),
@@ -1095,7 +1095,7 @@ fn assert_fills_match_the_contour(label: &str, brush: Brush) {
                 brush,
                 under: Under::Nothing,
             },
-            &SCALED,
+            frames,
         );
     }
 }
@@ -1103,20 +1103,22 @@ fn assert_fills_match_the_contour(label: &str, brush: Brush) {
 /// The fill's instance draws the corner field to the contour.
 #[test]
 fn an_elliptical_fill_covers_its_box() {
-    assert_fills_match_the_contour("fill", ROUND);
+    assert_fills_match_the_contour("fill", ROUND, &SCALED);
 }
 
-/// The rounded clip (`include/clip.wgsl`) cuts at the corner field's
-/// contour.
+/// The rounded clip's mask (`clip_mask.wgsl`) cuts at the contour. The
+/// clip's slot, which reads the corner field (`include/clip.wgsl`), cuts
+/// only a draw early-Z admits, and `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
+/// holds it.
 #[test]
 fn an_elliptical_clip_cuts_at_its_box() {
-    assert_fills_match_the_contour("clip", Brush::Clipping);
+    assert_fills_match_the_contour("clip", Brush::Clipping, &SCALED);
 }
 
 /// A gradient fill (`gradients/linear.wgsl`) covers the corner field's box.
 #[test]
 fn an_elliptical_gradient_fill_covers_its_box() {
-    assert_fills_match_the_contour("gradient", Brush::Gradient);
+    assert_fills_match_the_contour("gradient", Brush::Gradient, &SCALED);
 }
 
 /// A stroke of corners up to 31:1, whose tight ends bend sharper than a
@@ -1145,8 +1147,9 @@ const CLIP: RoundedBox = RoundedBox {
 };
 
 /// A stroke under a scissor on pixel boundaries and under a rounded clip
-/// placed with it: the instance carries the clip's slot and the run its
-/// scissor.
+/// placed with it. The run carries the scissor and the clip's chain, whose
+/// mask cuts it, and the instance the clip's slot, which cuts it where no
+/// mask is bound: either alone holds the clip.
 #[test]
 fn a_clipped_elliptical_stroke_covers_the_clip_less_the_rest() {
     for (label, under) in [("scissor", Under::Scissor), ("clip", Under::Clip(CLIP))] {
