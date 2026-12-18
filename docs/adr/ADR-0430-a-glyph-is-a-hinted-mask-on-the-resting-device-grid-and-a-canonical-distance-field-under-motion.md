@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0471](ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
+  for §1 only (its sentence "A colour glyph keeps its colour image on either route": a colour
+  glyph at rest on the device grid draws at its device size, ADR-0471 §2)
 - **Related:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (the motion each transform states and the `Ctm` grid the router reads),
   [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) (§3, the MSDF fields and the

@@ -186,7 +186,9 @@ mod tests {
             crate::record::instancing::GlyphInstance::with_rgba(
                 [180.0, 180.0, 20.0, 24.0],
                 [0, 0],
-                false,
+                crate::record::instancing::GlyphPage::new(
+                    crate::record::instancing::GlyphPageKind::Mask,
+                ),
                 [1.0, 1.0, 1.0, 0.8],
             ),
         );

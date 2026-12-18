@@ -5,10 +5,14 @@
 use std::sync::Arc;
 
 use flui_painting::glyphs::{
-    FaceKey, FontBytes, FontRasterizer, FontRegistry, GlyphKey, GlyphRasterizer, SubpixelBin,
+    ColorImage, FaceKey, FontBytes, FontRasterizer, FontRegistry, GlyphContent, GlyphKey,
+    GlyphRasterizer, SubpixelBin, Synthesis,
 };
 use flui_painting::styling::Color;
-use flui_painting::testing::{colrv1_foreground_font, colrv1_gradient_font, sbix_strike_font};
+use flui_painting::testing::{
+    SbixStrike, colrv1_foreground_font, colrv1_gradient_font, colrv1_large_font,
+    colrv1_variable_font, sbix_strike_font, sbix_strikes_font,
+};
 
 const FACE: FaceKey = FaceKey {
     blob_id: 7,
@@ -135,6 +139,188 @@ pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with
                 ));
             }
         }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// `FontRegistry::is_color_glyph` names the glyphs the rasterizer draws in
+/// colour: a `COLR` glyph and a colour bitmap glyph, not an outline glyph of
+/// a `COLR` face nor a glyph of a face the registry does not hold.
+pub(crate) fn the_face_names_its_color_glyphs() {
+    let faces = [
+        (1, colrv1_gradient_font()),
+        (
+            2,
+            sbix_strike_font(8, 16, 16, &[255, 0, 0, 255].repeat(256)),
+        ),
+    ]
+    .map(|(blob_id, bytes)| (FaceKey { blob_id, index: 0 }, bytes));
+    let mut registry = FontRegistry::new();
+    for (face, bytes) in &faces {
+        registry
+            .register_face(*face, Arc::new(bytes.clone()) as FontBytes)
+            .expect("the generated font is a face");
+    }
+    let [colr, strike] = faces.map(|(face, _)| face);
+    let unheld = FaceKey {
+        blob_id: 3,
+        index: 0,
+    };
+    // (row, face, glyph, whether it draws in colour)
+    let rows: [(&str, FaceKey, u16, bool); 4] = [
+        ("a COLR glyph", colr, 1, true),
+        ("a COLR face's outline glyph", colr, 2, false),
+        ("a bitmap glyph", strike, 1, true),
+        ("a face the registry does not hold", unheld, 1, false),
+    ];
+    let mut failed = Vec::new();
+    for (row, face, glyph, want) in rows {
+        // Twice: the second answer comes from what the first found.
+        for pass in ["first", "second"] {
+            let got = registry.is_color_glyph(face, glyph);
+            if got != want {
+                failed.push(format!("{row}, {pass} ask: {got}, want {want}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// `FontRasterizer::color_image` finds, without drawing it, the box the
+/// raster of the same key lies in: from the strike the size picks and its
+/// own origin offset, from the paint at the key's variation instance and
+/// under its synthetic skew, at each subpixel offset. Where the `COLR`
+/// paint is wider than the compositor draws it answers `Oversized`, and
+/// the raster is the glyph's outline, not a colour image.
+pub(crate) fn a_color_image_lies_where_its_raster_lies() {
+    // Three strikes, each its own size and origin offset: a box from the
+    // wrong strike lies elsewhere.
+    let texels: [(u16, (i16, i16), Vec<u8>); 3] =
+        [(16, (0, 0)), (32, (3, -2)), (64, (-5, 4))].map(|(ppem, origin)| {
+            let side = usize::from(ppem);
+            (ppem, origin, [255, 0, 0, 255].repeat(side * side))
+        });
+    let strikes: Vec<SbixStrike<'_>> = texels
+        .iter()
+        .map(|(ppem, origin, rgba)| SbixStrike {
+            ppem: *ppem,
+            width: u32::from(*ppem),
+            height: u32::from(*ppem),
+            origin: *origin,
+            rgba,
+        })
+        .collect();
+    let faces = [
+        (1, colrv1_gradient_font()),
+        (2, sbix_strikes_font(&strikes)),
+        (3, colrv1_variable_font()),
+        (4, colrv1_large_font()),
+    ]
+    .map(|(blob_id, bytes)| (FaceKey { blob_id, index: 0 }, bytes));
+    let mut raster = FontRasterizer::new();
+    for (face, bytes) in &faces {
+        raster
+            .fonts_mut()
+            .register_face(*face, Arc::new(bytes.clone()) as FontBytes)
+            .expect("the generated font is a face");
+    }
+    let [colr, strikes, variable, large] = faces.map(|(face, _)| face);
+    let variable_glyph = 1;
+    let heavy = raster
+        .fonts_mut()
+        .intern_variation(&[0x4000])
+        .expect("one axis interns");
+    let italic = Synthesis {
+        embolden_weight: 0,
+        skew_degrees: 14,
+    };
+    let key = |face, glyph, size, bin| GlyphKey::new(face, glyph, size, bin);
+    let rows: [(&str, GlyphKey); 12] = [
+        ("COLR at 32 px", key(colr, 1, 32.0, SubpixelBin::Zero)),
+        ("COLR at 128 px", key(colr, 1, 128.0, SubpixelBin::Two)),
+        (
+            "COLR at 128 px, synthetic italic",
+            key(colr, 1, 128.0, SubpixelBin::One).with_synthesis(italic),
+        ),
+        ("strikes at 12 px", key(strikes, 1, 12.0, SubpixelBin::Zero)),
+        ("strikes at 24 px", key(strikes, 1, 24.0, SubpixelBin::Zero)),
+        ("strikes at 40 px", key(strikes, 1, 40.0, SubpixelBin::Zero)),
+        (
+            "strikes at 100 px",
+            key(strikes, 1, 100.0, SubpixelBin::Zero),
+        ),
+        (
+            "variable COLR at its default",
+            key(variable, variable_glyph, 128.0, SubpixelBin::Zero),
+        ),
+        (
+            "variable COLR at its heaviest",
+            key(variable, variable_glyph, 128.0, SubpixelBin::Zero).with_variation(Some(heavy)),
+        ),
+        (
+            "variable COLR at its heaviest, synthetic italic",
+            key(variable, variable_glyph, 128.0, SubpixelBin::Three)
+                .with_variation(Some(heavy))
+                .with_synthesis(italic),
+        ),
+        (
+            "large COLR at 140 px",
+            key(large, 1, 140.0, SubpixelBin::Zero),
+        ),
+        (
+            "large COLR at 256 px",
+            key(large, 1, 256.0, SubpixelBin::Zero),
+        ),
+    ];
+    let mut failed = Vec::new();
+    let mut boxes = Vec::new();
+    for (row, key) in rows {
+        let found = raster.color_image(key);
+        let image = raster.rasterize(key).expect("every row rasterizes");
+        let drawn = (image.content() == GlyphContent::Color).then(|| ColorImage::Image {
+            left: image.left(),
+            top: image.top(),
+            width: image.width(),
+            height: image.height(),
+        });
+        match (found, drawn) {
+            (
+                Some(ColorImage::Oversized {
+                    width,
+                    height,
+                    max_axis,
+                }),
+                None,
+            ) if width.max(height) > max_axis => {}
+            (found, drawn) if found == drawn && found.is_some() => {}
+            (found, drawn) => failed.push(format!("{row}: found {found:?}, drew {drawn:?}")),
+        }
+        boxes.push((row, found));
+    }
+    // What the rows are for: each case moves the box.
+    let at = |row: &str| {
+        boxes
+            .iter()
+            .find(|(name, _)| *name == row)
+            .and_then(|(_, found)| *found)
+    };
+    for (one, other) in [
+        ("COLR at 128 px", "COLR at 128 px, synthetic italic"),
+        ("strikes at 24 px", "strikes at 40 px"),
+        (
+            "variable COLR at its default",
+            "variable COLR at its heaviest",
+        ),
+    ] {
+        if at(one) == at(other) {
+            failed.push(format!("precondition: {one} and {other} lie alike"));
+        }
+    }
+    if !matches!(
+        at("large COLR at 256 px"),
+        Some(ColorImage::Oversized { .. })
+    ) {
+        failed.push("precondition: the large glyph is oversized at 256 px".to_owned());
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

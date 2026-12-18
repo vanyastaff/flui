@@ -6,13 +6,14 @@
 
 use std::sync::Arc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{SceneBuilder, TransformLayer};
 use flui_painting::glyphs::GlyphKey;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use flui_painting::{Canvas, FontCollection, ShapedParagraph};
+
+use crate::tests::support::shaped_paragraph;
 
 const SIZE: (u32, u32) = (360, 120);
 
@@ -22,30 +23,33 @@ const SIZE: (u32, u32) = (360, 120);
 /// later frame reuses.
 const FRAMES: u32 = 60;
 
+/// "Zoom" at 16 px and a `COLRv1` glyph at 24 px, which the settled frame
+/// draws at its 96 px device size on the grid (ADR-0471 §2) and every moving
+/// frame as its field image.
 fn paragraph() -> Arc<ShapedParagraph> {
-    paragraph_of(&FontCollection::new(), "Zoom", 16.0)
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(flui_painting::testing::colrv1_gradient_font())
+        .expect("a generated COLR font registers");
+    let colour = TextStyle::new()
+        .with_font_size(24.0)
+        .with_font_family("ColrTest");
+    shaped_paragraph(
+        &fonts,
+        TextSpan::with_children(vec![
+            TextSpan::styled("Zoom", TextStyle::new().with_font_size(16.0)),
+            TextSpan::styled("A", colour),
+        ])
+        .with_style(TextStyle::new().with_font_size(16.0)),
+    )
 }
 
 /// `text` shaped over `fonts` at `size` logical pixels.
 fn paragraph_of(fonts: &FontCollection, text: &str, size: f64) -> Arc<ShapedParagraph> {
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::styled(
-            text,
-            TextStyle::new().with_font_size(size),
-        ))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
-        .expect("the fixture has valid text geometry");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
-            _ => None,
-        })
-        .expect("public paint records the paragraph")
+    shaped_paragraph(
+        fonts,
+        TextSpan::styled(text, TextStyle::new().with_font_size(size)),
+    )
 }
 
 /// The paragraph at `(4, 2)` under `layer`, a scale about the origin.
@@ -120,6 +124,16 @@ fn zoom(row: &str, at: impl Fn(f64) -> Matrix4) {
         .expect("the settled frame renders");
     let settled = capture.read_rgba().expect("the settled frame reads back");
     let (moving, rest) = (ink_box(&last_moving), ink_box(&settled));
+    // The colour glyph ends the line: its blue right edge is the box's.
+    let colour_edge = (0..SIZE.1).any(|y| {
+        let index = usize::try_from(y * SIZE.0 + rest.2).expect("BUG: a pixel index fits usize");
+        let pixel = settled.as_chunks::<4>().0[index];
+        pixel[2] > pixel[0].saturating_add(64)
+    });
+    assert!(
+        colour_edge,
+        "{row}: precondition: the colour glyph sets the ink box's right edge"
+    );
     let jump = [
         moving.0.abs_diff(rest.0),
         moving.1.abs_diff(rest.1),

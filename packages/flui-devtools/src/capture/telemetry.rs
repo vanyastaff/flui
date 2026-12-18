@@ -358,6 +358,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.chunks_left_out = value;
             }
+            "color_glyphs_unplaced" => {
+                self.has_raster = true;
+                self.raster.color_glyphs_unplaced = value;
+            }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
                 self.raster.glyph_atlas_occupancy_permille =
