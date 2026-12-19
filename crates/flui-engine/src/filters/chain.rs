@@ -15,7 +15,7 @@ use crate::{
         resample::apply_resample,
     },
     graph::PassTarget,
-    pipelines::set::PipelineSet,
+    pipelines::filters::FilterPipelines,
     record::command_ir::{FilterFrame, ImageFilterPass},
     resources::GpuResources,
 };
@@ -43,7 +43,7 @@ pub(crate) struct Step<'a> {
 
 /// The GPU borrows a chain step encodes through.
 pub(crate) struct Gpu<'a> {
-    pub(crate) pipelines: &'a PipelineSet,
+    pub(crate) pipelines: &'a FilterPipelines,
     pub(crate) resources: &'a mut GpuResources,
     pub(crate) device: &'a Arc<wgpu::Device>,
     pub(crate) queue: &'a Arc<wgpu::Queue>,

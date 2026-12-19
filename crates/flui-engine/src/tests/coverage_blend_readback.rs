@@ -235,6 +235,53 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
     assert!(failures.is_empty(), "coverage modes failed: {failures:?}");
 }
 
+/// The modes a device with a second blend source draws through one folded
+/// pipeline (ADR-0456 §2) read back as the coverage-correct definition at
+/// every sampled coverage, on that device and on one without the feature,
+/// which draws them through a pipeline of their own or isolated: the fold
+/// changes no pixel. `SrcOver` keeps its own pipeline and is read beside
+/// them.
+fn folded_modes_match_the_coverage_correct_definition(
+    native: &HeadlessRenderer,
+    portable: &HeadlessRenderer,
+) {
+    if !native.supports_dual_source_blending() {
+        eprintln!("skipping: this adapter does not expose DUAL_SOURCE_BLENDING");
+        return;
+    }
+    let mut failures = Vec::new();
+    for mode in crate::pipelines::variants::FOLDED_MODES
+        .into_iter()
+        .chain([BlendMode::SrcOver])
+    {
+        for (device, renderer) in [("folded", native), ("one source", portable)] {
+            let samples = blend_through_an_anti_aliased_clip(renderer, mode);
+            if std::panic::catch_unwind(|| {
+                assert_pixel(
+                    samples.outside_the_clip,
+                    coverage_correct(mode, 0.0),
+                    "outside the clip",
+                );
+                assert_pixel(
+                    samples.partially_covered,
+                    coverage_correct(mode, FRINGE_COVERAGE),
+                    "partially covered",
+                );
+                assert_pixel(
+                    samples.fully_covered,
+                    coverage_correct(mode, 1.0),
+                    "fully covered",
+                );
+            })
+            .is_err()
+            {
+                failures.push((mode, device));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "folded modes failed: {failures:?}");
+}
+
 /// `DstOut` is the erase-by-alpha mode one would expect to break alongside
 /// `Clear`, and it does not: `(Zero, OneMinusSrcAlpha)` absorbs `1 − coverage`
 /// on its own.
@@ -741,7 +788,11 @@ fn coverage_blend_reads_back_as_specified() {
     let portable = pollster::block_on(native.without_dual_source_blending())
         .expect("adapter must answer with fewer features");
     type CoverageCase = fn(&HeadlessRenderer, &HeadlessRenderer);
-    let cases: [(&str, CoverageCase); 8] = [
+    let cases: [(&str, CoverageCase); 9] = [
+        (
+            "folded Porter-Duff modes",
+            folded_modes_match_the_coverage_correct_definition,
+        ),
         (
             "translucent destination Porter-Duff",
             portable_porter_duff_translucent_destination,

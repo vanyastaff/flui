@@ -493,7 +493,7 @@ impl DrawBatcher {
             [bounds.left(), bounds.top()],
         )
         .with_clip_id(clip_id)
-        .with_flags(flags);
+        .with_flags(flags | crate::record::effects::gradient::folded_mode_flags(blend));
 
         let _ = segment
             .linear_gradient_batch
@@ -572,7 +572,7 @@ impl DrawBatcher {
             [bounds.left(), bounds.top()],
         )
         .with_clip_id(clip_id)
-        .with_flags(flags);
+        .with_flags(flags | crate::record::effects::gradient::folded_mode_flags(blend));
 
         let _ = segment
             .radial_gradient_batch
@@ -652,7 +652,7 @@ impl DrawBatcher {
             [bounds.left(), bounds.top()],
         )
         .with_clip_id(clip_id)
-        .with_flags(flags);
+        .with_flags(flags | crate::record::effects::gradient::folded_mode_flags(blend));
 
         let _ = segment
             .sweep_gradient_batch

@@ -57,7 +57,6 @@ pub(super) struct TextureCompositePipelines {
 impl TextureCompositePipelines {
     pub(super) fn new(
         gpu: PipelineDevice<'_>,
-        surface_format: wgpu::TextureFormat,
         viewport_layout: &wgpu::BindGroupLayout,
         clip_table_layout: &wgpu::BindGroupLayout,
     ) -> (Self, TextureBasePipelines) {
@@ -81,10 +80,11 @@ impl TextureCompositePipelines {
         let image_filter_layout = crate::filters::image_source::layout(device);
         let can_filter_image =
             crate::filters::image_source::ImageSourceFilter::can_build_pipelines(device);
-        let mut filtered_composite_cache =
-            FxHashMap::with_capacity_and_hasher(2, rustc_hash::FxBuildHasher);
-        let filtered_layout = if can_filter_image {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        // Its `SrcOver` pipeline, the costliest of a format's pipelines to
+        // compile, is an entry at the head of the deferred warm-up list and
+        // not part of the set a first frame waits for (ADR-0456 §3).
+        let filtered_layout = can_filter_image.then(|| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Filtered decoded image"),
                 bind_group_layouts: &[
                     Some(viewport_layout),
@@ -93,35 +93,8 @@ impl TextureCompositePipelines {
                     Some(&image_filter_layout),
                 ],
                 immediate_size: 0,
-            });
-            let filtered_texture_shader =
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Filtered decoded image"),
-                    source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_FILTERED.into()),
-                });
-            let source = TextureSourceAlpha::Premultiplied {
-                blend: blend_state_for(BlendMode::SrcOver),
-                replaces_destination: false,
-            };
-            let pipeline = create_unit_quad_pipeline_from_module(
-                gpu,
-                surface_format,
-                &layout,
-                source.blend(),
-                ModuleQuadSpec {
-                    shader: &filtered_texture_shader,
-                    pipeline_label: "Filtered decoded image",
-                    vertex_entry: "vs_main",
-                    instance_layout: crate::record::instancing::TextureInstance::layout(),
-                    constants: source.constants(),
-                },
-                Samples::One,
-            );
-            filtered_composite_cache.insert(BlendMode::SrcOver, pipeline);
-            Some(layout)
-        } else {
-            None
-        };
+            })
+        });
 
         (
             Self {
@@ -129,7 +102,7 @@ impl TextureCompositePipelines {
                 composite_cache: FxHashMap::default(),
                 texture_shader: texture_shader_module,
                 filtered_layout,
-                filtered_composite_cache,
+                filtered_composite_cache: FxHashMap::default(),
                 image_isolation: None,
                 filtered_image_isolation: None,
             },
@@ -140,7 +113,6 @@ impl TextureCompositePipelines {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) const fn can_filter_image(&self) -> bool {
         self.filtered_layout.is_some()
     }

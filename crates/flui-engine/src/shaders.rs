@@ -71,21 +71,23 @@ macro_rules! coverage_shaders {
 
 // Coverage-correct assemblies
 //
-// Every shader whose blend mode is chosen per draw comes in TWO assemblies
-// differing only in the fragment entry point, because a device without
-// `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the second one at all:
-// naga rejects `@blend_src` without the matching validator capability. The
-// owning pipeline cache picks between them per device and per blend mode —
-// `PipelineVariants` for the tessellated shape, `GradientPipelines` for the three
-// gradients.
+// Every shader whose blend mode is chosen per draw comes in four assemblies
+// differing only in the fragment entry point. A device without
+// `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the second-source and
+// folded-modes ones at all: naga rejects `@blend_src` without the matching
+// validator capability. The owning pipeline cache picks between them per
+// device and per blend mode — `PipelineVariants` for the tessellated shape,
+// `GradientPipelines` for the three gradients.
 //
 // The pieces are the same in every assembly and in the same order: the clip
 // block, the `ShadedFragment` contract, the module's own vertex stage and
-// `shadeFragment`, and finally one of the three entry points. The module
+// `shadeFragment`, and finally one of the four entry points. The module
 // supplies `VertexOutput`, `shadeFragment` and `vertexStage`, a plain function
 // that both `vs_main` and `vs_isolation` call (WGSL forbids calling an entry
-// point); `include/coverage.wgsl` and the entry-point files supply everything
-// else.
+// point); the macro supplies `foldedBlendMode`, where the folded-modes entry
+// reads the draw's mode: a shape's batch clip uniform (`kind.y`), a gradient's
+// instance flags; `include/coverage.wgsl` and the entry-point files supply
+// everything else.
 
 /// Shared SDF + clipped prelude (`include/sdf.wgsl` + `include/clip.wgsl`).
 macro_rules! clip_prelude {
@@ -107,7 +109,7 @@ macro_rules! clip_unclipped_prelude {
     };
 }
 
-/// Assemble the three variants of one coverage-correct shader from the module's
+/// Assemble the four variants of one coverage-correct shader from the module's
 /// own source.
 ///
 /// A macro rather than four hand-written `concat!` pairs because the order of
@@ -146,6 +148,16 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
             ),
+            folded_modes: concat!(
+                "enable dual_source_blending;\n",
+                clip_prelude!(),
+                wgsl_source!("include/clip_table.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
+                wgsl_source!("gradients/stops.wgsl"),
+                wgsl_source!($module),
+                "fn foldedBlendMode(input: VertexOutput) -> u32 { return gradientFoldedMode(input.clip_and_flags.y); }\n",
+                wgsl_source!("include/fragment_folded_modes.wgsl"),
+            ),
         }
     };
     ($module:literal, $vertex:literal) => {
@@ -170,6 +182,14 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
+            ),
+            folded_modes: concat!(
+                "enable dual_source_blending;\n",
+                clip_prelude!(),
+                wgsl_source!("include/coverage.wgsl"),
+                wgsl_source!($module),
+                "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind.y; }\n",
+                wgsl_source!("include/fragment_folded_modes.wgsl"),
             ),
         }
     };
@@ -496,6 +516,7 @@ mod tests {
         for (name, sources) in COVERAGE_SHADERS {
             texts.push((format!("{name}.folded"), sources.folded));
             texts.push((format!("{name}.second_source"), sources.second_source));
+            texts.push((format!("{name}.folded_modes"), sources.folded_modes));
             texts.push((format!("{name}.isolation"), sources.isolation));
         }
         texts
@@ -530,11 +551,12 @@ mod tests {
                 Ok(module) => module,
                 Err(error) => panic!("{name} does not parse:\n{}", error.emit_to_string(text)),
             };
-            let capabilities = if name.ends_with(".second_source") {
-                Capabilities::DUAL_SOURCE_BLENDING
-            } else {
-                Capabilities::empty()
-            };
+            let capabilities =
+                if name.ends_with(".second_source") || name.ends_with(".folded_modes") {
+                    Capabilities::DUAL_SOURCE_BLENDING
+                } else {
+                    Capabilities::empty()
+                };
             let mut validator = Validator::new(ValidationFlags::all(), capabilities);
             if let Err(error) = validator.validate(&module) {
                 panic!(

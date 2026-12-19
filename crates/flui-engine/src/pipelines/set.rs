@@ -23,28 +23,22 @@
 //! declares identical entries so `GpuReplay`'s viewport and glyph-atlas bind
 //! groups remain valid across format switches (WebGPU group equivalence).
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 use flui_painting::paint::BlendMode;
 
-use crate::{
-    filters::{
-        advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline,
-        color_matrix::ColorMatrixPipeline, gamma::GammaPipeline, lut::LutPipeline,
-        mode::ModePipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
-        resample::ResamplePipeline,
+use crate::pipelines::{
+    PipelineDevice,
+    effects::GradientPipelines,
+    filters::FilterPipelines,
+    precompile::RegisteredPrograms,
+    runs::{FourSamplePipelines, RunLayouts, RunPipelines},
+    textures::{TextureBasePipelines, TextureCompositePipelines, TextureLayouts},
+    unit_quad::{
+        QuadPipelineSpec, create_unit_quad_pipeline_with_depth, opaque_depth_write,
+        translucent_depth_test,
     },
-    pipelines::{
-        PipelineDevice,
-        effects::GradientPipelines,
-        runs::{FourSamplePipelines, RunLayouts, RunPipelines},
-        textures::{TextureBasePipelines, TextureCompositePipelines, TextureLayouts},
-        unit_quad::{
-            QuadPipelineSpec, create_unit_quad_pipeline_with_depth, opaque_depth_write,
-            translucent_depth_test,
-        },
-        variants::{PipelineKey, PipelineVariants, Samples},
-    },
+    variants::{PipelineKey, PipelineVariants, Samples},
 };
 
 /// Device-scoped collection of `wgpu::RenderPipeline`s for one target texture format.
@@ -81,18 +75,17 @@ pub(crate) struct PipelineSet {
     pub(crate) shape_group_one: wgpu::BindGroup,
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
 
-    pub(crate) advanced_blend: AdvancedBlendPipeline,
-    pub(crate) color_matrix: ColorMatrixPipeline,
-    pub(crate) morphology: MorphologyPipeline,
-    pub(crate) resample: ResamplePipeline,
-    pub(crate) mode: ModePipeline,
-    pub(crate) gamma: GammaPipeline,
-    pub(crate) blur: BlurPipeline,
-    pub(crate) lut: LutPipeline,
+    /// The filter and advanced blend pipelines: an entry at the head of the
+    /// deferred warm-up list, or built by the first frame that draws a filter
+    /// before the warm-up reaches them (ADR-0456 §3).
+    pub(super) filters: Option<FilterPipelines>,
 
     pub(super) textures: TextureCompositePipelines,
     pub(crate) fragment_programs:
         Option<crate::pipelines::fragment_program::FragmentProgramPipelines>,
+    /// The programs the context registered, whose pipelines
+    /// `fragment_programs` keeps through a memory trim (ADR-0456 §1).
+    pub(super) programs: RegisteredPrograms,
     pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
     pub(super) portable_coverage:
         Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
@@ -107,6 +100,13 @@ pub(crate) struct PipelineSet {
     pub(super) surface_format: wgpu::TextureFormat,
     pub(super) driver_cache: Option<wgpu::PipelineCache>,
     pub(super) mid_frame_builds: Cell<u32>,
+}
+
+/// Whether `device` binds what a fragment program or an image shader draws
+/// with: three bind groups, and three uniform buffers in one stage.
+pub(crate) fn draws_fragment_programs(device: &wgpu::Device) -> bool {
+    let limits = device.limits();
+    limits.max_bind_groups >= 3 && limits.max_uniform_buffers_per_shader_stage >= 3
 }
 
 impl PipelineSet {
@@ -161,10 +161,7 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
     ) -> Option<&mut crate::pipelines::fragment_program::FragmentProgramPipelines> {
-        if self.fragment_programs.is_none()
-            && device.limits().max_bind_groups >= 3
-            && device.limits().max_uniform_buffers_per_shader_stage >= 3
-        {
+        if self.fragment_programs.is_none() && draws_fragment_programs(device) {
             self.fragment_programs = Some(
                 crate::pipelines::fragment_program::FragmentProgramPipelines::new(
                     PipelineDevice::on_frame(
@@ -181,48 +178,47 @@ impl PipelineSet {
         self.fragment_programs.as_mut()
     }
 
-    /// Builds `program`'s `SrcOver` pipeline ahead of the frame that draws
-    /// with it, so that frame builds none (ADR-0420 §1).
-    pub(crate) fn precompile(
-        &mut self,
-        device: &wgpu::Device,
-        program: &flui_painting::paint::FragmentProgram,
-    ) -> crate::error::Result<()> {
-        let limits = device.limits();
-        let Self {
-            fragment_programs,
-            driver_cache,
-            shape_cache,
-            clip_table_bind_group_layout,
-            surface_format,
-            ..
-        } = self;
-        let gpu = PipelineDevice::ahead(device, driver_cache.as_ref());
-        if fragment_programs.is_none()
-            && limits.max_bind_groups >= 3
-            && limits.max_uniform_buffers_per_shader_stage >= 3
-        {
-            *fragment_programs = Some(
-                crate::pipelines::fragment_program::FragmentProgramPipelines::new(
-                    gpu,
-                    *surface_format,
-                    shape_cache.viewport_bind_group_layout(),
-                    clip_table_bind_group_layout,
-                ),
-            );
+    /// Takes `programs` as the programs the context registered, letting go
+    /// of the kept pipelines of any program that left the list
+    /// (ADR-0456 §1). It builds nothing: [`Self::build_programs`] does.
+    pub(crate) fn adopt_programs(&mut self, programs: &RegisteredPrograms) {
+        if Arc::ptr_eq(&self.programs, programs) {
+            return;
         }
-        let Some(programs) = fragment_programs.as_mut() else {
-            return Err(crate::error::Error::InvalidFragmentShader {
-                label: program.label().to_owned(),
-                reason: "fragment program pipelines unavailable for target format".to_owned(),
+        self.programs = Arc::clone(programs);
+        self.release_unregistered();
+    }
+
+    /// Lets go of the kept pipelines of every program the registered list
+    /// does not name.
+    pub(super) fn release_unregistered(&mut self) {
+        let programs = &self.programs;
+        if let Some(cache) = self.fragment_programs.as_mut() {
+            cache.retain_registered(|id| {
+                programs.iter().any(|spec| spec.program().id().get() == id)
             });
+        }
+    }
+
+    /// Builds the pipelines the registered programs ask for that this set
+    /// does not keep, counted as a frame's builds: a warm-up or a
+    /// registration builds them through [`Self::build_deferred`], which
+    /// takes the count back.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
+    /// when `naga` rejects a program, which its registration checked first.
+    pub(crate) fn build_programs(&mut self, device: &wgpu::Device) -> crate::error::Result<()> {
+        if self.programs.is_empty() {
+            return Ok(());
+        }
+        let programs = Arc::clone(&self.programs);
+        let Some((gpu, cache)) = self.fragment_programs_on(device) else {
+            return Ok(());
         };
-        programs.ensure_fragment_program(
-            gpu,
-            program,
-            BlendMode::SrcOver,
-            crate::pipelines::fragment_program::ProgramGeometry::Quad,
-        )?;
+        for spec in programs.iter() {
+            cache.build_registered(gpu, spec)?;
+        }
         Ok(())
     }
 
@@ -337,6 +333,34 @@ impl PipelineSet {
         self.background_clear.get_or_insert_with(|| {
             crate::replay::background_clear::BackgroundClearPipeline::new(gpu, format)
         })
+    }
+
+    /// Builds the filter and advanced blend pipelines the first time a frame
+    /// draws a filter, a backdrop or an advanced blend before the warm-up
+    /// hands them over (ADR-0456 §3).
+    pub(crate) fn ensure_filters(&mut self, device: &wgpu::Device) {
+        if self.filters.is_some() {
+            return;
+        }
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.filters = Some(FilterPipelines::new(
+            gpu,
+            self.surface_format,
+            self.shape_cache.viewport_bind_group_layout(),
+        ));
+    }
+
+    /// The filter and advanced blend pipelines.
+    ///
+    /// # Panics
+    ///
+    /// Before [`Self::ensure_filters`]: every path that encodes a filter
+    /// pass ensures them while it still holds the set mutably.
+    pub(crate) fn filters(&self) -> &FilterPipelines {
+        self.filters
+            .as_ref()
+            .expect("BUG: a filter pass is encoded after PipelineSet::ensure_filters")
     }
 
     /// The run pipelines of a pass at `samples`.
@@ -628,7 +652,6 @@ impl PipelineSet {
             },
         ) = TextureCompositePipelines::new(
             gpu,
-            surface_format,
             shape_cache.viewport_bind_group_layout(),
             &clip_table_bind_group_layout,
         );
@@ -738,20 +761,6 @@ impl PipelineSet {
             translucent_depth_test(),
         );
 
-        let filter_samplers = FilterSamplers::new(device);
-        let advanced_blend = AdvancedBlendPipeline::new(
-            gpu,
-            surface_format,
-            shape_cache.viewport_bind_group_layout(),
-            &filter_samplers,
-        );
-        let color_matrix = ColorMatrixPipeline::new(gpu, surface_format, &filter_samplers);
-        let morphology = MorphologyPipeline::new(gpu, surface_format, &filter_samplers);
-        let resample = ResamplePipeline::new(gpu, surface_format, &filter_samplers);
-        let blur = BlurPipeline::new(gpu, surface_format, &filter_samplers);
-        let mode = ModePipeline::new(gpu, surface_format, &filter_samplers);
-        let gamma = GammaPipeline::new(gpu, surface_format, &filter_samplers);
-        let lut = LutPipeline::new(gpu, surface_format, &filter_samplers);
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
             .is_ok()
             .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(gpu));
@@ -776,16 +785,10 @@ impl PipelineSet {
             clip_table_bind_group_layout,
             shape_group_one,
             image_filter_layout,
-            advanced_blend,
-            color_matrix,
-            morphology,
-            resample,
-            mode,
-            gamma,
-            blur,
-            lut,
+            filters: None,
             textures,
             fragment_programs: None,
+            programs: Arc::from([]),
             scene3d: None,
             portable_coverage: None,
             external_yuv: [None, None],

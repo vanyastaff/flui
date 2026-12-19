@@ -185,6 +185,11 @@ mod tests {
                 assert_numbers_match(shader, text, false);
             }
         }
+        // The folded assemblies switch on the modes the record encodes with
+        // `folded_mode_number` (ADR-0456 §2).
+        for (shader, sources) in shaders::COVERAGE_SHADERS {
+            assert_numbers_match(shader, sources.folded_modes, false);
+        }
     }
 
     /// The declaration order `as u32` reads is the order of

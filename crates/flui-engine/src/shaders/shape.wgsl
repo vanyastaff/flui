@@ -19,7 +19,7 @@ struct ClipUniform {
     bounds: vec4<f32>,  // Clip-local [x, y, w, h]; device_to_local maps into it
     radii: vec4<f32>,   // Horizontal semi-axes [tl, tr, br, bl]
     radii_y: vec4<f32>, // Vertical semi-axes [tl, tr, br, bl]
-    kind: vec4<u32>,    // [kind, _, hard, _]: 0 = none, 1 = rrect, 2 = rsuperellipse, 3 = elliptical rrect
+    kind: vec4<u32>,    // [kind, folded mode, hard, _]: 0 = none, 1 = rrect, 2 = rsuperellipse, 3 = elliptical rrect; the folded mode is read by `foldedBlendMode`
     device_to_local: vec4<f32>, // [a, b, c, d], columns first
     local_origin: vec4<f32>,    // [tx, ty, 0, 0]
 }

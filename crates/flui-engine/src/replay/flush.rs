@@ -315,7 +315,7 @@ impl GpuReplay {
         )]
         let mut uniform_slots: Option<std::collections::HashMap<[u8; CLIP_BYTES], u32>> = None;
         for batch in &segment.tess_batches {
-            let uniform = ClipUniform::from_resolved(batch.clip);
+            let uniform = ClipUniform::from_resolved(batch.clip).for_key(batch.pipeline_key);
             let bytes: [u8; CLIP_BYTES] = bytemuck::cast(uniform);
             let found = if let Some(map) = &uniform_slots {
                 map.get(&bytes).copied()
