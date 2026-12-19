@@ -159,6 +159,12 @@ impl DroppedBytes {
     pub(crate) fn take(&mut self, class: MemoryClass) -> u64 {
         std::mem::take(&mut self.0[class.index()])
     }
+
+    /// The bytes noted so far, of every class.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn total(&self) -> u64 {
+        self.0.iter().sum()
+    }
 }
 
 /// What the holders tell the ledger at one reading: the bytes each keeps,
@@ -179,16 +185,7 @@ impl HolderReport<'_> {
     /// `holder` dropped `dropped` since its last report: each class is
     /// retired until the last submission the ledger saw completes.
     pub(crate) fn dropped(&mut self, holder: MemoryHolderKind, dropped: &mut DroppedBytes) {
-        // Every submission the ledger saw has completed: nothing reads them.
-        let idle = self.ledger.last_submitted <= self.ledger.last_completed;
-        for class in MemoryClass::ALL {
-            let bytes = std::mem::take(&mut dropped.0[class.index()]);
-            if bytes > 0 && !idle {
-                let charge = self.ledger.charge(holder, class, bytes);
-                let after = self.ledger.last_submitted;
-                self.ledger.retire(charge, after);
-            }
-        }
+        self.ledger.retire_dropped(holder, dropped);
     }
 }
 
@@ -345,6 +342,21 @@ impl MemoryLedger {
             return;
         }
         self.retiring.push((after, charge));
+    }
+
+    /// Retires `dropped`, the GPU objects `holder` let go of, until the last
+    /// submission the ledger saw completes; when every submission it saw has
+    /// completed, nothing reads them and nothing is charged.
+    pub(crate) fn retire_dropped(&mut self, holder: MemoryHolderKind, dropped: &mut DroppedBytes) {
+        let idle = self.last_submitted <= self.last_completed;
+        for class in MemoryClass::ALL {
+            let bytes = std::mem::take(&mut dropped.0[class.index()]);
+            if bytes > 0 && !idle {
+                let charge = self.charge(holder, class, bytes);
+                let after = self.last_submitted;
+                self.retire(charge, after);
+            }
+        }
     }
 
     /// Releases every retired charge whose submission is at or before

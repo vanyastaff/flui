@@ -247,6 +247,12 @@ pub(crate) struct Scene3dResources {
     pub(super) live_textures: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
     pub(super) mat_views: Vec<MaterialViews>,
     pub(super) rendered_cards: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
+    /// Viewports and card surfaces recorded at a side above the size limit
+    /// since the last report (`RasterCounters::scene3d_viewports_clamped`).
+    pub(super) viewports_clamped: u64,
+    /// The 3D passes scenes prepared, for a test to read.
+    #[cfg(all(test, feature = "testing"))]
+    pub(super) passes_prepared: u64,
 }
 
 impl Scene3dResources {
@@ -309,7 +315,25 @@ impl Scene3dResources {
             live_textures: Vec::new(),
             mat_views: Vec::new(),
             rendered_cards: Vec::new(),
+            viewports_clamped: 0,
+            #[cfg(all(test, feature = "testing"))]
+            passes_prepared: 0,
         }
+    }
+
+    pub(crate) fn count_viewports_clamped(&mut self, textures: u64) {
+        self.viewports_clamped = self.viewports_clamped.saturating_add(textures);
+    }
+
+    /// The viewports clamped since the last call.
+    pub(crate) fn take_viewports_clamped(&mut self) -> u64 {
+        std::mem::take(&mut self.viewports_clamped)
+    }
+
+    /// The 3D passes scenes prepared since this resource was made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn passes_prepared(&self) -> u64 {
+        self.passes_prepared
     }
 
     #[cfg(feature = "testing")]

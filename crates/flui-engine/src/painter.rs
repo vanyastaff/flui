@@ -305,6 +305,18 @@ impl FramePainter {
         &mut self.resources.memory
     }
 
+    /// The scene image caches the painter draws and ages with: the slots'
+    /// ones the GPU context lends, and its own (ADR-0473).
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
+        self.resources.scene_images_mut()
+    }
+
+    /// The frame's last submission succeeded and no fault was captured: the
+    /// scene images it admitted are kept.
+    pub(crate) fn commit_scene_images(&mut self) {
+        self.resources.scene_images_mut().drawing_mut().commit();
+    }
+
     /// Finish a caller-owned frame after submitting its final encoder.
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
@@ -314,6 +326,8 @@ impl FramePainter {
     /// passes can still reference resources used by earlier passes.
     pub fn finish_frame(&mut self) {
         self.resources.pass_profiler_mut().abort_frame();
+        // A frame that did not commit keys nothing (ADR-0473 §2).
+        self.resources.scene_images_mut().drawing_mut().discard();
         self.retire_prepared_after_external_submit();
         self.replay
             .finish_external_frame(self.resources.layer_texture_pool_mut());
@@ -1354,6 +1368,24 @@ impl FramePainter {
     /// atlas could not place since the last call (ADR-0471 §2).
     pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
         self.glyph_atlas.take_color_glyphs_unplaced()
+    }
+
+    /// The 3D viewports and card surfaces recorded above the size limit
+    /// since the last call (ADR-0473 §4).
+    pub(crate) fn take_scene3d_viewports_clamped(&mut self) -> u64 {
+        self.resources.scene3d_mut().take_viewports_clamped()
+    }
+
+    /// `rect`'s edges on whole device pixels, when the drawing transform is
+    /// at rest on the device grid (ADR-0425).
+    pub(crate) fn fit_device_edges(
+        &self,
+        rect: flui_foundation::geometry::Rect<f64>,
+    ) -> Option<flui_foundation::geometry::Rect<f64>> {
+        self.state
+            .fit_edges(rect)
+            .ok()
+            .map(|fitted| fitted.device())
     }
 
     /// The IR recorded so far this frame, as bytes a test compares.

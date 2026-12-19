@@ -9,9 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, EnvironmentLight3d, GlbError, MAX_SURFACE_DEPTH, Mesh3d,
-        MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d,
-        SurfaceDepthError, SurfacePicture, Vertex3d,
+        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, GlbError,
+        MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d,
+        Scene3d, SpotLight3d, SurfaceDepthError, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -469,4 +469,232 @@ pub fn punctual_lights_and_radiance_reach_equality_and_fingerprint() {
     ] {
         assert!(!invalid.is_finite(), "{invalid:?} is not finite");
     }
+}
+
+/// Two scenes built apart from one mesh and one image hash alike and compare equal; a
+/// scene that differs in any one value `PartialEq` compares, of its camera, lights,
+/// materials, meshes or transforms, hashes apart from every other; and a builder
+/// applied to a clone whose hash was computed hashes its new content, not the kept one.
+pub fn content_hash_follows_equality_and_every_builder() {
+    use flui_foundation::geometry::Size;
+    use flui_painting::{
+        paint::Image,
+        scene3d::{LayerSurface, MeshSurfaceId, Projection3d},
+    };
+
+    let mesh = Mesh3d::quad(1.0, 1.0);
+    let image = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    let other_image = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    let light = DirectionalLight3d::new([0.0, -1.0, 0.0], [1.0; 3], 1.0);
+    let material = || PbrMaterial::from_color(Color::RED, 0.5).base_color_image(image.clone());
+    let instance = |mesh: &Mesh3d, material: PbrMaterial| {
+        MeshInstance3d::new(mesh.clone(), material, Matrix4::IDENTITY)
+    };
+    let with_camera = |camera: Camera3d| {
+        Scene3d::new(camera)
+            .with_lights(vec![light])
+            .with_instance(instance(&mesh, material()))
+    };
+    let build = || with_camera(Camera3d::default());
+    let (first, rebuilt) = (build(), build());
+    assert_ne!(first.id(), rebuilt.id(), "each build takes an identity");
+    assert_eq!(first, rebuilt);
+    assert_eq!(first.content_hash(), rebuilt.content_hash());
+
+    let camera = Camera3d::default();
+    let perspective = |fov_y_radians: f64, z_near: f64, z_far: f64| {
+        with_camera(Camera3d {
+            projection: Projection3d::Perspective {
+                fov_y_radians,
+                z_near,
+                z_far,
+            },
+            ..camera
+        })
+    };
+    let orthographic = |half_height: f64, z_near: f64, z_far: f64| {
+        with_camera(Camera3d {
+            projection: Projection3d::Orthographic {
+                half_height,
+                z_near,
+                z_far,
+            },
+            ..camera
+        })
+    };
+    let with_light = |change: fn(&mut DirectionalLight3d)| {
+        let mut changed = light;
+        change(&mut changed);
+        first.clone().with_lights(vec![changed])
+    };
+    let with_material = |change: &dyn Fn(PbrMaterial) -> PbrMaterial| {
+        Scene3d::new(Camera3d::default())
+            .with_lights(vec![light])
+            .with_instance(instance(&mesh, change(material())))
+    };
+    let mut variants = vec![
+        (
+            "camera eye",
+            first.clone().with_camera(Camera3d {
+                eye: [0.0, 0.0, 5.0],
+                ..camera
+            }),
+        ),
+        (
+            "camera target",
+            first.clone().with_camera(Camera3d {
+                target: [0.0, 1.0, 0.0],
+                ..camera
+            }),
+        ),
+        (
+            "camera up",
+            first.clone().with_camera(Camera3d {
+                up: [1.0, 0.0, 0.0],
+                ..camera
+            }),
+        ),
+        ("perspective field of view", perspective(0.5, 0.05, 200.0)),
+        ("perspective near plane", perspective(0.785, 0.5, 200.0)),
+        ("perspective far plane", perspective(0.785, 0.05, 50.0)),
+        ("orthographic", orthographic(1.0, 0.05, 200.0)),
+        ("orthographic half height", orthographic(2.0, 0.05, 200.0)),
+        ("orthographic near plane", orthographic(1.0, 0.5, 200.0)),
+        ("orthographic far plane", orthographic(1.0, 0.05, 50.0)),
+        ("clear colour", first.clone().with_clear_color(Color::BLUE)),
+        ("samples", first.clone().with_msaa_samples(1)),
+        (
+            "light direction",
+            with_light(|light| light.direction = [1.0, 0.0, 0.0]),
+        ),
+        (
+            "light colour",
+            with_light(|light| light.color = [1.0, 0.0, 0.0]),
+        ),
+        ("light intensity", with_light(|light| light.intensity = 2.0)),
+        (
+            "light shadows",
+            with_light(|light| light.casts_shadows = !light.casts_shadows),
+        ),
+        ("no light", first.clone().with_lights(Vec::new())),
+        (
+            "point light",
+            first
+                .clone()
+                .punctual_light(PointLight3d::new([0.0, 1.0, 0.0], [1.0; 3], 2.0)),
+        ),
+        (
+            "spot light",
+            first.clone().punctual_light(SpotLight3d::new(
+                [0.0, 1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [1.0; 3],
+                2.0,
+            )),
+        ),
+        (
+            "spot light cone",
+            first.clone().punctual_light(
+                SpotLight3d::new([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0; 3], 2.0).cone(0.1, 0.5),
+            ),
+        ),
+        (
+            "environment",
+            first
+                .clone()
+                .with_environment(EnvironmentLight3d::new([1.0; 3], [0.0; 3], 0.5)),
+        ),
+        (
+            "base colour",
+            with_material(&|mut m| {
+                m.base_color = [0.0, 0.0, 1.0, 1.0];
+                m
+            }),
+        ),
+        ("metallic", with_material(&|m| m.metallic(1.0))),
+        ("roughness", with_material(&|m| m.roughness(0.9))),
+        ("emissive", with_material(&|m| m.emissive([1.0, 0.0, 0.0]))),
+        (
+            "base colour image",
+            with_material(&|m| m.base_color_image(other_image.clone())),
+        ),
+        (
+            "surface size",
+            with_material(&|mut m| {
+                m.surface_size = (64, 64);
+                m
+            }),
+        ),
+        (
+            "metallic-roughness map",
+            with_material(&|m| m.metallic_roughness_map(image.clone())),
+        ),
+        (
+            "normal map",
+            with_material(&|m| m.normal_map(image.clone())),
+        ),
+        (
+            "alpha blend",
+            with_material(&|mut m| {
+                m.alpha_blend = true;
+                m
+            }),
+        ),
+        (
+            "double sided",
+            with_material(&|mut m| {
+                m.double_sided = true;
+                m
+            }),
+        ),
+        (
+            "mesh",
+            Scene3d::new(Camera3d::default())
+                .with_lights(vec![light])
+                .with_instance(instance(&Mesh3d::cube(1.0), material())),
+        ),
+        (
+            "transform",
+            Scene3d::new(Camera3d::default())
+                .with_lights(vec![light])
+                .with_instance(MeshInstance3d::new(
+                    mesh.clone(),
+                    material(),
+                    Matrix4::translation(0.0, 0.5, 0.0),
+                )),
+        ),
+        (
+            "second instance",
+            first.clone().with_instance(instance(&mesh, material())),
+        ),
+    ];
+    variants.push(("first", first.clone()));
+    for (index, (label, variant)) in variants.iter().enumerate() {
+        for (other_label, other) in &variants[index + 1..] {
+            assert_ne!(variant, other, "{label} differs from {other_label}");
+            assert_ne!(
+                variant.content_hash(),
+                other.content_hash(),
+                "{label} hashes apart from {other_label}"
+            );
+        }
+    }
+
+    // A clone carries its computed hash: each builder hashes the clone's new content.
+    let hashed = first.clone();
+    assert_eq!(hashed.content_hash(), first.content_hash());
+    let added = instance(&Mesh3d::cube(1.0), material());
+    assert_eq!(
+        hashed.clone().with_instance(added.clone()).content_hash(),
+        build().with_instance(added).content_hash(),
+        "an instance added to a hashed clone"
+    );
+    let surface = LayerSurface::new(MeshSurfaceId::mint(), Size::new(4.0, 4.0));
+    let shown = hashed.with_layer_surface(0, surface);
+    assert_ne!(shown.content_hash(), first.content_hash());
+    assert_eq!(
+        shown.content_hash(),
+        build().with_layer_surface(0, surface).content_hash(),
+        "a layer surface shown by a hashed clone"
+    );
 }

@@ -285,6 +285,10 @@ fn scene3d_contract() {
                 "security_and_validator_hardening",
                 s3d::security_and_validator_hardening,
             ),
+            (
+                "content_hash_follows_equality_and_every_builder",
+                s3d::content_hash_follows_equality_and_every_builder,
+            ),
         ],
     );
 }

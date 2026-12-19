@@ -390,6 +390,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.color_glyphs_unplaced = value;
             }
+            "scene3d_viewports_clamped" => {
+                self.has_raster = true;
+                self.raster.scene3d_viewports_clamped = value;
+            }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
                 self.raster.glyph_atlas_occupancy_permille =

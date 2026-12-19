@@ -113,6 +113,10 @@ pub(crate) struct GpuResources {
     /// Persistent 3D mesh buffers, shadow map, and MSAA / Depth / WBOIT attachments.
     scene3d: crate::scene3d::Scene3dResources,
 
+    /// The still scenes' images each window keeps, lent by the GPU context
+    /// for a draw or a memory pass (ADR-0473).
+    scene_images: crate::scene3d::SceneImageHolder,
+
     /// Per-pass GPU timestamp profiler for `RenderGraph` passes.
     pass_profiler: crate::device::pass_profiler::GpuPassProfiler,
 
@@ -169,6 +173,7 @@ impl GpuResources {
             frame_graph: crate::graph::FrameGraph::default(),
             luts: crate::filters::lut::LutCache::new(),
             scene3d,
+            scene_images: crate::scene3d::SceneImageHolder::default(),
             pass_profiler,
             frame_clip_work: 0,
             frame_effect_work: 0,
@@ -543,7 +548,7 @@ impl GpuResources {
         &mut self,
     ) -> (
         &mut memory::MemoryLedger,
-        [&mut dyn memory::MemoryHolder; 6],
+        [&mut dyn memory::MemoryHolder; 7],
     ) {
         (
             &mut self.memory,
@@ -554,6 +559,7 @@ impl GpuResources {
                 &mut self.texture_cache,
                 &mut self.luts,
                 &mut self.scene3d,
+                &mut self.scene_images,
             ],
         )
     }
@@ -606,6 +612,10 @@ impl GpuResources {
 
     pub(crate) fn scene3d_mut(&mut self) -> &mut crate::scene3d::Scene3dResources {
         &mut self.scene3d
+    }
+
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
+        &mut self.scene_images
     }
 
     #[cfg(all(test, feature = "testing"))]
