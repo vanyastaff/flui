@@ -411,14 +411,6 @@ impl FragmentProgramPipelines {
 
     /// Validate `program` with `naga` and ensure its `RenderPipeline` for
     /// `(mode, geometry)`.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "wasm32 delegates WGSL validation to WebGPU and shares the fallible signature \
-                      with native"
-        )
-    )]
     pub(crate) fn ensure_fragment_program(
         &mut self,
         gpu: PipelineDevice<'_>,
@@ -462,6 +454,14 @@ impl FragmentProgramPipelines {
 
     /// Validates `program` and compiles its pipeline for `mode` and
     /// `geometry`.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "wasm32 delegates WGSL validation to WebGPU and shares the fallible signature \
+                      with native"
+        )
+    )]
     fn compile(
         &self,
         gpu: PipelineDevice<'_>,
@@ -534,7 +534,7 @@ impl FragmentProgramPipelines {
     /// cache evicts and reclaims them, and a clone made before that still
     /// holds the ones it let go. Those of the registered programs are, and
     /// the set that absorbs drops the ones whose program left the list
-    /// since ([`crate::pipelines::set::PipelineSet::register_programs`]).
+    /// since ([`crate::pipelines::set::PipelineSet::release_unregistered`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         // Every field is named, so a cache added here is absorbed or does

@@ -361,7 +361,6 @@ enum MembershipKind {
 }
 
 impl MembershipKind {
-    #[cfg(not(target_arch = "wasm32"))]
     const ALL: [Self; 3] = [Self::Rect, Self::Curved, Self::General];
 }
 

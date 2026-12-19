@@ -116,7 +116,6 @@ impl PipelineKey {
 
 /// Every fixed-function mode [`blend_state_for`] maps: the modes a pipeline
 /// is keyed by, which a warm-up builds each keyed cache for (ADR-0420 §2).
-#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
     BlendMode::Clear,
     BlendMode::Src,

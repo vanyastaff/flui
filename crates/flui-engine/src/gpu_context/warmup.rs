@@ -91,13 +91,14 @@ impl GpuContext {
     }
 
     /// Orders from the context's worker what it lacks of `format`'s
-    /// pipelines, to `scope` (ADR-0420 §2). wasm32 builds on the frame.
+    /// pipelines, to `scope` (ADR-0420 §2). wasm32 builds between frames
+    /// instead ([`GpuContext::step_warmup`]).
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
             clippy::needless_pass_by_ref_mut,
-            reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
+            reason = "wasm32 has no thread to warm pipelines on; `step_warmup` builds them"
         )
     )]
     pub(crate) fn warm_pipelines(&mut self, format: wgpu::TextureFormat, scope: WarmupScope) {
