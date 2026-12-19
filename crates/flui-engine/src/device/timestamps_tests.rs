@@ -286,8 +286,12 @@ pub(super) mod frame_tests {
     /// before its submission is not timed and gives its entry back, so the
     /// frames after it are timed again, however many fail first.
     ///
+    /// A failed frame gives its entry back as it returns; an unwound one
+    /// leaves it encoded, and the next frame's claim reclaims it.
+    ///
     /// Red-check: keep an entry `Encoded` at `claim` instead of reclaiming
-    /// it and, after a ring's worth of failed frames, no frame is timed again.
+    /// it and, after a ring's worth of unwound frames, no frame is timed
+    /// again.
     #[test]
     fn frames_that_never_submit_give_their_entries_back() {
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -308,26 +312,29 @@ pub(super) mod frame_tests {
             drawn
         };
         // Epochs 1 and 2 draw, the next RING + 1 fail before their
-        // submission and one more panics there, then two draw.
+        // submission and RING more panic there, then two draw.
         draw(&mut capture).expect("frame 1 draws");
         draw(&mut capture).expect("frame 2 draws");
         for _ in 0..=RING {
             capture.fail_next_frame_after_record();
             assert!(draw(&mut capture).is_err(), "the injected failure fails");
         }
-        capture.panic_after_next_record();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test holds the raster frame's own panic"
-        )]
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(&mut capture)));
-        assert!(unwound.is_err(), "the injected panic unwinds the frame");
+        for _ in 0..RING {
+            capture.panic_after_next_record();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0287: the test holds the raster frame's own panic"
+            )]
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(&mut capture)));
+            assert!(unwound.is_err(), "the injected panic unwinds the frame");
+        }
         draw(&mut capture).expect("the next frame draws");
         draw(&mut capture).expect("and the one after");
         while let Some(time) = capture.take_gpu_time() {
             times.push(time.epoch.get());
         }
-        let failed = u64::try_from(RING).expect("a small ring") + 2;
+        let failed = 2 * u64::try_from(RING).expect("a small ring") + 1;
         if capture.has_frame_timer() {
             assert_eq!(
                 times,
