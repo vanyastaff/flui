@@ -400,8 +400,8 @@ mod tests {
     /// dual-source state, `SrcOver` and the six that read the destination's
     /// alpha (ADR-0456 §2). A device without the feature builds fourteen.
     ///
-    /// Red-check: answer `false` from `folds_porter_duff` and the two-source
-    /// device builds fourteen as well.
+    /// Red-check: answer `BlendPipeline::Fixed` from `BlendPipeline::of_mode`
+    /// for every mode and the two-source device builds fourteen as well.
     #[test]
     fn a_two_source_device_draws_fourteen_modes_with_eight_pipelines() {
         let devices = [

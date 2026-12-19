@@ -1,5 +1,5 @@
 //! The worker that builds a context's pipelines ahead of its frames
-//! (ADR-0420 §2).
+//! (ADR-0420 §2, ADR-0456).
 //!
 //! Driver compilation dominates a cold first frame: the eager set
 //! `PipelineSet::new` builds takes tens of milliseconds to hundreds on a
@@ -9,8 +9,10 @@
 //! device's `Arc`: for each format a slot names, first the set a first frame
 //! draws with, then, for a format that asks for it, every pipeline the set
 //! left to first use ([`PipelineSet::deferred`]), handing a copy of the set
-//! over as it grows. wasm32 has no thread to build on, and there the frame
-//! builds what it draws with.
+//! over as it grows. Each order carries the context's registered programs,
+//! whose pipelines the worker builds into a set before it answers with it.
+//! wasm32 has no thread to build on: there the context builds the same lists
+//! between frames (`GpuContext::step_warmup`).
 //!
 //! Pipelines cross between the two threads by value: orders go down one
 //! channel and what was built comes back on another, so the frame's thread

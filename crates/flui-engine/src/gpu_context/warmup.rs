@@ -467,12 +467,8 @@ impl GpuContext {
         let Some(library) = self.library_mut() else {
             return false;
         };
-        let formats: Vec<wgpu::TextureFormat> = library.formats().collect();
         let mut built = false;
-        for format in formats {
-            let set = library
-                .set_mut(format)
-                .expect("BUG: the library lists the formats of the sets it holds");
+        for set in library.sets_mut() {
             for which in set.deferred(device) {
                 if built && started.elapsed() >= budget {
                     return true;

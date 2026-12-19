@@ -76,7 +76,7 @@ macro_rules! coverage_shaders {
 // `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the second-source and
 // folded-modes ones at all: naga rejects `@blend_src` without the matching
 // validator capability. The owning pipeline cache picks between them per
-// device and per blend mode — `PipelineVariants` for the tessellated shape,
+// device and per blend mode: `PipelineVariants` for the tessellated shape,
 // `GradientPipelines` for the three gradients.
 //
 // The pieces are the same in every assembly and in the same order: the clip

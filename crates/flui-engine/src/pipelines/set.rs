@@ -1,7 +1,9 @@
 //! Device-scoped pipeline collection for `FramePainter`.
 //!
-//! [`PipelineSet`] owns the named instanced and filter `wgpu::RenderPipeline`s
-//! built eagerly in [`PipelineSet::new`] alongside the keyed sub-caches:
+//! [`PipelineSet`] owns the named instanced `wgpu::RenderPipeline`s built
+//! eagerly in [`PipelineSet::new`], the filter pipelines
+//! ([`FilterPipelines`], built at first use or by the warm-up, ADR-0456 §3)
+//! and the keyed sub-caches:
 //! - [`PipelineVariants`] (tessellated shapes + shared viewport bind-group layout)
 //! - [`GradientPipelines`] (linear, radial, and sweep gradients per blend mode)
 //! - [`RunPipelines`] (the instanced run pipelines of a pass, at one sample and, with the seeding draw, at four)

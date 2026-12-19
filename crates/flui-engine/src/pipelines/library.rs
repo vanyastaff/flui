@@ -179,16 +179,9 @@ impl PipelineLibrary {
         Ok(())
     }
 
-    /// The formats of the sets this library holds.
-    pub(crate) fn formats(&self) -> impl Iterator<Item = wgpu::TextureFormat> + '_ {
-        self.sets.iter().map(|(format, _)| *format)
-    }
-
-    /// The set this library holds for `format`, to build further.
-    pub(crate) fn set_mut(&mut self, format: wgpu::TextureFormat) -> Option<&mut PipelineSet> {
-        self.sets
-            .iter_mut()
-            .find_map(|(built, set)| (*built == format).then_some(set))
+    /// Every set this library holds, to build further.
+    pub(crate) fn sets_mut(&mut self) -> impl Iterator<Item = &mut PipelineSet> {
+        self.sets.iter_mut().map(|(_, set)| set)
     }
 
     pub(crate) fn reclaim_fragment_programs(&mut self) {
