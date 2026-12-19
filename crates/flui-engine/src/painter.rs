@@ -346,6 +346,10 @@ impl FramePainter {
         // holder drops stays counted until the submissions that read it
         // finish, so the pass never frees memory the frame in flight reads.
         self.end_frame_memory();
+        // A frame that unwound or failed before its replay read the texture
+        // creations leaves them here; they are this frame's, so the next
+        // frame must not report them as its own.
+        let _unreported = self.resources.take_texture_creations();
         if !self.current_segment.has_retained_capacity()
             && let Some(recycled) = self.segment_pool.take_warm_segment()
         {
@@ -756,20 +760,21 @@ impl FramePainter {
     #[cfg(feature = "testing")]
     pub(crate) fn render(
         &mut self,
-        target: crate::frame::FrameDestination<'_>,
+        target: crate::frame::RenderTarget<'_>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.render_with_load(target, wgpu::LoadOp::Load, encoder)
     }
 
-    /// Renders all batched geometry to `destination`, folding `initial_load`
-    /// into the first 4x MSAA content pass and resolving into `destination`
-    /// (ADR-0454 §2–§3).
+    /// Renders all batched geometry to `target`, folding `initial_load`
+    /// into its first pass. A pass that draws tessellated geometry draws at
+    /// four samples and resolves into `target`'s image; a view-only target
+    /// that loads draws such a pass at one sample (ADR-0454 §3).
     #[tracing::instrument(level = "trace", skip_all)]
     #[must_use = "errors must be propagated or handled"]
     pub(crate) fn render_with_load(
         &mut self,
-        destination: crate::frame::FrameDestination<'_>,
+        target: crate::frame::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
@@ -797,92 +802,22 @@ impl FramePainter {
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         self.resources.uniform_pool_mut().begin_batch();
-        let msaa_size = destination
-            .texture
-            .map_or(self.size, |tex| (tex.width(), tex.height()));
-        let msaa = self.resources.layer_texture_pool_mut().acquire_msaa(
-            msaa_size.0,
-            msaa_size.1,
-            self.surface_format,
-            false,
-        );
-        let target = match destination.texture {
-            Some(tex) => crate::frame::RenderTarget::sampleable(msaa.view(), destination.view, tex),
-            None => crate::frame::RenderTarget::view_only(msaa.view(), destination.view),
-        };
-        // The seed pass resolves into the destination when no item follows it,
-        // or when its clears must be in the destination before the first item
-        // copies it: a backdrop or a blend that reads the destination inside a
-        // cleared rect blends over the background, not the retained pixels.
-        // Otherwise the first item's pass resolves them, so the seed pass
-        // stores its samples only.
-        let seed_target = if items.is_empty() {
-            target
-        } else if !self.background_clears.is_empty()
-            && !crate::replay::first_pass_resolves_before_a_read(&self.device, &items)
-        {
-            target.with_ops(wgpu::StoreOp::Store, true)
-        } else {
-            target.intermediate()
-        };
-        let effective_load = match (initial_load, destination.texture) {
-            (wgpu::LoadOp::Clear(color), _) => wgpu::LoadOp::Clear(color),
-            (wgpu::LoadOp::DontCare(token), _) => wgpu::LoadOp::DontCare(token),
-            (wgpu::LoadOp::Load, Some(dest_tex)) => {
-                // Seed the 4x MSAA attachment from the existing single-sample
-                // destination so `LoadOp::Load` preserves prior contents.
-                let seed_copy = self.resources.layer_texture_pool_mut().acquire(
-                    msaa_size.0,
-                    msaa_size.1,
-                    self.surface_format,
-                );
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: dest_tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: seed_copy.texture(),
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: msaa_size.0.max(1),
-                        height: msaa_size.1.max(1),
-                        depth_or_array_layers: 1,
-                    },
-                );
-                // The seed pass also draws the partial frame's clears, so
-                // they open no pass of their own.
-                self.replay.seed_msaa(
-                    &self.device,
-                    &self.queue,
-                    self.pipelines.current_mut(),
-                    &mut self.resources,
-                    msaa_size,
-                    encoder,
-                    seed_target,
-                    seed_copy.view(),
-                    &self.background_clears,
-                );
-                self.resources.layer_texture_pool_mut().release(seed_copy);
-                wgpu::LoadOp::Load
-            }
-            (wgpu::LoadOp::Load, None) => {
-                // Only the frame protocol records clears, and it hands every
-                // partial frame a sampleable destination (`FramePresenter`).
-                debug_assert!(
-                    self.background_clears.is_empty(),
-                    "BUG: a partial frame's clears reached a destination with no texture"
-                );
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            }
-        };
-        // A cleared attachment already holds the frame's background, which
-        // only a loaded one needs its clears for.
+        // A partial frame's clears go into the image before any item, in a
+        // one-sample pass of their own: no pass of the frame keeps its
+        // samples past its end (ADR-0454 §3), so a pass that reads the
+        // destination inside a cleared rect reads the background, not the
+        // retained pixels. A cleared target already holds the background.
+        if matches!(initial_load, wgpu::LoadOp::Load) && !self.background_clears.is_empty() {
+            self.replay.draw_background_clears(
+                &self.device,
+                self.pipelines.current_mut(),
+                &mut self.resources,
+                self.size,
+                encoder,
+                target,
+                &self.background_clears,
+            );
+        }
         self.background_clears.clear();
         let result = encoder.with_debug_group("FLUI Frame", |encoder| {
             self.replay.submit(
@@ -897,10 +832,10 @@ impl FramePainter {
                 &self.glyph_atlas,
                 encoder,
                 target,
-                effective_load,
+                initial_load,
             )
         });
-        self.resources.layer_texture_pool_mut().release(msaa);
+        encoder.count_texture_creations(self.resources.take_texture_creations());
         // Flush staged uniform writes and unmap active StagingBelt chunks
         // before returning control to the submitter.
         self.resources.uniform_pool_mut().end_batch();
@@ -940,7 +875,7 @@ impl FramePainter {
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
-        self.render(crate::frame::FrameDestination::view_only(view), encoder)
+        self.render(crate::frame::RenderTarget::view_only(view), encoder)
     }
 
     /// Encode into a plain `TextureView` with an explicit initial load op.
@@ -953,7 +888,7 @@ impl FramePainter {
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.render_with_load(
-            crate::frame::FrameDestination::view_only(view),
+            crate::frame::RenderTarget::view_only(view),
             initial_load,
             encoder,
         )
@@ -1014,7 +949,7 @@ impl FramePainter {
             ..Default::default()
         });
         self.render_with_load(
-            crate::frame::FrameDestination::sampleable(&view, texture),
+            crate::frame::RenderTarget::sampleable(&view, texture),
             initial_load,
             encoder,
         )

@@ -164,7 +164,7 @@ The families split into two closed sets:
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
   `EllipticalRect`, `Circle`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
   `CachedImage`, `ExternalImage`, `Glyph`) under the modes each kind is drawn in directly.
-- Built at `Four` only, the seeding draw of §3. At `One` only, every other family: the early-Z
+- Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
   (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
   path shadow's composite, a `ShaderFill`), the filter passes, clip-mask membership, the mipmap
@@ -187,9 +187,9 @@ this record meets it with a second count for the families above and no other var
 A content target is an attachment that drawn content lands in: the frame's root (the candidate
 of a retained plan, the surface texture of a direct one), an `OpacityLayer` or `SaveLayer`
 offscreen, a `Filter`'s content offscreen, an `AdvancedShape` foreground, the pair of the portable
-isolation (§4), a damage rect of a partial frame (§3) and the live 2D surface of a 3D scene. It
-is a single-sample image, its texture when it has one (a target given as a view only has none),
-and an attachment origin. Readers (a backdrop copy, an advanced blend, the portable isolation, a
+isolation (§4, drawn at `One`), a damage rect of a partial frame (§3) and the live 2D surface of a
+3D scene. It is a single-sample image, its texture when it has one (a target given as a view only
+has none), and an attachment origin. Readers (a backdrop copy, an advanced blend, the portable isolation, a
 filter, the presentation blit) read that image. A multisample attachment exists only inside a
 pass (§3) and has no usage other than `RENDER_ATTACHMENT` and `TRANSIENT_ATTACHMENT`, so wgpu
 refuses a bind group or a copy that names it and a pass that loads or stores it
@@ -217,23 +217,32 @@ parent count as the recording that made them did.
 Every pass on a content target opens through one function, which decides its count:
 
 ```rust
-// crates/flui-engine/src/frame.rs
+// crates/flui-engine/src/frame/sample_pass.rs
+pub(crate) struct PassGpu<'a> {
+    pub(crate) device: &'a wgpu::Device,
+    pub(crate) pipelines: &'a mut PipelineSet,
+    pub(crate) resources: &'a mut GpuResources,
+}
+
 impl RenderTarget<'_> {
     /// Opens a pass on this target. `edges` says whether the runs it will
     /// draw hold tessellated geometry; the count follows from it, the format,
     /// the seed source and the attachment cache, and `GpuWork` counts it.
+    /// An error is the prepared budget's refusal of a seed scratch.
     pub(crate) fn begin_pass<'e>(
         &self,
         encoder: &'e mut FrameEncoder,
-        resources: &mut GpuResources,
+        gpu: PassGpu<'_>,
+        label: &str,
         edges: TessellatedEdges,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) -> CountedPass<'e>;
+    ) -> crate::error::Result<CountedPass<'e>>;
 }
 ```
 
-Replay calls it wherever it opens a pass, a pass inside a segment included (the isolation's
-composite, a filtered cached image), with the runs that pass draws until replay closes it, so
+Replay calls it wherever it opens a pass on a content target, a pass inside a segment included
+(the isolation's composite, a filtered cached image), with the runs that pass draws until replay
+closes it, so
 the count belongs to the pass and no plan made earlier can disagree with it. A pass that bypassed
 it would draw at `One` with valid pipelines (§1) and aliased edges, which the readback tables
 show.
@@ -251,11 +260,13 @@ pass resolves into the target's image at its end. A `One` pass attaches the imag
 (or clearing it when it is the target's first pass) and storing it. A `Four` pass that is not
 the first on its target is seeded: the image is copied into a single-sample scratch from the
 texture pool and drawn into the cleared attachment by a full-attachment quad, one copy and one
-draw (`GpuReplay::seed_msaa` does this today for a root that loads, and draws a partial frame's
-background clears in the same pass, ADR-0469 §2).
+draw (`frame/sample_pass.rs`).
 An edge drawn before a break therefore keeps its resolved coverage and loses its samples, so a
 later draw that meets it blends against the average, as at one sample. Every `Four` pass holds a
-draw, so no pass resolves without one (gfx-rs/wgpu#11415).
+draw, so no pass resolves without one (gfx-rs/wgpu#11415): a seeded pass holds the seeding draw,
+and a pass that clears and whose runs drew nothing (each batch's scissor outside the attachment)
+ends with a draw of a degenerate triangle through a pipeline that writes no colour, which
+`CountedPass` issues when it is dropped.
 
 **A partial frame.** A pass of a damage rect at `Four` takes an attachment of the rect's size,
 rounded up to a multiple of 64 px, at the rect's `AttachmentOrigin`, and resolves into a scratch
@@ -287,8 +298,16 @@ with no byte bound of its own:
 - the cache goes with the painter, so a device rebuild starts it empty, and a resize or a format
   change asks for another key and leaves the old entry to age out or be evicted for room.
 
-The seeding and resolve scratches are single-sample pool textures, reserved through
-`reserve_prepared` on each frame that uses them, as every pool scratch is.
+An attachment the ledger's hard limit refuses downgrades its pass to `One` (ADR-0461 §4). The
+seeding and resolve scratches are single-sample pool textures. A pass admits its scratch after
+the cache grants its attachment, and only when the pool holds no idle texture of its size and so
+creates one: its bytes through `MemoryLedger::admit` and its objects through `reserve_prepared`
+(`GpuResources::admit_seed_scratch`), so the passes of a frame that seed from one target share
+one scratch and one admission. A refusal refuses the frame as for every admitted resource: past
+the hard limit or the device's objects is `Error::PreparedResourceLimit` and an overflow
+`PreparedResourceOverflow`; submitted work still holding the budget is `Error::GpuBackpressure`,
+which the next frame retries; a closing device is `GpuUnavailable`. It is not a downgrade: a
+one-sample draw into a retained target keeps its aliased edges after the budget frees.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
@@ -322,21 +341,27 @@ destination, so two paths drawn in one pass that meet at a fractional coordinate
 background seam. Across a break, the later path blends against the resolved average (§3), as at
 one sample.
 
-The segment no longer closes after a tessellated draw whose mode is not `SrcOver`. A segment
-replays its runs in recorded order (`replay/flush/ordered.rs:1-4`), and early-Z, the one replay
-that reorders runs, admits no segment holding a `Tess` run (`replay/flush/early_z.rs:647`), so
-the close orders nothing. A segment that holds a path therefore takes the ordered route: a large
-`SrcOver` fill that went to the tile, between early-Z segments, now joins its segment and takes
-early-Z from it (Consequences).
+A segment closes after a tessellated draw whose mode is not `SrcOver`
+(`add_tessellated_with_key` in `record/batches.rs`), and a `SrcOver` path does not close it. Two
+draws in one mode whose batches merge form one `Tess` run, and a run under an antialiased clip
+that takes the portable isolation (below) is isolated and composited once: two `Clear`s at half
+coverage in one run would read 1/2 where they must read 1/4
+(`coverage_blend_reads_back_as_specified`). The close gives each such draw a run, an isolation
+and a composite of its own. The draw after it opens a later pass, which loads and is seeded at
+four samples (§3). A segment that holds a path takes the ordered route, since early-Z admits no
+segment holding a `Tess` run (`replay/flush/early_z.rs`).
 
 A path under an antialiased clip takes the route a direct shape under that clip takes (ADR-0102,
-ADR-0103), whose clip coverage is per pixel, decided as today by `run_needs_portable`; this record
-moves no route decision. Where the clip's coverage folds into alpha, the path draws in its
-target's pass. Where it cannot (`Plus`, and the `Replacing` and `Masking` modes on a device
-without `DUAL_SOURCE_BLENDING`), the portable isolation draws the path's geometry into its
-premultiplied and coverage pair, a content target whose geometry pass draws at `Four` by §3 and
-resolves into the pair, and its composite writes the target at `One`. The path's edge keeps its
-samples' coverage and the clip's edge keeps the mask's.
+ADR-0103), whose clip coverage is per pixel, decided by `run_needs_portable`; this record moves
+no route decision. Where the clip's coverage folds into alpha, the path draws in its target's
+pass. Where it cannot (`Plus`, and the `Replacing` and `Masking` modes on a device without
+`DUAL_SOURCE_BLENDING`), the portable isolation draws the path's geometry into its premultiplied
+and coverage pair in a pass of its own at `One` (`isolation_pass` in
+`replay/flush/coverage.rs`), and its composite writes the target at `One`. The isolation's
+pipelines write two targets and are built at `One` only (§1), so the path's edge there is the
+one-sample edge and the clip's edge keeps the mask's coverage. A four-sample isolation would add
+a second multisample attachment per isolated run and a second count of those pipelines for the
+three modes a device without dual-source blending routes there.
 
 A path in one of the 15 advanced modes is an `AdvancedShapeOp` whose foreground is a content
 target: its foreground pass draws at `Four` by §3, then the backdrop copy and composite every
@@ -396,7 +421,6 @@ it stays as it is.
   multisample transients the frame graph acquires (`graph/transient.rs`); the four-sample early-Z
   depth attachment; the clear of a view-only target asked to load (`painter.rs:727`), which draws
   at `One` with its load instead.
-- The segment close after a non-`SrcOver` tessellated draw (`record/batches.rs:403`).
 - `effective_stroke_paint`'s mean-scale rule, which §5 replaces.
 
 ### Consequences
@@ -421,6 +445,12 @@ it stays as it is.
 - Bad, because a four-sample pass after a break pays a copy of its target and a seeding draw, and
   an edge drawn before the break loses its samples, so a path that meets it blends against the
   average there.
+- Bad, because a loading pass whose seed scratch the prepared budget cannot hold drops its
+  frame (§3), where option 1 copied nothing and drew it.
+- Bad, because a path in a mode other than `SrcOver` ends its segment (§4), so a path drawn after
+  it opens a seeded pass and pays that copy and draw.
+- Bad, because a path the portable isolation draws (`Plus`, and the `Replacing` and `Masking`
+  modes without dual-source blending, under an antialiased clip) keeps a one-sample edge.
 - Bad, because a segment that gains a path takes the ordered route instead of early-Z, so its
   opaque rectangles lose Hi-Z rejection; the perf scenario counts its draws.
 - Bad, because the worker builds the segment families at two counts, and a window's first frame

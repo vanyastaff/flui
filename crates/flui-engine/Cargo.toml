@@ -214,6 +214,13 @@ name = "scaling_and_complexity"
 path = "tests/scaling_and_complexity.rs"
 required-features = ["testing"]
 
+# The perf scenarios' GPU work, held by `flui_testing::perf::Baselines` in
+# `perf/baseline/` (ADR-0396).
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
+required-features = ["testing"]
+
 [[test]]
 name = "engine_it"
 path = "tests/main.rs"

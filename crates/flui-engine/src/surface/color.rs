@@ -446,22 +446,6 @@ pub(crate) fn select_sdr(caps: &wgpu::SurfaceCapabilities) -> Result<SdrChoice> 
     })
 }
 
-/// Validates that `adapter` supports 4x MSAA and multisample resolve on
-/// `format` (ADR-0454 §2).
-pub(crate) fn validate_content_format_multisampled(
-    adapter: &wgpu::Adapter,
-    format: wgpu::TextureFormat,
-) -> Result<()> {
-    let features = adapter.get_texture_format_features(format);
-    let required = wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
-        | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
-    if features.flags.contains(required) {
-        Ok(())
-    } else {
-        Err(Error::ContentFormatNotMultisampled { format })
-    }
-}
-
 /// Whether `adapter` can render to and blend the working format, which the
 /// retained target also copies from and to.
 pub(crate) fn is_working_format_renderable(adapter: &wgpu::Adapter) -> bool {

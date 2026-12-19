@@ -94,6 +94,10 @@ impl DrawBatcher {
         }
 
         self.prime_tessellator_scale(state);
+        // A tessellated line thinner than a pixel follows the stroke rule
+        // (ADR-0454 §5).
+        let paint_cow = effective_stroke_paint(paint, state);
+        let paint = paint_cow.as_ref();
         if Self::shades_with_gradient_pipeline(paint) {
             let tessellated = self.tessellator.tessellate_line(p1, p2, paint);
             Self::draw_shaded_tessellation(
@@ -1068,15 +1072,15 @@ impl DrawBatcher {
             return;
         }
 
+        // A tessellated stroke thinner than a pixel draws at the hairline's
+        // width with its alpha scaled, or at its true width (ADR-0454 §5).
+        let paint_cow = effective_stroke_paint(paint, state);
+        let paint = paint_cow.as_ref();
+
         if Self::shades_with_gradient_pipeline(paint) {
             self.draw_shaded_path(target, state, path, paint, max_scale);
             return;
         }
-
-        // Sub-pixel strokes widen to 1 device pixel with alpha scaled by
-        // device width on Absorbing/Saturating/Advanced modes (ADR-0454 §5).
-        let paint_cow = effective_stroke_paint(paint, state);
-        let paint = paint_cow.as_ref();
 
         // Dashed strokes cannot use the path cache: the dash pattern affects
         // geometry but is not part of the cache key, so caching would
@@ -1163,8 +1167,8 @@ impl DrawBatcher {
     /// The tessellated outline — fill, stroke or dashed stroke, in local
     /// space — is the coverage; the gradient pipeline evaluates the shader
     /// where it lands, under the current transform, clip and blend mode,
-    /// exactly as it does for a rounded box. The outline is antialiased, like
-    /// the solid tessellated route, by the content target's four samples.
+    /// exactly as it does for a rounded box. The outline draws in a four-sample
+    /// pass, like the solid tessellated route (ADR-0454 §2).
     ///
     /// Undashed outlines share the solid route's path cache: an entry is
     /// local geometry, independent of how it is painted.
@@ -1599,10 +1603,18 @@ fn device_mask_sigma(
         .then_some(sigma)
 }
 
-/// Compute the device-pixel² area of a path's axis-aligned bounding box,
-/// Widen a sub-pixel stroke (`0 < device_width < 1`) to 1 device pixel and
-/// modulate alpha by device width on `Absorbing`/`Saturating`/`Advanced` modes
-/// (ADR-0454 §5). Width-0 hairlines stay 1 device pixel at full alpha.
+/// The paint a tessellated stroke thinner than a pixel draws with
+/// (ADR-0454 §5), after Skia's `DrawTreatAAStrokeAsHairline`.
+///
+/// Its device lengths are `len0 = |M (w, 0)|` and `len1 = |M (0, w)|` for its
+/// width `w` and the linear part `M` of the current transform. In an
+/// `Absorbing`, `Saturating` or `Advanced` mode a stroke with both lengths at
+/// most one pixel is tessellated at the hairline's local width,
+/// `1 / max_scale`, and its alpha is multiplied by `(len0 + len1) / 2`. A
+/// stroke with either length above one pixel, and every stroke in a
+/// `Replacing` or `Masking` mode, keeps its true width: a scaled alpha would
+/// replace the destination with a fainter colour, and the pass's samples give
+/// its coverage. A width-0 hairline is left as it is.
 pub(super) fn effective_stroke_paint<'a>(
     paint: &'a Paint,
     state: &GpuStateStack,
@@ -1612,31 +1624,55 @@ pub(super) fn effective_stroke_paint<'a>(
     {
         return std::borrow::Cow::Borrowed(paint);
     }
-    let m = state.current_transform();
-    let sx = f64::from(m.x_axis.x.hypot(m.x_axis.y));
-    let sy = f64::from(m.y_axis.x.hypot(m.y_axis.y));
-    let mean_scale = sx.midpoint(sy);
-    if !(mean_scale > 0.0 && mean_scale.is_finite()) {
-        return std::borrow::Cow::Borrowed(paint);
-    }
-    let device_width = paint.stroke_width * mean_scale;
-    if !(device_width > 0.0 && device_width < 1.0) {
-        return std::borrow::Cow::Borrowed(paint);
-    }
-    let mut adjusted = paint.clone();
-    adjusted.stroke_width = 1.0 / mean_scale;
     match paint.blend_mode.coverage_class() {
         flui_painting::paint::CoverageClass::Absorbing
         | flui_painting::paint::CoverageClass::Saturating
-        | flui_painting::paint::CoverageClass::Advanced => {
-            adjusted.color = paint
-                .color
-                .with_opacity((f64::from(paint.color.opacity()) * device_width).clamp(0.0, 1.0));
-        }
+        | flui_painting::paint::CoverageClass::Advanced => {}
         flui_painting::paint::CoverageClass::Replacing
-        | flui_painting::paint::CoverageClass::Masking => {}
+        | flui_painting::paint::CoverageClass::Masking => {
+            return std::borrow::Cow::Borrowed(paint);
+        }
+    }
+    let m = state.current_transform();
+    let len0 = paint.stroke_width * f64::from(m.x_axis.x.hypot(m.x_axis.y));
+    let len1 = paint.stroke_width * f64::from(m.y_axis.x.hypot(m.y_axis.y));
+    let max_scale = f64::from(crate::record::tessellator::clamp_tessellation_scale(
+        state.max_scale(),
+    ));
+    if !(len0.is_finite() && len1.is_finite()) || len0 > 1.0 || len1 > 1.0 {
+        return std::borrow::Cow::Borrowed(paint);
+    }
+    let mut adjusted = paint.clone();
+    adjusted.stroke_width = 1.0 / max_scale;
+    let coverage = len0.midpoint(len1);
+    adjusted.color = paint
+        .color
+        .with_opacity((f64::from(paint.color.opacity()) * coverage).clamp(0.0, 1.0));
+    // A gradient's stops are its colour: the gradient pipeline reads no
+    // paint opacity, so the coverage scales each stop's alpha.
+    if let Some(shader) = &mut adjusted.shader {
+        scale_gradient_opacity(shader, coverage);
     }
     std::borrow::Cow::Owned(adjusted)
+}
+
+/// Scales the alpha of each stop of a linear, radial or sweep `shader`, one
+/// in a colour space included, by `coverage`; any other shader is left as it
+/// is.
+fn scale_gradient_opacity(shader: &mut flui_painting::paint::Shader, coverage: f64) {
+    use flui_painting::paint::Shader;
+    match shader {
+        Shader::LinearGradient { colors, .. }
+        | Shader::RadialGradient { colors, .. }
+        | Shader::SweepGradient { colors, .. } => {
+            for color in colors {
+                *color =
+                    color.with_opacity((f64::from(color.opacity()) * coverage).clamp(0.0, 1.0));
+            }
+        }
+        Shader::InColorSpace { shader, .. } => scale_gradient_opacity(shader, coverage),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

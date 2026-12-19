@@ -258,10 +258,10 @@ impl DrawBatcher {
                     state.current_scissor(),
                 );
             } else {
-                // Slow path: any non-SrcOver blend mode, tessellated. The
-                // content target's four samples antialias its edges in every
-                // mode (ADR-0454); an advanced mode is isolated for its
-                // dst-read (`DrawItem::AdvancedShape`).
+                // Slow path: any non-SrcOver blend mode, tessellated. Its edges
+                // are smoothed by the four-sample pass it draws in (ADR-0454 §2);
+                // an advanced mode is isolated for its dst-read
+                // (`DrawItem::AdvancedShape`).
                 let [tl, tr, br, bl] = match state.fit_edges(rect) {
                     Ok(fitted) => fitted_corners(&fitted),
                     Err(route) => affine_corners(state, rect, route),
@@ -314,6 +314,10 @@ impl DrawBatcher {
                 Err(route) => route,
             };
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint, route);
                 Self::draw_shaded_tessellation(
@@ -397,8 +401,8 @@ impl DrawBatcher {
             // The instanced fast path renders with a hardcoded SrcOver pipeline.
             // A non-SrcOver blend mode must route through the tessellated path.
             if paint.blend_mode != BlendMode::SrcOver {
-                // A non-SrcOver rrect is tessellated; the content target's
-                // four samples antialias its edges (ADR-0454).
+                // Non-SrcOver rrect: tessellated, its edges smoothed by the
+                // four-sample pass it draws in (ADR-0454 §2).
                 let mode = paint.blend_mode;
                 let fill_paint = Paint::fill(color).with_blend_mode(mode);
                 self.prime_tessellator_scale(state);
@@ -470,6 +474,10 @@ impl DrawBatcher {
             }
             // Any other stroke of a rounded rect tessellates.
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
                 Self::draw_shaded_tessellation(
@@ -713,8 +721,7 @@ impl DrawBatcher {
             let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline;
-            // non-SrcOver blend modes route through tessellation, antialiased by
-            // the content target's four samples (ADR-0454).
+            // non-SrcOver blend modes route through tessellation.
             if paint.blend_mode == BlendMode::SrcOver {
                 if let Some(mask_filter) = paint.mask_filter {
                     let r = f64::from(radius);
@@ -874,6 +881,10 @@ impl DrawBatcher {
             }
         } else {
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_circle(center, radius, paint);
                 Self::draw_shaded_tessellation(
@@ -912,8 +923,8 @@ impl DrawBatcher {
     /// so the AA band at the thin tips is slightly wider than 1px — same limitation
     /// as `rect_instanced`; acceptable for UI shapes.)
     ///
-    /// Stroked ovals and non-SrcOver fills stay tessellated, antialiased by the
-    /// content target's four samples (ADR-0454).
+    /// Stroked ovals and non-SrcOver fills are tessellated and draw in a
+    /// four-sample pass (ADR-0454 §2).
     /// A gradient paints the tessellated fill or stroke.
     ///
     /// Instanced ovals keep their recorded position in the ordered run stream.
@@ -951,6 +962,10 @@ impl DrawBatcher {
         // tessellated fill or stroke, whatever the blend mode.
         if Self::shades_with_gradient_pipeline(paint) {
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             let tessellated =
                 self.tessellator
                     .tessellate_ellipse(center, Point::new(rx, ry), paint);
@@ -1041,8 +1056,8 @@ impl DrawBatcher {
                 state.current_scissor(),
             );
         } else if paint.style == PaintStyle::Fill {
-            // Non-SrcOver fill: tessellated, antialiased by the content
-            // target's four samples (ADR-0454).
+            // Non-SrcOver fill: tessellated, its edges smoothed by the four-sample
+            // pass it draws in (ADR-0454 §2).
             let mode = paint.blend_mode;
             let fill_paint = Paint::fill(color).with_blend_mode(mode);
             let radii = Point::new(rx, ry);
@@ -1062,6 +1077,10 @@ impl DrawBatcher {
         } else {
             let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             if let Ok((vertices, indices)) =
                 self.tessellator.tessellate_ellipse(center, radii, paint)
             {
@@ -1175,9 +1194,9 @@ impl DrawBatcher {
     /// which negates the sector direction in the shader (the angular half-planes
     /// flip). Reflected arcs fall back to tessellation.
     ///
-    /// Stroked arcs and non-SrcOver fills stay tessellated, antialiased by the
-    /// content target's four samples (ADR-0454). A gradient paints the
-    /// tessellated fill or stroke.
+    /// Stroked arcs and non-SrcOver fills are tessellated and draw in a
+    /// four-sample pass (ADR-0454 §2). A gradient paints the tessellated fill or
+    /// stroke.
     #[expect(
         clippy::too_many_arguments,
         reason = "the batcher, its record target and its state are disjoint FramePainter borrows; \
@@ -1223,6 +1242,10 @@ impl DrawBatcher {
                 return;
             }
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             let tessellated =
                 self.tessellator
                     .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint);
@@ -1247,8 +1270,8 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
-            // Instanced affine SDF path conditions (else → tessellate, correct
-            // shape, antialiased by the content target's four samples):
+            // Instanced affine SDF path conditions (else → tessellate, its edges
+            // smoothed by the four-sample pass it draws in):
             // - SrcOver only — the instanced pipeline is hardcoded SrcOver; other
             //   blend modes route through the tessellated Porter-Duff path.
             // - `use_center` only — the SDF shader carves a PIE SECTOR through the
@@ -1324,8 +1347,9 @@ impl DrawBatcher {
                 // Slow path: non-pie (use_center=false segment), reflection, or
                 // non-SrcOver blend — tessellate in local space and bake the full
                 // transform into vertex positions.
-                // The content target's four samples antialias its edges
-                // (ADR-0454).
+                //
+                // The tessellated geometry draws in a four-sample pass, which
+                // smooths its edges in every blend mode (ADR-0454 §2).
                 if !rect.width().is_finite() || !rect.height().is_finite() {
                     target.segment.budget.record_error(
                         crate::record::command_ir::RecordError::Geometry(
@@ -1378,6 +1402,10 @@ impl DrawBatcher {
                 return;
             }
             self.prime_tessellator_scale(state);
+            // A tessellated stroke thinner than a pixel follows the stroke rule
+            // (ADR-0454 §5); a fill passes through it unchanged.
+            let paint_cow = super::paths::effective_stroke_paint(paint, state);
+            let paint = paint_cow.as_ref();
             match self
                 .tessellator
                 .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint)

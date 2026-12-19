@@ -157,11 +157,7 @@ impl PortableCoveragePipeline {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: crate::pipelines::variants::Samples::Four.count(),
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
+            multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
@@ -369,11 +365,11 @@ impl PreparedCoverage {
                     },
                 ],
             });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Portable Coverage Composite"),
-                color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
-                ..Default::default()
-            });
+            let mut pass = target.begin_single_sample_pass(
+                encoder,
+                "Portable Coverage Composite",
+                wgpu::LoadOp::Load,
+            );
             pass.set_pipeline(&pipeline.pipeline);
             pass.set_bind_group(0, &binding, &[]);
             pass.set_scissor(scissor);
@@ -425,7 +421,7 @@ mod tests {
         let mut refused = 0;
         for mode in advanced {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-            let target = RenderTarget::sampleable(&view, &view, &texture);
+            let target = RenderTarget::sampleable(&view, &texture);
             let prepared =
                 PreparedCoverage::prepare(&device, &mut resources, target, region, &mut encoder)
                     .expect("a single-sample COPY_SRC target prepares");

@@ -191,6 +191,19 @@ pub(crate) fn try_test_device_with_limits(
 pub(crate) fn try_timestamp_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_device_with_features(label, wgpu::Features::TIMESTAMP_QUERY)
+}
+
+/// A device with `features`; `None` without an adapter (as
+/// [`try_test_device_and_queue`]). An adapter that offers not all of them is
+/// skipped with the reason printed, `FLUI_REQUIRE_GPU` or not: a feature is
+/// optional on every backend, so its absence is a capability the host lacks,
+/// not an unavailable GPU.
+#[cfg(feature = "testing")]
+pub(crate) fn try_device_with_features(
+    label: &str,
+    features: wgpu::Features,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let adapter = match request_test_adapter() {
         Ok(adapter) => adapter,
         Err(error) => {
@@ -198,26 +211,23 @@ pub(crate) fn try_timestamp_device_and_queue(
             return None;
         }
     };
-    if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+    if !adapter.features().contains(features) {
         let info = adapter.get_info();
-        let reason = format!(
-            "{label}: the adapter {:?} offers no TIMESTAMP_QUERY",
+        // `TIMESTAMP_QUERY` is never listed by an OpenGL ES context or a
+        // virtual adapter such as the macOS runner's "Apple Paravirtual
+        // device".
+        eprintln!(
+            "skipping {label}: the adapter {:?} offers not all of {features:?}",
             info.name
         );
-        // `TIMESTAMP_QUERY` is optional on every backend: an OpenGL ES
-        // context never lists it, and neither does a virtual adapter such
-        // as the macOS runner's "Apple Paravirtual device". A GPU that works
-        // but lacks it is a capability the host lacks, not an unavailable
-        // GPU, so `FLUI_REQUIRE_GPU` does not turn it into a failure.
-        eprintln!("skipping {reason}");
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
-        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        required_features: features,
         ..Default::default()
     }))
-    .expect("an adapter that offers TIMESTAMP_QUERY gives a device with it");
+    .expect("an adapter that offers the features gives a device with them");
     Some((Arc::new(device), Arc::new(queue)))
 }
 
@@ -507,6 +517,68 @@ impl tracing::Subscriber for PanickingSubscriber {
 
     fn event(&self, _event: &tracing::Event<'_>) {
         panic!("the subscriber fails on purpose");
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// What [`PanicAtEvent`] panics with, so a test can tell its payload from
+/// another panic's.
+#[cfg(feature = "testing")]
+pub(crate) const INJECTED_AT_EVENT: &str = "injected panic at a tracing event";
+
+/// A `tracing` subscriber that panics once, at the first event whose message
+/// holds `marker`, so a test unwinds the engine at a chosen point of its
+/// work: a subscriber is code the engine does not own.
+#[cfg(feature = "testing")]
+pub(crate) struct PanicAtEvent {
+    marker: &'static str,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "testing")]
+impl PanicAtEvent {
+    /// Panics at the first event whose message holds `marker`.
+    pub(crate) fn new(marker: &'static str) -> Self {
+        Self {
+            marker,
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl tracing::Subscriber for PanicAtEvent {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        if message.0.contains(self.marker)
+            && self.armed.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            std::panic::panic_any(INJECTED_AT_EVENT);
+        }
     }
 
     fn enter(&self, _span: &tracing::span::Id) {}

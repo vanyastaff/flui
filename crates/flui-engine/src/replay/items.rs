@@ -50,19 +50,11 @@ impl GpuReplay {
         let tail = tail.filter(|segment| !segment.is_empty());
         if matches!(run.first_load, wgpu::LoadOp::Clear(_)) && !first_pass_is_a_segment(items, tail)
         {
-            let clear_target = if items.is_empty() && tail.is_none() {
-                run.target
-            } else {
-                run.target.with_ops(wgpu::StoreOp::Store, true)
-            };
-            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Item Run Clear Pass"),
-                color_attachments: &[Some(clear_target.color_attachment(run.first_load))],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let _clear = run.target.begin_single_sample_pass(
+                ctx.encoder,
+                "FLUI Item Run Clear Pass",
+                run.first_load,
+            );
             run.first_load = wgpu::LoadOp::Load;
         }
         for (index, item) in items.drain(..).enumerate() {

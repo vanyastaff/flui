@@ -159,6 +159,15 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     path.close();
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();
+    // The Y'CbCr texture alone in its pass draws at one sample; the path
+    // shadow's item closes the segment after it.
+    canvas.draw_texture(
+        NV12_STREAM,
+        Rect::from_xywh(80.0, 64.0, 8.0, 8.0),
+        None,
+        FilterQuality::Low,
+        1.0,
+    );
     // A path no analytic shadow fits takes the path shadow's mask and blur.
     canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in PORTER_DUFF_MODES {
@@ -258,7 +267,7 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         Some(&additive),
     );
     canvas.draw_image_filtered(
-        image,
+        image.clone(),
         Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
         ColorFilter::Mode {
             color: Color::BLUE,
@@ -280,6 +289,21 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         Rect::from_xywh(64.0, 64.0, 16.0, 16.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
     );
+    // Each kind again beside a path, so its pass draws at four samples
+    // (ADR-0454 §1): the four-sample twins of every mode's shape, composite
+    // and gradients, and of the Y'CbCr texture.
+    let edge = Paint::fill(Color::BLUE);
+    for mode in PORTER_DUFF_MODES {
+        let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
+        let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
+        canvas.draw_path(&path, &edge);
+        for gradient in gradients() {
+            canvas.draw_rect(at, &fill.clone().with_shader(gradient));
+        }
+        canvas.draw_image(image.clone(), at, Some(&fill));
+        canvas.draw_rect(at, &fill);
+    }
+    canvas.draw_path(&path, &edge);
     canvas.draw_texture(
         NV12_STREAM,
         Rect::from_xywh(80.0, 64.0, 8.0, 8.0),
@@ -347,12 +371,17 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
 const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 121;
+const DEFERRED_PIPELINES: u32 = 202;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
-/// source: the 21 gradient pipelines of the seven replacing and masking
-/// modes are not built there, since those draws are isolated.
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES - 21;
+/// source: the 42 gradient pipelines of the seven replacing and masking
+/// modes, at one and four samples, are not built there, since those draws
+/// are isolated.
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES - 42;
+/// The shapes of the 13 modes other than `SrcOver` at one sample: a
+/// tessellated shape draws at four samples, so a frame asks for these only
+/// in a pass downgraded to one (ADR-0454 §3), which these frames never are.
+const DOWNGRADED_SHAPES: u32 = 13;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -360,8 +389,9 @@ const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES - 21;
 /// ahead of it.
 ///
 /// The same frames on a context that warmed only the first set build
-/// exactly the pipelines the worker's list holds, and the program: the
-/// scenes reach every deferred pipeline, and the list holds none a frame
+/// exactly the pipelines the worker's list holds, but for the shapes only a
+/// downgraded pass asks for, and the program: the
+/// scenes reach every other deferred pipeline, and the list holds none a frame
 /// cannot ask for.
 ///
 /// Red-check: order `WarmupScope::FirstFrame` in `warm_every_key` and the
@@ -397,7 +427,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     assert_eq!(cards, SCENE3D_PIPELINES);
     assert_eq!(
         unwarmed + cards,
-        DEFERRED_PIPELINES + 1,
+        DEFERRED_PIPELINES - DOWNGRADED_SHAPES + 1,
         "the unwarmed frames build the worker's whole list, and the program"
     );
 }
@@ -673,7 +703,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     let cards = builds_of(&mut cold, slot, &card_scene());
     assert_eq!(
         unwarmed + cards,
-        ONE_SOURCE_DEFERRED_PIPELINES + 1,
+        ONE_SOURCE_DEFERRED_PIPELINES - DOWNGRADED_SHAPES + 1,
         "the unwarmed frames build the one-source list, and the program"
     );
 }

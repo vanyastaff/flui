@@ -1077,7 +1077,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
 }
 
 /// The second draw hits the same local geometry, but must use its current
-/// colour and translation on the normal and advanced-blend routes.
+/// colour and translation on the normal, non-SrcOver and advanced-blend routes.
 fn cached_paths_reconstruct_colour_and_transform() {
     use flui_foundation::geometry::Offset;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};

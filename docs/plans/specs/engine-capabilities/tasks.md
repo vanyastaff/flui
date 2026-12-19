@@ -30,7 +30,7 @@
 
 | Задача | Требование | ADR | Состояние | Зависит от |
 |---|---|---|---|---|
-| T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) | в работе: плитка SSAA удалена, контур во всех 29 режимах рисуется в проходе цели (`tests/path_coverage_readback.rs`); код строит вариант 1 записи (четыре сэмпла на каждой цели), а решение записи (четыре сэмпла на проходе с тесселированной геометрией, сэмплы не переживают проход) не построено, запись «ADR-0454, four samples per pass» в `docs/gaps.md` | нет |
+| T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) | код сделан и слит с main в PR #4097: проход с тесселированной геометрией рисуется при четырёх сэмплах через `RenderTarget::begin_pass` на вложении `SampleAttachments`, держателе книги памяти T13, с засевом при загрузке и понижением до одного сэмпла (`every_run_kind_draws_in_a_four_sample_pass`, `a_cached_chunk_draws_its_paths_at_four_samples`, `sample_attachments_are_shared_aged_and_bounded`, `tests/perf.rs`), эталоны на lavapipe обновлены; вложение по прямоугольнику частичного кадра (§3) строит T28, остаток Confirmation в записи «ADR-0454, four samples per pass» в `docs/gaps.md`, прогоны на устройствах в строке паритета `a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples` | нет |
 | T2. Сборка конвейеров вне кадра | EC2 | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md), частично заменяет ADR-0420 | запись предложена, код не начат | T1 |
 | T3. Эллиптические углы | EC3 | ADR-0427 | сделана: сплошная заливка (`EllipticalRectInstance`), градиенты, `ImageShader`, `FragmentProgram`, SDF-слот отсечения `clip_rrect` (`RRECT_ELLIPTICAL`, `clip_masks == 0`), обводка и `draw_drrect` проверены в `elliptical_corners.rs`; строка приближения удалена из `docs/gaps.md` | нет |
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
@@ -110,7 +110,7 @@
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: ADR-0466 предложен; T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
 | 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
-| 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
+| 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код сделан и слит с main в PR #4097, эталоны обновлены; ждёт замера `path_scene` | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
 | 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T41 сделана на ветке `engine/texture-cache-generations`; T30 не начата | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
@@ -199,12 +199,12 @@
 | 5 | Геометрия | IMPROVE | попадание в кэш тесселяции пересобирает 32-байтовые вершины и применяет CTM на CPU на каждом кадре (`record/batches/paths.rs:1112`, `batches.rs:420`); подтверждено направлением 13, а также: пунктир без кэша и сплошной сверх предела молча, абсолютная корзина масштаба в ключе кэша, `f32` за пределом до lyon | T27, T38 |
 | 6 | Тесселяция | IMPROVE | пунктир плоский с допуском 0,5 px против 0,1 px у штриха (`tessellator.rs:85,90`), сверх 4096 кусков молча рисуется сплошным; подтверждено направлением 14, а также: readback-тесты T7 не подключены, `Polygon` замыкал ломаную и рисовал отрезки без соединений, точка ширины 0 не рисовалась, повреждение не доходило до кончика митры при пределе выше 4, вершины за `f32` уходили на GPU, шип внутреннего соединения lyon 1.0.22, двойное смешивание полупрозрачного штриха на самопересечении | T27, T45 |
 | 7 | SDF | KEEP | каждый прямоугольник считает и скругление, и суперэллипс ради однородного потока; цена не измерена | нет |
-| 8 | Сглаживание | IMPROVE | четыре сэмпла на каждой цели, решение ADR-0454 по проходам не построено | T1 |
+| 8 | Сглаживание | IMPROVE | четыре сэмпла на проход с контуром построены (`frame/sample_pass.rs`); не построено вложение размером с прямоугольник частичного кадра | T1 |
 | 9 | Краска в состояние конвейера | IMPROVE | см. 10 | T26 |
 | 10 | Шейдеры | IMPROVE | математика режимов смешивания в `color_filter.wgsl` и `advanced_blend.wgsl` с двумя разными нумерациями режимов, плюс `blend_state_for`; комментарии называют удалённый маршрут SSAA и несуществующие модули | T26, T23 |
 | 11 | Фильтры изображения | IMPROVE | у гауссова прохода нет предела числа отсчётов; морфология режет радиус до 512 в шейдере (`morphology.wgsl:133`), а план повреждения считает по полному | T29 |
 | 12 | Текстуры | IMPROVE | `Image::from_ktx2` декодирует уровень 0 в RGBA8 на CPU сразу, сбой декода даёт прозрачное изображение; кэш изображений вытесняет самые большие, а не самые старые, и не считает страницы атласа и копию на CPU | T30, T13 |
-| 13 | Ресурсы GPU | REDESIGN | вложение четырёх сэмплов при 3840×2160 RGBA8 (132,7 МБ) больше лимита простоя пула 64 MiB и создаётся заново на каждом кадре (подтверждено: `texture_pool.rs:13,36,166`) | T1, T13 |
+| 13 | Ресурсы GPU | REDESIGN | вложения четырёх сэмплов держит кэш `SampleAttachments`, держатель книги памяти (T1 на T13) | T1, T13 |
 | 14 | Кэш конвейеров | IMPROVE | число сэмплов прохода удвоит пространство ключей: T1 и T2 планируют вместе | T1, T2 |
 | 15 | Память | REDESIGN | у каждого кэша свой бюджет; `reclaim(Critical)` не трогает две полноразмерные удержанные цели окна (подтверждено: `gpu_context.rs:964`); у памяти нет одного владельца | T13 |
 | 16 | Расписание кадров | KEEP | сдерживание паники и расчёт исхода сделаны хорошо; `RasterExecutor::service` около 320 строк | T31 |
@@ -228,14 +228,20 @@
 
 ### T1. Сглаживание контуров
 
+- **Статус:** код сделан и слит с main в PR #4097; эталоны lavapipe обновлены по прогону CI.
+  Очистки фона частичного кадра рисуются отдельным проходом одного сэмпла до первого элемента,
+  а не в проходе засева ADR-0469 §2: расхождение записано в `docs/gaps.md`. Прогоны на
+  устройствах (тайловые GPU, `path_scene` на Direct3D 12, браузер) в строке паритета
+  `a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples`.
 - **Что:** код ADR-0454 поверх построенного варианта 1: четыре сэмпла только на проходе, чьи
   прогоны держат тесселированную геометрию, через `RenderTarget::begin_pass`; сэмплы не
   переживают проход (`Clear`, `Discard`, разрешение в конце прохода, засев следующего прохода из
   изображения); вложения в кэше `SampleAttachments` с `TRANSIENT_ATTACHMENT`, держатель книги
   памяти ADR-0461 без своего предела;
   `PipelineKey` без числа сэмплов и пары `One`/`Four` в списках воркера; понижение прохода до
-  одного сэмпла; глубина early-Z снова одного сэмпла; тонкие штрихи по §5; снятие закрытия
-  сегмента после не-`SrcOver` контура; закрывает запись «ADR-0454, four samples per pass» в
+  одного сэмпла; глубина early-Z снова одного сэмпла; тонкие штрихи по §5; закрытие сегмента
+  после не-`SrcOver` контура остаётся, а переносимая изоляция рисуется при одном сэмпле (§4);
+  закрывает запись «ADR-0454, four samples per pass» в
   `docs/gaps.md`.
 - **Проверка:** Confirmation записи: perf-цель `crates/flui-engine/tests/perf.rs` с кадром без
   контуров на счётах `3fbc92e64b`; замер `path_scene` на `3fbc92e64b`, `045982d477` и голове PR;
@@ -253,9 +259,10 @@
   `pipelines/unit_quad.rs:163`): T2 считает двойников `One` в своём списке.
 - **Ловушка из T13:** кэш `SampleAttachments` заряжает каждое вложение в книгу памяти
   (`MemoryLedger::charge`, класс `Transient` в простое и `Pinned`, пока проход держит его) и
-  отвечает `MemoryHolder`, иначе 192 MiB вложений лежат вне бюджета и вне `Critical`; новый
-  `MemoryHolderKind` для него
-  → `sample_attachments_are_shared_aged_and_bounded` проверяет заряд и уход по `Moderate`.
+  отвечает `MemoryHolder`, иначе вложения лежат вне бюджета и вне `Critical`; новый
+  `MemoryHolderKind::MultisampleAttachments` для него
+  → `sample_attachments_are_shared_aged_and_bounded` проверяет заряд, уход по возрасту, по
+  порядку книги и по классу `Transient`, а также отказ жёсткого предела.
 
 ### T2. Сборка конвейеров вне кадра
 

@@ -774,7 +774,7 @@ fn render(case: &Case, placement: Placement, gpu: &Gpu) -> (Vec<u8>, (usize, usi
     let mut encoder = crate::frame::encoder::FrameEncoder::new(device, Some("elliptical stroke"));
     painter
         .render(
-            crate::frame::FrameDestination::sampleable(&view, &texture),
+            crate::frame::RenderTarget::sampleable(&view, &texture),
             &mut encoder,
         )
         .expect("the painter renders");

@@ -6,14 +6,19 @@
 //! takes the clear colour, alpha included, whatever the retained image held
 //! there. A fill under `SrcOver` would leave the retained pixels under a
 //! transparent background, and `BlendMode::Src` takes the coverage path that
-//! needs dual-source blending. The clears are drawn in the pass that seeds
-//! the 4x target from the retained image (`GpuReplay::seed_msaa`), so a
-//! partial frame opens no pass for them.
+//! needs dual-source blending. The clears are drawn into the frame's image in
+//! a one-sample pass of their own, before any item
+//! (`GpuReplay::draw_background_clears`): a pass of the frame keeps no samples
+//! past its end (ADR-0454 §3), so there is no seeded four-sample target for
+//! them to ride, and a pass that reads the destination inside a cleared rect
+//! reads the background.
+
+use std::sync::Arc;
 
 use crate::{
-    frame::encoder::CountedPass,
+    frame::{RenderTarget, encoder::CountedPass, encoder::FrameEncoder},
     pipelines::{set::PipelineSet, variants::Samples},
-    pixel_space::TexelRect,
+    pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::BackgroundClearOp,
     replay::GpuReplay,
     resources::GpuResources,
@@ -28,7 +33,7 @@ pub(crate) struct BackgroundClearPipeline {
 
 impl BackgroundClearPipeline {
     /// Builds the pipeline that writes into a content target of `format`, at
-    /// the content targets' four samples.
+    /// one sample.
     pub(crate) fn new(
         gpu: crate::pipelines::PipelineDevice<'_>,
         format: wgpu::TextureFormat,
@@ -81,7 +86,7 @@ impl BackgroundClearPipeline {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: Samples::Four.count(),
+                count: Samples::One.count(),
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
@@ -92,10 +97,10 @@ impl BackgroundClearPipeline {
     }
 }
 
-/// A frame's clears, ready to draw in the pass that opens its 4x target: the
-/// pipeline and, per clear, its scissor in attachment texels and the bind
-/// group of its colour. Prepared before the pass opens, since a colour's
-/// uniform is allocated outside any pass.
+/// A frame's clears, ready to draw in their pass: the pipeline and, per
+/// clear, its scissor in attachment texels and the bind group of its colour.
+/// Prepared before the pass opens, since a colour's uniform is allocated
+/// outside any pass.
 pub(crate) struct PreparedClears {
     pipeline: Option<wgpu::RenderPipeline>,
     draws: Vec<(TexelRect, wgpu::BindGroup)>,
@@ -124,6 +129,34 @@ impl PreparedClears {
 }
 
 impl GpuReplay {
+    /// Draws `clears` into `target`'s image, of `size`, in a one-sample pass
+    /// of their own that loads it: the first pass of a partial frame, before
+    /// any item. Opens no pass when every clear misses the image.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's state that the painter holds apart"
+    )]
+    pub(crate) fn draw_background_clears(
+        &mut self,
+        device: &Arc<wgpu::Device>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        size: (u32, u32),
+        encoder: &mut FrameEncoder,
+        target: RenderTarget<'_>,
+        clears: &[BackgroundClearOp],
+    ) {
+        let origin = std::mem::replace(&mut self.attachment_origin, AttachmentOrigin::ROOT);
+        let prepared = self.prepare_background_clears(device, pipelines, resources, size, clears);
+        self.attachment_origin = origin;
+        if prepared.pipeline.is_none() {
+            return;
+        }
+        let mut pass =
+            target.begin_single_sample_pass(encoder, "FLUI Background Clear", wgpu::LoadOp::Load);
+        prepared.draw(&mut pass);
+    }
+
     /// Prepares `clears` for an attachment of `size` at the replay's
     /// attachment origin: a clear whose scissor misses the attachment is
     /// dropped, and the pipeline is taken from `pipelines` only when one is

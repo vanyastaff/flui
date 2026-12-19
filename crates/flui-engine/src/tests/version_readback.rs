@@ -1578,7 +1578,7 @@ fn a_frame_counts_the_chunks_it_records() {
 /// A frame tallies what its encoding asks of the GPU (`GpuWork`). Four
 /// boxes of one colour are one instanced run: one pipeline, the viewport's
 /// and the run's bind groups, one draw. A direct frame folds its clear into
-/// that content pass; a retained full frame also blits the target to the
+/// that content pass; a retained full frame also creates the target and blits it to the
 /// surface; a partial frame over one box clears inside the box within its one
 /// pass, and copies twice, seeding the target from the committed image and
 /// blitting it to the surface; a skipped frame asks nothing.
@@ -1612,8 +1612,8 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
     assert_eq!(
         capture.counters().gpu,
-        one_run.texture_copies(1),
-        "a retained full frame blits its target"
+        one_run.texture_copies(1).texture_creations(1),
+        "a retained full frame creates its target and blits it"
     );
 
     let damage = row.recolor(1, Color::BLUE);
@@ -1630,12 +1630,13 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         capture.counters().gpu,
         GpuWork::default()
             .render_passes(2)
-            .pipeline_binds(3)
-            .bind_group_binds(5)
-            .draws(3)
-            .texture_copies(3),
-        "a partial frame seeds the 4x MSAA attachment and clears its damage to the background in \
-         one pass, draws one pass, and blits its target"
+            .pipeline_binds(2)
+            .bind_group_binds(2)
+            .draws(2)
+            .texture_copies(2)
+            .texture_creations(1),
+        "a partial frame creates its second slot, seeds it, clears its damage to the background \
+         in a pass of its own, draws one pass and blits its target"
     );
 
     capture
@@ -2161,6 +2162,7 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
     // Each rect binds the empty group 1 and the circle after it, which finds
     // it bound, binds no group: without that group the frame binds three
     // groups fewer (11), and binding it for each circle too binds three more.
+    // The clip mask is the frame's one texture creation.
     assert_eq!(
         capture.counters().gpu,
         GpuWork::default()
@@ -2168,7 +2170,8 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
             .pipeline_binds(10)
             .bind_group_binds(14)
             .draws(10)
-            .clip_masks(1),
+            .clip_masks(1)
+            .texture_creations(1),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );
 }
@@ -2265,7 +2268,7 @@ fn paint_gradient(canvas: &mut Canvas, rect: Rect<f64>, [from, to]: [Color; 2]) 
     );
 }
 
-/// A small triangle, tessellated and drawn at the content target's four samples.
+/// A small triangle, tessellated.
 fn paint_triangle(canvas: &mut Canvas, at: Offset<f64>) {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::Path;
@@ -2492,6 +2495,41 @@ fn a_cached_chunk_replays_the_command_stream_it_recorded() {
         first.ir.len()
     );
     assert_eq!(pixels_differing(&first.pixels, &second.pixels), 0);
+}
+
+/// A chunk holding a path draws it in a four-sample pass whether the frame
+/// records it or replays it from the recording cache: both frames report the
+/// same `multisample_passes` and draw the same pixels (ADR-0454 §3).
+#[test]
+fn a_cached_chunk_draws_its_paths_at_four_samples() {
+    use flui_layer::FullReason;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let version = mixed_scene();
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    capture.keep_recorded_ir();
+    draw_until_admitted(&mut capture, &version);
+    let recorded = full_frame(&mut capture, &version, FullReason::FirstFrame);
+    let replayed = full_frame(&mut capture, &version, FullReason::FirstFrame);
+    assert_eq!(
+        (
+            recorded.counters.chunks_recorded,
+            replayed.counters.recording_cache_hits
+        ),
+        (MIXED_CHUNKS, MIXED_CHUNKS),
+        "precondition: the first frame records every chunk and the second replays each"
+    );
+    assert!(
+        recorded.counters.gpu.multisample_passes > 0,
+        "the recorded paths draw at four samples"
+    );
+    assert_eq!(
+        replayed.counters.gpu.multisample_passes, recorded.counters.gpu.multisample_passes,
+        "the replayed paths draw at four samples too"
+    );
+    assert_eq!(replayed.counters.gpu.sample_downgrades, 0);
+    assert_eq!(pixels_differing(&recorded.pixels, &replayed.pixels), 0);
 }
 
 /// A boundary the pipeline repaints for one render object keeps the
@@ -3611,8 +3649,11 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         }
         let first = first.expect("every chunk is kept within a few frames");
         // Full from here on: each recording the cell adds pushes one out.
-        // The budget bounds every class, the frame's own targets included.
-        capture.set_memory_budget(first.memory.total());
+        // The budget bounds every class, the frame's own targets included:
+        // the first frames' bytes and the two retained images the frames
+        // from the warm-up on keep, which no order evicts.
+        let retained_images = 2 * u64::from(SIDE) * u64::from(SIDE) * 4;
+        capture.set_memory_budget(first.memory.total() + retained_images);
         capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         capture
             .render_scene(&Scene::from_version(owner.current().clone()))

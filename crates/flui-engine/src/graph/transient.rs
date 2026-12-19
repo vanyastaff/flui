@@ -44,8 +44,8 @@ impl TransientBindings {
             let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
                 continue;
             };
-            let is_poolable_color = (desc.sample_count == 1 || desc.sample_count == 4)
-                && !desc.format.is_depth_stencil_format();
+            let is_poolable_color =
+                desc.sample_count == 1 && !desc.format.is_depth_stencil_format();
             if is_poolable_color {
                 self.slot_descs[interval.physical_slot] = Some(desc);
                 self.virtual_to_physical[interval.texture.0 as usize] =
@@ -55,13 +55,8 @@ impl TransientBindings {
 
         self.physical.reserve(slot_count);
         for &maybe_desc in &self.slot_descs {
-            self.physical.push(maybe_desc.map(|desc| {
-                if desc.sample_count == 4 {
-                    pool.acquire_msaa(desc.width, desc.height, desc.format, false)
-                } else {
-                    pool.acquire(desc.width, desc.height, desc.format)
-                }
-            }));
+            self.physical
+                .push(maybe_desc.map(|desc| pool.acquire(desc.width, desc.height, desc.format)));
         }
     }
 

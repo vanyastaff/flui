@@ -857,22 +857,6 @@ impl WindowSlot {
             self.color,
             self.may_show_material,
         )?;
-        let validate_real_adapter = {
-            #[cfg(all(test, feature = "testing"))]
-            {
-                self.offered.is_none()
-            }
-            #[cfg(not(all(test, feature = "testing")))]
-            {
-                true
-            }
-        };
-        if validate_real_adapter {
-            crate::surface::color::validate_content_format_multisampled(
-                gpu.adapter,
-                color.working_format(),
-            )?;
-        }
         let (config, swap) = configure_falling(
             surface,
             gpu.device,

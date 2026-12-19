@@ -7,8 +7,13 @@
 //! scope, and the frame's warning after the walk) and the `Drop` of the
 //! painter a panic tore.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
+use super::GpuContext;
+use super::tests::context_or_skip;
+use crate::executor::{
+    FrameOutcome, FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotFailure,
+    SlotTarget,
+};
+use crate::tests::support::PanicAtEvent;
 use flui_foundation::{
     FrameEpoch, FrameStamp, LayerFault, PresentationAddress, PresentationId, SurfaceGeneration,
     UiRuntimeId,
@@ -21,72 +26,14 @@ use flui_painting::{
     paint::{FilterQuality, Paint, TextureId},
     styling::Color,
 };
-use tracing::field::{Field, Visit};
-
-use super::GpuContext;
-use super::tests::context_or_skip;
-use crate::executor::{
-    FrameOutcome, FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotFailure,
-    SlotTarget,
-};
 
 /// What the injected panic says, so the slot's record shows whose it is.
-const INJECTED: &str = "injected panic at a tracing event of the layer walk";
+const INJECTED: &str = crate::tests::support::INJECTED_AT_EVENT;
 
 /// The debug event a list's fault raises inside its open scope.
 const AT_FAULT: &str = "a recording scope left out for its own fault";
 /// The warning the frame raises once its walk left anything out.
 const AT_REPORT: &str = "the frame left out";
-
-/// A subscriber that panics once, at the first event whose message holds
-/// `marker`: a subscriber is code the walk does not own.
-struct PanicAtEvent {
-    marker: &'static str,
-    armed: AtomicBool,
-}
-
-impl PanicAtEvent {
-    fn new(marker: &'static str) -> Self {
-        Self {
-            marker,
-            armed: AtomicBool::new(true),
-        }
-    }
-}
-
-impl tracing::Subscriber for PanicAtEvent {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Message(String);
-        impl Visit for Message {
-            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-        let mut message = Message(String::new());
-        event.record(&mut message);
-        if message.0.contains(self.marker) && self.armed.swap(false, Ordering::Relaxed) {
-            std::panic::panic_any(INJECTED);
-        }
-    }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
-}
 
 /// A list that samples a texture nobody registered, beside a red box drawn
 /// in a list of its own.

@@ -26,6 +26,7 @@ pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
+use crate::pipelines::variants::Samples;
 use crate::pixel_space::TexelRect;
 
 fn bump(count: &mut u64) {
@@ -221,11 +222,42 @@ impl FrameEncoder {
         CountedPass {
             pass,
             work: &mut self.work,
+            samples: Samples::One,
+            empty_draw: None,
             resolved,
             narrowed: false,
             #[cfg(test)]
             scissors: &mut self.scissors,
         }
+    }
+
+    /// Begins a render pass at four samples, which `RenderTarget::begin_pass`
+    /// alone opens (ADR-0454 §3): tallied as a render pass and as a
+    /// multisample pass. `empty_draw` is the pipeline of a draw that writes
+    /// no fragment, which the pass issues at its end when it drew nothing
+    /// else, so that it never resolves without a draw (gfx-rs/wgpu#11415).
+    pub(super) fn begin_multisample_pass<'e>(
+        &'e mut self,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+        empty_draw: wgpu::RenderPipeline,
+    ) -> CountedPass<'e> {
+        bump(&mut self.work.multisample_passes);
+        let mut pass = self.begin_render_pass(desc);
+        pass.samples = Samples::Four;
+        pass.empty_draw = Some(empty_draw);
+        pass
+    }
+
+    /// Counts a pass whose tessellated geometry draws at one sample because
+    /// four could not be served (ADR-0454 §3).
+    pub(super) fn count_sample_downgrade(&mut self) {
+        bump(&mut self.work.sample_downgrades);
+    }
+
+    /// Counts `count` textures created for the frame: by the texture pool,
+    /// the multisample attachment cache or the retained target.
+    pub(crate) fn count_texture_creations(&mut self, count: u64) {
+        self.work.texture_creations = self.work.texture_creations.saturating_add(count);
     }
 
     /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied.
@@ -289,6 +321,11 @@ impl FrameEncoder {
 pub(crate) struct CountedPass<'e> {
     pass: wgpu::RenderPass<'e>,
     work: &'e mut GpuWork,
+    /// The count the pass draws at; pipelines set on it have this count.
+    samples: Samples,
+    /// The draw a four-sample pass issues when it ends without one; taken
+    /// by the pass's first draw.
+    empty_draw: Option<wgpu::RenderPipeline>,
     /// Every texel of the multisample attachment the pass resolves; `None`
     /// for a pass that resolves nothing.
     resolved: Option<TexelRect>,
@@ -300,6 +337,10 @@ pub(crate) struct CountedPass<'e> {
 
 impl Drop for CountedPass<'_> {
     fn drop(&mut self) {
+        if let Some(pipeline) = self.empty_draw.take() {
+            self.set_pipeline(&pipeline);
+            self.draw(0..3, 0..1);
+        }
         if let Some(whole) = self.resolved
             && self.narrowed
         {
@@ -309,6 +350,11 @@ impl Drop for CountedPass<'_> {
 }
 
 impl CountedPass<'_> {
+    /// The count `RenderTarget::begin_pass` gave this pass (ADR-0454 §1).
+    pub(crate) const fn samples(&self) -> Samples {
+        self.samples
+    }
+
     pub(crate) fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
         bump(&mut self.work.pipeline_binds);
         self.pass.set_pipeline(pipeline);
@@ -361,6 +407,7 @@ impl CountedPass<'_> {
     }
 
     pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.empty_draw = None;
         bump(&mut self.work.draws);
         self.pass.draw(vertices, instances);
     }
@@ -372,6 +419,7 @@ impl CountedPass<'_> {
         instances: Range<u32>,
     ) {
         bump(&mut self.work.draws);
+        self.empty_draw = None;
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 }

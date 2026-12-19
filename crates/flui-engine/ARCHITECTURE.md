@@ -412,7 +412,7 @@ of the ledger with a target:
 | Trigger | Call | What goes |
 |---------|------|-----------|
 | A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the fragment programs, batch and segment scratch, clip masks, each shown window's spare once, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
-| No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
+| No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, the idle multisample attachments, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class, and each window's spare while a `Critical` notice holds: until a `Moderate` notice, or until `IDLE_EVICTION_DRAWS` draws pass with no new `Critical`. A window drawing under the notice keeps its one new candidate as the spare at the commit, so the notice costs one allocation, not one a frame |
 
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
@@ -812,8 +812,19 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   and paints keep tessellation
   (`rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
-- **4x MSAA content targets** draw every path fill, stroke, dash and hairline in its content
-  pass and resolve into the single-sample image (ADR-0454; `path_coverage_readback.rs`).
+- **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
+  (`frame/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
+  batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
+  of `SampleAttachments` (`resources/sample_attachments.rs`: shared by size and format, a holder
+  of the memory ledger, pinned while the open frame holds an entry and transient after, aged out
+  after `IDLE_EVICTION_DRAWS` draws) that clears, resolves into the target's image and is
+  discarded; a pass that loads is seeded from a copy of the image. A format without four samples
+  and resolve, a view-only target asked to load or an attachment the ledger's hard limit refuses
+  draws the pass at `One` and counts `GpuWork::sample_downgrades`; the ledger's refusal of a
+  seed scratch the pool creates refuses the frame, as for every admitted resource
+  (ADR-0461 §3). Every other pass draws at `One`, and a pipeline is found by its
+  `PipelineKey` and the pass's `Samples` (ADR-0454; `every_run_kind_draws_in_a_four_sample_pass`,
+  `path_coverage_readback.rs`).
 - **Reflected and scaled bounds stay local.** The baked rectangle route needs a positive
   axis-aligned scale; rounded rectangles bake only translation; the affine route rebases the
   origin in `f64` (`reflected_shapes_and_scaled_radii_match_baked`). Lengths use `hypot`
@@ -1185,14 +1196,12 @@ and a glyph run is a primitive family of the segment.
   clears and a window's present blit read it; a render or a test or bench blit with no scene's
   version clears to `ClearColor::default`, white. A partial frame clears each damage rect with
   one triangle over the attachment under the rect's scissor, blending off, so a transparent
-  background needs no dual-source blending, and every such clear is drawn in the pass that
-  seeds the 4x target from the retained image, so a partial frame opens no pass for it: the
-  region's rects are disjoint, so clearing them all before any content equals clearing each as
-  its pass opens. The seed pass resolves into the destination when no item follows, or when the
-  first item does not open a pass that resolves before it reads the destination
-  (`replay::first_pass_resolves_before_a_read`), so a backdrop or a destination-reading blend
-  inside a cleared rect reads the background (`damage::begin_partial`,
-  `replay::background_clear`, `GpuReplay::seed_msaa`; `a_frame_counts_the_gpu_work_it_encodes`,
+  background needs no dual-source blending, and every such clear is drawn into the image in a
+  one-sample pass of its own before any item (`GpuReplay::draw_background_clears`): the region's
+  rects are disjoint, so clearing them all before any content equals clearing each as its pass
+  opens, and no pass keeps its samples past its end (ADR-0454 §3), so a backdrop or a
+  destination-reading blend inside a cleared rect reads the background (`damage::begin_partial`,
+  `replay::background_clear`; `a_frame_counts_the_gpu_work_it_encodes`,
   `transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
   `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`,
   `a_destination_reading_first_draw_sees_the_damage_cleared`,

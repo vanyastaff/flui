@@ -1,15 +1,15 @@
 //! GPU readback and frame-work confirmation tests for 4x MSAA on 2D content
 //! targets (ADR-0454, T1).
 
-use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{BlendMode, DashPattern, Paint, Path, PathFillType},
+    paint::{BlendMode, DashPattern, Paint, Path, PathFillType, Shader, TileMode},
     styling::Color,
 };
 
-use crate::{HeadlessRenderer, resources::texture_pool::TextureDesc};
+use crate::HeadlessRenderer;
 
 fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let off = ((y * width + x) * 4) as usize;
@@ -163,6 +163,240 @@ fn path_edges_match_the_coverage_oracle() {
     );
 }
 
+/// A stroke drawn by `draw` over a 64 px square of `backdrop`, read back as
+/// the change of `channel` at each pixel, in units of full coverage.
+fn stroke_change(
+    renderer: &HeadlessRenderer,
+    backdrop: Color,
+    channel: usize,
+    draw: impl FnOnce(&mut Canvas),
+) -> Vec<f64> {
+    let rgba = render_canvas(renderer, (64, 64), |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(backdrop),
+        );
+        draw(canvas);
+    });
+    let base = pixel(
+        &render_canvas(renderer, (64, 64), |canvas| {
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                &Paint::fill(backdrop),
+            );
+        }),
+        64,
+        0,
+        0,
+    )[channel];
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|texel| f64::from(texel[channel].abs_diff(base)) / 255.0)
+        .collect()
+}
+
+fn column_sum(change: &[f64], x: usize, rows: std::ops::Range<usize>) -> f64 {
+    rows.map(|y| change[y * 64 + x]).sum()
+}
+
+fn row_sum(change: &[f64], y: usize, columns: std::ops::Range<usize>) -> f64 {
+    columns.map(|x| change[y * 64 + x]).sum()
+}
+
+/// A straight path from `from`, `length` px long at `degrees` below the x axis.
+fn segment(from: Point<f64>, degrees: f64, length: f64) -> Path {
+    let angle = degrees.to_radians();
+    let mut path = Path::new();
+    path.move_to(from);
+    path.line_to(Point::new(
+        from.x + length * angle.cos(),
+        from.y + length * angle.sin(),
+    ));
+    path
+}
+/// A draw of one stroked shape onto a canvas.
+type ShapeDraw<'a> = Box<dyn Fn(&mut Canvas) + 'a>;
+
+/// A tessellated stroke thinner than a pixel (ADR-0454 §5). In `SrcOver`,
+/// `Plus` and `Multiply` it sums to its device width across its length at
+/// 0°, 17° and 45°; in `Src` and `DstIn` it keeps its true width; under a
+/// (1, 3) scale a stroke with a device length above a pixel keeps its true
+/// width and a thinner one draws at the hairline's width with its alpha scaled
+/// by the mean of its lengths; and the stroked shapes that tessellate follow
+/// the same rule as a path.
+#[test]
+fn thin_strokes_follow_the_stroke_rule() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // Each mode with a backdrop and an ink whose full coverage moves the red
+    // channel from 0 to 1.
+    let absorbing = [
+        (BlendMode::SrcOver, Color::BLACK, Color::WHITE),
+        (BlendMode::Plus, Color::BLACK, Color::WHITE),
+        (BlendMode::Multiply, Color::WHITE, Color::BLACK),
+    ];
+    let length = 40.0;
+    for (mode, backdrop, ink) in absorbing {
+        for width in [0.25_f64, 0.5] {
+            for degrees in [0.0_f64, 17.0, 45.0] {
+                let change = stroke_change(&renderer, backdrop, 0, |canvas| {
+                    canvas.draw_path(
+                        &segment(Point::new(12.0, 12.3), degrees, length),
+                        &Paint::stroke(ink, width).with_blend_mode(mode),
+                    );
+                });
+                let mean = change.iter().sum::<f64>() / length;
+                assert!(
+                    (mean - width).abs() <= 1.0 / 8.0,
+                    "{mode:?} {width} px at {degrees}°: summed alpha per pixel of length {mean:.3}"
+                );
+            }
+        }
+    }
+
+    // A replacing or masking stroke keeps its true width: an alpha scaled
+    // over a pixel-wide stroke would replace or clear the whole pixel.
+    let replacing = [
+        (BlendMode::Src, Color::BLACK, 0),
+        (BlendMode::DstIn, Color::TRANSPARENT, 3),
+    ];
+    for (mode, ink, channel) in replacing {
+        let change = stroke_change(&renderer, Color::WHITE, channel, |canvas| {
+            canvas.draw_path(
+                &segment(Point::new(12.0, 12.3), 17.0, length),
+                &Paint::stroke(ink, 0.25).with_blend_mode(mode),
+            );
+        });
+        let mean = change.iter().sum::<f64>() / length;
+        assert!(
+            (mean - 0.25).abs() <= 0.25 / 4.0,
+            "{mode:?} 0.25 px at 17°: covered width per pixel of length {mean:.3}"
+        );
+    }
+
+    // Under a (1, 3) scale a horizontal stroke's device width is three times
+    // a vertical one's. 0.5 px has lengths 0.5 and 1.5, so it is not thin;
+    // 0.25 px has lengths 0.25 and 0.75, so it draws at a local width of 1/3
+    // with alpha 1/2: 1/2 across a horizontal stroke, 1/6 across a vertical one.
+    for (width, across_horizontal, across_vertical) in [(0.5, 1.5, 0.5), (0.25, 0.5, 1.0 / 6.0)] {
+        let paint = Paint::stroke(Color::BLACK, width).with_blend_mode(BlendMode::Multiply);
+        let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
+            canvas.scale(1.0, 3.0);
+            canvas.draw_path(&segment(Point::new(8.0, 10.0), 0.0, 48.0), &paint);
+        });
+        let horizontal = column_sum(&change, 32, 20..40);
+        assert!(
+            (horizontal - across_horizontal).abs() <= 1.0 / 8.0,
+            "{width} px under (1, 3), horizontal: {horizontal:.3}, not {across_horizontal}"
+        );
+        let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
+            canvas.scale(1.0, 3.0);
+            canvas.draw_path(&segment(Point::new(32.0, 2.0), 90.0, 18.0), &paint);
+        });
+        let vertical = row_sum(&change, 32, 24..40);
+        assert!(
+            (vertical - across_vertical).abs() <= 1.0 / 8.0,
+            "{width} px under (1, 3), vertical: {vertical:.3}, not {across_vertical}"
+        );
+    }
+
+    // A line and each stroked shape that tessellates, thin under the (1, 3)
+    // scale, each with its top at device row 30, where it runs horizontally:
+    // 1/2 across it, where its true width would give 3/4.
+    let paint = Paint::stroke(Color::BLACK, 0.25).with_blend_mode(BlendMode::Multiply);
+    let radius = 200.0;
+    let bounds = Rect::from_xywh(32.0 - radius, 10.0, 2.0 * radius, 2.0 * radius);
+    let mut dashed = paint.clone();
+    dashed.dash_pattern = Some(DashPattern::new(vec![1000.0, 1.0], 0.0));
+    // A shader over the stroke takes the gradient branch of an oval and an
+    // arc; black at both stops keeps its change that of the solid stroke.
+    let shaded = paint.clone().with_shader(Shader::linear_gradient(
+        Offset::new(0.0, 0.0),
+        Offset::new(64.0, 0.0),
+        vec![Color::BLACK, Color::BLACK],
+        None,
+        TileMode::Clamp,
+    ));
+    let shapes: [(&str, ShapeDraw<'_>); 8] = [
+        (
+            "line",
+            Box::new(|canvas| {
+                canvas.draw_line(Point::new(8.0, 10.0), Point::new(56.0, 10.0), &paint);
+            }),
+        ),
+        (
+            "circle",
+            Box::new(|canvas| {
+                canvas.draw_circle(Point::new(32.0, 10.0 + radius), radius, &paint);
+            }),
+        ),
+        (
+            "oval",
+            Box::new(|canvas| {
+                canvas.draw_oval(bounds, &paint);
+            }),
+        ),
+        (
+            "arc",
+            Box::new(|canvas| {
+                canvas.draw_arc(
+                    bounds,
+                    -std::f64::consts::FRAC_PI_2 - 0.2,
+                    0.4,
+                    false,
+                    &paint,
+                );
+            }),
+        ),
+        (
+            "rounded rect",
+            Box::new(|canvas| {
+                canvas.draw_rrect(
+                    RRect::from_rect_xy(Rect::from_ltrb(8.0, 10.0, 56.0, 20.0), 4.0, 2.0),
+                    &paint,
+                );
+            }),
+        ),
+        (
+            "shaded oval",
+            Box::new(|canvas| {
+                canvas.draw_oval(bounds, &shaded);
+            }),
+        ),
+        (
+            "shaded arc",
+            Box::new(|canvas| {
+                canvas.draw_arc(
+                    bounds,
+                    -std::f64::consts::FRAC_PI_2 - 0.2,
+                    0.4,
+                    false,
+                    &shaded,
+                );
+            }),
+        ),
+        (
+            "dashed rect",
+            Box::new(|canvas| {
+                canvas.draw_rect(Rect::from_ltrb(8.0, 10.0, 56.0, 20.0), &dashed);
+            }),
+        ),
+    ];
+    for (shape, draw) in shapes {
+        let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
+            canvas.scale(1.0, 3.0);
+            draw(canvas);
+        });
+        let across = column_sum(&change, 32, 20..40);
+        assert!(
+            (across - 0.5).abs() <= 1.0 / 8.0,
+            "{shape}: {across:.3} across its top, not 1/2"
+        );
+    }
+}
+
 /// All 29 blend modes (14 Porter-Duff + 15 advanced) render with antialiased
 /// coverage on a sloped path edge (ADR-0454 §4).
 #[test]
@@ -207,9 +441,14 @@ fn every_blend_mode_covers_a_path_edge() {
     let fg = Color::rgba(220, 80, 40, 200);
 
     let mut tri = Path::new();
-    tri.move_to(Point::new(12.3, 10.7));
-    tri.line_to(Point::new(54.8, 22.1));
-    tri.line_to(Point::new(26.4, 55.2));
+    for (index, &(x, y)) in TRIANGLE.iter().enumerate() {
+        let point = Point::new(f64::from(x), f64::from(y));
+        if index == 0 {
+            tri.move_to(point);
+        } else {
+            tri.line_to(point);
+        }
+    }
     tri.close();
 
     for mode in all_modes {
@@ -243,7 +482,53 @@ fn every_blend_mode_covers_a_path_edge() {
             max_err <= 4,
             "{mode:?}: interior {interior:?} diverged from expected {exp:?} by {max_err}"
         );
+
+        // Each edge pixel is the blend interpolated by the oracle's coverage,
+        // `c * B(s, d) + (1 - c) * d` in premultiplied terms (ADR-0103).
+        let backdrop = [60.0, 140.0, 210.0, 255.0];
+        let mut edge_pixels = 0_u32;
+        let mut summed_error = 0.0_f64;
+        for y in 0..64_u32 {
+            for x in 0..64_u32 {
+                let coverage = f64::from(super::aa_oracle::analytic_coverage(
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                    |px, py| inside_triangle(&TRIANGLE, px, py),
+                ));
+                if !(0.05..=0.95).contains(&coverage) {
+                    continue;
+                }
+                let at = pixel(&rgba, 64, x, y);
+                let error = (0..4)
+                    .map(|c| {
+                        let expected =
+                            coverage * f64::from(exp[c]) + (1.0 - coverage) * backdrop[c];
+                        (f64::from(at[c]) - expected).abs() / 255.0
+                    })
+                    .fold(0.0_f64, f64::max);
+                summed_error += error;
+                edge_pixels += 1;
+            }
+        }
+        assert!(edge_pixels >= 40, "precondition: the triangle has an edge");
+        let mean_error = summed_error / f64::from(edge_pixels);
+        assert!(
+            mean_error <= 1.0 / 8.0,
+            "{mode:?}: edge pixels' mean error against the oracle {mean_error:.3}"
+        );
     }
+}
+
+/// The triangle `every_blend_mode_covers_a_path_edge` draws, in device pixels.
+const TRIANGLE: [(f32, f32); 3] = [(12.3, 10.7), (54.8, 22.1), (26.4, 55.2)];
+
+/// Whether `(x, y)` lies inside the triangle `vertices`, of either winding.
+fn inside_triangle(vertices: &[(f32, f32); 3], x: f32, y: f32) -> bool {
+    let side =
+        |(ax, ay): (f32, f32), (bx, by): (f32, f32)| (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    let [first, second, third] = *vertices;
+    let sides = [side(first, second), side(second, third), side(third, first)];
+    sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
 }
 
 /// Two paths meeting along a shared fractional edge inside one 4x MSAA target
@@ -343,33 +628,60 @@ fn a_frames_paths_draw_in_its_content_pass() {
     );
 }
 
-/// A partial frame with a path crossing the damage rect leaves pixels outside
-/// the damage rect byte-for-byte identical to the committed frame (ADR-0454 §3).
+/// A partial frame redraws its damage rect, through which a path's edge and a
+/// backdrop blur's kernel cross: the pixels outside the rect equal the
+/// committed frame byte for byte, and the pixels inside equal a full frame of
+/// the same scene (ADR-0454 §3).
 #[test]
 fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
+    use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, Scene};
+    use flui_painting::paint::ImageFilter;
+
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let size = (96_u32, 96_u32);
-    let mut capture = renderer.retained_capture(size).expect("retained capture");
+    let damage = (40..72, 40..72);
 
-    let build_scene = |color: Color| {
+    // A wedge crossing the rect's border stays; a path inside it changes colour.
+    let build_scene = |inner: Color| {
         let mut canvas = Canvas::new();
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
             &Paint::fill(Color::BLACK),
         );
-        let mut tri = Path::new();
-        tri.move_to(Point::new(16.0, 16.0));
-        tri.line_to(Point::new(80.0, 32.0));
-        tri.line_to(Point::new(32.0, 80.0));
-        tri.close();
-        canvas.draw_path(&tri, &Paint::fill(color));
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        builder.build()
+        for stripe in 0..12 {
+            canvas.draw_rect(
+                Rect::from_xywh(f64::from(stripe) * 8.0, 0.0, 4.0, 96.0),
+                &Paint::fill(Color::rgb(40, 40, 40)),
+            );
+        }
+        let mut wedge = Path::new();
+        wedge.move_to(Point::new(16.0, 16.0));
+        wedge.line_to(Point::new(80.0, 33.0));
+        wedge.line_to(Point::new(31.0, 80.0));
+        wedge.close();
+        canvas.draw_path(&wedge, &Paint::fill(Color::GREEN));
+        let mut inside = Path::new();
+        inside.move_to(Point::new(50.0, 48.0));
+        inside.line_to(Point::new(66.0, 53.0));
+        inside.line_to(Point::new(55.0, 66.0));
+        inside.close();
+        canvas.draw_path(&inside, &Paint::fill(inner));
+        let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
+        let root = tree.root();
+        tree.push_child(
+            root,
+            Layer::from(BackdropFilterLayer::new(
+                ImageFilter::blur(2.0),
+                BlendMode::SrcOver,
+                Rect::from_xywh(34.0, 34.0, 44.0, 44.0),
+            )),
+        );
+        Scene::new(tree)
     };
 
+    let mut capture = renderer.retained_capture(size).expect("retained capture");
     capture.require_intermediate();
     capture
         .render_scene(&build_scene(Color::BLUE))
@@ -380,39 +692,44 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         .render_scene(&build_scene(Color::RED))
         .expect("partial frame");
     let partial = capture.read_rgba().expect("read partial");
+    assert!(
+        matches!(
+            capture.last_plan(),
+            Some(crate::frame::damage::FramePlan::RetainedPartial(_))
+        ),
+        "precondition: the frame repaints its damage rects, so its passes load and are seeded"
+    );
+    assert!(
+        capture.counters().gpu.multisample_passes > 0,
+        "precondition: the partial frame draws its paths at four samples"
+    );
 
+    let mut reference = renderer.retained_capture(size).expect("reference capture");
+    reference.require_intermediate();
+    reference
+        .render_scene(&build_scene(Color::RED))
+        .expect("reference frame");
+    let full = reference.read_rgba().expect("read reference");
+
+    let mut changed = 0;
     for y in 0..size.1 {
         for x in 0..size.0 {
-            let inside = (40..72).contains(&x) && (40..72).contains(&y);
-            if !inside {
+            let at = pixel(&partial, size.0, x, y);
+            if damage.0.contains(&x) && damage.1.contains(&y) {
+                changed += usize::from(at != pixel(&committed, size.0, x, y));
                 assert_eq!(
-                    pixel(&partial, size.0, x, y),
+                    at,
+                    pixel(&full, size.0, x, y),
+                    "pixel ({x}, {y}) inside the damage rect differs from a full frame"
+                );
+            } else {
+                assert_eq!(
+                    at,
                     pixel(&committed, size.0, x, y),
-                    "pixel ({x}, {y}) outside damage rect changed"
+                    "pixel ({x}, {y}) outside the damage rect changed"
                 );
             }
         }
     }
-}
-
-/// A 4x MSAA content target's byte size is 4x its single-sample colour target
-/// (ADR-0454 §3).
-#[test]
-fn a_content_targets_multisample_bytes_are_four_colour_targets() {
-    let color = TextureDesc {
-        width: 1920,
-        height: 1080,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 1,
-        transient: false,
-    };
-    let msaa = TextureDesc {
-        width: 1920,
-        height: 1080,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 4,
-        transient: false,
-    };
-    assert_eq!(color.size_bytes(), 8_294_400);
-    assert_eq!(msaa.size_bytes(), 4 * color.size_bytes());
+    assert!(changed > 0, "precondition: the damage rect redraws");
 }

@@ -2908,7 +2908,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
             }),
         ),
         (
-            "filled path",
+            "filled path (tessellated in the segment)",
             Box::new(move |canvas: &mut Canvas| {
                 canvas.draw_path(&triangle(), &Paint::fill(Color::BLUE));
             }),

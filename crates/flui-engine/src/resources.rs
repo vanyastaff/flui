@@ -43,6 +43,7 @@ pub(crate) mod glyph_coverage;
 pub(crate) mod image_range;
 pub(crate) mod memory;
 pub(crate) mod mipmap;
+pub(crate) mod sample_attachments;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
@@ -89,6 +90,10 @@ pub(crate) struct GpuResources {
     /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` handle
     /// that callers return via `TexturePool::release`.
     layer_texture_pool: TexturePool,
+
+    /// The four-sample attachments of the passes that draw tessellated
+    /// geometry (ADR-0454 §3), a holder of `memory`.
+    sample_attachments: sample_attachments::SampleAttachments,
 
     /// Registry for externally-managed textures (video, camera, platform).
     ///
@@ -157,6 +162,7 @@ impl GpuResources {
         let pass_profiler = crate::device::pass_profiler::GpuPassProfiler::new(&device, &queue);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
+        let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
         let layer_texture_pool = TexturePool::with_capacity(device, 16);
 
         Self {
@@ -168,6 +174,7 @@ impl GpuResources {
             buffer_pool,
             texture_cache,
             layer_texture_pool,
+            sample_attachments,
             external_texture_registry,
             uniform_pool,
             frame_graph: crate::graph::FrameGraph::default(),
@@ -469,6 +476,63 @@ impl GpuResources {
         &mut self.layer_texture_pool
     }
 
+    /// The four-sample attachment of `width` by `height` in `format` for a
+    /// pass opening now (ADR-0454 §3): one the cache holds, or one it creates
+    /// once the memory ledger admits its bytes under the hard limit.
+    pub(crate) fn take_sample_attachment(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Result<wgpu::TextureView, sample_attachments::AttachmentRefused> {
+        self.sample_attachments
+            .take(&mut self.memory, width, height, format)
+    }
+
+    /// Admits the single-sample scratch a four-sample pass that loads seeds
+    /// from (ADR-0454 §3), when the layer pool holds no idle texture of its
+    /// size and so creates one: its bytes under the memory ledger's hard
+    /// limit and its objects. A texture already in the pool, whoever created
+    /// it, the ledger counts already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PreparedResourceLimit`] past the hard limit or the device's
+    /// objects, [`Error::PreparedResourceOverflow`], and the device domain's
+    /// [`Error::GpuBackpressure`] and [`Error::GpuUnavailable`].
+    ///
+    /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
+    /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
+    /// [`Error::GpuBackpressure`]: crate::error::Error::GpuBackpressure
+    /// [`Error::GpuUnavailable`]: crate::error::Error::GpuUnavailable
+    pub(crate) fn admit_seed_scratch(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> crate::error::Result<()> {
+        if self.layer_texture_pool.holds_idle(width, height, format) {
+            return Ok(());
+        }
+        let bytes = texture_pool::TextureDesc {
+            width: width.max(1),
+            height: height.max(1),
+            format,
+        }
+        .size_bytes();
+        self.memory.admit("multisample seed scratch bytes", bytes)?;
+        self.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
+    }
+
+    /// The textures the offscreen pool and the attachment cache created
+    /// since the last call, which a frame reports as
+    /// `GpuWork::texture_creations`.
+    pub(crate) fn take_texture_creations(&mut self) -> u64 {
+        self.layer_texture_pool
+            .take_creations()
+            .saturating_add(self.sample_attachments.take_creations())
+    }
+
     // -------------------------------------------------------------------------
     // UniformPool accessor
     // -------------------------------------------------------------------------
@@ -548,12 +612,13 @@ impl GpuResources {
         &mut self,
     ) -> (
         &mut memory::MemoryLedger,
-        [&mut dyn memory::MemoryHolder; 7],
+        [&mut dyn memory::MemoryHolder; 8],
     ) {
         (
             &mut self.memory,
             [
                 &mut self.layer_texture_pool,
+                &mut self.sample_attachments,
                 &mut self.buffer_pool,
                 &mut self.uniform_pool,
                 &mut self.texture_cache,
@@ -564,9 +629,11 @@ impl GpuResources {
         )
     }
 
-    /// The frame ended: every texture the layer pool lent it is back or gone.
+    /// The frame ended: every texture the layer pool lent it is back or gone,
+    /// and no pass holds a multisample attachment.
     pub(crate) fn end_frame_loans(&mut self) {
         self.layer_texture_pool.end_frame();
+        self.sample_attachments.end_frame();
     }
 
     /// Lets the 3D scenes' scratch go, under critical memory pressure.

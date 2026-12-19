@@ -23,11 +23,23 @@ pub struct GpuWork {
     /// `draw` and `draw_indexed` calls.
     pub draws: u64,
     /// Texture-to-texture copies: a retained frame's blit to the surface, a
-    /// backdrop snapshot, or a destination read.
+    /// backdrop snapshot, a destination read, or the copy of a target's image
+    /// that seeds a four-sample pass which loads it.
     pub texture_copies: u64,
     /// Clip coverage masks resolved; each is also counted in
     /// [`Self::render_passes`].
     pub clip_masks: u64,
+    /// Render passes drawn at four samples, each holding tessellated geometry
+    /// and resolving into its target's image when it ends; each is also
+    /// counted in [`Self::render_passes`].
+    pub multisample_passes: u64,
+    /// Render passes whose tessellated geometry was drawn at one sample
+    /// because the target's format, its seed source or the multisample
+    /// attachment cache could not serve four.
+    pub sample_downgrades: u64,
+    /// Textures the offscreen texture pool, the multisample attachment cache
+    /// and the retained target created for the frame.
+    pub texture_creations: u64,
 }
 
 impl GpuWork {
@@ -72,6 +84,27 @@ impl GpuWork {
         self.clip_masks = count;
         self
     }
+
+    /// Sets [`Self::multisample_passes`].
+    #[must_use]
+    pub const fn multisample_passes(mut self, count: u64) -> Self {
+        self.multisample_passes = count;
+        self
+    }
+
+    /// Sets [`Self::sample_downgrades`].
+    #[must_use]
+    pub const fn sample_downgrades(mut self, count: u64) -> Self {
+        self.sample_downgrades = count;
+        self
+    }
+
+    /// Sets [`Self::texture_creations`].
+    #[must_use]
+    pub const fn texture_creations(mut self, count: u64) -> Self {
+        self.texture_creations = count;
+        self
+    }
 }
 
 impl core::ops::AddAssign for GpuWork {
@@ -82,6 +115,11 @@ impl core::ops::AddAssign for GpuWork {
         self.draws = self.draws.saturating_add(rhs.draws);
         self.texture_copies = self.texture_copies.saturating_add(rhs.texture_copies);
         self.clip_masks = self.clip_masks.saturating_add(rhs.clip_masks);
+        self.multisample_passes = self
+            .multisample_passes
+            .saturating_add(rhs.multisample_passes);
+        self.sample_downgrades = self.sample_downgrades.saturating_add(rhs.sample_downgrades);
+        self.texture_creations = self.texture_creations.saturating_add(rhs.texture_creations);
     }
 }
 
@@ -307,11 +345,15 @@ pub enum MemoryHolderKind {
     /// The resolved images of still 3D scenes each window keeps between
     /// frames, the cache class.
     SceneImages,
+    /// The four-sample attachments of the 2D passes that draw a tessellated
+    /// edge: pinned while the open frame's passes hold them, transient when
+    /// idle.
+    MultisampleAttachments,
 }
 
 impl MemoryHolderKind {
     /// How many holders there are.
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
 
     /// Every holder, in the order [`EngineMemory::holder`] stores them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -329,6 +371,7 @@ impl MemoryHolderKind {
         Self::SceneMeshes,
         Self::OffscreenTargets,
         Self::SceneImages,
+        Self::MultisampleAttachments,
     ];
 
     const fn index(self) -> usize {
@@ -347,6 +390,7 @@ impl MemoryHolderKind {
             Self::SceneMeshes => 11,
             Self::OffscreenTargets => 12,
             Self::SceneImages => 13,
+            Self::MultisampleAttachments => 14,
         }
     }
 
@@ -369,6 +413,7 @@ impl MemoryHolderKind {
             Self::SceneMeshes => "scene_meshes",
             Self::OffscreenTargets => "offscreen_targets",
             Self::SceneImages => "scene_images",
+            Self::MultisampleAttachments => "multisample_attachments",
         }
     }
 }

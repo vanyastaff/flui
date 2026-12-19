@@ -44,7 +44,6 @@ pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
         | Error::UnsupportedCoverageBlend { .. }
         | Error::CompositeBackdropUnavailable
         | Error::InvalidRenderTarget { .. }
-        | Error::ContentFormatNotMultisampled { .. }
         | Error::InvalidGeometry(_)
         | Error::ExternalTexture(_)
         | Error::PreparedResourceLimit { .. }
@@ -232,13 +231,6 @@ mod tests {
             ),
             (Error::CompositeBackdropUnavailable, Failed, Kept),
             (Error::InvalidRenderTarget { reason: "" }, Failed, Kept),
-            (
-                Error::ContentFormatNotMultisampled {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                Failed,
-                Kept,
-            ),
             (
                 Error::InvalidGeometry(crate::error::GeometryError::InvalidExtent),
                 Failed,

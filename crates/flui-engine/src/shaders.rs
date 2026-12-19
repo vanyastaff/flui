@@ -381,11 +381,13 @@ shader_texts! {
     PORTABLE_COVERAGE = composed_wgsl!("portable_coverage");
     /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
+    /// Seeds a four-sample attachment from its target's image (`frame::sample_pass`).
+    SAMPLE_SEED = wgsl_source!("effects/sample_seed.wgsl");
     /// A partial frame's clear of its damage, blending off
     /// (`replay::background_clear`).
     BACKGROUND_CLEAR = wgsl_source!("effects/background_clear.wgsl");
     /// Premultiplied box/bilinear mipmap downsample (`resources::mipmap`).
-    MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
+MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");

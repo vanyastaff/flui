@@ -52,7 +52,11 @@ fn inside_rotated_rect(px: f32, py: f32, half_w: f32, half_h: f32, angle_rad: f3
 /// sub-positions within the pixel.
 ///
 /// `inside_fn` returns `true` when the sample point is inside the shape.
-fn analytic_coverage(pixel_x: f32, pixel_y: f32, inside_fn: impl Fn(f32, f32) -> bool) -> f32 {
+pub(super) fn analytic_coverage(
+    pixel_x: f32,
+    pixel_y: f32,
+    inside_fn: impl Fn(f32, f32) -> bool,
+) -> f32 {
     let n = ORACLE_GRID as f32;
     let mut inside_count = 0u32;
     for row in 0..ORACLE_GRID {
@@ -220,7 +224,7 @@ mod gpu_tests {
             crate::frame::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -361,7 +365,7 @@ mod gpu_tests {
             crate::frame::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -436,7 +440,7 @@ mod gpu_tests {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some(label));
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&surface_view, &surface_texture),
+                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");

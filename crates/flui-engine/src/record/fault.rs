@@ -88,7 +88,6 @@ pub(crate) fn error_scope(error: &Error) -> ErrorScope {
         | Error::UnsupportedCoverageBlend { .. }
         | Error::CompositeBackdropUnavailable
         | Error::InvalidRenderTarget { .. }
-        | Error::ContentFormatNotMultisampled { .. }
         | Error::PreparedResourceLimit { .. }
         | Error::PreparedResourceAllocation { .. }
         | Error::PreparedResourceOverflow

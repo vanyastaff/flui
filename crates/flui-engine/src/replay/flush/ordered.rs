@@ -8,6 +8,8 @@ use super::{
     scissor_texels,
 };
 use crate::{
+    frame::{PassGpu, TessellatedEdges},
+    pipelines::variants::Samples,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::spans_within,
     replay::clip::MaskFootprint,
@@ -240,6 +242,93 @@ mod gradient_pool_tests {
     }
 }
 
+/// The run after the last that the ordered pass opened at `start` draws: the
+/// first run from `start` on that takes the portable isolation, or a cached
+/// image run the pass cannot draw (its images unprepared or filtered).
+fn pass_end(
+    device: &wgpu::Device,
+    segment: &DrawSegment,
+    start: usize,
+    cached_images_prepared: bool,
+) -> usize {
+    segment.runs[start..]
+        .iter()
+        .position(|run| {
+            super::coverage::run_needs_portable(device, segment, run)
+                || matches!(&run.kind, DrawRun::CachedImage(range)
+                    if !cached_images_prepared
+                        || segment.cached_images[range.clone()]
+                            .iter()
+                            .any(|draw| draw.filter.is_some()))
+        })
+        .map_or(segment.runs.len(), |offset| start + offset)
+}
+
+/// Builds what the runs in `runs` bind in a four-sample pass beyond the
+/// four-sample run pipelines `RenderTarget::begin_pass` ensured: their
+/// gradient, texture composite and Y'CbCr pipelines at `Four`.
+fn ensure_four_sample_runs(
+    device: &wgpu::Device,
+    segment: &DrawSegment,
+    runs: std::ops::Range<usize>,
+    pipelines: &mut PipelineSet,
+) {
+    for run in &segment.runs[runs] {
+        match &run.kind {
+            DrawRun::LinearGradient(range) => {
+                for (_, span) in spans_within(&segment.linear_gradient_runs, range.clone()) {
+                    pipelines.ensure_gradient(
+                        device,
+                        GradientKind::Linear,
+                        span.blend,
+                        Samples::Four,
+                    );
+                }
+            }
+            DrawRun::RadialGradient(range) => {
+                for (_, span) in spans_within(&segment.radial_gradient_runs, range.clone()) {
+                    pipelines.ensure_gradient(
+                        device,
+                        GradientKind::Radial,
+                        span.blend,
+                        Samples::Four,
+                    );
+                }
+            }
+            DrawRun::SweepGradient(range) => {
+                for (_, span) in spans_within(&segment.sweep_gradient_runs, range.clone()) {
+                    pipelines.ensure_gradient(
+                        device,
+                        GradientKind::Sweep,
+                        span.blend,
+                        Samples::Four,
+                    );
+                }
+            }
+            DrawRun::CachedImage(range) => {
+                for draw in &segment.cached_images[range.clone()] {
+                    pipelines.ensure_texture_composite(device, draw.mode, Samples::Four);
+                }
+            }
+            DrawRun::ExternalImage(range) => {
+                if segment.external_images[range.clone()]
+                    .iter()
+                    .any(|(lease, _, _, _)| lease.chroma().is_some())
+                {
+                    let _ = pipelines.external_yuv(device, Samples::Four);
+                }
+            }
+            DrawRun::Rect(_)
+            | DrawRun::EllipticalRect(_)
+            | DrawRun::Circle(_)
+            | DrawRun::Arc(_)
+            | DrawRun::Shadow(_)
+            | DrawRun::Tess(_)
+            | DrawRun::Glyph(_) => {}
+        }
+    }
+}
+
 /// Whether `run` enforces every captured clip through its scissor regions.
 /// Only these instanced families do; composites and other routes keep their
 /// mask.
@@ -393,7 +482,7 @@ impl super::GpuReplay {
         ] {
             for run in runs {
                 if !crate::pipelines::variants::needs_portable(device, run.blend) {
-                    pipelines.ensure_gradient(device, kind, run.blend);
+                    pipelines.ensure_gradient(device, kind, run.blend, Samples::One);
                 }
             }
         }
@@ -509,19 +598,11 @@ impl super::GpuReplay {
                     }
             });
             if !first_owns_load && matches!(initial_load, wgpu::LoadOp::Clear(_)) {
-                let clear_target = if segment.runs.is_empty() {
-                    target
-                } else {
-                    target.with_ops(
-                        wgpu::StoreOp::Store,
-                        super::coverage::run_needs_portable(device, segment, &segment.runs[0]),
-                    )
-                };
-                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Ordered destination initialization"),
-                    color_attachments: &[Some(clear_target.color_attachment(initial_load))],
-                    ..Default::default()
-                });
+                let _clear = target.begin_single_sample_pass(
+                    encoder,
+                    "Ordered destination initialization",
+                    initial_load,
+                );
                 initial_load = wgpu::LoadOp::Load;
             }
             let effective_clip_table = if segment.clip_table.is_unclipped_only() {
@@ -595,14 +676,28 @@ impl super::GpuReplay {
                         } else {
                             wgpu::LoadOp::Load
                         };
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Ordered Geometry Runs"),
-                            color_attachments: &[Some(target.color_attachment(pass_load))],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
+                        let pass_end = pass_end(device, segment, cursor, cached_images.is_some());
+                        let edges = TessellatedEdges::from_present(
+                            tess.is_some()
+                                && segment.runs[cursor..pass_end]
+                                    .iter()
+                                    .any(|run| segment.run_draws_tessellated_edges(&run.kind)),
+                        );
+                        let mut pass = target.begin_pass(
+                            encoder,
+                            PassGpu {
+                                device,
+                                pipelines,
+                                resources,
+                            },
+                            "Ordered Geometry Runs",
+                            edges,
+                            pass_load,
+                        )?;
+                        let samples = pass.samples();
+                        if samples == Samples::Four {
+                            ensure_four_sample_runs(device, segment, cursor..pass_end, pipelines);
+                        }
                         pass.set_viewport(
                             0.0,
                             0.0,
@@ -614,23 +709,8 @@ impl super::GpuReplay {
                         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                         let mut state = QuadReplayState::default();
                         let mut last_clip_cursor = cursor;
-                        while cursor < segment.runs.len() {
-                            if super::coverage::run_needs_portable(
-                                device,
-                                segment,
-                                &segment.runs[cursor],
-                            ) {
-                                break;
-                            }
+                        while cursor < pass_end {
                             let run = &segment.runs[cursor].kind;
-                            if let DrawRun::CachedImage(range) = run
-                                && (cached_images.is_none()
-                                    || segment.cached_images[range.clone()]
-                                        .iter()
-                                        .any(|draw| draw.filter.is_some()))
-                            {
-                                break;
-                            }
                             if let Some(bindings) = bindings
                                 && cursor != last_clip_cursor
                                 && (segment.runs[cursor].clip
@@ -833,45 +913,27 @@ impl super::GpuReplay {
         pass: &mut crate::frame::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
     ) {
+        let runs = pipelines.runs(pass.samples());
         let (pipeline_id, pipeline, regions, range): (
             u8,
             &wgpu::RenderPipeline,
             &[crate::record::command_ir::ScissorRegion],
             &std::ops::Range<usize>,
         ) = match (run, unclipped) {
-            (DrawRun::Rect(r), true) => (
-                11,
-                &pipelines.instanced_rect_unclipped,
-                &segment.rect_scissors,
-                r,
-            ),
-            (DrawRun::Rect(r), false) => (1, &pipelines.instanced_rect, &segment.rect_scissors, r),
-            (DrawRun::Circle(r), true) => (
-                12,
-                &pipelines.instanced_circle_unclipped,
-                &segment.circle_scissors,
-                r,
-            ),
-            (DrawRun::Circle(r), false) => {
-                (2, &pipelines.instanced_circle, &segment.circle_scissors, r)
-            }
+            (DrawRun::Rect(r), true) => (11, &runs.rect_unclipped, &segment.rect_scissors, r),
+            (DrawRun::Rect(r), false) => (1, &runs.rect, &segment.rect_scissors, r),
+            (DrawRun::Circle(r), true) => (12, &runs.circle_unclipped, &segment.circle_scissors, r),
+            (DrawRun::Circle(r), false) => (2, &runs.circle, &segment.circle_scissors, r),
             (DrawRun::EllipticalRect(r), _) => (
                 6,
-                &pipelines.instanced_elliptical_rect,
+                &runs.elliptical_rect,
                 &segment.elliptical_rect_scissors,
                 r,
             ),
-            (DrawRun::Arc(r), _) => (3, &pipelines.instanced_arc, &segment.arc_scissors, r),
-            (DrawRun::Shadow(r), _) => (4, &pipelines.shadow, &segment.shadow_scissors, r),
-            (DrawRun::Glyph(r), true) => (
-                15,
-                &pipelines.instanced_glyph_unclipped,
-                &segment.glyph_scissors,
-                r,
-            ),
-            (DrawRun::Glyph(r), false) => {
-                (5, &pipelines.instanced_glyph, &segment.glyph_scissors, r)
-            }
+            (DrawRun::Arc(r), _) => (3, &runs.arc, &segment.arc_scissors, r),
+            (DrawRun::Shadow(r), _) => (4, &runs.shadow, &segment.shadow_scissors, r),
+            (DrawRun::Glyph(r), true) => (15, &runs.glyph_unclipped, &segment.glyph_scissors, r),
+            (DrawRun::Glyph(r), false) => (5, &runs.glyph, &segment.glyph_scissors, r),
             _ => return,
         };
         if state.instanced_pipeline != Some(pipeline_id) {
@@ -945,7 +1007,7 @@ impl super::GpuReplay {
         let (w, h) = viewport_size;
         for (piece, run) in spans_within(runs, range.clone()) {
             if state.gradient_pipeline != Some((kind, run.blend)) {
-                pass.set_pipeline(pipelines.gradients.get(kind, run.blend));
+                pass.set_pipeline(pipelines.gradients.get(kind, run.blend, pass.samples()));
                 state.gradient_pipeline = Some((kind, run.blend));
                 state.instanced_pipeline = None;
             }

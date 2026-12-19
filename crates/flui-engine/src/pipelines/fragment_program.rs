@@ -29,6 +29,8 @@ pub(crate) struct ImageShaderUniforms {
 
 const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 160);
 
+const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
+
 /// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`, packed by
 /// [`Self::bits`] into the `FLAG_*` bits and the `VERTEX_BLEND_SHIFT` field the
 /// shader declares (`image_shader_flags_are_the_shaders`).
@@ -69,8 +71,6 @@ impl ImageShaderFlags {
             })
     }
 }
-
-const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4208);
 
 /// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4208 bytes).
 #[repr(C)]
@@ -355,11 +355,7 @@ impl FragmentProgramPipelines {
                 ..Default::default()
             },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: crate::pipelines::variants::Samples::Four.count(),
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
+            multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         })

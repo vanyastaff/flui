@@ -9,6 +9,7 @@ pub(crate) mod effects;
 pub(crate) mod external_yuv;
 pub(crate) mod fragment_program;
 pub(crate) mod library;
+pub(crate) mod runs;
 pub(crate) mod samplers;
 pub(crate) mod set;
 #[cfg(not(target_arch = "wasm32"))]

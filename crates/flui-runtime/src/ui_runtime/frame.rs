@@ -1656,6 +1656,8 @@ impl UiRuntime {
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
+            memory_multisample_attachments_bytes =
+                held(MemoryHolderKind::MultisampleAttachments),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
@@ -1676,6 +1678,9 @@ impl UiRuntime {
             draws = raster.map(|raster| raster.gpu.draws),
             texture_copies = raster.map(|raster| raster.gpu.texture_copies),
             clip_masks = raster.map(|raster| raster.gpu.clip_masks),
+            multisample_passes = raster.map(|raster| raster.gpu.multisample_passes),
+            sample_downgrades = raster.map(|raster| raster.gpu.sample_downgrades),
+            texture_creations = raster.map(|raster| raster.gpu.texture_creations),
             "frame telemetry"
         );
     }

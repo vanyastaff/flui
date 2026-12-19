@@ -431,8 +431,8 @@ impl super::FramePainter {
             return;
         }
         // Material surfaces retain their exact rounded-rectangle source in
-        // Path. Keep that geometry on the direct shape route, which draws it as
-        // one instance, instead of a tessellated outline per card.
+        // Path. Keep that geometry on the direct shape route, whose coverage is
+        // analytic, instead of tessellating it into a four-sample pass.
         // A rounded rectangle whose radii fit its box as given takes it with
         // circular or elliptical corners (`BoxCorners::of_unbuilt`); a rounded
         // superellipse only with circular ones. Strokes and other Paint

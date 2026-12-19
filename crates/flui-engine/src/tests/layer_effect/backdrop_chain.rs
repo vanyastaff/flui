@@ -635,7 +635,7 @@ pub(super) mod oracle {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
         painter
             .render(
-                crate::frame::FrameDestination::sampleable(&view, &texture),
+                crate::frame::RenderTarget::sampleable(&view, &texture),
                 &mut encoder,
             )
             .expect("render the backdrop chain");

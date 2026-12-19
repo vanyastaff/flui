@@ -497,11 +497,14 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         .bind_group_binds(19)
         .draws(20)
         .texture_copies(21)
-        .clip_masks(22);
-    counters.ktx2_levels_decoded = 23;
-    counters.ktx2_images_refused = 24;
-    counters.memory.overrun = 25;
-    for (bytes, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
+        .clip_masks(22)
+        .multisample_passes(23)
+        .sample_downgrades(24)
+        .texture_creations(25);
+    counters.ktx2_levels_decoded = 26;
+    counters.ktx2_images_refused = 27;
+    counters.memory.overrun = 28;
+    for (bytes, kind) in (29_u64..).zip(MemoryHolderKind::ALL) {
         counters.memory = counters.memory.with_holder(kind, bytes);
     }
     counters.chunks_left_out = 98;
@@ -555,6 +558,9 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         "draws",
         "texture_copies",
         "clip_masks",
+        "multisample_passes",
+        "sample_downgrades",
+        "texture_creations",
         "ktx2_levels_decoded",
         "ktx2_images_refused",
     ];
@@ -573,8 +579,8 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         Some(98),
         "{args}"
     );
-    assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(25), "{args}");
-    for (value, kind) in (26_u64..).zip(MemoryHolderKind::ALL) {
+    assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(28), "{args}");
+    for (value, kind) in (29_u64..).zip(MemoryHolderKind::ALL) {
         let key = format!("memory_{}_bytes", kind.name());
         assert_eq!(args[key.as_str()].as_u64(), Some(value), "{key}: {args}");
     }

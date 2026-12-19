@@ -8,9 +8,8 @@
     committed-plus-candidate footprint check. Its object and submission counts, the candidate and
     its commit stand.
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
-    §3 for the attachment cache's own byte bound and its refusal by that bound only: when the cache
-    is built it is a holder of this ledger, and the hard limit of §3 here is what refuses an
-    attachment.
+    §3 for the attachment cache's own byte bound and its refusal by that bound only: the cache is a
+    holder of this ledger, and the hard limit of §3 here is what refuses an attachment.
   - [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1's
     clause "An atlas entry ages by queue submission" for the image cache only: an image entry
     ages by this ledger's draw tick (§2), and only the current turn's entries are immune (§3).
@@ -128,7 +127,7 @@ Each charge has one class:
   through the painter's ledger when it makes them, and the offscreen slots' targets. ADR-0464's
   single retained image is not built yet; when it is, it is the one image of this class.
 
-`flui_foundation::MemoryHolderKind` names the fourteen holders, and each count and charge names
+`flui_foundation::MemoryHolderKind` names the fifteen holders, and each count and charge names
 one. The device domain counts prepared objects and admits submissions; it counts no bytes, so a
 retained target is charged once, to `RetainedImages`. A frame's `DrawItem` metadata and the
 segment pool are CPU scratch, outside the ledger, and released under `Critical`
@@ -153,8 +152,8 @@ frame. Every entry records the tick of its last use; holders' frame counters wen
 built in the middle of a turn, after a panicked one, stamps its entries with the ledger's tick
 (`FramePainter::begin_draw_at`), not with a tick of its own.
 
-Ages are counted in ticks: 120 for the layer texture pool's idle textures, the uniform ring and
-the path cache, 60 for the 3D scenes' attachments; the other holders keep their entries until the
+Ages are counted in ticks: 120 for the layer texture pool's idle textures, the idle multisample
+attachments, the uniform ring and the path cache, 60 for the 3D scenes' attachments; the other holders keep their entries until the
 budget or pressure needs them. An age bounds how long an entry no frame uses outlives its last
 use while the screen keeps drawing: 120 turns is two seconds at 60 Hz, long enough for a scroll
 or a transition to come back to what it left. It is the figure the holders used before; no
@@ -300,10 +299,11 @@ only pressure level an application is sent, and AOSP's HWUI frees every GPU reso
 send no `Moderate` to end its hold, so the hold also ends once 120 draws pass with no new
 `Critical`.
 
-The multisample attachment of today's 2D pass is a texture the layer pool lends the frame, pinned
-while lent and transient when idle. ADR-0454 §3's attachment cache is not built; when it is, it
-charges each attachment through this ledger as a transient holder, keeps no byte bound of its
-own, and downgrades a pass whose attachment the hard limit refuses.
+ADR-0454 §3's attachment cache (`resources/sample_attachments.rs`) is the holder of the 2D
+passes' multisample attachments: it charges each attachment through this ledger, pinned while
+the open frame holds it and transient when idle, keeps no byte bound of its own, and downgrades a
+pass whose attachment the hard limit refuses
+(`sample_attachments_are_shared_aged_and_bounded`).
 
 ### §5. Report
 

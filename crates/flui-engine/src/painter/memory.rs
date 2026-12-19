@@ -28,6 +28,7 @@ impl FramePainter {
             ledger,
             [
                 layers,
+                sample_attachments,
                 buffers,
                 uniforms,
                 images,
@@ -36,8 +37,9 @@ impl FramePainter {
                 scene_images,
             ],
         ) = self.resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 11] = [
+        let mut holders: [&mut dyn MemoryHolder; 12] = [
             layers,
+            sample_attachments,
             buffers,
             uniforms,
             images,

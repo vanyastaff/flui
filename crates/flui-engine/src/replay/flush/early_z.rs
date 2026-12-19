@@ -52,9 +52,10 @@ struct DepthAttachment {
     last_used: DrawTick,
 }
 
-/// The bytes of a 4x multisampled `Depth32Float` attachment of `size`.
+/// The bytes of a single-sample `Depth32Float` attachment of `size`: early-Z
+/// never runs in a four-sample pass (ADR-0454 §3).
 fn depth_bytes((width, height): (u32, u32)) -> u64 {
-    u64::from(width.max(1)) * u64::from(height.max(1)) * 4 * 4
+    u64::from(width.max(1)) * u64::from(height.max(1)) * 4
 }
 
 /// Scratch arenas and 2-slot `Depth32Float` attachment LRU owned by
@@ -147,7 +148,6 @@ impl EarlyZState {
                 &viewport_size,
                 || viewport_size,
                 || -> Result<DepthAttachment, ()> {
-                    // 4x MSAA Depth32Float attachment (ADR-0454 §2 & §3).
                     if resources
                         .reserve_prepared(crate::device::domain::PreparedCost::objects(2))
                         .is_err()
@@ -165,7 +165,7 @@ impl EarlyZState {
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
-                        sample_count: 4,
+                        sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: wgpu::TextureFormat::Depth32Float,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -909,7 +909,15 @@ impl super::GpuReplay {
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Ordered Geometry Runs (Early-Z)"),
-            color_attachments: &[Some(target.color_attachment(initial_load))],
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: initial_load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
                 depth_ops: Some(wgpu::Operations {

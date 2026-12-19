@@ -338,7 +338,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 
     let mut encoder =
         crate::frame::encoder::FrameEncoder::new(&device, Some("Follower GPU Test Render Encoder"));
-    let render_target = crate::frame::FrameDestination::sampleable(&render_view, &render_texture);
+    let render_target = crate::frame::RenderTarget::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
@@ -445,7 +445,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
         &device,
         Some("ShaderMask Root GPU Test Render Encoder"),
     );
-    let render_target = crate::frame::FrameDestination::sampleable(&render_view, &render_texture);
+    let render_target = crate::frame::RenderTarget::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
@@ -628,8 +628,7 @@ fn optimized_fxc_tessellated_clip_readback() {
         } else {
             Color::RED
         };
-        // A mesh reaches the failing Specialized Shape Pipeline directly;
-        // a large filled Path is tessellated and drawn at the content target's four samples.
+        // A mesh reaches the Specialized Shape Pipeline directly.
         canvas.draw_vertices(
             flui_painting::VertexMesh::new(
                 flui_painting::paint::VertexMode::Triangles,

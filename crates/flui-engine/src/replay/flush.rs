@@ -428,7 +428,7 @@ impl GpuReplay {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "device, pipelines and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
     )]
     fn flush_tessellated_geometry(
         &self,
@@ -438,21 +438,28 @@ impl GpuReplay {
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) {
+    ) -> crate::error::Result<()> {
         let Some(prepared) = prepared else {
-            return;
+            return Ok(());
         };
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Shape Render Pass"),
-            color_attachments: &[Some(target.color_attachment(load))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let edges = crate::frame::TessellatedEdges::from_present(
+            segment.run_draws_tessellated_edges(&DrawRun::Tess(range.clone())),
+        );
+        let mut render_pass = target.begin_pass(
+            encoder,
+            crate::frame::PassGpu {
+                device,
+                pipelines,
+                resources,
+            },
+            "Shape Render Pass",
+            edges,
+            load,
+        )?;
 
         render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         self.replay_tessellated_geometry(
@@ -464,6 +471,7 @@ impl GpuReplay {
             pipelines,
             &mut render_pass,
         );
+        Ok(())
     }
 
     fn replay_tessellated_geometry(
@@ -499,7 +507,8 @@ impl GpuReplay {
             if active_key != Some(batch.pipeline_key) {
                 // `pipelines` and `device` are disjoint from the encoder/render_pass
                 // borrows — no borrow conflict.
-                let pipeline = pipelines.shape_pipeline(device, batch.pipeline_key);
+                let pipeline =
+                    pipelines.shape_pipeline(device, batch.pipeline_key, render_pass.samples());
                 render_pass.set_pipeline(pipeline);
                 active_key = Some(batch.pipeline_key);
             }
@@ -554,7 +563,11 @@ impl GpuReplay {
         let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
             if draw.filter.is_none() {
-                pipelines.ensure_texture_composite(device, draw.mode);
+                pipelines.ensure_texture_composite(
+                    device,
+                    draw.mode,
+                    crate::pipelines::variants::Samples::One,
+                );
             }
             // A draw recorded against another placement of its image binds
             // nothing: its UV rectangle names texels the entry no longer holds.
@@ -648,7 +661,9 @@ impl GpuReplay {
             let clamped = scissor_texels(first.scissor, (vp_w, vp_h), self.attachment_origin);
             if let Some(rect) = clamped {
                 if active_mode != Some(first.mode) {
-                    render_pass.set_pipeline(pipelines.texture_composite_for(first.mode));
+                    render_pass.set_pipeline(
+                        pipelines.texture_composite_for(first.mode, render_pass.samples()),
+                    );
                     active_mode = Some(first.mode);
                 }
                 match *first_binding {
@@ -805,7 +820,7 @@ impl GpuReplay {
             // Built before the pass that draws with it, for the set this
             // segment replays under, whether or not its binding is cached.
             if lease.chroma().is_some() {
-                let _ = pipelines.external_yuv(device);
+                let _ = pipelines.external_yuv(device, crate::pipelines::variants::Samples::One);
             }
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
@@ -844,7 +859,9 @@ impl GpuReplay {
                         });
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("Captured External YUV Binding"),
-                            layout: pipelines.external_yuv(device).planes_layout(),
+                            layout: pipelines
+                                .external_yuv(device, crate::pipelines::variants::Samples::One)
+                                .planes_layout(),
                             entries: &[
                                 wgpu::BindGroupEntry {
                                     binding: 0,
@@ -972,10 +989,12 @@ impl GpuReplay {
             if let Some(rect) = clamped {
                 if active_source != Some(source) {
                     let pipeline = match source {
-                        Source::Straight => &pipelines.instanced_texture,
-                        Source::Premultiplied => &pipelines.instanced_texture_premul,
+                        Source::Straight => &pipelines.runs(render_pass.samples()).texture,
+                        Source::Premultiplied => {
+                            &pipelines.runs(render_pass.samples()).texture_premul
+                        }
                         Source::Yuv => pipelines
-                            .external_yuv_built()
+                            .external_yuv_built(render_pass.samples())
                             .expect("BUG: the YUV pipeline is built when its binding is enrolled")
                             .pipeline(),
                     };
@@ -1004,162 +1023,6 @@ impl GpuReplay {
     // =========================================================================
     // Texture-batch flush methods (shared plumbing now lives on self)
     // =========================================================================
-
-    /// Opens a freshly acquired 4x MSAA attachment for a frame that loads its
-    /// destination: one pass, cleared to transparent, that draws `source`, a
-    /// single-sample copy of the destination, so `LoadOp::Load` preserves
-    /// prior pixels (ADR-0454 §2), and then the frame's background `clears`
-    /// with blending off (ADR-0469 §2).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "matches flush_texture_batch_premultiplied"
-    )]
-    pub(crate) fn seed_msaa(
-        &mut self,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        viewport_size: (u32, u32),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::RenderTarget<'_>,
-        source_view: &wgpu::TextureView,
-        clears: &[crate::record::command_ir::BackgroundClearOp],
-    ) {
-        let prev_origin = std::mem::replace(
-            &mut self.attachment_origin,
-            crate::pixel_space::AttachmentOrigin::ROOT,
-        );
-        let clears =
-            self.prepare_background_clears(device, pipelines, resources, viewport_size, clears);
-        let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
-        let prev_binding = self.viewport_bind_group.clone();
-        let _ = self.prepare_viewport_binding(device, pipelines, resources);
-        let bounds = flui_foundation::geometry::Rect::from_xywh(
-            0.0,
-            0.0,
-            f64::from(viewport_size.0),
-            f64::from(viewport_size.1),
-        );
-        self.texture_batch.clear();
-        let _ = self.texture_batch.add(
-            crate::record::instancing::TextureInstance::with_uv_tint_f32(
-                bounds,
-                [0.0, 0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0, 1.0],
-            ),
-        );
-        self.flush_texture_batch_with_blend(
-            device,
-            queue,
-            pipelines,
-            resources,
-            viewport_size,
-            encoder,
-            target,
-            source_view,
-            None,
-            true,
-            None,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            &clears,
-        );
-        self.attachment_origin = prev_origin;
-        self.uniform_size = prev_size;
-        self.viewport_bind_group = prev_binding;
-    }
-
-    /// Shared body for texture-batch flush methods.
-    ///
-    /// `premultiplied` selects the blend pipeline: `false` = straight-alpha
-    /// (decoded images), `true` = premultiplied source-over (offscreen-layer
-    /// composites). `then` is drawn after the batch, in the same pass.
-    #[expect(clippy::too_many_arguments, reason = "internal flush plumbing")]
-    fn flush_texture_batch_with_blend(
-        &mut self,
-        device: &Arc<wgpu::Device>,
-        _queue: &Arc<wgpu::Queue>,
-        pipelines: &PipelineSet,
-        resources: &mut GpuResources,
-        viewport_size: (u32, u32),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::RenderTarget<'_>,
-        texture_view: &wgpu::TextureView,
-        scissor: ScissorRect,
-        premultiplied: bool,
-        captured_binding: Option<&wgpu::BindGroup>,
-        load: wgpu::LoadOp<wgpu::Color>,
-        then: &crate::replay::background_clear::PreparedClears,
-    ) {
-        if self.texture_batch.is_empty() {
-            return;
-        }
-
-        #[cfg(debug_assertions)]
-        tracing::trace!(
-            "GpuReplay::flush_texture_batch: {} instances",
-            self.texture_batch.len()
-        );
-
-        let texture_bind_group = captured_binding.cloned().unwrap_or_else(|| {
-            texture_bind_group(
-                device,
-                &pipelines.texture_bind_group_layout,
-                "Texture Instance Bind Group",
-                (self.default_sampler.bind(), texture_view),
-                resources.texture_cache().sdr_range(),
-            )
-        });
-
-        let instance_buffer = resources
-            .buffer_pool_mut()
-            .acquire_vertex_buffer_with_belt(
-                device,
-                encoder.untallied(),
-                "Texture Instance Buffer",
-                self.texture_batch.as_bytes(),
-            )
-            .clone();
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Instanced Texture Render Pass"),
-            color_attachments: &[Some(target.color_attachment(load))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        // Offscreen-layer composites use the premultiplied pipeline; normal
-        // decoded-image draws use straight alpha.
-        let pipeline = if premultiplied {
-            &pipelines.instanced_texture_premul
-        } else {
-            &pipelines.instanced_texture
-        };
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-        render_pass.set_bind_group(1, &texture_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        render_pass.set_index_buffer(
-            self.unit_quad_index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
-        );
-
-        if set_clamped_scissor(
-            &mut render_pass,
-            scissor,
-            viewport_size,
-            self.attachment_origin,
-        ) {
-            render_pass.draw_indexed(0..6, 0, 0..self.texture_batch.len() as u32);
-        }
-        then.draw(&mut render_pass);
-        drop(render_pass);
-        self.texture_batch.clear();
-    }
 
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
         &mut self,
@@ -1243,7 +1106,11 @@ impl GpuReplay {
         // Ensure the per-mode pipeline is in the cache. The `&mut` borrow of
         // `pipelines` ends at the semicolon; subsequent accesses are `&`.
         if filter_binding.is_none() {
-            pipelines.ensure_texture_composite(device, mode);
+            pipelines.ensure_texture_composite(
+                device,
+                mode,
+                crate::pipelines::variants::Samples::One,
+            );
         }
 
         let sampler = match sampling {
@@ -1255,7 +1122,7 @@ impl GpuReplay {
         let texture_bind_group = texture_bind_group(
             device,
             &pipelines.texture_bind_group_layout,
-            "Premultiplied Composite Bind Group",
+            "Texture Composite Bind Group",
             (sampler, texture_view),
             range.unwrap_or_else(|| resources.texture_cache().sdr_range()),
         );
@@ -1265,24 +1132,21 @@ impl GpuReplay {
             .acquire_vertex_buffer_with_belt(
                 device,
                 encoder.untallied(),
-                "Premultiplied Composite Instance Buffer",
+                "Texture Composite Instance Buffer",
                 self.texture_batch.as_bytes(),
             )
             .clone();
         let pipeline = if filter_binding.is_some() {
             pipelines.filtered_texture_composite(device, mode)
         } else {
-            pipelines.texture_composite_for(mode)
+            pipelines.texture_composite_for(mode, crate::pipelines::variants::Samples::One)
         };
 
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Texture Composite Render Pass"),
-            color_attachments: &[Some(target.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render_pass = target.begin_single_sample_pass(
+            encoder,
+            "Texture Composite Render Pass",
+            wgpu::LoadOp::Load,
+        );
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
@@ -1313,29 +1177,6 @@ impl GpuReplay {
         drop(render_pass);
         self.texture_batch.clear();
     }
-}
-
-/// Whether the pass `items` open first resolves the 4x attachment into the
-/// destination before anything of the frame copies the destination: the
-/// first item is a segment whose first run draws without reading it. A
-/// backdrop, a layer, an advanced shape or a destination-reading first run
-/// copies the destination before any pass of the run resolves.
-pub(crate) fn first_pass_resolves_before_a_read(
-    device: &wgpu::Device,
-    items: &[crate::record::command_ir::DrawItem],
-) -> bool {
-    let Some(crate::record::command_ir::DrawItem::Segment(segment)) = items.first() else {
-        return false;
-    };
-    segment.runs.first().is_some_and(|run| {
-        !coverage::run_needs_portable(device, segment, run)
-            && match &run.kind {
-                DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
-                    .iter()
-                    .all(|draw| draw.filter.is_none()),
-                _ => true,
-            }
-    })
 }
 
 mod coverage;

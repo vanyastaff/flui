@@ -159,7 +159,7 @@ pub(super) struct GpuReplay {
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
     /// The glyph atlas' bind group for the submit in progress, taken at
     /// the top of [`Self::submit`] so every `flush_segment`, including
-    /// the ones an offscreen reaches, samples the same pages.
+    /// the ones an offscreen layer reaches, samples the same pages.
     pub(super) glyph_bind_group: Option<wgpu::BindGroup>,
 }
 
@@ -676,19 +676,9 @@ impl GpuReplay {
                 });
             };
 
-            let offscreen_msaa = offscreen.as_ref().map(|(tex, _, _)| {
-                resources.layer_texture_pool_mut().acquire_msaa(
-                    tex.width(),
-                    tex.height(),
-                    surface_format,
-                    false,
-                )
-            });
-            let inner_result = (|| -> crate::error::Result<()> {
-                let pass_target = match (&offscreen, &offscreen_msaa) {
-                    (Some((tex, _, _)), Some(msaa)) => {
-                        RenderTarget::sampleable(msaa.view(), tex.view(), tex.texture())
-                    }
+            (|| -> crate::error::Result<()> {
+                let pass_target = match &offscreen {
+                    Some((tex, _, _)) => RenderTarget::sampleable(tex.view(), tex.texture()),
                     _ => target,
                 };
                 let pass_load = if offscreen.is_some() {
@@ -770,14 +760,11 @@ impl GpuReplay {
                     });
                     let render_pipe =
                         frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, geometry);
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("FLUI ImageShader Pass"),
-                        color_attachments: &[Some(pass_target.color_attachment(pass_load))],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
+                    let mut pass = pass_target.begin_single_sample_pass(
+                        encoder,
+                        "FLUI ImageShader Pass",
+                        pass_load,
+                    );
                     if !flush::set_clamped_scissor(
                         &mut pass,
                         pass_scissor,
@@ -848,14 +835,11 @@ impl GpuReplay {
                         draw_mode,
                         program_geometry,
                     )?;
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("FLUI FragmentProgram Pass"),
-                        color_attachments: &[Some(pass_target.color_attachment(pass_load))],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
+                    let mut pass = pass_target.begin_single_sample_pass(
+                        encoder,
+                        "FLUI FragmentProgram Pass",
+                        pass_load,
+                    );
                     if !flush::set_clamped_scissor(
                         &mut pass,
                         pass_scissor,
@@ -881,11 +865,7 @@ impl GpuReplay {
                     }
                 }
                 Ok(())
-            })();
-            if let Some(msaa) = offscreen_msaa {
-                resources.layer_texture_pool_mut().release(msaa);
-            }
-            inner_result
+            })()
         })();
 
         self.attachment_origin = prev_origin;
@@ -1012,7 +992,7 @@ mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
 pub(crate) mod items;
-pub(crate) use flush::{BatchSampling, TextureBatchDraw, first_pass_resolves_before_a_read};
+pub(crate) use flush::{BatchSampling, TextureBatchDraw};
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 

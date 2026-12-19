@@ -106,7 +106,7 @@ impl AdvancedBlendPipeline {
     ) -> Self {
         let bind_group_layout = advanced_blend::WgpuBindGroup0::get_bind_group_layout(gpu.device());
         let clamp_plus = crate::shaders::clamp_plus_constant(surface_format);
-        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline_with_samples(
+        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Advanced Blend Pipeline",
@@ -115,7 +115,6 @@ impl AdvancedBlendPipeline {
                 surface_format,
                 constants: &clamp_plus,
             },
-            crate::pipelines::variants::Samples::Four,
         );
 
         Self {

@@ -438,6 +438,31 @@ pub(crate) struct CachedImageCheckpoint {
 }
 
 impl DrawSegment {
+    /// Whether `run` draws tessellated geometry: a `Tess` run with a batch
+    /// that holds indices, or a gradient run with a span that carries a mesh.
+    /// A pass that draws such a run opens at four samples (ADR-0454 §3).
+    pub(crate) fn run_draws_tessellated_edges(&self, run: &DrawRun) -> bool {
+        let meshed = |runs: &[GradientRun], range: &std::ops::Range<usize>| {
+            spans_within(runs, range.clone()).any(|(_, run)| run.mesh.is_some())
+        };
+        match run {
+            DrawRun::Tess(range) => self.tess_batches[range.clone()]
+                .iter()
+                .any(|batch| batch.index_count > 0),
+            DrawRun::LinearGradient(range) => meshed(&self.linear_gradient_runs, range),
+            DrawRun::RadialGradient(range) => meshed(&self.radial_gradient_runs, range),
+            DrawRun::SweepGradient(range) => meshed(&self.sweep_gradient_runs, range),
+            DrawRun::Rect(_)
+            | DrawRun::EllipticalRect(_)
+            | DrawRun::Circle(_)
+            | DrawRun::Arc(_)
+            | DrawRun::Shadow(_)
+            | DrawRun::CachedImage(_)
+            | DrawRun::ExternalImage(_)
+            | DrawRun::Glyph(_) => false,
+        }
+    }
+
     /// Create an empty draw segment with pre-allocated batch capacities.
     pub(crate) fn new() -> Self {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
@@ -992,8 +1017,9 @@ impl Default for DrawSegment {
 ///
 /// ## AA note
 ///
-/// The tessellated geometry has no SDF anti-aliasing: it draws into a
-/// four-sample foreground, whose resolve antialiases its edges (ADR-0454).
+/// The tessellated geometry draws into its offscreen target in a four-sample
+/// pass that resolves into it (ADR-0454 §2), so its edges are smoothed before
+/// the advanced blend reads them.
 #[derive(Clone)]
 pub(crate) struct AdvancedShapeOp {
     /// Tessellated geometry for this shape (vertices already baked to device

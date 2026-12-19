@@ -400,15 +400,9 @@ impl GpuReplay {
             ctx.resources
                 .layer_texture_pool_mut()
                 .acquire(dim.0, dim.1, ctx.surface_format);
-        let surface_msaa = ctx.resources.layer_texture_pool_mut().acquire_msaa(
-            dim.0,
-            dim.1,
-            ctx.surface_format,
-            false,
-        );
         let out = self.render_layer_to_offscreen(
             &mut layer,
-            RenderTarget::sampleable(surface_msaa.view(), surface.view(), surface.texture()),
+            RenderTarget::sampleable(surface.view(), surface.texture()),
             dim,
             ctx.surface_format,
             ctx.device,
@@ -418,7 +412,6 @@ impl GpuReplay {
             ctx.encoder,
             segment_pool.as_deref_mut(),
         );
-        ctx.resources.layer_texture_pool_mut().release(surface_msaa);
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;
         self.viewport_bind_group = prev_bg;
