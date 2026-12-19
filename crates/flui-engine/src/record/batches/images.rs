@@ -1016,6 +1016,17 @@ impl DrawBatcher {
             publish(target, content, bounds, mode);
         }
     }
+    /// Records the sprites of `image` at their `transforms`, each sprite's
+    /// colour combined with its image by `color_blend` (the image is the
+    /// source, the colour the destination, as a mesh's `VertexBlendMode`
+    /// takes them, ADR-0457 §2), and the result composited by the paint's
+    /// blend mode.
+    ///
+    /// Without colours, and under `Src`, a sprite is its image; under
+    /// `Modulate` its image tinted by its colour: both are quads, with the
+    /// paint's colour as the tint of `draw_image`. Every other mode is
+    /// evaluated per texel in the image shader over a mesh of the sprites,
+    /// where the paint's alpha applies and its colour does not.
     #[expect(
         clippy::too_many_arguments,
         reason = "Sprites share one source cache and complete per-sprite affine transforms"
@@ -1028,7 +1039,7 @@ impl DrawBatcher {
         sprites: &[Rect<f64>],
         transforms: &[Matrix4],
         colors: Option<&[Color]>,
-        mode: BlendMode,
+        color_blend: BlendMode,
         paint: Option<&Paint>,
     ) {
         if target.segment.recording_result().is_err()
@@ -1037,6 +1048,24 @@ impl DrawBatcher {
         {
             return;
         }
+        let tints = match (colors, color_blend) {
+            (None, _) | (Some(_), BlendMode::Src) => None,
+            (Some(colors), BlendMode::Modulate) => Some(colors),
+            (Some(colors), _) => {
+                Self::draw_atlas_blended(
+                    target,
+                    state,
+                    image,
+                    sprites,
+                    transforms,
+                    colors,
+                    color_blend,
+                    paint,
+                );
+                return;
+            }
+        };
+        let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let Some(loaded) = load_image(cache, image, paint, "atlas image") else {
             return;
         };
@@ -1072,7 +1101,7 @@ impl DrawBatcher {
                 ) else {
                     return;
                 };
-                let tint = colors
+                let tint = tints
                     .and_then(|c| c.get(index))
                     .copied()
                     .unwrap_or(Color::WHITE);
@@ -1100,7 +1129,7 @@ impl DrawBatcher {
                     SPRITE,
                 )?;
                 source_uv(*src, image, atlas)?;
-                let tint = colors
+                let tint = tints
                     .and_then(|c| c.get(index))
                     .copied()
                     .unwrap_or(Color::WHITE);
@@ -1121,6 +1150,76 @@ impl DrawBatcher {
         if let Some((content, bounds)) = recorded {
             publish(target, content, bounds, mode);
         }
+    }
+
+    /// Records the sprites as one mesh the image shader paints, two triangles
+    /// a sprite, each vertex sampling its corner of the sprite's source and
+    /// carrying the sprite's colour, which `color_blend` combines with the
+    /// sample. A sprite placed by a transform that is not affine or not finite
+    /// drops the whole draw, as on the quad route.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the streams of `draw_atlas_painted`, which routes here"
+    )]
+    fn draw_atlas_blended(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        image: &Image,
+        sprites: &[Rect<f64>],
+        transforms: &[Matrix4],
+        colors: &[Color],
+        color_blend: BlendMode,
+        paint: Option<&Paint>,
+    ) {
+        use flui_foundation::geometry::Point;
+
+        let mut vertices = Vec::with_capacity(sprites.len() * 4);
+        let mut shader_points = Vec::with_capacity(sprites.len() * 4);
+        let mut vertex_colors = Vec::with_capacity(sprites.len() * 4);
+        let mut indices = Vec::with_capacity(sprites.len() * 6);
+        for ((src, transform), color) in sprites.iter().zip(transforms).zip(colors) {
+            if !valid_affine(*transform) || !valid_rect(*src) {
+                return;
+            }
+            let Some(first) = u32::try_from(vertices.len())
+                .ok()
+                .filter(|first| first.checked_add(3).is_some())
+            else {
+                return;
+            };
+            let corners = [
+                (0.0, 0.0, src.left(), src.top()),
+                (src.width(), 0.0, src.right(), src.top()),
+                (src.width(), src.height(), src.right(), src.bottom()),
+                (0.0, src.height(), src.left(), src.bottom()),
+            ];
+            for (x, y, u, v) in corners {
+                let (px, py) = transform.transform_point(x, y);
+                vertices.push(Point::new(px, py));
+                shader_points.push(Point::new(u, v));
+                vertex_colors.push(*color);
+            }
+            indices.extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+        }
+        if vertices.is_empty() {
+            return;
+        }
+        let white = Paint::fill(Color::WHITE);
+        let paint = paint.unwrap_or(&white);
+        let mut image_shader = flui_painting::paint::ImageShader::from_image(
+            image.clone(),
+            flui_painting::paint::TileMode::Clamp,
+            flui_painting::paint::TileMode::Clamp,
+        );
+        image_shader.filter_quality = Some(paint.filter_quality);
+        let mesh = super::paths::TexturedMesh {
+            vertices: &vertices,
+            colors: Some(&vertex_colors),
+            shader_points: &shader_points,
+            indices: &indices,
+            blend_mode: color_blend,
+        };
+        Self::draw_textured_vertices(target, state, mesh, paint, &image_shader);
     }
     /// Record an already resolved allocation and effective sampling policy.
     pub(crate) fn draw_texture(

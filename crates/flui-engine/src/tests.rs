@@ -27,6 +27,8 @@ mod version_readback;
 #[cfg(feature = "testing")]
 mod aa_oracle;
 #[cfg(feature = "testing")]
+mod atlas_blend_readback;
+#[cfg(feature = "testing")]
 mod atlas_readback;
 #[cfg(feature = "testing")]
 mod blur_filter;
@@ -42,6 +44,8 @@ mod colour_glyph_readback;
 mod compositing_readback;
 #[cfg(feature = "testing")]
 mod cubic_resample_readback;
+#[cfg(feature = "testing")]
+mod dashed_stroke_readback;
 #[cfg(feature = "testing")]
 mod elliptical_stroke_readback;
 #[cfg(feature = "testing")]

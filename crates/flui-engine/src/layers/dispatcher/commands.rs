@@ -283,11 +283,12 @@ impl LayerDispatcher<'_> {
         paint: Option<&Paint>,
         transform: &Matrix4,
     ) {
-        let tint = Paint::fill(paint.map_or(Color::WHITE, |p| p.color))
-            .with_blend_mode(blend_mode)
-            .with_filter_quality(paint.map_or(FilterQuality::Low, |p| p.filter_quality));
+        // `blend_mode` combines each colour with its sprite; the paint's own
+        // mode composites the result.
+        let unpainted = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Low);
+        let paint = paint.unwrap_or(&unpainted);
         self.with_transform(transform, |painter| {
-            painter.draw_atlas_painted(image, sprites, transforms, colors, Some(&tint));
+            painter.draw_atlas_painted(image, sprites, transforms, colors, blend_mode, Some(paint));
         });
     }
 

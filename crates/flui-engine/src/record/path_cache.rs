@@ -9,8 +9,9 @@
 //!
 //! # Keys
 //!
-//! An entry is keyed by the path itself and the paint's geometry parameters
-//! (`TessellationKey`), compared bit for bit on every hit. The 64-bit hash
+//! An entry is keyed by the path itself, the paint's geometry parameters and
+//! dash pattern, and the world scale's bucket (`TessellationKey`), compared
+//! bit for bit on every hit. The 64-bit hash
 //! only picks the bucket: two paths that hash alike are two entries, never
 //! one path drawn with the other's triangles. Paths come from the
 //! application and its content (an SVG), so the hash is std's SipHash under a
@@ -27,7 +28,9 @@
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
 use flui_foundation::MemoryHolderKind;
-use flui_painting::paint::{Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin};
+use flui_painting::paint::{
+    DashPattern, Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin,
+};
 use hashbrown::HashTable;
 
 use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
@@ -103,6 +106,8 @@ impl<S> std::fmt::Debug for PathCache<S> {
 pub struct TessellationKey<'a> {
     path: &'a Path,
     params: GeometryParams,
+    /// A stroke's dash pattern, compared bit for bit with an entry's.
+    dash: Option<&'a DashPattern>,
     hash: u64,
 }
 
@@ -115,18 +120,23 @@ impl std::fmt::Debug for TessellationKey<'_> {
 }
 
 /// The paint parameters a tessellation's triangles depend on, with the scale
-/// bucket. Stroke parameters are kept for fills too: comparing them is
-/// cheaper than branching on the style.
+/// bucket. A fill's width and dash are left out, since its triangles do not
+/// depend on them; its caps, joins and miter limit are kept, as comparing them
+/// is cheaper than branching on the style.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GeometryParams {
     style: PaintStyle,
-    /// The stroke width's `f32` bits, the precision the tessellator reads.
+    /// The `f32` bits of the width lyon strokes at: a hairline's is one
+    /// device pixel at the exact scale, not at its bucket.
     stroke_width_bits: u32,
     stroke_cap: StrokeCap,
     stroke_join: StrokeJoin,
     /// The stroke miter limit's `f32` bits, the precision the tessellator reads.
     stroke_miter_limit_bits: u32,
-    scale_bucket: u64,
+    /// A stroke's dash pattern hashed by the cache's hasher: it picks the
+    /// bucket, and the pattern itself is compared on a hit.
+    dash: Option<u64>,
+    scale_bucket: i32,
 }
 
 struct CacheNode {
@@ -147,6 +157,8 @@ struct CachedPath {
     /// entry copies no geometry.
     path: Path,
     params: GeometryParams,
+    /// The dash pattern the stroke was cut with.
+    dash: Option<DashPattern>,
     hash: u64,
     /// Position-only vertex data (color applied at draw time).
     vertices: Vec<[f32; 2]>,
@@ -158,7 +170,10 @@ struct CachedPath {
 
 impl CachedPath {
     fn answers(&self, key: &TessellationKey<'_>) -> bool {
-        self.hash == key.hash && self.params == key.params && same_geometry(&self.path, key.path)
+        self.hash == key.hash
+            && self.params == key.params
+            && same_dash(self.dash.as_ref(), key.dash)
+            && same_geometry(&self.path, key.path)
     }
 }
 
@@ -223,11 +238,11 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// The key of `path` drawn with `paint` at world scale `max_scale`.
     ///
-    /// The style, stroke width, caps and joins shape the triangles, and so
-    /// does the scale: cached local geometry carries the chord density tuned
-    /// for the scale it was flattened at, so an entry made at scale 1 is
-    /// never reused at scale 8, where it would facet. A dash pattern also
-    /// shapes them and is not in the key: dashed strokes are not cached.
+    /// The style, a stroke's width, caps, joins and dash pattern shape the
+    /// triangles, and so does the scale: cached local geometry carries the
+    /// chord density tuned for the scale it was flattened at, so an entry made
+    /// at scale 1 is never reused at scale 8, where it would facet, and a
+    /// hairline is one device pixel wide at the scale it was stroked at.
     #[must_use]
     #[cfg_attr(
         not(feature = "testing"),
@@ -236,19 +251,36 @@ impl<S: BuildHasher> PathCache<S> {
             reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
-    pub fn key<'a>(&self, path: &'a Path, paint: &Paint, max_scale: f32) -> TessellationKey<'a> {
+    pub fn key<'a>(&self, path: &'a Path, paint: &'a Paint, max_scale: f32) -> TessellationKey<'a> {
+        let scale = crate::record::tessellator::clamp_tessellation_scale(max_scale);
+        let stroke = paint.style != PaintStyle::Fill;
+        let dash = paint.dash_pattern.as_ref().filter(|_| stroke);
         let params = GeometryParams {
             style: paint.style,
-            stroke_width_bits: (paint.stroke_width as f32).to_bits(),
+            stroke_width_bits: if stroke {
+                crate::record::tessellator::stroke_line_width(paint.stroke_width, scale).to_bits()
+            } else {
+                0
+            },
             stroke_cap: paint.stroke_cap,
             stroke_join: paint.stroke_join,
             stroke_miter_limit_bits: (paint.stroke_miter_limit as f32).to_bits(),
-            scale_bucket: quantize_scale(max_scale),
+            dash: dash.map(|pattern| {
+                let mut hasher = self.hasher.build_hasher();
+                hash_dash(pattern, &mut hasher);
+                hasher.finish()
+            }),
+            scale_bucket: quantize_scale(scale),
         };
         if let Some(ptr) = path.commands_ptr()
             && let Some(&hash) = self.ptr_index.get(&(ptr, path.fill_type() as u8, params))
         {
-            return TessellationKey { path, params, hash };
+            return TessellationKey {
+                path,
+                params,
+                dash,
+                hash,
+            };
         }
         let mut hasher = self.hasher.build_hasher();
         params.hash(&mut hasher);
@@ -259,6 +291,7 @@ impl<S: BuildHasher> PathCache<S> {
         TessellationKey {
             path,
             params,
+            dash,
             hash: hasher.finish(),
         }
     }
@@ -479,6 +512,7 @@ impl<S: BuildHasher> PathCache<S> {
             entry: CachedPath {
                 path: cloned_path,
                 params: key.params,
+                dash: key.dash.cloned(),
                 hash: key.hash,
                 vertices,
                 indices,
@@ -595,26 +629,54 @@ impl<S: BuildHasher> MemoryHolder for PathCache<S> {
     }
 }
 
-/// Quantize a world scale into a coarse bucket for cache keying.
+/// The bucket of a world scale, already clamped as the tessellator clamps it
+/// (`clamp_tessellation_scale`), for cache keying.
 ///
 /// Cached geometry stores the *local* (untransformed) tessellation, but the
 /// chord density baked into it was chosen for the scale it was first
 /// tessellated at (see the scale-aware tolerance in
 /// `crate::record::tessellator::Tessellator`). Reusing a scale-1 tessellation at
-/// scale 8 would show facets, so the scale must participate in the key —
-/// quantized so that nearby scales (which need indistinguishable density)
-/// still share an entry and avoid cache churn during smooth zoom.
+/// scale 8 would show facets, so the scale is part of the key, bucketed so that
+/// nearby scales share an entry through a smooth zoom.
 ///
-/// Rounds to two decimal places: 1.00 and 8.00 land in distinct buckets,
-/// 1.001 and 1.004 do not. Non-finite or non-positive scales collapse to the
-/// identity bucket.
+/// The tolerance is relative to the scale, so the bucket is too: `log2` of the
+/// scale in steps of 1/16, at most 4.4% apart within a bucket at any
+/// magnification. An absolute bucket would put 0.005 and 0.0149, three times
+/// apart, in one.
 #[must_use]
-fn quantize_scale(max_scale: f32) -> u64 {
-    // Share `clamp_tessellation_scale` with `Tessellator::set_max_scale` so the
-    // cache bucket and the tessellation tolerance agree on the effective scale.
-    let s = crate::record::tessellator::clamp_tessellation_scale(max_scale);
-    // Two-decimal bucket; `round` keeps adjacent sub-pixel scales together.
-    (s * 100.0).round() as u64
+fn quantize_scale(scale: f32) -> i32 {
+    // Saturating: the clamped scale's `log2` lies within about ±127.
+    (scale.log2() * SCALE_BUCKETS_PER_OCTAVE).round() as i32
+}
+
+/// The buckets [`quantize_scale`] cuts each doubling of the scale into.
+const SCALE_BUCKETS_PER_OCTAVE: f32 = 16.0;
+
+/// Hashes the bits of `pattern` as [`same_dash`] compares them.
+fn hash_dash(pattern: &DashPattern, hasher: &mut impl Hasher) {
+    pattern.phase.to_bits().hash(hasher);
+    pattern.intervals.len().hash(hasher);
+    for interval in &pattern.intervals {
+        interval.to_bits().hash(hasher);
+    }
+}
+
+/// Whether two strokes are dashed alike: neither is, or both patterns have the
+/// same bits.
+fn same_dash(cached: Option<&DashPattern>, drawn: Option<&DashPattern>) -> bool {
+    match (cached, drawn) {
+        (None, None) => true,
+        (Some(cached), Some(drawn)) => {
+            cached.phase.to_bits() == drawn.phase.to_bits()
+                && cached.intervals.len() == drawn.intervals.len()
+                && cached
+                    .intervals
+                    .iter()
+                    .zip(&drawn.intervals)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        _ => false,
+    }
 }
 
 /// Whether two paths have the same fill rule and the same commands, point
@@ -745,6 +807,91 @@ mod tests {
         again.add_rect(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0));
         assert!(cache.get(&cache.key(&again, &paint, 1.0)).is_some());
         assert!(cache.get(&cache.key(&again, &paint, 8.0)).is_none());
+    }
+
+    /// The scale bucket is relative: 0.005 and 0.0149, three times apart, are
+    /// two keys, where `round(s * 100)` made them one, and scales within a
+    /// sixteenth of an octave share an entry at any magnification.
+    #[test]
+    fn a_scale_bucket_is_relative_to_the_scale() {
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let path = triangle(5.0);
+        let geometry = || (vec![[0.0_f32, 0.0]], vec![0_u32]);
+
+        let (vertices, indices) = geometry();
+        cache.insert(&cache.key(&path, &paint, 0.005), vertices, indices);
+        assert!(
+            cache.get(&cache.key(&path, &paint, 0.0149)).is_none(),
+            "a path at scale 0.0149 reuses the flattening made at 0.005"
+        );
+        assert!(cache.get(&cache.key(&path, &paint, 0.0051)).is_some());
+
+        let (vertices, indices) = geometry();
+        cache.insert(&cache.key(&path, &paint, 300.0), vertices, indices);
+        assert!(cache.get(&cache.key(&path, &paint, 303.0)).is_some());
+        assert!(cache.get(&cache.key(&path, &paint, 340.0)).is_none());
+    }
+
+    /// A stroke's dash pattern and a hairline's exact scale shape its
+    /// triangles and are in the key; a fill's dash pattern and width are not.
+    #[test]
+    fn a_stroke_key_holds_its_dash_pattern_and_its_hairline_width() {
+        use flui_painting::paint::DashPattern;
+        use flui_painting::styling::Color;
+
+        let mut cache = PathCache::new(16);
+        let path = triangle(5.0);
+        let solid = Paint::stroke(Color::WHITE, 2.0);
+        let dashed = |intervals: Vec<f64>, phase: f64| {
+            let mut paint = solid.clone();
+            paint.dash_pattern = Some(DashPattern::new(intervals, phase));
+            paint
+        };
+        let geometry = || (vec![[0.0_f32, 0.0]], vec![0_u32]);
+
+        let (vertices, indices) = geometry();
+        cache.insert(&cache.key(&path, &solid, 1.0), vertices, indices);
+        let four_two = dashed(vec![4.0, 2.0], 0.0);
+        assert!(
+            cache.get(&cache.key(&path, &four_two, 1.0)).is_none(),
+            "a dashed stroke is answered with the solid stroke's triangles"
+        );
+        let (vertices, indices) = geometry();
+        cache.insert(&cache.key(&path, &four_two, 1.0), vertices, indices);
+        assert!(
+            cache
+                .get(&cache.key(&path, &dashed(vec![4.0, 2.0], 0.0), 1.0))
+                .is_some()
+        );
+        for other in [dashed(vec![4.0, 3.0], 0.0), dashed(vec![4.0, 2.0], 1.0)] {
+            assert!(
+                cache.get(&cache.key(&path, &other, 1.0)).is_none(),
+                "{:?} is answered with [4, 2]'s dashes",
+                other.dash_pattern
+            );
+        }
+
+        // A fill ignores its paint's dash pattern and width.
+        let fill = Paint::fill(Color::WHITE);
+        let (vertices, indices) = geometry();
+        cache.insert(&cache.key(&path, &fill, 1.0), vertices, indices);
+        let mut dashed_fill = fill.clone();
+        dashed_fill.dash_pattern = Some(DashPattern::new(vec![4.0, 2.0], 0.0));
+        dashed_fill.stroke_width = 7.0;
+        assert!(cache.get(&cache.key(&path, &dashed_fill, 1.0)).is_some());
+
+        // A hairline is a device pixel at its exact scale; a wide stroke shares
+        // its bucket.
+        let hairline = Paint::stroke(Color::WHITE, 0.0);
+        let (vertices, indices) = geometry();
+        cache.insert(&cache.key(&path, &hairline, 1.0), vertices, indices);
+        assert!(cache.get(&cache.key(&path, &hairline, 1.0)).is_some());
+        assert!(
+            cache.get(&cache.key(&path, &hairline, 1.01)).is_none(),
+            "a hairline stroked at scale 1 is reused at 1.01, a hundredth too wide"
+        );
+        assert!(cache.get(&cache.key(&path, &solid, 1.01)).is_some());
     }
 
     /// The ledger a test's cache is charged to, and its draws.

@@ -263,7 +263,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         // premultiplied; the result is straight again for the coverage fold.
         let source = vec4<f32>(sampled.rgb * sampled.a, sampled.a);
         let mode = (img_u.flags.w >> VERTEX_BLEND_SHIFT) & 255u;
-        let combined = clamp_premultiplied(blend_porter_duff(mode, source, in.vertex_color, true));
+        let combined = clamp_premultiplied(blend_composite(mode, source, in.vertex_color, true));
         sampled = select(vec4<f32>(0.0), vec4<f32>(combined.rgb / combined.a, combined.a), combined.a > 0.0);
     }
     sampled.a = sampled.a * img_u.image_meta.z;

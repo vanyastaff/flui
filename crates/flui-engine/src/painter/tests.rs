@@ -1708,6 +1708,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
             &[sprite],
             &[Matrix4::IDENTITY],
             None,
+            BlendMode::Modulate,
             Some(&multiply),
         ),
     };
@@ -1743,6 +1744,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         &[sprite, sprite],
         &[Matrix4::IDENTITY, Matrix4::translation(f64::NAN, 0.0, 0.0)],
         None,
+        BlendMode::Modulate,
         Some(&multiply),
     );
     assert_eq!(
@@ -1774,6 +1776,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         &[Rect::from_xywh(0.0, 0.0, 4.0, 4.0)],
         &[Matrix4::IDENTITY],
         None,
+        BlendMode::Modulate,
         Some(&multiply),
     );
     assert!(
