@@ -1082,7 +1082,7 @@
 - **Что:** код ADR-0471: таблица Skia `CoverageTable` (8 строк яркости по 256 покрытий), текстура
   `R8Unorm` 256 на 8, функция `glyph_coverage` в одном файле WGSL для обоих конвейеров глифов;
   цветной глиф в покое рисуется на сетке своего размера до 256 px. После T43: передний план в
-  ключе цветного глифа ставит `FontRegistry::colr_foreground` на обоих маршрутах, штрих берётся фильтром
+  ключе цветного глифа ставит `FontRegistry::color_glyph_foreground` на обоих маршрутах, штрих берётся фильтром
   площади.
 - **До кода:** ловушки чтения ADR-0471; каждая держится названным тестом или комментарием:
   - `glyph_compact_z.wgsl` рисует маски тем же `in.color.a * coverage`: поправка в одном
@@ -1144,34 +1144,49 @@
 
 - **Что:** код ADR-0476: порядок COLR, SVG, растровый шрифт, контур; `has_svg` у грани и правила
   «цветная грань» по трём флагам; документ ищется по записи, ограничен до и во время распаковки
-  через `yazi` в ограниченный писатель `decompress_zlib_exact`, разбирается `roxmltree` с
-  `nodes_limit`; поддерево `id="glyphN"` с
-  `use` глубиной до 8; подмножество элементов и атрибутов §2; `SvgPaint` с `CurrentColor` и
-  `Palette`; клип по контуру, группа с прозрачностью и градиент без предумножения в
-  `ColrCanvas`; кэши глифов (512) и документов (8 МиБ); отказ под `panic::catch`; счётчик
-  `svg_glyphs_drawn_as_fallback` в отчёте кадра; шрифт-образец с эталонами; `svgtypes` в
-  `deny.toml`, если `cargo deny` попросит.
+  через `yazi` в ограниченный писатель `decompress_zlib_exact`, проверяется по числу `<` и `=`
+  до того, как `roxmltree` под них резервирует, разбирается с `nodes_limit`; поддерево
+  `id="glyphN"` с `use` глубиной до 8, обход ограничен числом посещённых узлов и глубиной;
+  подмножество элементов и атрибутов §2; `SvgPaint` с `CurrentColor` и `Palette`; клип по
+  контуру с пределом фигур, группа с прозрачностью и градиент без предумножения в
+  `ColorGlyphCanvas`; сторона изображения уменьшается с числом проходов растра; кэши глифов (512
+  и 8 МиБ) и документов (8 МиБ, ключ грань, смещение и длина); отказ под `panic::catch`,
+  сохранённый до счёта и записи в журнал; счётчик `svg_glyphs_drawn_as_fallback` в отчёте кадра;
+  передний план в ключе, если его читает COLR или SVG глифа; шрифт-образец с эталонами;
+  `svgtypes` в `deny.toml`, если `cargo deny` попросит.
 - **До кода:** ловушки чтения ADR-0476; каждая держится названным тестом или комментарием:
-  - шрифт с глифом в обеих таблицах уходит в COLR и не доходит до SVG, поэтому образец держит
-    глифы только в `SVG ` → `an_svg_glyph_matches_its_reference`;
+  - COLR, слишком большой при размере, уступает SVG того же глифа, и ключ тогда несёт цвет
+    прогона → `a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour`;
   - холст молча отбрасывает слой и клип сверх пределов; для SVG это отказ `TooComplex` →
-    `svg_bounds_refuse_before_their_work`;
+    `each_bound_draws_at_its_limit_and_refuses_past_it`;
   - ключ цветного глифа несёт передний план, а кэш операций нет: краска разрешается при растре →
     `current_color_follows_the_run`;
   - отказ одного глифа документа не трогает соседей → `one_glyphs_refusal_leaves_its_neighbours`.
 - **Проверка:** сделано. `an_svg_glyph_matches_its_reference` (эталон градиента это растр
   `COLRv1` той же краски, клип и группа сверяются с точными цветами),
-  `current_color_follows_the_run`, `a_palette_variable_takes_its_entry_or_fallback`,
-  `svg_bounds_refuse_before_their_work` (13 рядов, не больше 12 МиБ за раз),
-  `a_glyph_at_its_bounds_draws_in_colour`, `one_glyphs_refusal_leaves_its_neighbours`,
+  `each_branch_of_the_subset_draws_what_svg_specifies` (20 рядов),
+  `current_color_follows_the_run`,
+  `a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour`,
+  `a_palette_variable_takes_its_entry_or_fallback`,
+  `each_bound_draws_at_its_limit_and_refuses_past_it` (15 пар),
+  `svg_bounds_refuse_before_their_work` (14 рядов, не больше 12 МиБ за раз),
+  `a_gzip_document_is_read_by_its_header` (13 рядов),
+  `a_glyph_of_more_passes_has_a_smaller_image_side`, `the_glyph_cache_keeps_512_entries`,
+  `the_glyph_cache_drops_the_least_recent_past_its_bytes`,
+  `a_document_is_inflated_once_for_its_glyphs`,
+  `records_at_one_offset_read_the_bytes_their_lengths_name`,
+  `a_refusal_is_kept_before_its_event`, `one_glyphs_refusal_leaves_its_neighbours`,
   `a_refused_svg_glyph_is_read_once`, `a_vector_colour_glyph_keeps_its_subpixel_offset`,
-  `an_svg_glyph_converts_within_its_budget` (`crates/flui-painting/tests/svg_glyph.rs`); ряды SVG
-  в `the_face_names_its_color_glyphs`,
+  `an_svg_glyph_converts_within_its_budget` (`crates/flui-painting/tests/svg_glyph*.rs`);
+  `a_conversion_that_panics_is_refused_as_malformed`; ряды SVG в
+  `the_face_names_its_color_glyphs`,
   `only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it` и
   `a_color_image_lies_where_its_raster_lies`; `a_colour_face_in_a_text_list_moves_to_the_emoji_generic`
-  с таблицей `SVG `; `a_refused_svg_glyph_draws_its_outline_and_is_reported_once`
-  (`crates/flui-engine/src/tests/svg_glyph_readback.rs`). Шрифты-образцы генерирует
-  `flui_painting::testing::svg_glyph_font` и `svg_glyph_font_over_strike`, а не файлы
+  с таблицей `SVG `; `an_svg_glyph_draws_in_colour_and_its_current_color_in_the_runs` и
+  `a_refused_svg_glyph_draws_its_outline_and_is_reported_once`
+  (`crates/flui-engine/src/tests/svg_glyph_readback.rs`); бенчмарк `svg_glyph_convert` (1,1 мс
+  в release). Шрифты-образцы генерирует `flui_painting::testing::svg_glyph_font`,
+  `svg_glyph_font_over_strike`, `svg_glyph_font_over_colr` и `svg_paths_font`, а не файлы
   репозитория. `svgtypes` 0.16 (Apache-2.0 OR MIT) не просит строки в `deny.toml`.
 
 ### T23. Записи против кода
@@ -2126,7 +2141,7 @@
   из штриха 136 ppem против эталона с фильтром площади; рост атласа 2048 → 4096 растеризует 0
   глифов; анимация размера 60 кадров растеризует не больше глифов, чем корзин.
 - **Сделано:**
-  - ключ цвета переднего плана ставит `FontRegistry::colr_foreground` на обоих маршрутах и
+  - ключ цвета переднего плана ставит `FontRegistry::color_glyph_foreground` на обоих маршрутах и
     только глифу, чья раскраска COLR читает индекс 0xFFFF (обход графа раскраски, ответ хранится
     у грани); цвет в ключе непрозрачный, альфу прогона несёт экземпляр; тень ключа цвета не
     берёт → `a_colr_foreground_glyph_paints_in_its_runs_colour` (сетка и поле, цвет спана и

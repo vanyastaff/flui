@@ -140,7 +140,7 @@ no 48 px field entry:
 Under a moving scale or rotation, and under a rotation, skew or non-uniform scale, a colour glyph
 keeps ADR-0430's field image, so a zoom changes no key. Both routes key a colour glyph's
 foreground as ADR-0413 §2 states: the text's colour made opaque, only for a glyph whose `COLR`
-paint reads it, and none for a shadow.
+paint or `SVG ` glyph reads it (ADR-0476 §1), and none for a shadow.
 
 ### Consequences
 

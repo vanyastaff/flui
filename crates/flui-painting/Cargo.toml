@@ -201,6 +201,14 @@ harness = false
 name = "text_startup"
 harness = false
 
+# What one SVG glyph of 1 000 paths costs to convert in the release profile,
+# the figure ADR-0476 sets its bar on. Run with
+# `cargo bench -p flui-painting --features testing --bench svg_glyph_convert`.
+[[bench]]
+name = "svg_glyph_convert"
+harness = false
+required-features = ["testing"]
+
 [package.metadata.flui]
 tier = "S"
 tier-kind = "internal"

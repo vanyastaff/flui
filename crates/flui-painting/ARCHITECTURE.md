@@ -32,7 +32,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain or gzip, with an optional `CPAL` palette) and `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), written by the `font_file.rs` table writer (`testing` feature) |
+| Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
@@ -297,9 +297,10 @@ use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
 glyph id, the size rounded to `GlyphKey::SIZE_STEP` (a quarter pixel, so a font size
 animated through layout rasterizes once per step, not once per frame,
 `a_font_size_animation_rasterizes_one_glyph_per_size_step` in flui-engine), an interned
-variation instance, a `COLR` foreground (the text's colour made opaque, set by
-`FontRegistry::colr_foreground` on every route and only for a glyph whose `COLR` paint reads
-`CPAL` index `0xFFFF` or whose `SVG ` glyph paints `currentColor`; a shadow keys none, `a_colr_foreground_glyph_paints_in_its_runs_colour` and
+variation instance, a colour-glyph foreground (the text's colour made opaque, set by
+`FontRegistry::color_glyph_foreground` on every route and only for a glyph whose `COLR` paint
+reads `CPAL` index `0xFFFF` or whose `SVG ` glyph paints `currentColor`, either form being the
+one drawn at some size; a shadow keys none, `a_colr_foreground_glyph_paints_in_its_runs_colour` and
 `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground` in
 flui-engine), a horizontal
 quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
@@ -310,10 +311,13 @@ bitmap strikes, in that order of preference for colour (a strike drawn smaller t
 averaged over the area each pixel covers, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, and one drawn larger
 interpolated, `a_strike_drawn_larger_interpolates_between_its_texels`), with `zeno`'s
 analytic scanline coverage. An `SVG ` glyph is read by `glyphs::svg`, a bounded subset
-interpreter (ADR-0476): its document's stored and inflated bytes, nodes, operations, segments,
+interpreter (ADR-0476): its document's stored and inflated bytes, the `<` and `=` the parser
+reserves for, its nodes, the walk's visits and depth, operations, segments, clip shapes,
 references and nesting are each bounded before the work they bound, a glyph that uses more is
-refused and draws its outline, and the registry caches each conversion or refusal per face and
-glyph, so a refusal is read and counted once (`svg_glyphs_drawn_as_fallback`). The converted
+refused and draws its outline, and its raster's passes shrink the side its image may have. The
+registry caches each conversion or refusal per face and glyph within 512 entries and 8 MiB,
+keeping it before it counts or logs a refusal, so a refusal is read and counted once
+(`svg_glyphs_drawn_as_fallback`), and each document per face, offset and length. The converted
 operations keep `currentColor` and `CPAL` variables symbolic until the raster resolves them
 from the key. Outlines match the recorded
 bitmaps `tests/parley_oracle.rs` checks bit for bit on
