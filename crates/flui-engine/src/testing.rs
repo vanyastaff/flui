@@ -84,8 +84,7 @@ pub fn measure_warm_render_graph<R>(
 /// them back.
 ///
 /// # Errors
-/// [`Error::FrameAlreadyActive`](crate::Error::FrameAlreadyActive) if a
-/// capture is active.
+/// [`Error::FrameAlreadyActive`] if a capture is active.
 pub fn arm_pass_scopes(renderer: &crate::HeadlessRenderer, armed: bool) -> crate::Result<()> {
     renderer.arm_pass_scopes(armed)
 }
@@ -95,8 +94,7 @@ pub fn arm_pass_scopes(renderer: &crate::HeadlessRenderer, armed: bool) -> crate
 /// without timestamp queries.
 ///
 /// # Errors
-/// [`Error::FrameAlreadyActive`](crate::Error::FrameAlreadyActive) if a
-/// capture is active.
+/// [`Error::FrameAlreadyActive`] if a capture is active.
 pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<PassTime>> {
     renderer.take_pass_times()
 }
