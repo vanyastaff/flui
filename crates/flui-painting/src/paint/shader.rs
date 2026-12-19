@@ -18,7 +18,10 @@ static FRAGMENT_PROGRAM_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
     reason = "every shader backend encodes each gradient interpolation space"
 )]
 pub enum GradientColorSpace {
-    /// Gamma-encoded sRGB interpolation (legacy CSS / Skia default).
+    /// Gamma-encoded sRGB interpolation without premultiplication (legacy CSS
+    /// / Skia default): a stop's colour channels interpolate as they are,
+    /// whatever its alpha, so a transparent stop's colour shows in the ramp
+    /// toward it.
     #[default]
     Srgb,
     /// Physically linear sRGB light interpolation (premultiplied alpha).
@@ -28,6 +31,16 @@ pub enum GradientColorSpace {
 }
 
 /// A shader (or gradient) to use when filling a shape.
+///
+/// A gradient's colours meet the rule [`Shader::check_stops`] states: at
+/// least one colour, and `stops`, when given, one position per colour that
+/// never decreases. A position outside `0.0..=1.0` is clamped to it, and
+/// `None` spaces the colours evenly. A draw whose gradient breaks the rule is
+/// refused when it is recorded and counted in
+/// [`RefusedOps::gradients`](crate::RefusedOps::gradients). The paint's
+/// alpha scales a gradient's, an image's and a fragment program's colours
+/// ([`Paint::color`](crate::paint::Paint::color)); a solid shader supplies its
+/// whole colour, its alpha included.
 ///
 /// # Examples
 ///
@@ -88,9 +101,13 @@ pub enum Shader {
         stops: Option<Vec<f64>>,
         /// How to tile the gradient.
         tile_mode: TileMode,
-        /// The starting angle in radians.
+        /// The angle the gradient starts at, in radians clockwise from the
+        /// positive x axis (y points down).
         start_angle: f64,
-        /// The ending angle in radians.
+        /// The angle the gradient ends at, in radians. Below `start_angle`
+        /// the gradient runs the other way, counterclockwise from
+        /// `start_angle`. A span longer than a full turn spreads the colours
+        /// over that span, so the one turn drawn shows only its start.
         end_angle: f64,
     },
 
@@ -327,6 +344,68 @@ impl Shader {
     pub fn fragment(shader: FragmentShader) -> Self {
         Shader::Fragment(shader)
     }
+
+    /// Checks the rule a gradient's colours and stops follow: at least one
+    /// colour, and `stops`, when given, one position per colour, none below
+    /// the one before it. A shader that is not a gradient passes.
+    ///
+    /// The fields are public and deserialize, so no constructor can hold the
+    /// rule; a canvas checks it when it records a draw, and the engine when
+    /// it admits a gradient for a draw or a shader mask. A non-finite
+    /// position is the finiteness check's, not this rule's: it compares
+    /// below nothing and passes here.
+    ///
+    /// # Errors
+    ///
+    /// The first way the gradient breaks the rule.
+    pub fn check_stops(&self) -> Result<(), GradientStopsError> {
+        let (colors, stops) = match self {
+            Shader::LinearGradient { colors, stops, .. }
+            | Shader::RadialGradient { colors, stops, .. }
+            | Shader::SweepGradient { colors, stops, .. } => (colors, stops.as_deref()),
+            Shader::InColorSpace { shader, .. } => return shader.check_stops(),
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => return Ok(()),
+        };
+        if colors.is_empty() {
+            return Err(GradientStopsError::NoColors);
+        }
+        let Some(stops) = stops else {
+            return Ok(());
+        };
+        if stops.len() != colors.len() {
+            return Err(GradientStopsError::CountMismatch {
+                colors: colors.len(),
+                stops: stops.len(),
+            });
+        }
+        match stops.windows(2).position(|pair| pair[1] < pair[0]) {
+            Some(before) => Err(GradientStopsError::OutOfOrder { index: before + 1 }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// How a gradient breaks the rule [`Shader::check_stops`] states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum GradientStopsError {
+    /// The gradient has no colour.
+    #[error("a gradient has no colour")]
+    NoColors,
+    /// `stops` names a position count other than the colour count.
+    #[error("a gradient has {colors} colours and {stops} stops")]
+    CountMismatch {
+        /// The colours the gradient has.
+        colors: usize,
+        /// The positions `stops` names.
+        stops: usize,
+    },
+    /// A position lies below the one before it.
+    #[error("gradient stop {index} lies below the stop before it")]
+    OutOfOrder {
+        /// The index of the stop that decreases.
+        index: usize,
+    },
 }
 
 /// A shader that tiles an image.

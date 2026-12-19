@@ -6466,6 +6466,49 @@ fn harness_skeleton_band_spans_its_paint_anchor() {
     assert_eq!(first.1.dx - second.1.dx, 80.0, "{first:?} vs {second:?}");
 }
 
+/// A translucent skeleton's band carries the base's alpha in its colours and
+/// draws under an opaque paint, whose alpha would scale the band a second
+/// time: the band reads at the base's alpha, not its square.
+fn harness_skeleton_band_draws_at_the_base_alpha_once() {
+    use flui_layer::Layer;
+    use flui_painting::DrawOp;
+    let translucent = Color::rgba(200, 200, 200, 128);
+    let run = RenderTester::mount(box_node(RenderPaintAnchor::new()).child(box_node(
+        RenderSkeleton::new(translucent, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5)),
+    )))
+    .with_size(Size::new(200.0, 20.0))
+    .run_frame();
+    let tree = run.layer_tree().expect("a painted frame");
+    let paints: Vec<_> = tree
+        .iter()
+        .filter_map(|(_, node)| match node.layer() {
+            Layer::Picture(picture) => {
+                Some(
+                    picture
+                        .picture()
+                        .iter()
+                        .filter_map(|command| match &command.op {
+                            DrawOp::RRect { paint, .. } => Some(paint.clone()),
+                            _ => None,
+                        }),
+                )
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(paints.len(), 1, "{paints:?}");
+    let Some(Shader::LinearGradient { colors, .. }) = &paints[0].shader else {
+        panic!("the skeleton shimmers: {:?}", paints[0]);
+    };
+    assert_eq!(colors[0].alpha_f32(), translucent.alpha_f32(), "{colors:?}");
+    assert_eq!(
+        paints[0].color.alpha_f32(),
+        1.0,
+        "the paint's alpha scales the band again"
+    );
+}
+
 /// Without an anchor above it, or without a band, a skeleton is flat.
 fn harness_skeleton_paints_flat_without_anchor_or_band() {
     let alone = RenderTester::mount(box_node(RenderSkeleton::new(
@@ -18498,6 +18541,10 @@ fn family_animation() {
             (
                 "skeleton_band_spans_its_paint_anchor",
                 harness_skeleton_band_spans_its_paint_anchor,
+            ),
+            (
+                "skeleton_band_draws_at_the_base_alpha_once",
+                harness_skeleton_band_draws_at_the_base_alpha_once,
             ),
             (
                 "skeleton_paints_flat_without_anchor_or_band",

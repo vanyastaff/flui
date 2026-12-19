@@ -345,7 +345,9 @@ impl FragmentProgramPipelines {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(blend_state_for(mode)),
+                    blend: Some(blend_state_for(mode).expect(
+                        "BUG: a shader fill with an advanced mode draws SrcOver into an isolated target",
+                    )),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),

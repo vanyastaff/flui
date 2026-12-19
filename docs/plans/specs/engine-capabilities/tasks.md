@@ -68,7 +68,7 @@
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | не начата | T1 |
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
-| T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
+| T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | код на ветке `engine/paint-one-gradient-rule` (раздел T39, «Сделано»); счётчик `shader_images_missing` ждёт принятия ADR-0467 | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`; тесты в разделе T40, «Проверка») | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | сделана на ветке `engine/texture-cache-generations`: поколения §3 вместо эпохи при вытеснении, привязки изображений по ключу и поколению | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
@@ -1978,6 +1978,45 @@
 - **Не здесь:** общий проход для подряд идущих рисований расширенного режима и для подряд идущих
   `ShaderFill` меняет границы сегментов и требует своего ADR; цена записана в отчёте
   направления 17.
+- **Сделано:**
+  - правило остановок одно: `Shader::check_stops` (`flui-painting`, ошибка
+    `GradientStopsError`): хотя бы один цвет, остановки по одной на цвет и не убывают. Холст
+    отказывает рисованию с таким градиентом одной командой и считает его в
+    `RefusedOps::gradients` (`PaintVerdict`, `DrawOp::every_paint`; ADR-0306 §4 переписан);
+    градиент без цветов тоже отказ, а не заливка цветом краски;
+  - в движке `gradient_rule` (остановки через `check_stops`, их упаковка в `f32`, круги
+    радиального, углы развёртки) и `validate_gradient_payload` (правило и упаковка по границам)
+    одни для заливки формы и пути, размытия маски и маски шейдером (`supported_mask_shader`
+    зовёт ту же функцию); `shader_to_gradient_stops` берёт позиции из проверенных остановок и
+    больше их не расставляет;
+  - альфа краски масштабирует цвета градиента, как у изображения и программы
+    (`shader_to_gradient_stops(_, opacity)`); сплошной шейдер по-прежнему несёт весь свой цвет
+    (`painter_solid_shaders_use_effective_colors_for_compositing`); `BoxDecoration` и
+    `Skeleton` рисуют градиент непрозрачной краской;
+  - сегмент запечатывается до градиента, чьи остановки не вошли бы в 2048 строк таблицы
+    (`GRADIENT_STOP_TABLE_ROWS`, `GRADIENT_STOPS_PER_SEGMENT`);
+  - `blend_state_for` отвечает `Option`: расширенный режим даёт `None`, и каждый вызов называет
+    маршрут, который его отвёл, вместо молчаливого `SrcOver`;
+  - документация `Shader`, `GradientColorSpace::Srgb` и `Paint::color`: интерполяция `Srgb` без
+    предумножения, развёртка при `end_angle` меньше `start_angle`, альфа краски под шейдером.
+- **Проверка сделанного:** `gradient_refusal_contract` (`check_stops_states_the_gradient_rule`,
+  `a_draw_whose_gradient_breaks_the_rule_is_refused_and_counted`,
+  `a_non_finite_stop_counts_under_geometry`,
+  `a_save_layer_whose_gradient_breaks_the_rule_still_opens`,
+  `a_decorations_gradient_paints_over_an_opaque_paint`);
+  `a_mask_refuses_the_gradients_a_fill_refuses` и строки маски в
+  `competing_effect_errors_and_limits_recover`; `a_gradient_paint_draws_at_its_paint_alpha`
+  (три вида градиента, три пространства, прямоугольник, путь и размытие маски под
+  поворотом); `a_segment_seals_before_its_stop_table_outgrows_every_device` и
+  `the_stop_table_rows_are_every_devices_floor`;
+  `colorless_gradient_is_refused_not_filled_solid`.
+- **Осталось:**
+  - `RasterCounters::shader_images_missing` и отказ рисования незагруженного изображения
+    шейдера решает ADR-0467 §1, который предложен, а не принят; `replay.rs` возвращает
+    `Ok(())` без счёта до его принятия;
+  - 257 градиентов по 4096 остановок в одном кадре упираются в бюджет записи кадра
+    (1 000 000 элементов, `RecordingBudget::default_frame`) раньше, чем в таблицу; запечатывание
+    проверено записью с бюджетом без предела.
 
 ### T40. Размытие маски на заливке шейдером, счёт для текста и изображений
 

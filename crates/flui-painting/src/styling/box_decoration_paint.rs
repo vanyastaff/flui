@@ -207,16 +207,14 @@ impl BoxDecoration {
             };
             // One shader paint for every silhouette, handed to whichever
             // rect/rrect/circle draw the shape needs.
-            // The fill colour is unreachable except as the backend's fallback
-            // for a stopless shader (`Gradient::new` does not validate that, so
-            // it is reachable from safe input); `Color::TRANSPARENT` makes that
-            // fallback paint nothing, uniformly across the three shapes.
+            // The fill colour is opaque: its alpha scales the shader's
+            // colours. A gradient without colours is refused when it is
+            // recorded (`Shader::check_stops`), so no colour stands in for it.
             //
             // Deliberately NOT `options.anti_alias`: the flag is a `ColoredBox`
             // parameter and a `ColoredBox` has no gradient, so it has no
             // defined meaning here; the shader paint keeps `Paint`'s default.
-            let paint =
-                Paint::fill(Color::TRANSPARENT).with_shader(resolve_gradient(gradient, rect));
+            let paint = Paint::fill(Color::WHITE).with_shader(resolve_gradient(gradient, rect));
             match &silhouette {
                 Silhouette::Circle(circle) => {
                     canvas.draw_circle(circle.center, circle.radius, &paint);

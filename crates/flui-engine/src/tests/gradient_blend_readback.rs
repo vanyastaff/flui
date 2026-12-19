@@ -872,9 +872,9 @@ fn path_and_rect_gradients_keep_their_own_geometry() {
     }
 }
 
-/// A gradient without colors has no stops to paint; a path declines it to the
-/// solid route and paints `Paint::color`, as a rectangle does.
-fn colorless_gradient_path_paints_its_paint_color() {
+/// A gradient without colors breaks the gradient rule: the rect and the path
+/// that hold it are refused, and no solid fill of `Paint::color` stands in.
+fn colorless_gradient_is_refused_not_filled_solid() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -890,13 +890,12 @@ fn colorless_gradient_path_paints_its_paint_color() {
         );
         canvas.draw_path(&triangle(), &shader_paint(colorless, BlendMode::SrcOver));
     });
-    let base = [1.0, 1.0, 0.0, 1.0];
-    assert_pixel(pixel_at(&pixels, (4, 4)), base, "colorless gradient rect");
+    assert_pixel(pixel_at(&pixels, (4, 4)), WHITE, "colorless gradient rect");
     for point in TRIANGLE_SAMPLES {
         assert_pixel(
             pixel_at(&pixels, point),
-            base,
-            &format!("colorless gradient path at {point:?} paints the paint colour"),
+            WHITE,
+            &format!("colorless gradient path at {point:?} draws nothing"),
         );
     }
 }
@@ -1149,7 +1148,7 @@ fn gradients_read_back_as_specified() {
         ),
         (
             "path_colorless_gradient",
-            colorless_gradient_path_paints_its_paint_color,
+            colorless_gradient_is_refused_not_filled_solid,
         ),
         ("shape_rect_stroke", shape_rect_stroke),
         ("shape_rrect_stroke", shape_rrect_stroke),

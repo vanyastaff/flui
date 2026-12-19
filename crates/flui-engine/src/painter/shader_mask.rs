@@ -8,94 +8,27 @@ use super::FramePainter;
 use crate::{
     error::GeometryError,
     record::{
-        batches::MAX_GRADIENT_STOPS, clip_geometry::ValidatedAffine, command_ir::RecordError,
+        batches::{MAX_GRADIENT_STOPS, validate_gradient_payload},
+        clip_geometry::ValidatedAffine,
+        command_ir::RecordError,
     },
 };
 
-/// Admit only shader semantics represented by the current gradient lowerer.
-fn supported_mask_shader(shader: &Shader) -> bool {
-    let (shader, _) = shader.unwrap_color_space();
-    let packed = |value: f64| {
-        value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
-    };
-    let parameters_valid = match shader {
-        Shader::LinearGradient { from, to, .. } => [
-            from.dx,
-            from.dy,
-            to.dx,
-            to.dy,
-            to.dx - from.dx,
-            to.dy - from.dy,
-        ]
-        .into_iter()
-        .all(packed),
-        Shader::RadialGradient {
-            center,
-            radius,
-            focal,
-            focal_radius,
-            ..
-        } => {
-            let f = focal.unwrap_or(*center);
-            let r0 = focal_radius.unwrap_or(0.0);
-            *radius >= 0.0
-                && r0 >= 0.0
-                && !(f == *center && r0 == *radius && r0 != 0.0)
-                && [center.dx, center.dy, *radius, f.dx, f.dy, r0]
-                    .into_iter()
-                    .all(packed)
+/// Whether a shader mask over `bounds` lowers `shader`: a solid colour, or a
+/// gradient a fill over `bounds` admits, by the fill's own rule
+/// (`validate_gradient_payload`), so a gradient a fill refuses is refused
+/// here as the mask's `UnsupportedMaskShader`.
+fn supported_mask_shader(shader: &Shader, bounds: Rect<f64>) -> bool {
+    match shader.unwrap_color_space().0 {
+        Shader::Solid { .. } => true,
+        Shader::LinearGradient { .. }
+        | Shader::RadialGradient { .. }
+        | Shader::SweepGradient { .. } => {
+            shader.color_count() <= MAX_GRADIENT_STOPS
+                && validate_gradient_payload(shader, bounds).is_ok()
         }
-        Shader::SweepGradient {
-            center,
-            start_angle,
-            end_angle,
-            ..
-        } => {
-            [
-                center.dx,
-                center.dy,
-                *start_angle,
-                *end_angle,
-                end_angle - start_angle,
-            ]
-            .into_iter()
-            .all(packed)
-                && (*end_angle as f32 - *start_angle as f32).is_finite()
-        }
-        _ => true,
-    };
-    if !parameters_valid {
-        return false;
+        _ => false,
     }
-    let (colors, stops) = match shader {
-        Shader::Solid { .. } => return true,
-        Shader::LinearGradient { colors, stops, .. }
-        | Shader::SweepGradient { colors, stops, .. }
-        | Shader::RadialGradient { colors, stops, .. } => (colors, stops),
-        _ => return false,
-    };
-    if colors.is_empty() || colors.len() > MAX_GRADIENT_STOPS {
-        return false;
-    }
-    let mut previous = f32::NEG_INFINITY;
-    for index in 0..colors.len() {
-        let position = stops
-            .as_ref()
-            .and_then(|values| values.get(index))
-            .map_or_else(
-                || index as f32 / colors.len().saturating_sub(1).max(1) as f32,
-                |value| *value as f32,
-            );
-        if !position.is_finite() {
-            return false;
-        }
-        let position = position.clamp(0.0, 1.0);
-        if position < previous {
-            return false;
-        }
-        previous = position;
-    }
-    true
 }
 
 impl FramePainter {
@@ -109,7 +42,7 @@ impl FramePainter {
         shader: &Shader,
     ) -> crate::Result<bool> {
         self.recording_result()?;
-        if !supported_mask_shader(shader) {
+        if !supported_mask_shader(shader, bounds) {
             return Err(crate::Error::UnsupportedMaskShader);
         }
         if self.compositor.depth() >= 64 {
@@ -183,13 +116,60 @@ impl FramePainter {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::geometry::Offset;
+    use flui_foundation::geometry::{Offset, Rect};
     use flui_painting::{
         paint::{GradientColorSpace, Shader, TileMode},
         styling::Color,
     };
 
-    use super::supported_mask_shader;
+    use super::supported_mask_shader as supported_over;
+
+    fn supported_mask_shader(shader: &Shader) -> bool {
+        supported_over(shader, Rect::from_xywh(0.0, 0.0, 100.0, 100.0))
+    }
+
+    /// The mask admits a gradient by the fill's rule, so what a fill refuses
+    /// the mask refuses: a sweep whose span collapses when its angles narrow
+    /// to `f32`, and stops whose count is not the colour count, which the
+    /// mask's own rule used to let through.
+    ///
+    /// Red-check: return `true` from `supported_mask_shader` for a gradient
+    /// with finite angles and ordered stops, as its own rule did, and both
+    /// cases are admitted.
+    #[test]
+    fn a_mask_refuses_the_gradients_a_fill_refuses() {
+        let bounds = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        let refused = [
+            (
+                "collapsed sweep span",
+                Shader::sweep_gradient(
+                    Offset::new(50.0, 50.0),
+                    vec![Color::BLACK, Color::WHITE],
+                    None,
+                    TileMode::Clamp,
+                    3.0,
+                    3.0 + 1e-8,
+                ),
+            ),
+            (
+                "stop count other than the colour count",
+                Shader::linear_gradient(
+                    Offset::ZERO,
+                    Offset::new(100.0, 0.0),
+                    vec![Color::BLACK, Color::WHITE],
+                    Some(vec![0.0]),
+                    TileMode::Clamp,
+                ),
+            ),
+        ];
+        for (case, shader) in refused {
+            assert!(
+                crate::record::batches::validate_gradient_payload(&shader, bounds).is_err(),
+                "{case}: a fill refuses it"
+            );
+            assert!(!supported_over(&shader, bounds), "{case}: so does the mask");
+        }
+    }
 
     #[test]
     fn supported_mask_shader_accepts_valid_gradients_and_rejects_degenerate_specs() {

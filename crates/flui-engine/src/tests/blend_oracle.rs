@@ -128,7 +128,7 @@ fn factor(
 /// `blend_state_for(mode)` applied on the CPU to a PREMULTIPLIED source and
 /// destination.
 pub(crate) fn blend(mode: BlendMode, source: [f32; 4], destination: [f32; 4]) -> [f32; 4] {
-    let state = blend_state_for(mode);
+    let state = blend_state_for(mode).expect("the oracle models a fixed-function mode");
     let mut out = [0.0; 4];
     for channel in 0..4 {
         let component = if channel == 3 {
