@@ -16,9 +16,10 @@ use rustc_hash::FxHashMap;
 use zeno::{Point, Verb};
 
 use super::{
-    GlyphRect, MAX_SVG_COORD, MAX_SVG_GLYPH_OPS, MAX_SVG_GLYPH_SEGMENTS, MAX_SVG_NODES,
-    MAX_SVG_USE_DEPTH, SvgColor, SvgFeature, SvgGlyph, SvgGlyphRefusal, SvgGradient,
-    SvgGradientShape, SvgOp, SvgPaint, SvgPath, SvgPen, SvgShape, SvgSpread, SvgStop,
+    GlyphRect, MAX_SVG_ATTRIBUTE_MARKS, MAX_SVG_CLIP_SHAPES, MAX_SVG_COORD, MAX_SVG_DEPTH,
+    MAX_SVG_GLYPH_OPS, MAX_SVG_GLYPH_SEGMENTS, MAX_SVG_NODES, MAX_SVG_TAG_OPENERS,
+    MAX_SVG_USE_DEPTH, MAX_SVG_VISITS, SvgColor, SvgFeature, SvgGlyph, SvgGlyphRefusal,
+    SvgGradient, SvgGradientShape, SvgOp, SvgPaint, SvgPath, SvgPen, SvgShape, SvgSpread, SvgStop,
 };
 use crate::glyphs::colr::{Affine2d, MAX_COLR_CLIPS, MAX_COLR_LAYERS};
 
@@ -74,6 +75,11 @@ const fn unsupported(feature: SvgFeature) -> SvgGlyphRefusal {
 
 /// Glyph `glyph_id` of `text`, a document of a face of `upem` units per em.
 pub(super) fn convert(text: &str, glyph_id: u16, upem: u16) -> Converted<SvgGlyph> {
+    // What the parser reserves for before its node bound applies.
+    let marks = |mark: u8| text.bytes().filter(|byte| *byte == mark).count();
+    if marks(b'<') > MAX_SVG_TAG_OPENERS || marks(b'=') > MAX_SVG_ATTRIBUTE_MARKS {
+        return Err(TOO_COMPLEX);
+    }
     let options = ParsingOptions {
         allow_dtd: false,
         nodes_limit: MAX_SVG_NODES,
@@ -87,7 +93,7 @@ pub(super) fn convert(text: &str, glyph_id: u16, upem: u16) -> Converted<SvgGlyp
     if root.tag_name().name() != "svg" || root.tag_name().namespace() != Some(SVG_NS) {
         return Err(MALFORMED);
     }
-    let mut ids = FxHashMap::default();
+    let mut ids = Ids::new();
     for node in document.descendants().filter(Node::is_element) {
         // A style sheet styles any element by its class: the document is
         // outside the subset, whichever glyph is asked.
@@ -107,6 +113,9 @@ pub(super) fn convert(text: &str, glyph_id: u16, upem: u16) -> Converted<SvgGlyp
         viewport,
         ops: Vec::new(),
         segments: 0,
+        visits: 0,
+        depth: 0,
+        clip_shapes: 0,
         clips: Vec::new(),
         groups: 0,
         max_groups: 0,
@@ -117,24 +126,45 @@ pub(super) fn convert(text: &str, glyph_id: u16, upem: u16) -> Converted<SvgGlyp
     };
     let to_glyph = root_transform(root, viewport)?;
     if glyph == root {
+        // The root as the glyph element: visited, at depth 1.
+        converter.visit()?;
+        converter.depth = 1;
         converter.container(root, to_glyph, &Inherited::default(), ROOT_GEOMETRY)?;
     } else {
         converter.element(glyph, to_glyph, &Inherited::default())?;
     }
     let Converter {
         ops,
+        clip_shapes,
         ink,
         max_groups,
         reads_current_color,
         ..
     } = converter;
+    // A clip shape is a pass, counted where its clip was pushed; a group's
+    // layer and its composite are one each.
+    let passes = ops.iter().fold(clip_shapes, |passes, op| match op {
+        SvgOp::Draw { .. } | SvgOp::PushGroup { .. } | SvgOp::PopGroup => passes + 1,
+        SvgOp::PushClip(_) | SvgOp::PopClip => passes,
+    });
     Ok(SvgGlyph {
         ops: ops.into_boxed_slice(),
         ink: ink.is_valid().then_some(ink),
         groups: max_groups,
+        passes,
         reads_current_color,
     })
 }
+
+/// The document's elements by `id`, the first of an id kept. The ids are
+/// the font's, so the table keeps std's keyed hash: a document of ids that
+/// collide under a fixed hash would make each insert and lookup walk one
+/// chain.
+#[expect(
+    clippy::disallowed_types,
+    reason = "keys a font supplies keep SipHash against crafted collisions"
+)]
+type Ids<'a, 'input> = std::collections::HashMap<&'a str, Node<'a, 'input>>;
 
 /// The root's attributes a glyph that is the root reads beside the
 /// presentation properties: its viewport, which [`root_transform`] reads.
@@ -343,11 +373,18 @@ impl<'a> Properties<'a> {
 /// The conversion of one glyph: the operations so far and the bounds they
 /// are held to.
 struct Converter<'a, 'input> {
-    ids: FxHashMap<&'a str, Node<'a, 'input>>,
+    ids: Ids<'a, 'input>,
     /// The em square, the viewport percentages of user-space units read.
     viewport: f32,
     ops: Vec<SvgOp>,
     segments: usize,
+    /// The nodes the walk entered, at most [`MAX_SVG_VISITS`].
+    visits: usize,
+    /// The elements the walk is inside, at most [`MAX_SVG_DEPTH`].
+    depth: usize,
+    /// The shapes the clips pushed so far hold, at most
+    /// [`MAX_SVG_CLIP_SHAPES`].
+    clip_shapes: usize,
     /// The boxes of the clips in force, in glyph space, outermost first.
     clips: Vec<GlyphRect>,
     groups: usize,
@@ -391,18 +428,45 @@ impl<'a, 'input> Converter<'a, 'input> {
         Ok(Some(glyph))
     }
 
-    /// `node` rendered under `to_glyph` with what it inherits.
+    /// Counts one node the walk enters against [`MAX_SVG_VISITS`].
+    fn visit(&mut self) -> Converted<()> {
+        if self.visits >= MAX_SVG_VISITS {
+            return Err(TOO_COMPLEX);
+        }
+        self.visits += 1;
+        Ok(())
+    }
+
+    /// `node` rendered under `to_glyph` with what it inherits, one level
+    /// below the element the walk is inside.
     fn element(
         &mut self,
         node: Node<'a, 'input>,
         to_glyph: Affine2d,
         parent: &Inherited<'a>,
     ) -> Converted<()> {
+        self.visit()?;
         if !node.is_element() || node.tag_name().namespace() != Some(SVG_NS) {
             // Text, comments and elements of other vocabularies render
             // nothing.
             return Ok(());
         }
+        if self.depth >= MAX_SVG_DEPTH {
+            return Err(TOO_COMPLEX);
+        }
+        self.depth += 1;
+        let rendered = self.rendered(node, to_glyph, parent);
+        self.depth -= 1;
+        rendered
+    }
+
+    /// The element `node` rendered by its kind.
+    fn rendered(
+        &mut self,
+        node: Node<'a, 'input>,
+        to_glyph: Affine2d,
+        parent: &Inherited<'a>,
+    ) -> Converted<()> {
         let name = node.tag_name().name();
         match name {
             "g" => self.container(node, to_glyph, parent, &[]),
@@ -678,6 +742,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         let mut shapes = Vec::new();
         let mut area = GlyphRect::EMPTY;
         for child in clip.children() {
+            self.visit()?;
             if !child.is_element() || child.tag_name().namespace() != Some(SVG_NS) {
                 continue;
             }
@@ -685,6 +750,10 @@ impl<'a, 'input> Converter<'a, 'input> {
             if NOT_RENDERED.contains(&name) {
                 continue;
             }
+            if self.clip_shapes >= MAX_SVG_CLIP_SHAPES {
+                return Err(TOO_COMPLEX);
+            }
+            self.clip_shapes += 1;
             let (shape_node, to_shape, child_inherited) = if name == "use" {
                 let (used, used_local) =
                     properties(child, &["x", "y", "width", "height"])?.apply(&inherited)?;

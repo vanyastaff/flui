@@ -10,11 +10,12 @@ use crate::paint::ktx2::{InflateFailure, inflate_within};
 use super::{MAX_SVG_DOCUMENT_BYTES, MAX_SVG_INFLATED_BYTES, SvgGlyphRefusal};
 
 /// The document a record covering a glyph names: its offset from the start
-/// of the document list, which records sharing the document share, and its
-/// bytes as stored.
+/// of the document list and its length, which records sharing the document
+/// share, and its bytes as stored.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DocumentRecord<'a> {
     pub(super) offset: u32,
+    pub(super) length: u32,
     pub(super) bytes: Result<&'a [u8], SvgGlyphRefusal>,
 }
 
@@ -43,7 +44,11 @@ pub(super) fn record<'a>(font: &FontRef<'a>, glyph_id: u16) -> Option<DocumentRe
             .and_then(|end| data.get(offset as usize..end as usize))
             .ok_or(SvgGlyphRefusal::Malformed)
     };
-    Some(DocumentRecord { offset, bytes })
+    Some(DocumentRecord {
+        offset,
+        length,
+        bytes,
+    })
 }
 
 /// `stored`, a document as stored, as UTF-8 text: inflated from gzip

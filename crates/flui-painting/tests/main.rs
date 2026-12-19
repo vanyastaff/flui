@@ -201,6 +201,12 @@ fn glyph_raster_contract() {
 }
 #[path = "svg_glyph.rs"]
 mod svg_glyph;
+#[path = "svg_glyph_bounds.rs"]
+mod svg_glyph_bounds;
+#[path = "svg_glyph_cache.rs"]
+mod svg_glyph_cache;
+#[path = "svg_glyph_paint.rs"]
+mod svg_glyph_paint;
 
 /// An `SVG ` glyph is read by the bounded subset interpreter into the
 /// colour-glyph canvas, its colour resolved at the raster, and draws its
@@ -216,20 +222,56 @@ fn svg_glyph_contract() {
                 sg::an_svg_glyph_matches_its_reference,
             ),
             (
+                "each_branch_of_the_subset_draws_what_svg_specifies",
+                svg_glyph_paint::each_branch_of_the_subset_draws_what_svg_specifies,
+            ),
+            (
                 "current_color_follows_the_run",
                 sg::current_color_follows_the_run,
+            ),
+            (
+                "a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour",
+                sg::a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour,
             ),
             (
                 "a_palette_variable_takes_its_entry_or_fallback",
                 sg::a_palette_variable_takes_its_entry_or_fallback,
             ),
             (
-                "svg_bounds_refuse_before_their_work",
-                sg::svg_bounds_refuse_before_their_work,
+                "each_bound_draws_at_its_limit_and_refuses_past_it",
+                svg_glyph_bounds::each_bound_draws_at_its_limit_and_refuses_past_it,
             ),
             (
-                "a_glyph_at_its_bounds_draws_in_colour",
-                sg::a_glyph_at_its_bounds_draws_in_colour,
+                "svg_bounds_refuse_before_their_work",
+                svg_glyph_bounds::svg_bounds_refuse_before_their_work,
+            ),
+            (
+                "a_gzip_document_is_read_by_its_header",
+                svg_glyph_bounds::a_gzip_document_is_read_by_its_header,
+            ),
+            (
+                "a_glyph_of_more_passes_has_a_smaller_image_side",
+                svg_glyph_bounds::a_glyph_of_more_passes_has_a_smaller_image_side,
+            ),
+            (
+                "the_glyph_cache_keeps_512_entries",
+                svg_glyph_cache::the_glyph_cache_keeps_512_entries,
+            ),
+            (
+                "the_glyph_cache_drops_the_least_recent_past_its_bytes",
+                svg_glyph_cache::the_glyph_cache_drops_the_least_recent_past_its_bytes,
+            ),
+            (
+                "a_document_is_inflated_once_for_its_glyphs",
+                svg_glyph_cache::a_document_is_inflated_once_for_its_glyphs,
+            ),
+            (
+                "records_at_one_offset_read_the_bytes_their_lengths_name",
+                svg_glyph_cache::records_at_one_offset_read_the_bytes_their_lengths_name,
+            ),
+            (
+                "a_refusal_is_kept_before_its_event",
+                svg_glyph_cache::a_refusal_is_kept_before_its_event,
             ),
             (
                 "one_glyphs_refusal_leaves_its_neighbours",

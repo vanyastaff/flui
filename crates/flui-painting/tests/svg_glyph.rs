@@ -6,33 +6,32 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flui_foundation::testing::heap::peak_live_bytes_during;
 use flui_painting::glyphs::{
-    FaceKey, FontBytes, FontRasterizer, FontRegistry, GlyphContent, GlyphImage, GlyphKey,
-    GlyphRasterizer, SubpixelBin,
+    ColorImage, FaceKey, FontBytes, FontRasterizer, FontRegistry, GlyphContent, GlyphImage,
+    GlyphKey, GlyphRasterizer, SubpixelBin,
 };
 use flui_painting::styling::Color;
 use flui_painting::testing::{
     SbixStrike, SvgDocument, colrv1_gradient_font, sbix_strike_font, svg_glyph_font,
-    svg_glyph_font_over_strike,
+    svg_glyph_font_over_colr, svg_glyph_font_over_strike, svg_paths_font,
 };
 
-const FACE: FaceKey = FaceKey {
+pub(crate) const FACE: FaceKey = FaceKey {
     blob_id: 41,
     index: 0,
 };
 
 /// The square glyph 1's outline covers, (50,0)..(850,800) in font units,
 /// as an SVG rect: y runs down.
-const SQUARE: &str = r#"x="50" y="-800" width="800" height="800""#;
+pub(crate) const SQUARE: &str = r#"x="50" y="-800" width="800" height="800""#;
 
 /// `body` inside the root element of an SVG document.
-fn document(body: &str) -> String {
+pub(crate) fn document(body: &str) -> String {
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#)
 }
 
 /// A rasterizer holding `font` as [`FACE`].
-fn rasterizer(font: Vec<u8>) -> FontRasterizer {
+pub(crate) fn rasterizer(font: Vec<u8>) -> FontRasterizer {
     let mut raster = FontRasterizer::new();
     raster
         .fonts_mut()
@@ -43,14 +42,21 @@ fn rasterizer(font: Vec<u8>) -> FontRasterizer {
 
 /// Glyph `glyph` of `font` drawn at `size` pixels with the subpixel offset
 /// zero.
-fn draw(raster: &mut FontRasterizer, glyph: u16, size: f32) -> GlyphImage {
+pub(crate) fn draw(raster: &mut FontRasterizer, glyph: u16, size: f32) -> GlyphImage {
     raster
         .rasterize(GlyphKey::new(FACE, glyph, size, SubpixelBin::Zero))
         .expect("the glyph rasterizes")
 }
 
+/// The RGBA texel at the centre of a colour image; `None` for another
+/// content.
+pub(crate) fn centre(image: &GlyphImage) -> Option<[u8; 4]> {
+    (image.content() == GlyphContent::Color)
+        .then(|| texel(image, image.width() / 2, image.height() / 2))
+}
+
 /// The RGBA texel at column `x`, row `y` of a colour image.
-fn texel(image: &GlyphImage, x: u32, y: u32) -> [u8; 4] {
+pub(crate) fn texel(image: &GlyphImage, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * image.width() + x) * 4) as usize;
     let data = image.data();
     [data[at], data[at + 1], data[at + 2], data[at + 3]]
@@ -59,7 +65,7 @@ fn texel(image: &GlyphImage, x: u32, y: u32) -> [u8; 4] {
 /// A `<use>` whose target is reached through `depth` references in all: a
 /// chain of `depth - 1` `<use>` elements ending at a rect of `rect`
 /// attributes.
-fn reference_chain(depth: usize, rect: &str) -> String {
+pub(crate) fn reference_chain(depth: usize, rect: &str) -> String {
     let mut out = format!(r#"<defs><rect id="u0" {rect}/>"#);
     for level in 1..depth {
         write!(out, r##"<use id="u{level}" href="#u{}"/>"##, level - 1)
@@ -71,7 +77,7 @@ fn reference_chain(depth: usize, rect: &str) -> String {
 
 /// `inner` inside `depth` groups, each clipped by a clip path of the em
 /// square.
-fn nested_clips(depth: usize, inner: &str) -> String {
+pub(crate) fn nested_clips(depth: usize, inner: &str) -> String {
     let mut out = String::new();
     for level in 0..depth {
         write!(
@@ -86,7 +92,7 @@ fn nested_clips(depth: usize, inner: &str) -> String {
 }
 
 /// Whether `got` is `want` within `tolerance` in every channel.
-fn near(got: [u8; 4], want: [u8; 4], tolerance: u8) -> bool {
+pub(crate) fn near(got: [u8; 4], want: [u8; 4], tolerance: u8) -> bool {
     got.iter()
         .zip(want)
         .all(|(got, want)| got.abs_diff(want) <= tolerance)
@@ -194,7 +200,7 @@ pub(crate) fn current_color_follows_the_run() {
         ("blue", Color::rgba(0, 0, 255, 255), [0, 0, 255, 255]),
     ] {
         let key = GlyphKey::new(FACE, 1, 32.0, SubpixelBin::Zero);
-        let keyed = raster.fonts_mut().colr_foreground(key, color);
+        let keyed = raster.fonts_mut().color_glyph_foreground(key, color);
         if keyed.foreground() != Some(want) {
             failed.push(format!(
                 "{run}: the key holds {:?}, want {want:?}",
@@ -206,6 +212,41 @@ pub(crate) fn current_color_follows_the_run() {
             .then(|| texel(&image, image.width() / 2, image.height() / 2));
         if centre != Some(want) {
             failed.push(format!("{run}: the centre is {centre:?}, want {want:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A face with both a `COLR` paint and an `SVG ` glyph draws the `COLR`
+/// paint where it fits and the `SVG ` glyph where it does not: its red
+/// square of 3.2 em fits at 32 px and is too large at 256 px, where the SVG
+/// square painting `currentColor` draws instead, in the run's colour, since
+/// the key carries it at every size.
+pub(crate) fn a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour() {
+    let text = document(&format!(
+        r#"<rect id="glyph1" {SQUARE} fill="currentColor"/>"#
+    ));
+    let mut raster = rasterizer(svg_glyph_font_over_colr(&[SvgDocument::plain(
+        1..=1,
+        &text,
+    )]));
+    let blue = Color::rgba(0, 0, 255, 255);
+    let mut failed = Vec::new();
+    // (size, the colour drawn)
+    for (size, want) in [(32.0, [255, 0, 0, 255]), (256.0, [0, 0, 255, 255])] {
+        let key = GlyphKey::new(FACE, 1, size, SubpixelBin::Zero);
+        let keyed = raster.fonts_mut().color_glyph_foreground(key, blue);
+        let found = raster.color_image(keyed);
+        let image = raster.rasterize(keyed).expect("the glyph rasterizes");
+        let drawn = centre(&image);
+        if keyed.foreground() != Some([0, 0, 255, 255])
+            || !matches!(found, Some(ColorImage::Image { .. }))
+            || drawn != Some(want)
+        {
+            failed.push(format!(
+                "{size} px: the key holds {:?}, found {found:?}, the centre is {drawn:?}, want {want:?}",
+                keyed.foreground()
+            ));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
@@ -241,146 +282,6 @@ pub(crate) fn a_palette_variable_takes_its_entry_or_fallback() {
             .then(|| texel(&image, image.width() / 2, image.height() / 2));
         if centre != Some(want) {
             failed.push(format!("{row}: the centre is {centre:?}, want {want:?}"));
-        }
-    }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
-
-/// A document or glyph past a bound is refused before the work the bound
-/// limits, and the glyph draws its outline: each row would draw the red
-/// square in colour without its bound. The gzip bomb inflates to 16 MiB,
-/// so a refusal after the inflate would hold more than the 12 MiB the row
-/// may; the canvas's own layer and clip limits would drop a push silently,
-/// so the refusal is the conversion's, counted once.
-pub(crate) fn svg_bounds_refuse_before_their_work() {
-    let red = format!(r##"<rect {SQUARE} fill="#f00"/>"##);
-    let glyph = |inner: &str| document(&format!(r#"<g id="glyph1">{red}{inner}</g>"#));
-    let nested = |open: &str, close: &str, depth: usize| {
-        format!("{}{red}{}", open.repeat(depth), close.repeat(depth))
-    };
-    let uses = |depth: usize| reference_chain(depth, r#"x="0" y="-10" width="10" height="10""#);
-    let clips = |depth: usize| nested_clips(depth, &red);
-
-    let rows: Vec<(&str, SvgDocument)> = vec![
-        (
-            "a document of 2 MiB",
-            SvgDocument::plain(1..=1, &glyph(&format!("<!--{}-->", " ".repeat(2 << 20)))),
-        ),
-        (
-            "a gzip bomb inflating to 16 MiB",
-            SvgDocument::gzip(1..=1, &glyph(&" ".repeat(16 << 20))),
-        ),
-        (
-            "a document of 30 000 nodes",
-            SvgDocument::plain(1..=1, &glyph(&"<g/>".repeat(30_000))),
-        ),
-        (
-            "a glyph of 3 000 operations",
-            SvgDocument::plain(
-                1..=1,
-                &glyph(&r#"<rect x="0" y="-10" width="10" height="10"/>"#.repeat(3_000)),
-            ),
-        ),
-        (
-            "eight nested groups",
-            SvgDocument::plain(1..=1, &glyph(&nested(r#"<g opacity="0.5">"#, "</g>", 8))),
-        ),
-        (
-            "seventeen nested clips",
-            SvgDocument::plain(1..=1, &glyph(&clips(17))),
-        ),
-        (
-            "references nine deep",
-            SvgDocument::plain(1..=1, &glyph(&uses(9))),
-        ),
-        (
-            "a reference cycle",
-            SvgDocument::plain(
-                1..=1,
-                &glyph(
-                    r##"<defs><use id="a" href="#b"/><use id="b" href="#a"/></defs><use href="#a"/>"##,
-                ),
-            ),
-        ),
-        (
-            "a coordinate past f32",
-            SvgDocument::plain(1..=1, &glyph(r#"<path d="M0 0 L1e39 0 L0 -100 Z"/>"#)),
-        ),
-        (
-            "a filter",
-            SvgDocument::plain(1..=1, &glyph(r#"<filter id="f"/>"#)),
-        ),
-        (
-            "an image",
-            SvgDocument::plain(
-                1..=1,
-                &glyph(r#"<image href="glyph.png" width="10" height="10"/>"#),
-            ),
-        ),
-        (
-            "a style sheet",
-            SvgDocument::plain(1..=1, &glyph("<style>rect { fill: blue }</style>")),
-        ),
-        (
-            "a reference outside the document",
-            SvgDocument::plain(1..=1, &glyph(r#"<use href="other.svg#shape"/>"#)),
-        ),
-    ];
-    let mut failed = Vec::new();
-    for (row, document) in rows {
-        let mut raster = rasterizer(svg_glyph_font(&[document], &[]));
-        let (peak, image) = peak_live_bytes_during(|| draw(&mut raster, 1, 32.0));
-        let refused = raster.take_svg_glyphs_drawn_as_fallback();
-        let colour = raster.fonts_mut().is_color_glyph(FACE, 1);
-        if image.content() != GlyphContent::Mask || image.width() == 0 {
-            failed.push(format!(
-                "{row}: drew {:?} {}x{}, want the outline",
-                image.content(),
-                image.width(),
-                image.height()
-            ));
-        }
-        if refused != 1 || colour {
-            failed.push(format!(
-                "{row}: refusals counted {refused}, a colour glyph {colour}"
-            ));
-        }
-        if peak > 12 << 20 {
-            failed.push(format!("{row}: held {peak} bytes at once"));
-        }
-    }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
-
-/// Just inside each nesting bound a glyph draws in colour: seven nested
-/// groups, sixteen nested clips, references eight deep.
-pub(crate) fn a_glyph_at_its_bounds_draws_in_colour() {
-    let red = format!(r##"<rect {SQUARE} fill="#f00"/>"##);
-    let clips = nested_clips(16, &red);
-    let uses = reference_chain(8, &format!(r##"{SQUARE} fill="#f00""##));
-    let rows = [
-        (
-            "seven nested groups",
-            format!(
-                "{}{red}{}",
-                r#"<g opacity="0.5">"#.repeat(7),
-                "</g>".repeat(7)
-            ),
-        ),
-        ("sixteen nested clips", clips),
-        ("references eight deep", uses),
-    ];
-    let mut failed = Vec::new();
-    for (row, inner) in rows {
-        let text = document(&format!(r#"<g id="glyph1">{inner}</g>"#));
-        let mut raster = rasterizer(svg_glyph_font(&[SvgDocument::plain(1..=1, &text)], &[]));
-        let image = draw(&mut raster, 1, 32.0);
-        let centre = (image.content() == GlyphContent::Color)
-            .then(|| texel(&image, image.width() / 2, image.height() / 2));
-        if centre.is_none_or(|[red, green, blue, alpha]| {
-            red < 250 || green > 2 || blue > 2 || alpha == 0
-        }) {
-            failed.push(format!("{row}: the centre is {centre:?}, want red"));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
@@ -475,7 +376,7 @@ fn placed_quarter_right(
         .expect("the run's face registers");
     let placed = run
         .placed_glyphs(key, (0.0, 0.0), (0.25, 0.0), 1.0)
-        .collect();
+        .collect::<Vec<flui_painting::glyphs::PlacedGlyph>>();
     (placed, registry)
 }
 
@@ -535,22 +436,14 @@ pub(crate) fn a_vector_colour_glyph_keeps_its_subpixel_offset() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// A glyph of 1 000 paths converts within one 60 Hz frame, the best of seven
-/// conversions, each in a registry that has not read it. The bar holds in the
-/// test profile on a CI runner that runs every other test beside this one.
+/// A glyph of 1 000 paths converts within one 60 Hz frame in the test
+/// profile, the best of seven conversions, each in a registry that has not
+/// read it. This guards against a regression of an order of magnitude on a
+/// CI runner that runs every other test beside it; the bar ADR-0476 sets is
+/// the release figure the `svg_glyph_convert` bench measures for the same
+/// glyph.
 pub(crate) fn an_svg_glyph_converts_within_its_budget() {
-    let mut paths = String::new();
-    for index in 0..1_000_u32 {
-        let (x, y) = (index % 40 * 20, index / 40 * 30);
-        write!(
-            paths,
-            r##"<path d="M{x} -{y} h15 v-20 c-5 -5 -10 -5 -15 0 z" fill="#{:06x}"/>"##,
-            index * 4_099 % 0x00FF_FFFF
-        )
-        .expect("a String takes every write");
-    }
-    let text = document(&format!(r#"<g id="glyph1">{paths}</g>"#));
-    let font = Arc::new(svg_glyph_font(&[SvgDocument::plain(1..=1, &text)], &[])) as FontBytes;
+    let font = Arc::new(svg_paths_font(1_000)) as FontBytes;
     let mut best = Duration::MAX;
     for _ in 0..7 {
         let mut registry = FontRegistry::new();

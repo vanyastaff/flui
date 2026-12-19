@@ -375,7 +375,7 @@ pub(super) fn rasterize_color_glyph(
         return None;
     }
 
-    let mut canvas = ColrCanvas::new(
+    let mut canvas = ColorGlyphCanvas::try_new(
         &outlines,
         location,
         palette.as_ref(),
@@ -542,7 +542,7 @@ struct LayerBuffer {
     pixels: Vec<[f32; 4]>,
 }
 
-/// The paint [`ColrCanvas::draw_path`] covers a path with, its colours
+/// The paint [`ColorGlyphCanvas::draw_path`] covers a path with, its colours
 /// resolved.
 #[derive(Clone, Debug)]
 pub(super) enum PathBrush {
@@ -630,7 +630,9 @@ impl PathBrush {
     }
 }
 
-pub(super) struct ColrCanvas<'a, 'b> {
+/// The colour-glyph canvas: the layers, clips and transforms a `COLR` paint
+/// or an SVG glyph's operations composite into one RGBA image.
+pub(super) struct ColorGlyphCanvas<'a, 'b> {
     outlines: &'b OutlineGlyphCollection<'a>,
     location: LocationRef<'a>,
     palette: Option<&'b ColorPalette<'a>>,
@@ -649,7 +651,7 @@ pub(super) struct ColrCanvas<'a, 'b> {
     overflow_clips: u32,
 }
 
-impl ColrCanvas<'_, '_> {
+impl ColorGlyphCanvas<'_, '_> {
     fn current_ctm(&self) -> Affine2d {
         self.ctm_stack
             .last()
@@ -737,11 +739,12 @@ pub(super) struct CanvasPath<'p> {
     pub(super) to_pixels: Affine2d,
 }
 
-impl<'a, 'b> ColrCanvas<'a, 'b> {
+impl<'a, 'b> ColorGlyphCanvas<'a, 'b> {
     /// A transparent canvas over the pixels of `bounds`, a box with area
     /// that [`ColrBox::fits`], whose `COLR` paint maps font units to pixels
-    /// by `root_ctm`.
-    pub(super) fn new(
+    /// by `root_ctm`; `None` where its pixel count does not fit `usize`, and
+    /// the glyph draws its outline.
+    pub(super) fn try_new(
         outlines: &'b OutlineGlyphCollection<'a>,
         location: LocationRef<'a>,
         palette: Option<&'b ColorPalette<'a>>,
@@ -919,7 +922,7 @@ impl<'a, 'b> ColrCanvas<'a, 'b> {
     }
 }
 
-impl ColorPainter for ColrCanvas<'_, '_> {
+impl ColorPainter for ColorGlyphCanvas<'_, '_> {
     fn push_transform(&mut self, transform: ColrTransform) {
         let next = self.current_ctm().then_colr(transform);
         self.ctm_stack.push(next);

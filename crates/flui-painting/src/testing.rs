@@ -28,7 +28,10 @@ pub use colr_font::{
 };
 #[cfg(feature = "decode")]
 pub use gain_map_jpeg::{GainMapForm, gain_mapped_jpeg};
-pub use svg_font::{SvgDocument, svg_glyph_font, svg_glyph_font_over_strike};
+pub use svg_font::{
+    SvgDocument, gzip_member, svg_glyph_font, svg_glyph_font_over_colr, svg_glyph_font_over_strike,
+    svg_paths_font,
+};
 
 use crate::paint::BlendMode;
 use crate::{Canvas, DisplayList, FontCollection, HostFontFeed, HostFonts, TextContext};

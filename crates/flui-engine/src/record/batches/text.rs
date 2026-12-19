@@ -50,8 +50,9 @@ impl DrawBatcher {
     /// (`RasterCounters::color_glyphs_unplaced`).
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
-    /// colour wins, and the same colour is the foreground of a `COLR` glyph
-    /// whose paint reads one, on either route (`ink_key`). A
+    /// colour wins, and the same colour is the foreground of a colour glyph
+    /// whose `COLR` paint or `SVG ` glyph reads one, on either route
+    /// (`ink_key`). A
     /// [`GlyphInk::Silhouette`] paints every glyph in `color`, a colour
     /// glyph's coverage included, as a text shadow does (ADR-0309 §3).
     ///
@@ -522,20 +523,22 @@ fn record_glyph(
 /// The atlas key of `key` drawn in `ink`, `fill` being the colour a text
 /// glyph is painted in.
 ///
-/// Text keys a `COLR` glyph whose paint reads the foreground with `fill`
-/// ([`FontRegistry::colr_foreground`]); every other glyph keeps its key, so
-/// a colour animation misses the atlas only for those glyphs. A silhouette
-/// keeps every key: it reads the image's alpha alone, which an opaque
-/// foreground leaves as the rasterizer's opaque default does, so a text
-/// shadow rasterizes a colour glyph once whatever its colour.
+/// Text keys a colour glyph a form of which reads the foreground (a `COLR`
+/// paint of `CPAL` index `0xFFFF`, an `SVG ` glyph painting `currentColor`)
+/// with `fill` ([`FontRegistry::color_glyph_foreground`]); every other
+/// glyph keeps its key, so a colour animation misses the atlas only for
+/// those glyphs. A silhouette keeps every key: it reads the image's alpha
+/// alone, which an opaque foreground leaves as the rasterizer's opaque
+/// default does, so a text shadow rasterizes a colour glyph once whatever
+/// its colour.
 ///
-/// [`FontRegistry::colr_foreground`]: flui_painting::glyphs::FontRegistry::colr_foreground
+/// [`FontRegistry::color_glyph_foreground`]: flui_painting::glyphs::FontRegistry::color_glyph_foreground
 fn ink_key(atlas: &mut TextAtlas, ink: GlyphInk, key: GlyphKey, fill: Color) -> GlyphKey {
     match ink {
         GlyphInk::Text => atlas
             .rasterizer_mut()
             .fonts_mut()
-            .colr_foreground(key, fill),
+            .color_glyph_foreground(key, fill),
         GlyphInk::Silhouette => key,
     }
 }

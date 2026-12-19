@@ -267,16 +267,19 @@ impl FontRegistry {
     /// `key` for a glyph drawn as text in `color`, the run's resolved fill
     /// (its span colour, or the paragraph's where it has none).
     ///
-    /// A glyph whose colour paint reads the foreground takes `color` as its
-    /// foreground: a `COLR` paint that reads `CPAL` index `0xFFFF`, or,
-    /// for a glyph without one, an `SVG ` glyph that paints `currentColor`.
+    /// A glyph a colour form of which reads the foreground takes `color` as
+    /// its foreground: a `COLR` paint that reads `CPAL` index `0xFFFF`, or an
+    /// `SVG ` glyph the subset reads that paints `currentColor`. Both forms
+    /// are asked, since the rasterizer draws the `SVG ` glyph wherever the
+    /// `COLR` paint draws nothing at a size (its image too large, its graph
+    /// failing to walk), so the key holds what either form draws with.
     /// Every other key is returned unchanged: a face without either table, a
-    /// glyph that has no colour paint or whose paint uses only fixed and
+    /// glyph that has no colour form or whose forms use only fixed and
     /// palette colours, an `SVG ` glyph drawn as its outline, a face this
     /// registry does not hold. Only a key whose bitmap depends on the colour
     /// changes with it, so a colour animation rasterizes nothing again for
     /// any other glyph. Whether a glyph reads the foreground is found once
-    /// per glyph, by a walk of its paint graph or its conversion, and kept
+    /// per glyph, by a walk of its paint graph and its conversion, and kept
     /// with the face.
     ///
     /// The foreground is `color` made opaque. A renderer multiplies a colour
@@ -286,7 +289,7 @@ impl FontRegistry {
     /// reads the image's alpha alone, keys no foreground: the default one is
     /// opaque too, so its alpha is the same.
     #[must_use]
-    pub fn colr_foreground(&mut self, key: GlyphKey, color: Color) -> GlyphKey {
+    pub fn color_glyph_foreground(&mut self, key: GlyphKey, color: Color) -> GlyphKey {
         let Self {
             faces, svg_glyphs, ..
         } = self;
@@ -301,17 +304,13 @@ impl FontRegistry {
             *paints
         } else {
             let paints = face.font_ref().is_some_and(|font| {
-                // The order the rasterizer tries: a `COLR` paint, then an
-                // `SVG ` glyph.
-                if face.has_colr && super::colr::has_paint(&font, glyph) {
-                    super::colr::paints_foreground(&font, glyph)
-                } else if face.has_svg {
-                    svg_glyphs
+                let colr = face.has_colr
+                    && super::colr::has_paint(&font, glyph)
+                    && super::colr::paints_foreground(&font, glyph);
+                colr || (face.has_svg
+                    && svg_glyphs
                         .glyph(key.face(), &font, glyph)
-                        .is_some_and(|entry| entry.is_ok_and(|svg| svg.reads_current_color))
-                } else {
-                    false
-                }
+                        .is_some_and(|entry| entry.is_ok_and(|svg| svg.reads_current_color)))
             });
             face.paints_foreground.insert(glyph, paints);
             paints

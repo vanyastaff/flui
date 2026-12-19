@@ -946,8 +946,10 @@ and a glyph run is a primitive family of the segment.
   translation the grid carries), the recorder places the run as the grid would and asks the face
   (`FontRegistry::is_color_glyph`) before any key: a colour glyph up to `COLOR_MAX_DEVICE_SIZE`
   (256 px) is rasterised at its device size on the colour page, a larger one is its 256 px image
-  scaled about its pen, and one whose image there is wider than the `COLR` compositor draws is
-  the largest size that fits, magnified, never its outline as a mask. It is culled before it is
+  scaled about its pen, and one whose image there is wider than the colour-glyph canvas draws
+  (its `COLR` paint, or its `SVG ` glyph, whose passes may shrink that side) is the largest size
+  that fits, magnified, never its outline as a mask. A run's colour reaches the key of a glyph
+  whose `COLR` paint or `SVG ` glyph reads the foreground (`FontRegistry::color_glyph_foreground`). It is culled before it is
   rasterised by the box `FontRasterizer::color_image` says the image lies in. One the atlas
   cannot place draws its 48 px field image and, once that is recorded, is counted in
   `RasterCounters::color_glyphs_unplaced` (`a_resting_colour_glyph_draws_at_its_device_size`,

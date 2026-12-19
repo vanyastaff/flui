@@ -6,16 +6,20 @@ use skrifa::color::{ColorPalette, Extend};
 use skrifa::{FontRef, MetadataProvider, instance::LocationRef};
 use zeno::{Point, Stroke, Style, Transform as ZenoTransform, Vector};
 
-use super::{SvgColor, SvgGlyph, SvgGradientShape, SvgOp, SvgPaint, SvgPen, SvgShape, SvgSpread};
+use super::{
+    MAX_SVG_RASTER_WORK, SvgColor, SvgGlyph, SvgGradientShape, SvgOp, SvgPaint, SvgPen, SvgShape,
+    SvgSpread,
+};
 use crate::glyphs::colr::{
-    Affine2d, CanvasPath, ColrBox, ColrCanvas, ColrScratch, MAX_COLR_LAYER_PIXELS, PathBrush,
+    Affine2d, CanvasPath, ColorGlyphCanvas, ColrBox, ColrScratch, MAX_COLR_LAYER_PIXELS, PathBrush,
     PathGradient, font_to_pixels, pixel_box,
 };
 use crate::glyphs::{GlyphContent, GlyphImage};
 
 /// Where an SVG glyph's image lies, and the most pixels a side of it can
 /// have: the canvas's axis bound, or less where the glyph's groups need more
-/// layers than the canvas's pixels hold at that size.
+/// layers than the canvas's pixels hold at that size, or its passes more
+/// pixels than [`MAX_SVG_RASTER_WORK`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::glyphs) struct SvgImageBox {
     pub(in crate::glyphs) bounds: ColrBox,
@@ -62,14 +66,17 @@ pub(in crate::glyphs) fn svg_glyph_box(
             height: 0,
         },
     };
-    // Each group holds a layer of the image's pixels beside the root's.
+    // Each group holds a layer of the image's pixels beside the root's, and
+    // each pass of the raster covers the image's pixels once.
     let layers = glyph.groups.saturating_add(1);
+    let passes = glyph.passes.max(1);
+    let pixels = (MAX_COLR_LAYER_PIXELS / layers).min(MAX_SVG_RASTER_WORK / passes);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "the square root of a pixel count is far below u32::MAX"
     )]
-    let side = ((MAX_COLR_LAYER_PIXELS / layers) as f64).sqrt().floor() as u32;
+    let side = (pixels as f64).sqrt().floor() as u32;
     Some(SvgImageBox {
         bounds,
         max_axis: side.min(ColrBox::MAX_AXIS),
@@ -108,7 +115,7 @@ pub(in crate::glyphs) fn rasterize_svg_glyph(
     let palettes = font.color_palettes();
     let palette = palettes.get(0);
     let outlines = font.outline_glyphs();
-    let mut canvas = ColrCanvas::new(
+    let mut canvas = ColorGlyphCanvas::try_new(
         &outlines,
         LocationRef::default(),
         None,
@@ -219,7 +226,7 @@ fn brush(
                     let color = resolve(stop.color, foreground, palette);
                     (stop.offset, straight(color, stop.opacity))
                 })
-                .collect();
+                .collect::<Vec<(f32, [f32; 4])>>();
             let geometry = match gradient.shape {
                 SvgGradientShape::Linear { x1, y1, x2, y2 } => PathGradient::Linear {
                     p0: Point::new(x1, y1),

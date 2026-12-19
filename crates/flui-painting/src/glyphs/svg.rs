@@ -6,11 +6,11 @@
 //! stops at [`MAX_SVG_INFLATED_BYTES`], and parsed with a node limit of
 //! [`MAX_SVG_NODES`] and no DTD (`document`). The element `id="glyphN"` and
 //! what it references convert into at most [`MAX_SVG_GLYPH_OPS`] canvas
-//! operations within the canvas's layer and clip bounds (`convert`), whose
-//! paint stays symbolic until the raster resolves `currentColor` from the
-//! key's foreground and a CPAL variable from the face's palette (`raster`).
-//! A glyph that uses more than the subset is refused, and the rasterizer
-//! draws its outline.
+//! operations within the walk's visit and depth bounds and the canvas's
+//! layer and clip bounds (`convert`), whose paint stays symbolic until the
+//! raster resolves `currentColor` from the key's foreground and a CPAL
+//! variable from the face's palette (`raster`). A glyph that uses more than
+//! the subset is refused, and the rasterizer draws its outline.
 
 mod convert;
 mod document;
@@ -34,18 +34,47 @@ pub(crate) const MAX_SVG_DOCUMENT_BYTES: usize = 1 << 20;
 pub(crate) const MAX_SVG_INFLATED_BYTES: usize = 4 << 20;
 /// `roxmltree`'s `nodes_limit` for one document.
 pub(crate) const MAX_SVG_NODES: u32 = 20_000;
+/// The most `<` one document holds: an opening and a closing tag for each
+/// node [`MAX_SVG_NODES`] admits. `roxmltree` reserves a node for each `<`
+/// before it parses, so the count is checked first.
+pub(crate) const MAX_SVG_TAG_OPENERS: usize = 2 * MAX_SVG_NODES as usize;
+/// The most `=` one document holds. `roxmltree` reserves an attribute for
+/// each `=` before it parses, and its node bound leaves the attributes of an
+/// element unbounded, so the count is checked first.
+pub(crate) const MAX_SVG_ATTRIBUTE_MARKS: usize = 1 << 17;
 /// The most canvas operations one glyph converts into.
 pub(crate) const MAX_SVG_GLYPH_OPS: usize = 2_048;
-/// The most path segments one glyph's operations draw, a `<use>` counted at
-/// each use: what bounds the raster's work where the operations do not.
+/// The most path segments one glyph's operations and clips cover, a `<use>`
+/// counted at each use: what bounds the coverage each pass computes.
 pub(crate) const MAX_SVG_GLYPH_SEGMENTS: usize = 1 << 18;
 /// The most `<use>` and gradient references followed one inside another.
 pub(crate) const MAX_SVG_USE_DEPTH: usize = 8;
+/// The most nodes one glyph's walk visits, a referenced subtree counted at
+/// each reference: what bounds the walk where a fan-out of references draws
+/// nothing the operations would count.
+pub(crate) const MAX_SVG_VISITS: usize = 1 << 16;
+/// The deepest the walk's elements nest, the glyph element at depth 1 and a
+/// referenced element one below its reference: what bounds the walk's
+/// recursion, and so its stack.
+pub(crate) const MAX_SVG_DEPTH: usize = 64;
+/// The most shapes one glyph's clips hold together, a clip counted at each
+/// push, each shape a pass of the raster over the image.
+pub(crate) const MAX_SVG_CLIP_SHAPES: usize = 1_024;
+/// The most pixel passes one glyph's raster makes: its image's pixels times
+/// its passes over them (a draw, a clip shape, a group's layer and its
+/// composite). A glyph of more passes has a smaller image side, as a
+/// grouped glyph does, and a larger one draws at that side and is scaled.
+pub(crate) const MAX_SVG_RASTER_WORK: usize = 1 << 26;
 /// The farthest a glyph's geometry may lie from its origin, in font units
 /// after its transforms: the range of a `glyf` coordinate.
 pub(crate) const MAX_SVG_COORD: f32 = 32_768.0;
 /// The converted glyphs (and refusals) kept, least recently used first out.
 const MAX_CACHED_SVG_GLYPHS: usize = 512;
+/// The bytes the converted glyphs kept hold, least recently used first out.
+/// One glyph within [`MAX_SVG_GLYPH_SEGMENTS`] and [`MAX_SVG_GLYPH_OPS`]
+/// holds under it: a path shared by several operations is counted once, and
+/// a segment holds at most one verb byte and three points.
+const MAX_CACHED_SVG_GLYPH_BYTES: usize = 8 << 20;
 /// The inflated document bytes kept, least recently used first out.
 const MAX_CACHED_SVG_DOCUMENT_BYTES: usize = 8 << 20;
 
@@ -267,9 +296,39 @@ pub(crate) struct SvgGlyph {
     pub(crate) ink: Option<GlyphRect>,
     /// The deepest nesting of its groups.
     pub(crate) groups: usize,
+    /// The passes its raster makes over the image: one per draw and per clip
+    /// shape, two per group (its layer and its composite).
+    pub(crate) passes: usize,
     /// Whether a paint reads `currentColor`: only then does the key carry the
     /// run's foreground.
     pub(crate) reads_current_color: bool,
+}
+
+impl SvgGlyph {
+    /// The heap bytes it holds: its operations, and each path they share
+    /// once.
+    fn bytes(&self) -> usize {
+        let mut seen: rustc_hash::FxHashSet<*const SvgPath> = rustc_hash::FxHashSet::default();
+        let mut bytes = std::mem::size_of_val::<[SvgOp]>(&self.ops);
+        let mut path = |shape: &SvgShape| {
+            if seen.insert(Arc::as_ptr(&shape.path)) {
+                bytes += std::mem::size_of_val::<[Point]>(&shape.path.points)
+                    + std::mem::size_of_val::<[Verb]>(&shape.path.verbs);
+            }
+        };
+        let mut clip_shapes = 0;
+        for op in &self.ops {
+            match op {
+                SvgOp::Draw { shape, .. } => path(shape),
+                SvgOp::PushClip(shapes) => {
+                    clip_shapes += shapes.len();
+                    shapes.iter().for_each(&mut path);
+                }
+                SvgOp::PopClip | SvgOp::PushGroup { .. } | SvgOp::PopGroup => {}
+            }
+        }
+        bytes + clip_shapes * std::mem::size_of::<SvgShape>()
+    }
 }
 
 /// Why a glyph is drawn from its outline.
@@ -281,8 +340,9 @@ pub(crate) enum SvgGlyphRefusal {
     /// element, a non-finite or out-of-range number, a reference cycle, a
     /// panic while reading.
     Malformed,
-    /// The glyph needs more nodes, operations, segments, nesting or
-    /// references than their bounds.
+    /// The document holds more tags or attribute marks than their bounds, or
+    /// the glyph needs more nodes, operations, segments, visits, nesting,
+    /// clip shapes or references.
     TooComplex,
     /// The glyph uses more than the subset.
     Unsupported(SvgFeature),
@@ -320,14 +380,22 @@ impl SvgGlyphRefusal {
 /// A converted glyph or its refusal, as the cache keeps it.
 pub(crate) type SvgGlyphEntry = Result<Arc<SvgGlyph>, SvgGlyphRefusal>;
 
+/// Where a face's document lies: its offset from the start of the document
+/// list and its length, so two records of one offset and other lengths read
+/// their own bytes.
+type DocumentKey = (FaceKey, u32, u32);
+
 /// The converted glyphs and inflated documents of a registry's faces, and
 /// the refusals counted since the last read.
 pub(crate) struct SvgGlyphs {
     /// Per face and glyph id: the operations or the refusal, so a refused
     /// glyph is not read again while its entry lives.
     glyphs: LruCache<(FaceKey, u16), SvgGlyphEntry, FxBuildHasher>,
-    /// Per face and document offset: records that share a document share it.
-    documents: LruCache<(FaceKey, u32), Arc<str>, FxBuildHasher>,
+    /// The bytes the converted glyphs of `glyphs` hold, at most
+    /// [`MAX_CACHED_SVG_GLYPH_BYTES`].
+    glyph_bytes: usize,
+    /// Per face and document: records that share a document share it.
+    documents: LruCache<DocumentKey, Arc<str>, FxBuildHasher>,
     /// The bytes `documents` holds, at most [`MAX_CACHED_SVG_DOCUMENT_BYTES`].
     document_bytes: usize,
     /// Refusals cached since [`Self::take_drawn_as_fallback`] last read them.
@@ -338,6 +406,7 @@ impl Default for SvgGlyphs {
     fn default() -> Self {
         Self {
             glyphs: LruCache::unbounded_with_hasher(FxBuildHasher),
+            glyph_bytes: 0,
             documents: LruCache::unbounded_with_hasher(FxBuildHasher),
             document_bytes: 0,
             drawn_as_fallback: 0,
@@ -345,10 +414,17 @@ impl Default for SvgGlyphs {
     }
 }
 
+/// The bytes `entry` holds that the glyph cache counts.
+fn entry_bytes(entry: &SvgGlyphEntry) -> usize {
+    entry.as_ref().map_or(0, |glyph| glyph.bytes())
+}
+
 impl SvgGlyphs {
     /// `glyph_id` of `face`, over `font`, converted or refused: `None` for a
     /// glyph no document record covers. A refusal is counted once, when its
-    /// entry is made.
+    /// entry is made: the entry is kept before the count and the log line,
+    /// so a subscriber that panics on the line leaves the refusal counted
+    /// once and not read again.
     pub(crate) fn glyph(
         &mut self,
         face: FaceKey,
@@ -360,6 +436,7 @@ impl SvgGlyphs {
         }
         let record = document::record(font, glyph_id)?;
         let entry = self.convert(face, font, glyph_id, record);
+        self.keep(face, glyph_id, entry.clone());
         if let Err(refusal) = &entry {
             self.drawn_as_fallback = self.drawn_as_fallback.saturating_add(1);
             tracing::debug!(
@@ -370,11 +447,29 @@ impl SvgGlyphs {
                 "an SVG glyph draws its outline"
             );
         }
-        if self.glyphs.len() >= MAX_CACHED_SVG_GLYPHS {
-            self.glyphs.pop_lru();
-        }
-        self.glyphs.put((face, glyph_id), entry.clone());
         Some(entry)
+    }
+
+    /// Keeps `entry` within [`MAX_CACHED_SVG_GLYPHS`] entries and
+    /// [`MAX_CACHED_SVG_GLYPH_BYTES`], the least recently used out first. A
+    /// glyph larger than the byte bound alone is not kept, so it converts
+    /// again where it is asked again; a refusal holds no bytes and is
+    /// always kept.
+    fn keep(&mut self, face: FaceKey, glyph_id: u16, entry: SvgGlyphEntry) {
+        let bytes = entry_bytes(&entry);
+        if bytes > MAX_CACHED_SVG_GLYPH_BYTES {
+            return;
+        }
+        while self.glyphs.len() >= MAX_CACHED_SVG_GLYPHS
+            || self.glyph_bytes + bytes > MAX_CACHED_SVG_GLYPH_BYTES
+        {
+            let Some((_, evicted)) = self.glyphs.pop_lru() else {
+                break;
+            };
+            self.glyph_bytes -= entry_bytes(&evicted);
+        }
+        self.glyph_bytes += bytes;
+        self.glyphs.put((face, glyph_id), entry);
     }
 
     /// The SVG glyphs refused since the last call, each once per cache entry.
@@ -393,12 +488,7 @@ impl SvgGlyphs {
         let upem = skrifa::raw::TableProvider::head(font)
             .map(|head| head.units_per_em())
             .map_err(|_| SvgGlyphRefusal::Malformed)?;
-        // A panic while reading is this glyph's alone: it is refused, and its
-        // entry keeps it from being read again.
-        match flui_foundation::panic::catch(|| convert::convert(&text, glyph_id, upem)) {
-            Ok(converted) => converted.map(Arc::new),
-            Err(_caught) => Err(SvgGlyphRefusal::Malformed),
-        }
+        contained(|| convert::convert(&text, glyph_id, upem))
     }
 
     /// The document `record` names, as text: from the cache, or read from
@@ -408,7 +498,7 @@ impl SvgGlyphs {
         face: FaceKey,
         record: document::DocumentRecord<'_>,
     ) -> Result<Arc<str>, SvgGlyphRefusal> {
-        let key = (face, record.offset);
+        let key = (face, record.offset, record.length);
         if let Some(text) = self.documents.get(&key) {
             return Ok(Arc::clone(text));
         }
@@ -427,11 +517,39 @@ impl SvgGlyphs {
     }
 }
 
+/// The glyph `convert` reads, or [`SvgGlyphRefusal::Malformed`] where it
+/// panics: a panic while reading is that glyph's alone, and the entry made
+/// of its refusal keeps it from being read again.
+fn contained(convert: impl FnOnce() -> Result<SvgGlyph, SvgGlyphRefusal>) -> SvgGlyphEntry {
+    match flui_foundation::panic::catch(convert) {
+        Ok(converted) => converted.map(Arc::new),
+        // Dropping the caught panic discards its payload under containment.
+        Err(_caught) => Err(SvgGlyphRefusal::Malformed),
+    }
+}
+
 impl std::fmt::Debug for SvgGlyphs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SvgGlyphs")
             .field("glyphs", &self.glyphs.len())
+            .field("glyph_bytes", &self.glyph_bytes)
             .field("document_bytes", &self.document_bytes)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SvgGlyph, SvgGlyphRefusal, contained};
+
+    /// A conversion that panics is refused as malformed, not resumed: the
+    /// glyph cache keeps the refusal like any other.
+    #[test]
+    #[expect(clippy::panic, reason = "the panic is the input under test")]
+    fn a_conversion_that_panics_is_refused_as_malformed() {
+        let entry = contained(|| -> Result<SvgGlyph, SvgGlyphRefusal> {
+            panic!("a defect of the interpreter")
+        });
+        assert_eq!(entry.err(), Some(SvgGlyphRefusal::Malformed));
     }
 }

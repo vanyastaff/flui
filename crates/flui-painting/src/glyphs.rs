@@ -63,8 +63,8 @@ pub enum GlyphContent {
     /// One byte per texel: coverage, to be tinted by the glyph's colour.
     Mask,
     /// Four bytes per texel: straight-alpha RGBA in the paragraph's colour
-    /// space (an emoji, a colour bitmap face, or a `COLRv0`/`COLRv1` glyph),
-    /// drawn as-is.
+    /// space (an emoji, a colour bitmap face, a `COLRv0`/`COLRv1` glyph or an
+    /// `SVG ` glyph), drawn as-is.
     Color,
     /// Four bytes per texel: 3-channel edge-coloured signed distance field in
     /// RGB plus true signed distance in alpha, normalized over
