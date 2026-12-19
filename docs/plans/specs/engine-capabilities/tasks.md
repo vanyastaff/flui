@@ -1543,6 +1543,21 @@
   - комментарии `painter/draw.rs`, `gradients.rs` и `state_stack.rs` уже исправлены в T1;
     комментарии `paths.rs` о некэшируемом пунктире и `tessellator.rs` о грубом допуске пунктира
     переписаны вместе с кодом.
+  - Каждый тест падает без своей правки (правка снята вручную, тест прогнан, файл восстановлен):
+    корзина `round(s * 100)` роняет `a_scale_bucket_is_relative_to_the_scale`; ключ без узора
+    роняет `a_stroke_key_holds_its_dash_pattern_and_its_hairline_width` и
+    `a_dashed_stroke_is_cached_under_its_pattern`; ширина `paint.stroke_width` в ключе роняет
+    первый из них на волосяной линии; без проверки `f32` и без `admits_elements` падают оба теста
+    отказа; без сброса узора у контура падает `each_contour_starts_the_dash_pattern_again`; вызов
+    lyon на каждый штрих роняет `every_dash_of_a_stroke_is_stroked_in_one_call` и счёт вызовов в
+    тестах `paths.rs`; прежний `is_valid` роняет
+    `a_dash_pattern_with_zero_negative_or_non_finite_entries` и
+    `a_square_dot_is_turned_to_the_path`; точка без ребра нулевой длины и квадратная точка без
+    длины роняют их же; разрез по ломаной с допуском 0.5 роняет
+    `a_dash_of_a_curve_lies_on_the_curve` и readback кривой (128 при пределе 64 на пиксель,
+    сумма 3445 против 957 у правки); без счётчика и без его забора в `painter_reports` падают
+    тесты счётчика; `blend_porter_duff` в `image_shader.wgsl` роняет `Multiply`, прежняя
+    маршрутизация атласа роняет оба теста атласа.
 
 ### T28. Частичный кадр по цене повреждения
 
