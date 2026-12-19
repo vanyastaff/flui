@@ -354,7 +354,6 @@ impl GpuContext {
         // A set the frame or the worker built before a registration takes
         // the list here; what it lacks of it, the draw builds.
         painter.pipelines_mut().adopt_programs(&self.programs);
-        painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
         // A window frame sets its window's headroom; any other frame has none.
         painter.sample_images_for(1.0);

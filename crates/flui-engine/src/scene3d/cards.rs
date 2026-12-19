@@ -330,9 +330,7 @@ impl GpuReplay {
                 let depth_decl = compiled_pass
                     .depth_attachment
                     .expect("BUG: opaque card pass declares depth attachment");
-                let ts = resources
-                    .pass_profiler_mut()
-                    .pass_writes(compiled_pass.label);
+                let ts = resources.pass_scopes_mut().pass_writes(compiled_pass.label);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(compiled_pass.label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -378,9 +376,7 @@ impl GpuReplay {
                 let depth_decl = compiled_pass
                     .depth_attachment
                     .expect("BUG: WBOIT accum pass declares depth attachment");
-                let ts = resources
-                    .pass_profiler_mut()
-                    .pass_writes(compiled_pass.label);
+                let ts = resources.pass_scopes_mut().pass_writes(compiled_pass.label);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(compiled_pass.label),
                     color_attachments: &[
@@ -433,9 +429,7 @@ impl GpuReplay {
                     .as_ref()
                     .expect("BUG: WBOIT views allocated when resolve pass exists");
                 let color_decl = compiled_pass.color_attachments[0];
-                let ts = resources
-                    .pass_profiler_mut()
-                    .pass_writes(compiled_pass.label);
+                let ts = resources.pass_scopes_mut().pass_writes(compiled_pass.label);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(compiled_pass.label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {

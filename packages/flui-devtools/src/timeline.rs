@@ -813,6 +813,22 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
         args["inbox_wait_us"] = json!(raster.inbox_wait_us);
         args["raster_cpu_us"] = json!(raster.raster_cpu_us);
+        let phases = raster.phases;
+        for (key, step) in [
+            ("raster_plan_us", phases.plan),
+            ("raster_record_us", phases.record),
+            ("raster_lower_us", phases.lower),
+            ("raster_replay_us", phases.replay),
+            ("raster_blit_us", phases.blit),
+            ("raster_overlay_us", phases.overlay),
+            ("raster_submit_us", phases.submit),
+            ("raster_present_us", phases.present),
+        ] {
+            // A step the frame did not run has no argument (ADR-0459 §2).
+            if let Some(micros) = step.micros() {
+                args[key] = json!(micros);
+            }
+        }
         args["render_passes"] = json!(raster.gpu.render_passes);
         args["pipeline_binds"] = json!(raster.gpu.pipeline_binds);
         args["bind_group_binds"] = json!(raster.gpu.bind_group_binds);

@@ -576,6 +576,12 @@ jobs:
       - name: cargo clippy flui-engine --features testing
         run: cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings
 
+      # The `tracy` feature gates the GPU zones of each slot's timestamp ring
+      # (ADR-0459 §3), here beside `testing`, whose suites read the pass
+      # scopes the zones share; no other pass turns it on.
+      - name: cargo clippy flui-engine --features testing,tracy
+        run: cargo clippy -p flui-engine --all-targets --locked --features testing,tracy -- -D warnings
+
       # Each flui-native backend alone, default features off: the workspace
       # pass above builds it with `desktop` (Wayland and X11 together), which
       # hides a `cfg` gap in any one backend. Libs and bins as a downstream

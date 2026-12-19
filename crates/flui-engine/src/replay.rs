@@ -453,6 +453,7 @@ impl GpuReplay {
             crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
             return Err(error);
         }
+        let replay_phase = crate::frame::phases::Phase::Replay.span().entered();
         let loop_res = self.replay_items(
             items,
             None,
@@ -472,6 +473,7 @@ impl GpuReplay {
                 ahead: Some(&mut ahead),
             },
         );
+        drop(replay_phase);
         resources.release_frame_graph();
         crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
         loop_res

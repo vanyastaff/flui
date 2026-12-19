@@ -485,6 +485,31 @@ mod tests {
         assert_eq!(FrameReport::section_of("allocations"), None);
     }
 
+    /// A frame's phase times are timings: two reports that differ only in
+    /// them list the same baseline counters, so a perf scenario's baseline
+    /// never holds one (ADR-0459 §2).
+    ///
+    /// Red-check: add a key that reads `raster.phases.total_micros()` to
+    /// `counters` and the two lists differ.
+    #[test]
+    fn perf_baselines_ignore_phase_times() {
+        use flui_foundation::{PhaseTime, RasterCounters};
+
+        let report = |micros: u64| {
+            let mut raster = RasterCounters::default();
+            raster.nodes_entered = 3;
+            raster.phases.record = PhaseTime::Micros(micros);
+            raster.phases.submit = PhaseTime::Micros(micros + 1);
+            FrameReport {
+                raster: Some(raster),
+                ..FrameReport::default()
+            }
+        };
+        let (fast, slow) = (report(10), report(9_000));
+        assert_ne!(fast, slow, "the reports differ in their phase times");
+        assert_eq!(fast.counters(), slow.counters());
+    }
+
     #[test]
     fn sum_and_clear_preserve_raster_counters_and_gpu_time_semantics() {
         use std::time::Duration;

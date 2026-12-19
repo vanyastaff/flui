@@ -604,9 +604,9 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
             .slots
             .get(slot)
             .expect("the slot is attached")
-            .gpu_timer
+            .timestamps
             .is_none(),
-        "a capture makes no GPU timer"
+        "a capture makes no timestamp ring while its pass scopes are disarmed"
     );
 }
 

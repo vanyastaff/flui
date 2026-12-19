@@ -43,7 +43,7 @@
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), принят | сделана: книга, такт, бюджет, один порядок и давление (`memory::tests`, `memory_tests.rs`, `tests/memory_ledger.rs`); поколения §3 ушли в T41, счёт созданий тёплого кадра в T35, поле `AppConfig` в запись ADR-0461 в `docs/gaps.md` | T1 (те же файлы) |
-| T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
+| T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), принят | в работе на ветке `engine/frame-measurement`: построены §1 (`device/timestamps.rs`), §2 (`RasterPhases`, `frame/phases.rs`, поля `raster_*_us` события `frame telemetry`) и §3 (`device/tracy.rs`); §4, оверлеи, не построен (запись ADR-0459 §4 в `docs/gaps.md`) | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `filter_chain::lower`, `backdrop::Geometry::plan` по цепочке, `chain::apply`, `pass_target_sizes`, `chain_cost`; проверка в разделе задачи | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
@@ -773,6 +773,18 @@
     тянуть C++-клиент → комментарий у фичи `tracy` в `crates/flui-engine/Cargo.toml`
 - **Проверка:** раздел Confirmation ADR-0459. Прогоны Apple, драйвера wgpu 6406 и Tracy на
   Vulkan и Direct3D 12 становятся строками `platform-parity.toml`.
+- **Состояние:** §1–§3 построены, ADR-0459 принят, ADR-0388 (пункты 2–7 и 9), строка
+  `gpu-frame-time` и фрагменты `changelog.d` переписаны. Ловушки, что держатся на `HEAD`:
+  `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own` (кольцо на no-op
+  бэкенде с `TIMESTAMP_QUERY`, считает только учёт самого кольца),
+  `raster_phases_add_keeps_not_run_distinct_from_zero`, `perf_baselines_ignore_phase_times`,
+  `a_lent_frames_phases_do_not_reach_the_next_report`, комментарий у
+  `device/timestamps.rs:arm_pass_scopes`, комментарий у фичи `tracy` в `Cargo.toml`. Открыты
+  четыре ловушки оверлеев (§4 не построен):
+  `an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame`,
+  `overlay_draws_on_an_hdr_and_a_non_working_format_target`,
+  `setting_debug_overlays_on_an_idle_window_requests_a_frame`,
+  `damage_overlay_golden_runs_on_a_scripted_window_slot`.
 
 ### T15. Золотые кадры каждого вида
 

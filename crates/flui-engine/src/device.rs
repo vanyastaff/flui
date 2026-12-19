@@ -8,10 +8,11 @@ pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod domain;
 pub(crate) mod frame_errors;
-pub(crate) mod pass_profiler;
 pub(crate) mod probe;
 pub(crate) mod report;
-pub(crate) mod timer;
+pub(crate) mod timestamps;
+#[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+pub(crate) mod tracy;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod worker;
 
@@ -20,6 +21,5 @@ pub use crate::executor::{
 };
 pub use crate::gpu_context::GpuInit;
 pub use backend::{BackendFailure, BackendRefusal, GpuBackend};
-pub use pass_profiler::PassTiming;
 pub use probe::{DeviceProbe, GpuDevice};
 pub use report::{AdapterKind, DeviceReport, LimitReduction};

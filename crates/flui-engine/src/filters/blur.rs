@@ -311,7 +311,7 @@ fn route_target_sizes(
 pub(crate) struct BlurEncoder<'a> {
     pub(crate) pipeline: &'a BlurPipeline,
     pub(crate) uniform_pool: &'a mut UniformPool,
-    pub(crate) profiler: &'a mut crate::device::pass_profiler::GpuPassProfiler,
+    pub(crate) profiler: &'a mut crate::device::timestamps::PassScopeSeat,
     pub(crate) device: &'a wgpu::Device,
     pub(crate) encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }

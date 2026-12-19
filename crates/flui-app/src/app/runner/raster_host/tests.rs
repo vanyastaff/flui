@@ -3220,11 +3220,12 @@ fn distinct_counters() -> flui_foundation::RasterCounters {
     counters
 }
 
-/// `counters` without the two timings the executor measures and writes over
-/// whatever its backend reported.
+/// `counters` without the timings the executor and its backend measure:
+/// the queue wait, the render call and the render call's phases.
 fn counts(mut counters: flui_foundation::RasterCounters) -> flui_foundation::RasterCounters {
     counters.inbox_wait_us = 0;
     counters.raster_cpu_us = 0;
+    counters.phases = flui_foundation::RasterPhases::default();
     counters
 }
 

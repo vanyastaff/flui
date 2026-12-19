@@ -40,7 +40,11 @@ pub(crate) fn record_frame_content(
     reads: crate::record::cache::CachePolicy,
     clear: crate::frame::clear::ClearColor,
 ) -> Result<RasterCounters> {
-    let recorded = record_passes(painter, scene, partial, reads, clear)?;
+    let _phase = crate::frame::phases::Phase::Record.span().entered();
+    let started = web_time::Instant::now();
+    let recorded = record_passes(painter, scene, partial, reads, clear);
+    painter.content_phases_mut().record(started.elapsed());
+    let recorded = recorded?;
     crate::layers::walk::report_left_out(&recorded);
     Ok(recorded)
 }
@@ -153,6 +157,21 @@ pub(crate) trait FrameSteps {
 
     /// The memory ledger the retained images are charged to.
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger;
+
+    /// The painter the content step draws with, which the frame lends its
+    /// pass scopes and from which it reads what its content measured.
+    fn painter(&mut self) -> &mut crate::painter::FramePainter;
+}
+
+/// What measures one frame (ADR-0459): the slot's timestamp ring with the
+/// epoch it times the frame under, when the slot has one, and the draw's
+/// phase clock.
+pub(crate) struct FrameMeasure<'a> {
+    pub(crate) timestamps: Option<(
+        &'a mut crate::device::timestamps::GpuTimestamps,
+        flui_foundation::FrameEpoch,
+    )>,
+    pub(crate) clock: &'a mut crate::frame::phases::PhaseClock,
 }
 
 struct FrameCleanup<'a, S: FrameSteps>(&'a mut S);
@@ -434,7 +453,8 @@ impl FrameProtocol {
     }
 
     /// Runs `plan` (not [`FramePlan::Skip`]) against `target`, timing the
-    /// frame on the GPU under its epoch when `timer` is given (ADR-0388).
+    /// frame on the GPU under its epoch when `measure` lends a timestamp ring,
+    /// and its steps on `measure`'s phase clock (ADR-0459).
     /// A pass that commits adds what it did to [`Self::counters`].
     ///
     /// - [`FramePlan::Direct`] renders into the surface; the retained target
@@ -470,10 +490,7 @@ impl FrameProtocol {
         domain: &Arc<DeviceDomain>,
         target: FrameTarget<'_>,
         steps: &mut impl FrameSteps,
-        timer: Option<(
-            &mut crate::device::timer::FrameGpuTimer,
-            flui_foundation::FrameEpoch,
-        )>,
+        measure: FrameMeasure<'_>,
     ) -> Result<(PresentDamage, OwedDamage<'_>)> {
         let owed = self.damage.take_owed();
         if matches!(plan, FramePlan::Skip) {
@@ -488,7 +505,7 @@ impl FrameProtocol {
             domain,
             target,
             &mut *cleanup.0,
-            timer,
+            measure,
             owed.cache_policy(),
         );
         // The verdict precedes the commit, whatever the work answered: the
@@ -599,28 +616,99 @@ type FrameWork = (
 );
 
 /// [`FrameProtocol::run`]'s work, up to its last submit: the target it picks,
-/// the content, the blit of a retained frame and the submission.
+/// the content, the blit of a retained frame and the submission, bracketed
+/// by the slot's timestamp ring when it has one.
 fn draw_frame(
     retained: &mut RetainedTarget,
     plan: FramePlan,
     domain: &Arc<DeviceDomain>,
     target: FrameTarget<'_>,
     steps: &mut impl FrameSteps,
-    mut timer: Option<(
-        &mut crate::device::timer::FrameGpuTimer,
-        flui_foundation::FrameEpoch,
-    )>,
+    measure: FrameMeasure<'_>,
     reads: crate::record::cache::CachePolicy,
 ) -> Result<FrameWork> {
+    use crate::frame::phases::Phase;
+
+    let FrameMeasure { timestamps, clock } = measure;
     let mut encoder = crate::frame::encoder::FrameEncoder::new(
         domain.device(),
         Some("FLUI Complete Frame Encoder"),
     );
     // The frame's first timestamp precedes its clear, so the time covers
     // every pass of the frame (ADR-0388).
-    let timed = timer
-        .as_mut()
-        .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
+    let (mut ring, timed) = match timestamps {
+        Some((ring, epoch)) => {
+            let timed = ring.begin(&mut encoder, epoch).map(|(timed, scopes)| {
+                steps.painter().lend_pass_scopes(scopes);
+                timed
+            });
+            (Some(ring), timed)
+        }
+        None => (None, None),
+    };
+    let encoded = encode_frame(
+        retained,
+        plan,
+        domain,
+        target,
+        steps,
+        clock,
+        reads,
+        &mut encoder,
+    );
+    let (recorded, candidate, permits) = match encoded {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            if let (Some(ring), Some(timed)) = (ring, timed) {
+                ring.abandon(timed);
+            }
+            return Err(error);
+        }
+    };
+    let submit = Phase::Submit.span().entered();
+    let submit_started = web_time::Instant::now();
+    if let (Some(ring), Some(timed)) = (ring.as_deref_mut(), timed) {
+        let scopes = steps.painter().take_pass_scopes();
+        ring.end(&mut encoder, timed, scopes.as_ref());
+    }
+    let gpu = encoder.work();
+    let submitted = steps.submit(encoder, permits);
+    clock.since(Phase::Submit, submit_started);
+    drop(submit);
+    if let (Some(ring), Some(timed)) = (ring, timed) {
+        // The one point the entry becomes submitted: a refused submission
+        // gives it back.
+        match submitted {
+            Ok(()) => ring.submitted(timed),
+            Err(_) => ring.abandon(timed),
+        }
+    }
+    submitted?;
+    Ok((recorded, candidate, gpu))
+}
+
+/// [`draw_frame`]'s encoding: the target it picks, the content and the blit
+/// of a retained frame, each timed on `clock`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frame's borrows, split from `draw_frame` so the ring sees every exit"
+)]
+fn encode_frame(
+    retained: &mut RetainedTarget,
+    plan: FramePlan,
+    domain: &Arc<DeviceDomain>,
+    target: FrameTarget<'_>,
+    steps: &mut impl FrameSteps,
+    clock: &mut crate::frame::phases::PhaseClock,
+    reads: crate::record::cache::CachePolicy,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
+) -> Result<(
+    RasterCounters,
+    Option<crate::frame::retained_target::CandidateTarget>,
+    crate::device::domain::SubmissionPermits,
+)> {
+    use crate::frame::phases::Phase;
+
     let (candidate, partial) = match plan {
         // `FrameProtocol::run` answers a skipped frame before its work.
         FramePlan::Skip => (None, None),
@@ -634,7 +722,7 @@ fn draw_frame(
                 target.size,
                 target.format,
                 false,
-                &mut encoder,
+                encoder,
                 steps.ledger(),
             )?),
             None,
@@ -645,7 +733,7 @@ fn draw_frame(
                 target.size,
                 target.format,
                 true,
-                &mut encoder,
+                encoder,
                 steps.ledger(),
             )?),
             Some(region),
@@ -655,31 +743,26 @@ fn draw_frame(
         Some(candidate) => (candidate.view(), candidate.texture()),
         None => (target.view, target.texture),
     };
+    let content_started = web_time::Instant::now();
     let recorded = steps.content(
         view,
         texture,
         candidate.is_some(),
         partial.as_ref(),
         reads,
-        &mut encoder,
+        encoder,
     )?;
+    steps
+        .painter()
+        .content_phases_mut()
+        .settle_into(clock, content_started.elapsed());
     let mut permits = crate::device::domain::SubmissionPermits::new();
     if let Some(candidate) = candidate.as_ref() {
+        let _phase = Phase::Blit.span().entered();
+        let blit_started = web_time::Instant::now();
         permits = candidate.submission_permits();
-        permits.push(steps.blit(
-            candidate.texture(),
-            target.texture,
-            target.view,
-            &mut encoder,
-        )?);
+        permits.push(steps.blit(candidate.texture(), target.texture, target.view, encoder)?);
+        clock.since(Phase::Blit, blit_started);
     }
-    if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
-        timer.end(encoder.untallied(), timed);
-    }
-    let gpu = encoder.work();
-    steps.submit(encoder, permits)?;
-    if let (Some((timer, _)), Some(timed)) = (timer, timed) {
-        timer.submitted(timed);
-    }
-    Ok((recorded, candidate, gpu))
+    Ok((recorded, candidate, permits))
 }

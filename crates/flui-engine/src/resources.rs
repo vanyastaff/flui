@@ -122,8 +122,12 @@ pub(crate) struct GpuResources {
     /// for a draw or a memory pass (ADR-0473).
     scene_images: crate::scene3d::SceneImageHolder,
 
-    /// Per-pass GPU timestamp profiler for `RenderGraph` passes.
-    pass_profiler: crate::device::pass_profiler::GpuPassProfiler,
+    /// The pass scopes the drawing slot's timestamp ring lends the frame's
+    /// content while armed (ADR-0459 §1).
+    pass_scopes: crate::device::timestamps::PassScopeSeat,
+    /// What the frame's content spent recording and lowering, taken by the
+    /// frame protocol after its content step (ADR-0459 §2).
+    content_phases: crate::frame::phases::ContentPhases,
 
     /// Cumulative per-frame clip mask membership work (reset each frame).
     frame_clip_work: usize,
@@ -159,7 +163,6 @@ impl GpuResources {
         // consumes `device`): the uniform pool keeps its own `Arc` clones.
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
         let scene3d = crate::scene3d::Scene3dResources::new(&device);
-        let pass_profiler = crate::device::pass_profiler::GpuPassProfiler::new(&device, &queue);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
@@ -181,7 +184,8 @@ impl GpuResources {
             luts: crate::filters::lut::LutCache::new(),
             scene3d,
             scene_images: crate::scene3d::SceneImageHolder::default(),
-            pass_profiler,
+            pass_scopes: crate::device::timestamps::PassScopeSeat::default(),
+            content_phases: crate::frame::phases::ContentPhases::default(),
             frame_clip_work: 0,
             frame_effect_work: 0,
         }
@@ -547,24 +551,25 @@ impl GpuResources {
         &self.frame_graph
     }
 
-    /// Split-borrow the frame graph beside the `UniformPool` and the
-    /// `GpuPassProfiler` its passes write through.
+    /// Split-borrow the frame graph beside the `UniformPool` and the pass
+    /// scopes its passes write through.
     pub(crate) fn frame_graph_parts_mut(
         &mut self,
     ) -> (
         &crate::graph::FrameGraph,
         &mut UniformPool,
-        &mut crate::device::pass_profiler::GpuPassProfiler,
+        &mut crate::device::timestamps::PassScopeSeat,
     ) {
         (
             &self.frame_graph,
             &mut self.uniform_pool,
-            &mut self.pass_profiler,
+            &mut self.pass_scopes,
         )
     }
 
     /// Lowers `items` onto the frame graph and binds its transients from the
-    /// layer pool (ADR-0429).
+    /// layer pool (ADR-0429), adding the time it took to the frame's `lower`
+    /// phase.
     pub(crate) fn lower_frame(
         &mut self,
         items: &mut [crate::record::command_ir::DrawItem],
@@ -572,13 +577,23 @@ impl GpuResources {
         format: wgpu::TextureFormat,
         max_extent: u32,
     ) -> Result<(), crate::graph::compile::CompileError> {
-        self.frame_graph.lower(
+        let _phase = crate::frame::phases::Phase::Lower.span().entered();
+        let started = web_time::Instant::now();
+        let lowered = self.frame_graph.lower(
             items,
             root,
             format,
             max_extent,
             &mut self.layer_texture_pool,
-        )
+        );
+        self.content_phases.lower(started.elapsed());
+        lowered
+    }
+
+    /// What the frame's content spent recording and lowering since the last
+    /// take.
+    pub(crate) fn content_phases_mut(&mut self) -> &mut crate::frame::phases::ContentPhases {
+        &mut self.content_phases
     }
 
     /// Returns the frame graph's bound textures to the layer pool.
@@ -587,7 +602,7 @@ impl GpuResources {
     }
 
     /// Fetch or upload the GPU texture for `lut` (bounded at `32` LRU entries),
-    /// returning a split borrow alongside `uniform_pool` and `pass_profiler`.
+    /// returning a split borrow alongside `uniform_pool` and the pass scopes.
     pub(crate) fn lut_and_pools_mut(
         &mut self,
         device: &wgpu::Device,
@@ -596,12 +611,12 @@ impl GpuResources {
     ) -> (
         &crate::filters::lut::CachedLutGpu,
         &mut UniformPool,
-        &mut crate::device::pass_profiler::GpuPassProfiler,
+        &mut crate::device::timestamps::PassScopeSeat,
     ) {
         (
             self.luts.get_or_upload(device, queue, lut),
             &mut self.uniform_pool,
-            &mut self.pass_profiler,
+            &mut self.pass_scopes,
         )
     }
 
@@ -685,15 +700,9 @@ impl GpuResources {
         &mut self.scene_images
     }
 
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn pass_profiler(&self) -> &crate::device::pass_profiler::GpuPassProfiler {
-        &self.pass_profiler
-    }
-
-    pub(crate) fn pass_profiler_mut(
-        &mut self,
-    ) -> &mut crate::device::pass_profiler::GpuPassProfiler {
-        &mut self.pass_profiler
+    /// The seat of the pass scopes the drawing slot's ring lends a frame.
+    pub(crate) fn pass_scopes_mut(&mut self) -> &mut crate::device::timestamps::PassScopeSeat {
+        &mut self.pass_scopes
     }
 
     // -------------------------------------------------------------------------

@@ -942,3 +942,52 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 }
+
+/// A warm slot frame read back from its timestamp ring allocates nothing of
+/// the ring's own, with pass scopes disarmed and with 64 of them armed: the
+/// ring's entries, its published times and its pass times are fixed arrays
+/// built with the ring (ADR-0459 §1, ADR-0328). The no-op backend offers
+/// timestamp queries, so this runs on a host without a GPU.
+///
+/// Red-check: collect a frame's pass times into a `Vec` in
+/// `GpuTimestamps::read` and the armed step allocates.
+#[test]
+fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
+    let _guard = HEAP_LOCK.lock();
+    use flui_engine::wgpu;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::NOOP,
+        backend_options: wgpu::BackendOptions {
+            noop: wgpu::NoopBackendOptions::enabled(),
+            ..Default::default()
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("the no-op adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    }))
+    .expect("a no-op device with timestamp queries");
+    for (armed, passes) in [(false, 0), (true, 64)] {
+        let spent = flui_engine::testing::measure_warm_timestamp_readback(
+            &device,
+            &queue,
+            armed,
+            passes,
+            |step| {
+                let before = HeapCounts::now();
+                step();
+                HeapCounts::now().since(before)
+            },
+        )
+        .expect("a device with timestamp queries builds a ring");
+        assert_eq!(
+            spent.allocations, 0,
+            "armed: {armed}, {passes} passes: {spent:?}"
+        );
+    }
+}
