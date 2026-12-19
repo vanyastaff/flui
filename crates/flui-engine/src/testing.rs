@@ -3,6 +3,7 @@
 //! internal renderer types re-exported strictly for benches and allocation tests.
 
 pub use crate::blit::SurfaceBlitter;
+pub use crate::device::timestamps::PassTime;
 pub use crate::frame::encoder::FrameEncoder;
 pub use crate::painter::FramePainter;
 pub use crate::record::path_cache::{PathCache, TessellationKey};
@@ -75,6 +76,48 @@ pub fn measure_warm_render_graph<R>(
     step();
     step();
     measure(&mut step)
+}
+
+/// Arms or disarms the pass scopes of `renderer`'s captures (ADR-0459 §1):
+/// while armed, each capture on a device that writes timestamps times the
+/// frame-graph passes that ask for a scope, and [`take_pass_times`] reads
+/// them back.
+///
+/// # Errors
+/// [`Error::FrameAlreadyActive`](crate::Error::FrameAlreadyActive) if a
+/// capture is active.
+pub fn arm_pass_scopes(renderer: &crate::HeadlessRenderer, armed: bool) -> crate::Result<()> {
+    renderer.arm_pass_scopes(armed)
+}
+
+/// The pass times of `renderer`'s last capture read back under the current
+/// arm, in the order the passes ran; none while disarmed or on a device
+/// without timestamp queries.
+///
+/// # Errors
+/// [`Error::FrameAlreadyActive`](crate::Error::FrameAlreadyActive) if a
+/// capture is active.
+pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<PassTime>> {
+    renderer.take_pass_times()
+}
+
+/// Builds a slot's timestamp ring on `device`, warms its readback of a frame
+/// with `passes` pass scopes under pass scopes `armed` or not, and invokes
+/// `measure` with a step that reads one more frame back and takes its time
+/// (ADR-0459 §1). `None`, and `measure` not invoked, on a device without
+/// `TIMESTAMP_QUERY`, where no ring is built.
+///
+/// # Panics
+/// When the step reads back no time for its frame.
+pub fn measure_warm_timestamp_readback<R>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    armed: bool,
+    passes: u32,
+    measure: impl FnOnce(&mut dyn FnMut()) -> R,
+) -> Option<R> {
+    let mut ring = crate::device::timestamps::GpuTimestamps::try_new(device, queue)?;
+    Some(ring.measure_warm_readback(armed, passes, measure))
 }
 
 /// Invokes `measure` with a step that opens the error window of a frame on

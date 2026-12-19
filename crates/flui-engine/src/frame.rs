@@ -11,6 +11,7 @@ pub(crate) mod debug_group;
 pub(crate) mod encode_worker;
 pub(crate) mod encoder;
 pub(crate) mod painter_reports;
+pub(crate) mod phases;
 pub(crate) mod present_damage;
 pub(crate) mod protocol;
 mod region_cost;

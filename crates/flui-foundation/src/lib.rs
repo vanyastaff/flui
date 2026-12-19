@@ -178,6 +178,7 @@ mod frame_stamp;
 mod gpu_fault;
 mod gpu_frame_time;
 mod raster_counters;
+mod raster_phases;
 // A slot's typed generation, and the one generation bookkeeping (`GenSlots`)
 // under every packed generational key: fresh and recycled mints, the
 // release's peek (before user code) and commit (after the release's own
@@ -266,6 +267,7 @@ pub use present::{PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
 };
+pub use raster_phases::{PhaseTime, RasterPhases};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,

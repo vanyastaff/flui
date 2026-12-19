@@ -7,14 +7,16 @@
 use std::sync::Arc;
 
 use crate::{
-    device::{domain::DeviceDomain, timer::FrameGpuTimer},
+    device::domain::DeviceDomain,
     error::{Error, Result},
     executor::PresentOutcome,
     frame::{
         clear::ClearColor,
         damage::FramePlan,
         encoder::FrameEncoder,
-        protocol::{FontSource, FrameProtocol, FrameSteps, FrameTarget, RasterCounters},
+        protocol::{
+            FontSource, FrameMeasure, FrameProtocol, FrameSteps, FrameTarget, RasterCounters,
+        },
     },
     painter::FramePainter,
 };
@@ -79,8 +81,10 @@ impl OffscreenSlot {
     /// Draws `scene` over its background into the whole target with
     /// `painter`, which is sized to the slot, owing at least `damage`:
     /// `Full(DamageOff)` keeps this frame, and any frame up to one that
-    /// commits, from replaying kept recordings. `timer` times the frame on
-    /// the GPU under its epoch (ADR-0388).
+    /// commits, from replaying kept recordings. `measure` times the frame on
+    /// the GPU under its epoch when it lends a ring, and its steps on its
+    /// clock: an offscreen frame plans nothing, blits nothing and presents
+    /// nothing, so those steps stay not run (ADR-0459 §2).
     ///
     /// # Errors
     /// [`Error::InvalidTargetSize`] while the slot has no target; the
@@ -92,7 +96,7 @@ impl OffscreenSlot {
         painter: &mut FramePainter,
         scene: &flui_layer::Scene,
         damage: flui_layer::DamageRegion,
-        timer: Option<(&mut FrameGpuTimer, flui_foundation::FrameEpoch)>,
+        measure: FrameMeasure<'_>,
     ) -> Result<PresentOutcome> {
         self.frame.begin_frame();
         self.frame.apply_damage(damage);
@@ -125,7 +129,7 @@ impl OffscreenSlot {
                 format: self.format,
             },
             &mut steps,
-            timer,
+            measure,
         )?;
         owed.paid();
         Ok(PresentOutcome::Presented)
@@ -209,5 +213,9 @@ impl FrameSteps for OffscreenFrame<'_> {
     /// an offscreen target when the draw begins.
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
         self.painter.memory_mut()
+    }
+
+    fn painter(&mut self) -> &mut FramePainter {
+        self.painter
     }
 }

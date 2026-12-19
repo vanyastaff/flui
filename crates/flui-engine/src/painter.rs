@@ -328,7 +328,11 @@ impl FramePainter {
     /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
     /// passes can still reference resources used by earlier passes.
     pub fn finish_frame(&mut self) {
-        self.resources.pass_profiler_mut().abort_frame();
+        // Whatever became of the frame, the scopes its ring lent and what its
+        // content measured end with it: the ring reclaims an entry no
+        // submission took, and the next frame measures its own content.
+        drop(self.resources.pass_scopes_mut().take());
+        *self.resources.content_phases_mut() = crate::frame::phases::ContentPhases::default();
         // A frame that did not commit keys nothing (ADR-0473 §2).
         self.resources.scene_images_mut().drawing_mut().discard();
         self.retire_prepared_after_external_submit();
@@ -736,7 +740,6 @@ impl FramePainter {
         // A contained replay panic can bypass a nested attachment restore.
         self.replay.update_viewport(self.size.0, self.size.1);
         self.resources.reset_frame_work();
-        self.resources.pass_profiler_mut().begin_frame(&self.device);
 
         tracing::trace!("FramePainter::reset_frame_state: per-frame state cleared");
     }
@@ -1160,14 +1163,24 @@ impl FramePainter {
         guard.painter.close_isolation(open)
     }
 
-    pub(crate) fn set_pass_profiling(&mut self, enabled: bool) {
-        self.resources.pass_profiler_mut().set_enabled(enabled);
+    /// Seats the pass scopes the drawing slot's ring lends the frame's
+    /// content; `None` when its passes are not timed.
+    pub(crate) fn lend_pass_scopes(
+        &mut self,
+        scopes: Option<crate::device::timestamps::PassScopes>,
+    ) {
+        self.resources.pass_scopes_mut().lend(scopes);
     }
 
-    #[cfg(all(test, feature = "testing"))]
-    #[must_use]
-    pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
-        self.resources.pass_profiler().map_async_calls()
+    /// The pass scopes seated for the frame, with the passes they timed.
+    pub(crate) fn take_pass_scopes(&mut self) -> Option<crate::device::timestamps::PassScopes> {
+        self.resources.pass_scopes_mut().take()
+    }
+
+    /// What the frame's content spent recording and lowering since the last
+    /// call, measured where the painter runs them.
+    pub(crate) fn content_phases_mut(&mut self) -> &mut crate::frame::phases::ContentPhases {
+        self.resources.content_phases_mut()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1180,10 +1193,6 @@ impl FramePainter {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn resources_mut(&mut self) -> &mut GpuResources {
         &mut self.resources
-    }
-
-    pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
-        self.resources.pass_profiler_mut().take_timings()
     }
 }
 
@@ -1459,7 +1468,7 @@ impl FramePainter {
 
     pub(crate) fn submit_frame_encoder(
         &mut self,
-        mut encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::frame::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         #[cfg(test)]
@@ -1471,32 +1480,12 @@ impl FramePainter {
             None => {}
         }
         self.domain.poll()?;
-        self.resources
-            .pass_profiler_mut()
-            .resolve_before_submit(&mut encoder);
         self.resources.drain_prepared_permits_into(&mut permits);
         let leases = self.resources.take_external_leases();
         let prepared =
-            match self
-                .domain
-                .prepare_with_external_leases(encoder.finish(), permits, leases)
-            {
-                Ok(prepared) => prepared,
-                Err(err) => {
-                    self.resources.pass_profiler_mut().abort_frame();
-                    return Err(err.into());
-                }
-            };
-        match self.domain.submit(prepared) {
-            Ok(idx) => {
-                self.resources.pass_profiler_mut().submitted();
-                Ok(idx)
-            }
-            Err(err) => {
-                self.resources.pass_profiler_mut().abort_frame();
-                Err(err.into())
-            }
-        }
+            self.domain
+                .prepare_with_external_leases(encoder.finish(), permits, leases)?;
+        Ok(self.domain.submit(prepared)?)
     }
 
     /// Preserve accounting for trusted callers that submit directly to the queue.

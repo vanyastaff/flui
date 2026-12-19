@@ -431,6 +431,10 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
         self.painter.memory_mut()
     }
+
+    fn painter(&mut self) -> &mut crate::painter::FramePainter {
+        self.painter
+    }
 }
 
 #[cfg(all(test, feature = "testing"))]

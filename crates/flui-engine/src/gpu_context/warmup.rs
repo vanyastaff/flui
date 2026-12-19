@@ -311,7 +311,6 @@ impl GpuContext {
         );
         #[cfg(test)]
         let sets_before = painter.pipeline_sets_built();
-        painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
         // A window frame sets its window's headroom; any other frame has none.
         painter.sample_images_for(1.0);

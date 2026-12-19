@@ -10,7 +10,9 @@
 use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
-use flui_sdk::foundation::{MemoryHolderKind, PresentationId, RasterCounters, UiRuntimeId};
+use flui_sdk::foundation::{
+    MemoryHolderKind, PhaseTime, PresentationId, RasterCounters, UiRuntimeId,
+};
 use tracing::field::{Field, Visit};
 use tracing::{Level, Metadata};
 use web_time::Duration;
@@ -415,6 +417,22 @@ impl Visit for TelemetryFields {
             "raster_cpu_us" => {
                 self.has_raster = true;
                 self.raster.raster_cpu_us = value;
+            }
+            "raster_plan_us" | "raster_record_us" | "raster_lower_us" | "raster_replay_us"
+            | "raster_blit_us" | "raster_overlay_us" | "raster_submit_us" | "raster_present_us" => {
+                self.has_raster = true;
+                let phases = &mut self.raster.phases;
+                let step = match field.name() {
+                    "raster_plan_us" => &mut phases.plan,
+                    "raster_record_us" => &mut phases.record,
+                    "raster_lower_us" => &mut phases.lower,
+                    "raster_replay_us" => &mut phases.replay,
+                    "raster_blit_us" => &mut phases.blit,
+                    "raster_overlay_us" => &mut phases.overlay,
+                    "raster_submit_us" => &mut phases.submit,
+                    _ => &mut phases.present,
+                };
+                *step = PhaseTime::Micros(value);
             }
             "render_passes" => {
                 self.has_raster = true;

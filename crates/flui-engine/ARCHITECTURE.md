@@ -88,7 +88,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438); a still scene's resolved image kept in its window slot's cache, lent to the shared painter per draw (`scene3d/kept.rs`, `gpu_context/scene_images.rs`, ADR-0473) |
 | Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
 | GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
-| GPU frame time and work | `device/timer.rs`, `device/pass_profiler.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `FrameGpuTimer` (ADR-0388); `GpuPassProfiler`; `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
+| Frame measurement and GPU work | `device/timestamps.rs`, `device/tracy.rs`, `frame/phases.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `GpuTimestamps`, a slot's ring of frame and pass stamps (ADR-0459 §1); Tracy's GPU zones under the `tracy` feature (§3); `PhaseClock`, a draw's phase record (§2); `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs`, `frame/painter_reports.rs` | The damage tracker and `plan_frame`; the region's shape by predicted cost; the retained target; `FrameProtocol`, the plan-to-GPU sequence every frame of a window or offscreen slot runs; `PainterReports` |
 | Test support | `testing.rs`, `tests.rs`, `src/tests/`, `tests/` | The `testing` kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` for benches); the GPU readback suites; the integration targets; the `golden` target (`tests/golden/`) and its references (`tests/goldens/`) |
 
@@ -299,16 +299,27 @@ worker records 3D scenes (ADR-0432).
   unshown re-present and a lent scene report nothing. A painter an unwound frame tears down hands
   its counts over first, and a rebuild starts the record again. A re-present after a suboptimal
   present is a second pass of the same frame (`FrameProtocol::begin_frame`).
-- **GPU time.** Where the device has `TIMESTAMP_QUERY`, `FrameGpuTimer` brackets a frame's
-  encoder with two empty timestamp passes from a ring of three pairs, read back at the slot's next
-  frame and handed over by `RasterSender::drain_gpu_times` (ADR-0388;
-  `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`); a frame that never submits returns its
-  entries (`frames_that_never_submit_give_their_entries_back`). `GpuPassProfiler` runs only once
-  `HeadlessRenderer::set_pass_profiling` arms it
-  (`disabled_profiler_allocates_no_queries_and_issues_zero_map_async_calls`).
+- **GPU time.** Where the device has `TIMESTAMP_QUERY`, a slot's `GpuTimestamps` brackets each
+  frame with two empty timestamp passes from a ring of three entries, resolves them in a command
+  buffer after the frame's and copies them in another of the same submission, reads them back at
+  the slot's next frame and hands the time over by `RasterSender::drain_gpu_times` (ADR-0388,
+  ADR-0459 §1; `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`,
+  `a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own`). An entry is free,
+  encoded or submitted, and only an admitted submission makes it submitted: a frame that never
+  submits returns it (`frames_that_never_submit_give_their_entries_back`,
+  `a_submission_the_domain_refuses_returns_its_entry`). The same entry holds 64 pass scopes,
+  written only while the `testing` kit (`arm_pass_scopes`) or a Tracy viewer arms them, and a
+  readback delivers them only under the arm it was encoded in
+  (`a_readback_of_an_earlier_arm_delivers_no_pass_scopes`).
+- **Phases.** `GpuContext::draw_slot` makes a `PhaseClock` for each draw, the frame's steps add
+  to it (`plan`, `record`, `lower`, `replay`, `blit`, `submit`, `present`), and the delivered
+  counters take it as `RasterCounters::phases`, where a step a frame did not run is `NotRun`
+  (ADR-0459 §2; `a_window_frame_reports_the_phases_it_ran`,
+  `a_lent_frames_phases_do_not_reach_the_next_report`). Each step
+  is an `info` span on `flui.raster` inside a `frame` span naming the slot.
 - **GPU work is counted at one seam.** Every render pass, bind, draw, copy and clip mask is
   tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
-  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timer's passes go
+  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's passes go
   through `FrameEncoder::untallied`. A pass that resolves a four-sample attachment ends with
   its scissor over the whole attachment (`CountedPass`'s `Drop`): wgpu's GLES backend resolves
   with a blit under the pass's last scissor, so a pass whose last draw was clipped would

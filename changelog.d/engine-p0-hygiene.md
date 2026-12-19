@@ -33,17 +33,11 @@
 - **`flui-scheduler`**: `FrameClock::record_frame` and `record_frame_retaining_epochs` take the
   frame's raster counters (`None` when its sink reported none) as their last argument.
 - **`flui-layer`**: `LayerNode::with_boundary` (`testing` feature) returns a `StampedNode`.
-- **`flui-engine`**: the per-pass GPU profiler is off by default, so a frame allocates no
-  timestamp query set and maps no readback for it; `HeadlessRenderer::set_pass_profiling` arms it,
-  and `HeadlessRenderer::take_pass_timings` answers only frames drawn while it was armed. A disarm
-  drops the timings not yet taken.
 
 ### Removed
 
 - **`flui-layer`**: `LayerNode::boundary()` (`testing` feature); a boundary's stamp is read from
   its tree with `StampedTree::stamp`.
-- **`flui-engine`**: `GpuContext::take_pass_timings` left the public API: only a
-  `HeadlessRenderer` arms the profiler, and it reads the timings itself.
 
 ### Fixed
 
