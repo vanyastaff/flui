@@ -1,0 +1,1350 @@
+# ADR-0453: Lazy children are requested by a typed key
+
+- **Status:** Proposed (2026-12-15)
+- **Date:** 2026-12-15
+- **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (§1's offset index
+  stands; §2 and §3 state the request and the eviction by index, and "What acceptance writes, and
+  what each change rewrites" names the sections this record would supersede),
+  [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 (the build between two layout
+  passes that serves a demand, and the budget that leaves the rest to the next frame),
+  [ADR-0048](ADR-0048-frame-transaction-boundary.md) (the record of a lazy delegate's panic,
+  which names a position),
+  [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) (the keyed reconcile into a
+  fresh map, which §5 states over a key),
+  [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) (one lifecycle for
+  every lazy sliver, whose contract §3 splits),
+  [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md) (a keep-alive lease names its
+  holder, not a position; §6 closes its limit on a released hold),
+  [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) (the pinned set §6 keys,
+  and the watch §6 uses for every lease),
+  [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md) (the bound
+  of the passes a demand may cost),
+  [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (a demand is committed
+  before the builder runs),
+  [ADR-0405](ADR-0405-an-elements-view-independent-code-is-compiled-once.md) (code that names no
+  view type is compiled once, which §3 and §4 keep),
+  [ADR-0417](ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md)
+  (a structural edit reaches the offset index as a splice),
+  [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
+  (the perf scenarios that hold the costs)
+- **Sources:** `flutter/flutter@493b58a7` (3.50.3), `androidx/androidx@a6cc50a3`,
+  `linebender/xilem@1b91b693` and `TanStack/virtual@24c225db` (3.21.0), each cited inline with
+  its path and lines; Flutter issues
+  [#141101](https://github.com/flutter/flutter/issues/141101),
+  [#138977](https://github.com/flutter/flutter/issues/138977) and
+  [#158982](https://github.com/flutter/flutter/issues/158982), and SwiftUI's
+  [`ForEach`](https://developer.apple.com/documentation/swiftui/foreach), read on 2026-12-15
+
+## Context and problem statement
+
+A lazy render object builds only the children near the viewport. During layout it names the
+children it lacks and the children it keeps, the element that hosts them builds and evicts between
+two layout passes (ADR-0017 §8), and layout runs again. On `main` every name in that exchange is a
+`usize`: the index of a child in a list. A viewport that scrolls a table along two axes names a
+child by its row and its column, and a `RenderBox` has no entry to ask for a child at all. Paths
+below are this repository's at `a40abce2c`.
+
+| Fact | Evidence |
+|---|---|
+| A lazy sliver asks for a child by `usize` and states the band it keeps as two `usize`, through two entries the sliver layout context alone has | `crates/flui-rendering/src/context/layout.rs:600-605` (`request_child_build`), `:648-650` (`emit_retain_band`), inside the sliver-only block `:504-651` |
+| The two entries feed two sinks typed by `usize`, copied from the layout walk's arena to the pipeline owner and from there to the build owner | `crates/flui-rendering/src/protocol/sliver_protocol.rs:1096`, `:1105`; `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs:287`, `:296`; `crates/flui-rendering/src/pipeline/owner/layout.rs:716`, `:723`; `crates/flui-rendering/src/pipeline/owner.rs:420`, `:431` |
+| The sinks are drained by different rules: a pass that only evicts takes the bands and leaves the requests, and a request that later meets no band is served with the band `(0, usize::MAX)` | `crates/flui-view/src/owner/build_owner/child_requests.rs:151-152`, `:234` |
+| A serviced pass allocates its transport: the two arena sinks start empty on every walk, the owner's buffers are taken whole, and the build owner groups them into two hash tables, a vector per sliver, a set of ids, a list of ids and a list of managers, with one hash per request. A pass that asks is at least ten allocations, a pass that only states its band at least six | `subtree_arena.rs:414-415`; `owner.rs:488-490`, `:501-503`; `child_requests.rs:179`, `:186`, `:192-197`, `:204` |
+| The host's contract with the build owner names children by index: `service(&[usize], retain_first, retain_last, …)`, `holds_resident(logical_index, child)`, `replace_resident(logical_index, …)` | `crates/flui-view/src/element/child_manager.rs:100`, `:117`, `:121` |
+| The map from position to child is `BTreeMap<usize, ElementId>`; a reconcile fills four vectors and a fresh map | `crates/flui-view/src/element/sparse_children.rs:51-53`, `:355`, `:378`, `:406`, `:433`, `:461`, `:536` |
+| A child's index is written in five places: the map's key, the element's slot in the tree, the `sliver_slot` of the child and of every component under it, the render child's parent data, and a table each lazy object rebuilds every pass | `sparse_children.rs:651-658`; `crates/flui-view/src/tree/element_tree/render_children.rs:468-483`; `crates/flui-view/src/element/generic.rs:98-103`; `crates/flui-view/src/tree/element_tree/mounting.rs:400-419`; `crates/flui-rendering/src/parent_data/sliver_variants.rs:60-81`; `crates/flui-objects/src/sliver/logical_slot_map.rs`, rebuilt at `crates/flui-objects/src/sliver/virtualized_band.rs:796-800` |
+| The pinned set is built by the host as a `BTreeSet<usize>` on every service and cloned into each of six render objects | `crates/flui-view/src/element/sliver_adaptor.rs:862-895`, `:155-158`; `crates/flui-objects/src/sliver/pinned.rs:38-52` |
+| One index outside the band, a list's stuck header, is a field of the render object that the host reads back | `sliver_adaptor.rs:175-177`, `:897-905`; `crates/flui-objects/src/sliver/sliver_list.rs:137`, `sliver_varied_extent_list.rs:160`, `band_parts.rs:58` |
+| A keep-alive lease names the element that holds it and no index; the host finds the child it sits in on each pass | `crates/flui-view/src/owner/keep_alive.rs:75`; `render_children.rs:105-118` |
+| State follows a keyed item to a new position through a callback from a view key to an index, and the builder takes an index | `sliver_adaptor.rs:85`, `:88` |
+| The render contract fixes the protocol and the parent data: `RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdaptorParentData>`; six objects implement it, and the body of `service` is compiled for each | `sliver_adaptor.rs:105-107`, `:716-828`, `:1297`, `:1637`, `:1749`, `:1849`; `sliver_tree.rs:49`; `sliver_varied_extent_list.rs:37` (both in `crates/flui-view/src/element/`) |
+| The children a pass keeps are more than the children it asks for: a walk over authored extents keeps the residents of rows that take no room and asks for none of the absent ones | `virtualized_band.rs:547-580` |
+| The offset index is keyed by a dense index and takes a structural edit as a splice | `crates/flui-rendering/src/virtualization.rs:309`, `:448` |
+| A lazy child's tree slot is its index, and these readers take the position from it: the mount, the walk that follows a relocation or a graft, both arms of the GlobalKey retake, the order of a host's render children, the stamp of the parent data, the replacement of a failed resident, and the records a failure and an observer keep | `mounting.rs:400-419`; `render_children.rs:499-542`; `global_key_retake.rs:213-227`, `:425-442`; `render_children.rs:207-246`; `sparse_children.rs:929-957`; `crates/flui-view/src/owner/build_owner/build_pass.rs:221-229`, `:475-477`; `crates/flui-view/src/owner/recovered_panic.rs:182-196`, `mounting.rs:495-511` |
+| The host element answers `child_sliver_slot` from a field of its behaviour, since the manager that owns the map is mutably borrowed while its children mount | `sliver_adaptor.rs:957-965`, `:1231-1233`; `crates/flui-view/src/element/unified.rs:220-232` |
+| The leases of the whole tree are resolved to children on every service, into a buffer of two inline entries | `keep_alive.rs:62`, `:169-180`; `sliver_adaptor.rs:747`, `:874` |
+| A pin taken or released marks every watching host for layout, and a host registers its watch on every service; the release of a hold that is no pin marks nothing | `keep_alive.rs:122-141`, `:185-187`, `:372-388`; `sliver_adaptor.rs:883-886`; ADR-0056, "Releasing the last hold does not itself schedule anything" |
+| An object whose window has no end serves 1,000 children, a number its documentation keeps apart from the 1,000,000 above which it reads a count as "no count" | `crates/flui-objects/src/sliver/sliver_grid.rs:92-109` |
+| The frame's fixpoint serves a lazy band at most six times, and what is left is built for the next frame | `crates/flui-view/src/owner/layout_builder.rs:79`, `:573`; ADR-0017 §8 |
+
+What other frameworks record for the same work:
+
+| What it shows | Source | Answer here |
+|---|---|---|
+| Flutter keeps one map from index to element and allocates a second one, and a hash map of extents, on every rebuild; the render object keeps its own map of kept-alive children | `packages/flutter/lib/src/widgets/sliver.dart:965`, `:975-976`; `packages/flutter/lib/src/rendering/sliver_multi_box_adaptor.dart:232` | one map with one owner, rebuilt into a buffer it keeps (§3) |
+| Flutter's two-axis viewport keys five maps by `ChildVicinity`, a heap object hashed on every lookup; a layout allocates two of them | `packages/flutter/lib/src/widgets/two_dimensional_viewport.dart:267-272`, `:331-334`, `:785-793`, `:1835`, `:1870` | a `Copy` key compared in a sorted buffer, no hash (§1, §3) |
+| [#141101](https://github.com/flutter/flutter/issues/141101): two keyed children that trade vicinities failed an assertion, since moving one overwrote the map entry of the other | the issue, closed 2024-01-26; `two_dimensional_viewport.dart:375-388` | the reconcile fills a fresh map, so neither entry is overwritten (§5) |
+| [#138977](https://github.com/flutter/flutter/issues/138977): a kept-alive cell was not removed when its hold ended, and a later query read a child without geometry; the render object's bucket and the element's map disagreed | the issue; `two_dimensional_viewport.dart:793`, `:1354-1367` | the lease lives beside the one map with no second set in the render object, and the release of a hold lays the host out, so the child leaves in the next frame (§3, §6) |
+| [#158982](https://github.com/flutter/flutter/issues/158982): keyed items of a list lose their state when their index changes unless the application supplies `findChildIndexCallback`; the two-axis delegate has no such callback | `packages/flutter/lib/src/widgets/scroll_delegate.dart:203-212`, `:528`, `:947-965` | one `find_key` for every key type (§5) |
+| Compose asks for every lazy child by one `Int` and identifies its content by a boxed `Any` key, hashed; a pinned item holds its key and a last known index | `compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/lazy/layout/LazyLayoutMeasureScope.kt:50`, `:67`; `LazyLayoutItemProvider.kt:77-109`; `LazyLayoutKeyIndexMap.kt:52-95`; `LazyLayoutPinnableItem.kt:90-99` | options 3 and 6 |
+| Masonry's virtual scroll states one contiguous range of `usize` and holds a `BTreeMap<usize, _>` of children; one axis, no item identity | `masonry/src/widgets/virtual_scroll.rs:196`, `:208`, `:422`, `:449` | option 13 |
+| TanStack Virtual keys its measurement cache by an item key, one hash lookup per row | `packages/virtual-core/src/index.ts:405`, `:540`, `:715` | the rejected form of §7 |
+| SwiftUI gives the application item identity alone (`Identifiable`, or an `id` argument) and no position | `ForEach` | option 6 |
+
+The question: by what does a lazy render object name the child it asks for and the children it
+keeps, so that a list keeps its index at no cost, a two-axis viewport names a cell, and each
+piece of state in the exchange has one owner?
+
+## Decision drivers
+
+- **A list pays nothing for the second key type.** The index form compiles to what `main` has or
+  to less: no boxed key, no hash of a key, no dynamic call in the request path.
+- **One owner for each piece of state.** `main` writes a child's index in five places and drains
+  two halves of one statement by different rules ("Recurring defects": state spread over several
+  records, a copy that misses its source).
+- **No context type and no pipeline buffer carries a key type.** A type parameter there reaches
+  every render object's layout entry and every erased context, for one feature of two families.
+- **A key's order and equality are framework code.** The request path sorts and searches keys
+  while a host is borrowed; user code there would need an unwinding and re-entrancy answer at
+  every comparison.
+- **State follows the item, not the position.** An insertion above a row moves its position.
+  Its state, its keep-alive hold and its pin stay with it.
+- **Every queue is bounded by something the frame controls,** a pass that cannot be served whole
+  says so with a typed answer, and a set the application controls is named as one.
+- **No request is dropped.** A key a pass states is delivered to its host or stays where it was
+  stated, on every exit: a host that is missing, an object that cannot be read, a panic
+  ("Before each push", item 3).
+- **A settled pass allocates nothing.** The request path is on the frame path of every scroll.
+- **Code is not compiled once per render type where it names none** (ADR-0405's argument, applied
+  to the six lazy objects).
+- **The offset index stays a leaf** (ADR-0003 §1): `flui_rendering::virtualization` names no
+  child, no element and no key.
+
+## Considered options
+
+For the name of a lazy child:
+
+1. A typed position key: an associated type of the render contract, `usize` for a list and
+   `CellIndex` for a table.
+2. A second request seam for boxes, beside the sliver one, with its own element and map.
+3. One `usize` for every lazy object: a table maps a cell onto `row * columns + column`.
+4. No two-axis key: a lazy column of lazy rows.
+5. An erased key: a boxed or hashed value the pipeline carries without knowing its type.
+6. The item's identity as the name: the layout asks for an item key and positions are derived.
+7. A type parameter on the layout context and the pipeline's sinks.
+8. An ordinal the render object mints: the object keeps a table from a cell to a dense `usize`,
+   and the sinks, the host's map and the slot stay `usize`.
+
+For the transport of a demand:
+
+9. The render object owns its demand, and the pipeline carries only which hosts stated one.
+10. The pipeline's sinks carry the key behind `dyn Any`.
+11. The pipeline's sinks carry a key encoded into a fixed number of words.
+
+For the shape of a demand:
+
+12. A region to keep and, apart from it, the keys wanted.
+13. The region alone: every key in it that is absent is wanted.
+
+For the host's map:
+
+14. A sorted buffer searched by comparison.
+15. A `BTreeMap`.
+16. A hash map.
+
+For who may be a key:
+
+17. A sealed trait.
+18. An open trait an application or a package implements.
+
+For the position an element carries down to its render child:
+
+19. One enum of the positions.
+20. Two erased words and a function that writes them.
+
+For the tree slot of a lazy child:
+
+21. It names nothing, and every reader takes the position from the element's `LazySlot`.
+22. It stays the position, a mirror the host writes.
+
+## Decision
+
+Chosen options: 1, with 9, 12, 14, 17, 19 and 21. A lazy render object names a child by a
+**position key**, an associated type of its render contract: `usize` for a list, `CellIndex` for a
+two-axis viewport. The render object owns its **demand**, the region it keeps and the keys it
+wants, committed as one value; the pipeline carries only which hosts stated one. The host element
+owns the one map from key to child. An item's identity stays the view key (ADR-0052), and it is
+what moves state when a position changes.
+
+### Targets
+
+| Target | Bar | Held by |
+|---|---|---|
+| A list's key | `usize` by value: no boxed key, no hash of a key, and no dynamic call in `want`, `retain` or `take`, which are generic over the key. The builder stays one `Rc<dyn Fn>` call per built child, as on `main` | the bounds of `LazyKey` (§1) and the signatures of §2, by the compiler; `a_demand_pass_records_keys_without_the_heap` |
+| A layout pass of a lazy host that changes no child, and its service | 0 allocations and 0 reallocations in the request path (the pass, its commit, the set of hosts, the service), with three leases held in the tree and one pinned child among its cases, which spill the two inline entries `main` resolves them into | `a_settled_lazy_pass_allocates_nothing`, and the perf scenario `lazy_list_settled_pass` of flui-view under `flui_testing::perf::Baselines` |
+| A warm scroll of one screen of a 10,000-row list | at most 674 allocations and at most 57 reallocations. `main` holds 690 and 57, and its measured frame serves at least two passes: one that asks, at least ten transport allocations, and one that only states its band, at least six (the context table). Neither is left | `perf_a_warm_scroll_reuses_what_the_earlier_ones_kept`, whose baseline is `crates/flui-widgets/perf/baseline/list_10k_scroll_warm.toml` |
+| What one pass may want and one frame may build for a host | at most `MAX_WANTED_PER_PASS`, 1,000 keys, in a pass; at most 6,000 children built and laid out in a frame, which is that times the six band passes of ADR-0308, and 1,000 more built by the service that follows it; a demand holds at most 2,000 keys, those committed and those of the pass under way, which is 32 KB of `CellIndex` | `a_pass_past_its_cap_answers_deferred_and_records_nothing`, `a_window_past_the_cap_fills_over_passes_and_is_not_settled_before_it_is_full` |
+| A key looked up in the host's map | a binary search of a sorted buffer; 0 hashes | `LazyKey` has no `Hash` bound and neither `CellIndex` nor `LazySlot` derives `Hash`, so a hash table keyed by a position does not compile |
+| Host code per key type | the reconcile, the eviction and the build loop are compiled once per key type, where `main` compiles `service` once per render type, six times | no gate: the `size` job measures a counter that links no lazy host. The change that builds §3 reports the symbol sizes `nm -S -C` prints for a binary that links the lazy lists |
+| The position an element carries | `size_of::<Option<LazySlot>>() == 3 * size_of::<usize>()`, the size of `Option<SliverSlot>` on `main` | a `const` assertion beside `LazySlot` |
+| A hold released on a child outside the region | the child leaves in the frame the release schedules, with no scroll and no other mark; a release costs one layout of each lazy host mounted in the tree | `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves`, `harness_two_axis_viewport_removes_a_released_keep_alive_child` |
+| A two-axis viewport over 20,000 by 200 cells with a pinned row and column, scrolled to its end | the keys wanted, the children built, the children laid out and the heap counts equal those of 2,000 by 20 cells in the same viewport | `harness_two_axis_viewport_cost_does_not_grow_with_its_extent`, which counts keys wanted and children laid out in the harness of flui-objects, and the perf scenarios `two_axis_scroll_to_end_small` and `two_axis_scroll_to_end_large` of flui-widgets under `Baselines::hold_scaling` |
+| What an application writes | a list's builder stays `Fn(usize) -> Option<BoxedView>` and its `find_index_by_key` keeps its name; a two-axis builder takes a `CellIndex` | the lazy-list widget suites, unchanged; the two-axis widget tests |
+
+### §1 A lazy child is named by a `LazyKey`
+
+```rust
+// crates/flui-rendering/src/lazy.rs
+
+/// The position of a lazy child among its siblings: where it sits, not which item it shows.
+pub trait LazyKey: Copy + Ord + fmt::Debug + sealed::Sealed + 'static {
+    /// The set of keys a layout pass keeps built.
+    type Region: KeyRegion<Self>;
+}
+
+/// A set of keys, answered without a walk. `Default` is the set that holds none.
+pub trait KeyRegion<K>: Copy + Default + fmt::Debug {
+    fn contains(&self, key: K) -> bool;
+}
+
+impl LazyKey for usize     { type Region = IndexBand; }
+impl LazyKey for CellIndex { type Region = CellRegion; }
+
+/// A half-open run of indices, and one index kept outside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IndexBand { first: usize, end: usize, kept: Option<usize> }
+
+impl IndexBand {
+    pub fn new(indices: Range<usize>) -> Self;
+    /// The same band, which also keeps `index` (a list's stuck header).
+    pub fn keeping(self, index: Option<usize>) -> Self;
+}
+
+/// The row and the column of a cell of a two-axis viewport, ordered by row and then by column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CellIndex { pub row: usize, pub column: usize }
+
+/// Every cell whose row is in `rows` and whose column is in `columns`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellRegion { rows: AxisRuns, columns: AxisRuns }
+
+/// Up to three half-open runs along one axis: a leading pinned run, the body, a trailing
+/// pinned run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AxisRuns { /* private */ }
+```
+
+Each bound is a rule of the request path:
+
+- **`Copy`.** A key is stored, moved and dropped by value. No `Clone` and no `Drop` of a key
+  runs, so no code of an application runs when a buffer of keys is sorted, swapped or cleared.
+- **`Ord`, and no `Hash`.** The order is the storage order of the host's map (§3), the order
+  the builder is called in and the order of the render children. Generic code over a `LazyKey`
+  cannot key a hash table by it, and `CellIndex` derives no `Hash`, so code that names the type
+  cannot either.
+- **Sealed.** The implementations are `usize` and `CellIndex`, both in `flui-rendering`, so every
+  `cmp` and every `Debug` the host runs while it is borrowed is framework code. A third key type
+  (a signed index for a wheel that loops) is added by the record that needs it; removing the
+  seal later breaks no caller.
+- **`Region` is `Copy` and answers `contains` in constant time.** Nothing iterates a region: a
+  band over ten million rows that take no room costs two words, and the work of a pass is
+  bounded by the children that exist and the keys it wants.
+
+**The name.** A two-axis child is named by its `CellIndex`, in the words the field has for a
+table: a cell, its row and its column (WAI-ARIA's `gridcell`, `aria-rowindex` and
+`aria-colindex`; CSS Grid's `grid-row` and `grid-column`). Flutter's `ChildVicinity` names the same
+value by a word nothing else uses. The type is not `Cell`, which `core::cell::Cell` already is in
+every file of the crate that would import it, and it is an index, not the cell: a list child is
+named by an index, a table child by a `CellIndex`.
+
+**The order.** `CellIndex` is `{ row, column }` and orders by row first, where Flutter's vicinity
+is `(x, y)`, the column first. The cells of one row are then adjacent in the host's map, so a row
+that scrolls out is one contiguous run of it; the default order of the render children is reading
+order; and the fields read in the order ARIA, CSS and a matrix index give them. Paint and hit
+order among pinned and body cells are the viewport's own, not this order.
+
+`CellRegion` is a product of runs, not a list of rectangles. The cells a table keeps are
+the body, the pinned rows across the visible columns, the pinned columns across the visible
+rows and the corners where the two meet: nine rectangles, which are the product of three runs
+of rows and three of columns. The product is twelve words, tests a cell with at most twelve
+comparisons (two for each of three runs on each of two axes), and cannot state a set no table
+keeps. Its fields are private, so it can gain a form the first object that needs one brings.
+
+### §2 The render object owns its demand, and commits it as one value
+
+```rust
+// crates/flui-rendering/src/lazy.rs
+
+/// What a lazy object asks of its host: the region it keeps and the absent keys it wants.
+pub struct LazyDemand<K: LazyKey> { /* the committed region and keys, the buffer of the pass
+                                       under way; private */ }
+
+impl<K: LazyKey> LazyDemand<K> {
+    pub const fn new() -> Self;
+    /// The region of the last committed pass; `None` before the first.
+    pub fn region(&self) -> Option<K::Region>;
+    /// Moves the wanted keys of a commit the host has not taken into `wanted`, ascending, and
+    /// returns its region; `None` when no pass committed since the last call.
+    pub fn take(&mut self, wanted: &mut Vec<K>) -> Option<K::Region>;
+}
+
+/// One layout pass's statement. Dropped without `retain`, it changes nothing.
+pub struct DemandPass<'d, K: LazyKey> { /* private */ }
+
+impl<K: LazyKey> DemandPass<'_, K> {
+    /// Names `key` as absent and wanted.
+    pub fn want(&mut self, key: K) -> ChildLayout;
+}
+
+// On the sliver layout context and on the box layout context:
+pub fn demand_pass<'d, K: LazyKey>(&mut self, demand: &'d mut LazyDemand<K>) -> DemandPass<'d, K>;
+pub fn retain<K: LazyKey>(&mut self, pass: DemandPass<'_, K>, region: K::Region);
+
+/// The keys one pass may want.
+pub const MAX_WANTED_PER_PASS: usize = 1_000;
+
+impl ChildLayout {
+    /// The child is absent and will come: `Scheduled` or `Deferred`.
+    pub const fn is_owed(self) -> bool;
+}
+```
+
+`LazyDemand<K>` is a field of the render object. `request_child_build`, `emit_retain_band`, the
+two sinks behind them, `PipelineOwner::take_pending_child_requests` and
+`take_pending_retain_bands`, and the helper that seeds a request with no layout
+(`pipeline/owner/dirty_marks.rs:225-240`, which no test calls) are removed.
+
+1. **One statement.** The wanted keys reach the host only through `retain`, which takes the pass
+   by value and the region with it. `retain` drops the wanted keys the region does not hold,
+   sorts the rest ascending without duplicates, and replaces the committed region and keys
+   together. A wanted key without a region, and a region from one pass beside keys from
+   another, cannot be written. The band `(0, usize::MAX)` of `main` has no counterpart.
+2. **A pass that does not finish states nothing.** A `DemandPass` dropped without `retain`, by
+   an early return or by a child's layout that unwinds, leaves the last committed demand as it
+   was. The pass's buffer is cleared when the next pass opens.
+3. **The later statement wins.** A demand is the whole of what the object asks, not a change to
+   it. Two layout passes before one service leave the second pass's demand.
+4. **The pipeline carries a set of hosts.** `retain` calls one entry of the erased layout
+   context, which takes no key and records the object's `RenderId` in
+   `PipelineOwner::pending_lazy_hosts`, a `flui_foundation::SlotSet<RenderId>` the owner keeps
+   and lends to the walk as it lends `laid_out` (`subtree_arena.rs:416`).
+   - Every committed pass records its host, a pass whose region equals the last one included: a
+     lease released since then changes what the same region evicts (§6).
+   - An id is in the set once, however many passes commit before a service.
+   - An id leaves the set when the host takes its demand (item 7) or when its render node is
+     removed from the tree. The set is so bounded by the lazy render objects alive, with or
+     without a build owner that serves it.
+   - A walk that unwinds returns the set as a finished walk does: the walk's panic is caught and
+     what it recorded is committed before the panic goes on (`pipeline/owner/layout.rs:676-690`),
+     so an object that committed before the panic keeps its host recorded.
+5. **A context with no host behind it says so.** A dry layout, an intrinsic query and a context
+   built without a pipeline open a pass whose `want` answers `ChildLayout::Unwired` and whose
+   `retain` commits nothing, as the default erased context answers on `main`
+   (`sliver_protocol.rs:866-869`).
+6. **A pass is bounded by a number the frame controls.** A pass records at most
+   `MAX_WANTED_PER_PASS` keys, 1,000.
+   - Past that, `want` records nothing and answers the new variant `ChildLayout::Deferred`: the
+     child is absent, this pass asks no further, and the next pass asks again. Every later
+     `want` of the pass answers `Deferred` too.
+   - The number is the window `main` serves when a window has no end
+     (`UNBOUNDED_SENTINEL_WINDOW`, `sliver_grid.rs:109`), which becomes this constant. It is not
+     the 1,000,000 of `MAX_UNBOUNDED_WINDOW_CHILDREN` (`:92`), which stays in flui-objects as the
+     count above which a count means "none": that file's documentation says a window of that size
+     is a million builds a frame.
+   - A frame's fixpoint serves a band at most `MAX_LAZY_BAND_PASSES` times, six (ADR-0308 §1,
+     `crates/flui-view/src/owner/layout_builder.rs:79`, `:639`), so a host builds and lays out at
+     most 6,000 children in a frame. The service that follows the frame
+     (`crates/flui-runtime/src/ui_runtime/frame.rs:738`) builds one pass more for the next
+     frame, as ADR-0017 §8 leaves what its budget did not reach: at most 7,000 builds between two
+     paints.
+   - The object's own window stays the object's: a pass whose window lacks fewer children than
+     the cap is served whole, as on `main`.
+   - `ChildLayout` is `#[non_exhaustive]` (`sliver_protocol.rs:307-316`). What each object does
+     with `Deferred` is the table below.
+7. **A demand leaves its object only by `take`, and a host leaves the set only when its demand
+   was taken.** A building service lends the object to itself with
+   `PipelineCell::update_render_object::<R>` (`pipeline/owner/cell.rs:281`), `take`s the demand
+   into a buffer it keeps, releases the object before the builder runs (ADR-0287), and removes
+   the id from the set. The other outcomes:
+   - **The checkout answers `None`.** Of its three causes (`cell.rs:261-264`), a stale id is not
+     in the set, since the removal of a node removes it, and another type under the id is a
+     `BUG:`, because a manager is registered under the id of the render object its own element
+     created. The third is an object already checked out up the stack. The manager answers
+     `Served::Busy` (§3): the keys stay in the object, the id stays in the set, and the service
+     owes a frame through the flag the loop already carries (`child_requests.rs:236-250`), so the
+     next service delivers the demand.
+   - **No manager is registered for the id.** The id stays in the set while its node lives, and
+     no frame is owed, since nothing could serve one. A manager registers when its host mounts,
+     before that host's first layout, so the service that follows finds the entry.
+   - **A service that only evicts** reads `region()`, takes nothing and leaves the id, so the
+     building service that follows finds the keys. On `main` that rule is two drains that differ
+     (`child_requests.rs:151-154`).
+   - **The service panics.** The set is read, not taken: an id is removed after its `take`, so
+     a panic that leaves the loop leaves every host not yet served in the set.
+
+   No exit drops a request: a key is in the object until a host takes it, and the object's id is
+   in the set until then.
+
+The two entries are generic methods that take the demand as an argument, so no context type gains a
+parameter, and the erased contexts and the pipeline name no key. An object that holds a
+`LazyDemand<usize>` cannot commit a `CellRegion`: the two meet in `retain`'s signature.
+
+What each lazy object does with `ChildLayout::Deferred`. The rule is one: the walk stops asking,
+as it does for `Unwired`, and the pass counts as not settled, as it does for `Scheduled`.
+
+| Site on `main` | What it does today | With `Deferred` |
+|---|---|---|
+| The band walk, `virtualized_band.rs:854-872` | `Scheduled` goes on with the estimate, `NoChild` clamps the count and breaks, `Unwired` breaks, the wildcard does nothing | a named arm that breaks and changes no count |
+| The walk over a span, `virtualized_band.rs:977-985` | `NoChild` and `Unwired` stop it, the wildcard does nothing | a named arm that stops it |
+| `sliver_fixed_extent_list.rs:468-480` | `NoChild` clamps and breaks, `Unwired` breaks | a named arm that breaks and leaves `item_count` |
+| `carousel/render.rs:394-401` | the same | the same |
+| `sliver_grid.rs:522-535` | folds `matches!(.., Scheduled)` into `requested` and goes on over the window | folds `is_owed()`, and breaks on `Deferred`, so `placement.place(.., !requested)` at `:611` is not told the roster is settled |
+| `sliver_list.rs:391`, `sliver_varied_extent_list.rs:393` | fold `matches!(outcome, Scheduled)` into `requested`, which decides `settled` at `:410` and `:416` | fold `is_owed()` |
+| The stuck header, `band_parts.rs:118` | discards the answer | discards it still. A `Deferred` there is the pass's key 1,001 or later, so the band walk of the same pass has asked a thousand before it and set `requested` through the row above |
+
+A pass that broke on `Deferred` commits the region of its whole window. The residents past the
+break are kept, are not laid out in that pass, and so are not painted, hit or published by it
+(the placed-generation stamp, ADR-0056). They lie past a thousand absent children of the window.
+
+### §3 The host owns the one map from key to child
+
+```rust
+// crates/flui-view/src/element/lazy_children.rs, which replaces sparse_children.rs
+
+pub(crate) struct LazyChildren<K: LazyKey> {
+    /// Ascending by key, one entry for a key and one for a child.
+    residents: Vec<Resident<K>>,
+    /// The buffer a reconcile or a building service fills and swaps with `residents`.
+    spare: Vec<Resident<K>>,
+    /* the wanted keys taken from the demand, the held and the pinned children resolved for this
+       service, the reconcile's working buffers: kept between services */
+}
+
+struct Resident<K> { key: K, child: ElementId }
+
+// crates/flui-view/src/element/lazy_render.rs
+
+/// What a host needs of a render object whose children it builds on demand.
+pub trait LazyRender: 'static {
+    type Key: LazyKey;
+    fn demand(&self) -> &LazyDemand<Self::Key>;
+    fn demand_mut(&mut self) -> &mut LazyDemand<Self::Key>;
+    /// The builder answered `None` for `key`.
+    fn decline(&mut self, key: Self::Key) -> RenderUpdateImpact;
+    /// The keys a pin holds outside the region, ascending (§6).
+    fn set_pinned(&mut self, keys: &[Self::Key]) -> RenderUpdateImpact;
+}
+
+pub trait LazyMultiBoxRender:
+    LazyRender<Key = usize>
+    + RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdaptorParentData>
+{
+    /* unchanged from `main` (`sliver_adaptor.rs:105-180`): `Config`, `KIND`, `create`, `update`,
+       `item_count`, `set_item_count`, `set_semantic_set_size`, `set_collection_label` and
+       `set_placement`. Removed: `set_pinned_indices` and `kept_outside_band` */
+}
+
+// crates/flui-view/src/element/child_manager.rs
+
+pub(crate) trait ChildManager {
+    fn service(&mut self, pass: ServicePass, tree: …, owner: …, pipeline: …) -> Served;
+    fn forget_child(&mut self, child: ElementId);
+    /// The position of the resident `child`, or `None` when it is no resident.
+    fn resident_slot(&self, child: ElementId) -> Option<LazySlot>;
+    fn replace_resident(&mut self, failed: ElementId, replacement: ElementId);
+    /// The residents, ascending by key.
+    fn extend_children(&self, out: &mut Vec<ElementId>);
+    fn retire_children(&mut self);
+}
+
+pub(crate) enum ServicePass { Build, EvictOnly }
+
+pub(crate) enum Served {
+    /// A child was built, evicted or moved, or the pinned keys changed: the host lays out again.
+    Worked,
+    /// The demand was read and nothing changed.
+    Settled,
+    /// The render object is checked out up the stack: the demand was not read (§2 item 7).
+    Busy,
+}
+```
+
+- **One owner.** `LazyChildren<K>` is the only record of which child sits at which key, for a
+  built child, a child a lease keeps and a pinned child alike. The render object holds no set
+  of children of its own (Flutter's `_keepAliveBucket`): it reads the key of a child from the
+  child's parent data (§4).
+- **A sorted buffer nothing is inserted into.** A lookup is a binary search by `Ord`. The three
+  writes are whole passes over the buffer:
+  - the eviction keeps or drops each resident in place, in one pass;
+  - a building service merges `residents` with the wanted keys, both ascending, into `spare`,
+    mounting each new child as the merge reaches its key, and swaps. A table scrolled along its
+    columns gains one cell in the middle of every row, and the merge writes them in the same
+    pass as a list's rows appended at an end;
+  - a reconcile writes the next map into `spare` and swaps. It runs when the delegate changed
+    (`needs_resident_refresh`, `sliver_adaptor.rs:754`), not on a scroll, and there it replaces
+    the `BTreeMap` and the four vectors `main` builds.
+
+  A guard finishes a merge that unwinds: it appends the residents not yet copied and swaps, with
+  no call of the builder, so the map holds every child that mounted on every exit.
+- **Its bound is the application's, not the frame's.** The map holds the keys the committed
+  region contains and the builder answered, at most the object's window, and the children a
+  lease keeps outside it. ADR-0056 states that second set as "unbounded and user-controlled":
+  nothing caps how many children a page holds, and this record adds no cap. A resident the
+  region does not contain and no lease keeps leaves in the service that reads the region (§6
+  says when that service runs). No more than `MAX_WANTED_PER_PASS` children are built in one
+  pass.
+- **The contract with the build owner names no key.** `dyn ChildManager` takes the pass kind
+  and names a resident by its `ElementId`; the manager reads its own demand (§2). A position
+  leaves it only as a `LazySlot`, the one type that holds every key (§4). The build owner's
+  two grouping tables, its set and list of affected ids and its list of managers
+  (`child_requests.rs:179-210`) go: the service copies the pipeline's set of hosts into a buffer
+  it keeps and, for each id, clones the manager's `Rc` out of the registry and drops the
+  registry's borrow before it calls `service`, as `main` does for the whole list at once.
+- **One body per key type.** `LazyChildren<K>` names no render type: the manager of a render
+  type `R: LazyRender` takes the demand, calls `LazyChildren<R::Key>`, and applies the declined
+  keys and the pinned keys to `R`. `LazyRender` is what a two-axis viewport implements with
+  `Key = CellIndex`; `LazyMultiBoxRender` keeps what the one adaptor element of ADR-0053 needs
+  of a sliver.
+- **What a declined key means is the object's.** A list ends at it (ADR-0053 item 3). The record
+  of the two-axis viewport says what a table does with a cell its builder leaves empty.
+
+One service of one host, in order:
+
+1. Read the demand: `take` for `ServicePass::Build`, `region()` for `EvictOnly`; `Busy` ends the
+   service here.
+2. Resolve the held and the pinned children of the tree into the two buffers the host keeps
+   (`KeepAliveHolds::held_children` and `pinned_children` answer a `SmallVec` of two inline
+   entries on `main`, `keep_alive.rs:62`; they write into a caller's buffer instead).
+3. Reconcile, when the delegate changed (§5).
+4. Evict every resident the region does not contain and no lease holds. The leases are resolved
+   again when the reconcile ran, since its updates may take or release one (`main` does the
+   same, `sliver_adaptor.rs:742-747`).
+5. `Build` only: merge the wanted keys in. A key outside the region was dropped by `retain`,
+   and a key that is resident is skipped.
+6. Hand the render object the declined keys and the pinned keys outside the region (§6).
+
+### §4 A child's key has one source and two mirrors
+
+The source is the child's entry in `LazyChildren<K>`. `main` writes the index in five places;
+this section leaves two copies, each with one writer, and one table derived per pass.
+
+```rust
+// crates/flui-rendering/src/parent_data/lazy_slot.rs
+
+/// The position a lazy host gave a child, carried down to the child's render object.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LazySlot {
+    Index(SliverSlot),
+    Cell(CellIndex),
+}
+
+const _: () = assert!(size_of::<Option<LazySlot>>() == 3 * size_of::<usize>());
+
+/// The slot `data` carries, when it is the parent data of a lazy child.
+pub fn lazy_slot_of(data: &dyn ParentData) -> Option<LazySlot>;
+
+/// Parent data a lazy object reads a child's key from.
+pub trait LazyParentData: ParentData {
+    type Key: LazyKey;
+    fn key(&self) -> Self::Key;
+}
+
+// crates/flui-view/src/tree/element_tree/
+
+/// Where a child goes under its parent.
+pub(crate) enum ChildPlace {
+    /// The child's index among the children of a parent that lists them.
+    Dense(usize),
+    /// The position a lazy host gives. The child's tree slot is 0.
+    Lazy(LazySlot),
+}
+```
+
+| Copy | Writer | Read by |
+|---|---|---|
+| `LazySlot` on the child element and on each element under it down to and including the first render element (`CoreState::sliver_slot` on `main`, renamed `lazy_slot`) | the host, when it mounts the child, when a reconcile moves it to another key and when it replaces a failed resident; the tree's ancestry walk for the elements under the child | render adoption, which stamps the parent data; the order of a host's render children; a descendant that looks for the lazy child it lives in; the inspector |
+| The key in the render child's parent data (`SliverMultiBoxAdaptorParentData::index` and `semantic_index`, and `CellParentData::cell` of the two-axis viewport) | `stamp_lazy_slot`, the one function that writes parent data from a `LazySlot` (`stamp_sliver_slot` on `main`, `behavior_commons.rs:97-120`), called by render adoption, by the relocation of §5 and by the order of a host's render children | the render object's layout, paint and hit test; the order of a host's render children, through `lazy_slot_of` |
+| `KeySlots<K>`, the render object's table from a key to the slot of its child (`LogicalSlotMap` on `main`) | rebuilt from the parent data at the start of every layout pass | that pass |
+
+The element mirror is refreshed by every operation that changes the source:
+
+| Operation on the map | What it writes |
+|---|---|
+| A child is mounted at a key | `lazy_slot` of the child from `ChildPlace::Lazy`, and of each element under it as it mounts, by the rule below |
+| A reconcile moves a child to another key | `lazy_slot` of the child, then the ancestry walk under it, then the stamp of its render descendants, in one tree operation (ADR-0052 item 2) |
+| A failed resident is replaced | the replacement mounts at the slot `resident_slot(failed)` answered |
+| A child is evicted, forgotten or retired with its host | nothing: the element is removed, and its entry with it |
+| A keyed child is grafted into the host from elsewhere (a GlobalKey retake) | `lazy_slot` of the grafted element from `ChildPlace::Lazy`, then the walk |
+| A resident is grafted out of the host | the host forgets it (`forget_child`), and the graft writes its slot at its new parent: what that parent hands down, or what another host states |
+
+**The rule of inheritance** is one function of the tree, where `main` has it as a trait method of
+every element (`unified.rs:220-232`). An element whose parent hosts lazy children keeps the
+`lazy_slot` its host wrote. Any other element takes `None` when its parent is a render element
+and its parent's `lazy_slot` otherwise.
+
+**The tree slot stops being a position (option 21).** On `main` a lazy child is mounted at the
+tree slot equal to its index. A `CellIndex` does not fit a `usize` slot, so a tree slot that
+stayed the position would be the source for a list and absent for a table, and every reader
+below would have two forms. A lazy child's tree slot is 0, and each reader of it on `main` has
+this replacement:
+
+| Reader on `main` | What it reads | Replacement |
+|---|---|---|
+| The mount, `mounting.rs:400-419` | `parent.child_sliver_slot(slot)` | `insert`, `mount_or_substitute` and `update_or_substitute` take a `ChildPlace`. The host passes `Lazy(slot)`, where the slot of an index is `LazySlot::Index` of the semantic mapping's answer; a reconcile of listed children passes `Dense`, and the child's `lazy_slot` is then the rule of inheritance |
+| The ancestry walk, `render_children.rs:499-542`, run after a relocation (`:479`), after both arms of the retake (`global_key_retake.rs:248`, `:462`) and under a changed inherited scope (`inherited_scope.rs:213`) | `parent.child_sliver_slot(node.slot)` for every element of the subtree, the residents of a host inside it included | the rule of inheritance. A resident of a host inside the subtree keeps its slot, and the root keeps the one its caller wrote before the walk |
+| `relocate_sparse_child(id, new_slot)`, `render_children.rs:468-483` | writes the tree slot, then the walk | `relocate_lazy_child(id, LazySlot)` writes the child's `lazy_slot`, runs the walk and marks the host for the reorder |
+| The GlobalKey retake, `global_key_retake.rs:213-227` and `:425-442` | `new_parent.child_sliver_slot(new_slot)` | `RetakeDestination` holds a `ChildPlace`. Only a host's own mount builds a destination under that host, with `Lazy(slot)`; any other destination is `Dense` and takes the rule of inheritance |
+| The order of a host's render children, `render_children.rs:207-246` | the arriving elements' `parent.child_sliver_slot(node.slot)`, and the other children's `SliverMultiBoxAdaptorParentData::index` by a downcast, sorted by `(index, RenderId)` | the arriving elements' own `lazy_slot`, and the other children's `lazy_slot_of(parent data)`, sorted by `(LazySlot, RenderId)`. The order is `LazySlot`'s `Ord`: by index, or by row and then column. No downcast names one parent-data type, so a table's children are ordered as a list's are |
+| The stamp, `sparse_children.rs:929-957` | `host.sliver_slot_for_child(index)`, the semantic mapping the behaviour keeps | the manager composes the `LazySlot` it hands to the mount. `SemanticSetMapping` moves from the behaviour to the manager, beside the builder it arrives with: the behaviour held it only because the tree asked the element while the manager was borrowed (`sliver_adaptor.rs:957-965`) |
+| The replacement of a failed resident, `build_pass.rs:221-229`, `:475-477` and `sparse_children.rs:763-796`, `:993-1009` | the failed element's tree slot as the index: `holds_resident(index, failed)`, `tree.insert(.., index)`, `replace_resident(index, ..)` | `resident_slot(failed)`, read from the map before the failed subtree is removed, is the check that it is a resident and the place of the replacement; `replace_resident(failed, replacement)` finds the entry by element. The manager is not borrowed there: the rebuild drain is not a service (`sparse_children.rs:771-777` borrows it on `main`) |
+| `RecoveredAt::Substituted { slot }`, `recovered_panic.rs:182-196`, `:443` | the tree slot | the variant gains `lazy_slot: Option<LazySlot>`; `slot` is 0 for a lazy child |
+| `RecoveredAt::LazyDelegate { index: Option<usize> }`, `recovered_panic.rs:203-209` | the index the builder was called with | `slot: Option<LazySlot>`, the position the builder was called with |
+| The reconcile event and the observer's `ElementMounted`, `mounting.rs:495-511`; `ElementMoved`, `global_key_retake.rs:310-330`, `:517-535` | the tree slot | 0 for a lazy child. `flui-foundation`, which defines the observer's events, is below `flui-rendering` and cannot name a `LazySlot` |
+| The inspector, `inspect.rs:107` | the tree slot | it prints `lazy_slot` beside `slot` when the element has one |
+
+Three expectations read the tree slot as the index and change with it:
+`crates/flui-view/tests/lazy_update_containment.rs:152-160` (a helper that sorts residents by
+`node.slot()`) and `:256` (`slot: PANICKING_INDEX`), and
+`crates/flui-view/src/element/sparse_children/reconcile_tests.rs:334` (`assert_eq!(slot, 1)`).
+Each reads `lazy_slot` in its place. The old expectation was not wrong: it read a copy this
+record removes.
+
+**What leaves the public API** of flui-view with the tree slot:
+
+- `ElementBase::child_sliver_slot` and `ElementBase::sliver_slot_for_child`, and
+  `ElementBehavior::sliver_slot_for_child`, are removed. Nothing replaces them for a caller
+  outside the crate: the rule of inheritance is the tree's, and a host states a position
+  through `ChildPlace`.
+- `ElementBase::sliver_slot` and `set_sliver_slot` become `lazy_slot` and `set_lazy_slot` over
+  `Option<LazySlot>`.
+- `ElementBase::hosts_sparse_children` becomes `hosts_lazy_children`, with
+  `enclosing_sparse_child` and `relocate_sparse_child` inside the crate, so no name teaches the
+  type `SparseChildren` after it is gone.
+- `SliverSlot` gains `PartialOrd` and `Ord`, by its index and then its semantic position.
+
+**A value, not a question.** The slot travels to the mount as a value because the manager is
+mutably borrowed for the whole of `service`, which is when its children mount. A mount that
+asked the host for the key would re-enter that borrow. The map is read directly only where no
+service is running: `resident_slot`, in the rebuild drain.
+
+**`CoreState` stays one type.** It is compiled once for every view (ADR-0405), so the slot it
+holds is one enum and not a type parameter. The enum grows with the sealed set of keys and is
+three words on the pinned toolchain (`rustc 1.100.0`), as `Option<SliverSlot>` is.
+
+**`LazySlot::Cell` carries no semantic position of its own.** A list's `SliverSlot` holds one
+because a list has children that are no members of its set, separators, so a child's place in
+the set differs from its index. A table publishes a cell's row and column, which are its key:
+flui-semantics has the row (`configuration.rs:1402`, `aria-rowindex`), and the record of the
+two-axis viewport says what it publishes from the key. A table whose builder yields cells that
+are no members is the case that gives the variant a second field, and the `const` assertion is
+what says the slot then grows.
+
+### §5 State follows the item's identity, not its position
+
+A position key says where a child sits. What keeps the state of an item whose position changed
+is the view key, by ADR-0052 item 1, read with a key in place of an index:
+
+```rust
+pub type ItemBuilder<K> = Rc<dyn Fn(K) -> Option<BoxedView>>;
+pub type FindKey<K> = Rc<dyn Fn(&dyn ViewKey) -> Option<K>>;
+```
+
+1. **Which residents a reconcile updates.** Every resident the region holds, every resident a
+   lease holds or a pin holds outside it, and every keyed resident, wherever it sits. A held
+   child outside the region reconciles like one inside it (ADR-0056, "A held child reconciles
+   like a resident"): it persists, so it must show its current data, and the update is what may
+   release its hold. A keyless resident outside the region that nothing holds is carried over
+   without a build, since the eviction that follows drops it.
+2. **How a view finds its resident.** The reconcile builds the view at the key of each of those
+   residents and at the key `find_key` answers for each keyed one, matches each built view to
+   the resident with an equal view key wherever that resident sat, and writes the result into
+   `spare`.
+3. **Two keyed children that trade keys are swapped.** Each is matched before either entry is
+   written, and both are written into a map that held neither, so no entry is overwritten by
+   the move of another (Flutter's #141101).
+4. **An insertion before a keyed child moves it.** The child is matched at its new key, its
+   `LazySlot` and its render child's parent data are rewritten in one tree operation (ADR-0052
+   item 2, §4), and its element, its state and its render object are the ones it had.
+5. **A lease and a pin need no update.** A keep-alive lease names the element that holds it
+   (ADR-0056), and the host finds the resident that element lives in on each service, so a held
+   child that moved is held at its new key. The pinned keys are derived after the reconcile
+   (§6).
+6. **A child without a view key stays at its position.** After an insertion above it, its
+   element shows the item that now sits there. That limit is ADR-0052's and is stated on the
+   builder's documentation.
+7. **A keyed child whose new key is outside the region keeps its state only under a lease.**
+   `find_key` finds the child wherever its item went, and the reconcile moves it there. The
+   eviction of the same service then judges it by its new key: inside the region it stays, and
+   outside it stays only while a lease or a pin holds it. Without one it is evicted, and its
+   state with it, as a row that scrolls out is.
+
+The reconcile runs before the eviction (ADR-0052), so a keyed child that moved into the region
+is found before the pass decides what leaves.
+
+**The names an application sees.** `FindKey<K>` is the one type of the callback, and it
+replaces the three aliases of `main`: `FindIndexByKey` in `sliver_adaptor.rs:85` and in
+`crates/flui-widgets/src/scroll/sliver_list.rs:24`, and `FindIndexByKeyRef` in
+`sparse_children.rs:545`. The builder methods keep the name that says what the application
+answers: `find_index_by_key` on `SliverMultiBoxAdaptor`, `ListView`, `GridView` and the other
+index-keyed widgets (`sliver_adaptor.rs:530`, `list_view.rs:230`, `grid_view.rs:186`), where the
+answer is an index, and `find_cell_by_key` on the two-axis view. No application edits a call.
+`LifecycleHook::LazyIndexLookup`, whose label is `find_index_by_key`
+(`recovered_panic.rs:114`, `:138`), is renamed `LazyKeyLookup` with the label `find_key`: the
+record is written by code that is generic over the key.
+
+### §6 A lease, a pin and the kept key
+
+- **A lease is owned by the build owner's keep-alive table** (`keep_alive.rs:75`), by holder.
+  No copy of it is keyed by position.
+- **The pinned keys are derived, not stored by the host.** After the eviction of each service
+  the host takes the pinned children it resolved, keeps those that are its residents at a key
+  the region does not hold, and calls `R::set_pinned(&[K])` with their keys in ascending order.
+  A pinned child inside the region is not in the slice: the region's walk lays it out, and a
+  key in both would be laid out twice. `main` filters by its band the same way
+  (`sliver_adaptor.rs:875-881`). The render object keeps the slice in a `PinnedChildren<K>`, a
+  sorted inline buffer, and lays those children out outside its region (ADR-0265). On `main` the
+  hand-over is a `BTreeSet<usize>` built by the host and cloned by the object.
+- **A host watches the table from its mount to its unmount.** The table keeps, by host element,
+  the `LocalRenderInvalidationHandle` of each lazy host's render node. The host registers it at
+  the seam that registers its manager and re-registers when its render id changes, where `main`
+  inserts it on every service (`sliver_adaptor.rs:883-886`); `forget_holder` drops it when the
+  host unmounts (`keep_alive.rs:201-204`), and a handle whose node has detached is dropped the
+  first time it refuses a mark. The set is bounded by the lazy hosts mounted.
+- **A release lays the watching hosts out.** The table marks every watching host for layout
+  when a pin is taken or released, as on `main` (`keep_alive.rs:122-141`), and when a holder's
+  last lease ends, which `main` does not do. That second case has two entries, the `Drop` of a
+  lease that leaves its holder with none (`:372-388`) and `forget_holder` for a holder that
+  unmounts with leases (`:195-209`). A release that leaves its holder holding marks nothing.
+  The handles are copied out of the table before any is marked, so no borrow of the table is
+  held while the render side records the mark and asks for a frame.
+- **So a released child leaves in the next frame, with no scroll.** The mark lays the host out,
+  its pass commits and records the host (§2 item 4, a pass whose region is unchanged included),
+  and the service that follows finds the child outside the region with no lease and evicts it.
+  This closes, for every lazy host, the limit ADR-0056 states under "Releasing the last hold
+  does not itself schedule anything". That record left it open because a rebuild of the holder
+  did not reach the sliver's layout; the handle of ADR-0265 reaches it, and this record uses it
+  for every lease. Nothing but the keep-alive table says a child is held, and the render object
+  has no set of its own that could still name the child, which is the disagreement behind
+  Flutter's #138977.
+- **What a release costs.** One layout of each lazy host of the tree, and a service that reads
+  each demand and changes nothing where nothing was released. The table does not know which
+  host a holder sits in, since it resolves that through the tree when a service asks
+  (`keep_alive.rs:66-76`), and a `Drop` has no tree to ask.
+- **The kept key is part of the region.** A list whose header is stuck outside the band states
+  `IndexBand::new(band).keeping(header)`. The host builds and keeps a key because the region
+  holds it, and no longer reads `kept_outside_band()` back from the render object.
+
+### §7 The offset index is keyed by a dense ordinal and names no key
+
+`Virtualizer` stays what ADR-0003 §1 made it: a tree of extents over a dense run of `usize`
+ordinals along one axis, with no child, no element and no `LazyKey` in
+`flui_rendering::virtualization`.
+
+- A list's ordinal is its key. A grid computes its offsets from its delegate and has no index
+  (`sliver_grid.rs:11`).
+- A two-axis viewport projects a `CellIndex` onto one ordinal per axis: `row` on one,
+  `column` on the other. Cells of one extent need no index; rows or columns of
+  varied extents take one `Virtualizer` per axis.
+- A structural edit reaches an index as a `splice` (ADR-0417), which carries the measured
+  extents of the rows that moved in `O(log n)`. No measurement is cached by item identity.
+
+### §8 What each piece of state is owned by
+
+| State | Owner | Copies on `main` | What each becomes |
+|---|---|---|---|
+| The keys a pass wants | the render object's `LazyDemand<K>` | the arena's `pending_child_requests`, the owner's `pending_child_requests`, the build owner's `requests_by_sliver`, the slice handed to `service` | the committed keys of the demand, swapped into the host's buffer by `take`; the three transport copies are removed |
+| The region a pass keeps | the same `LazyDemand<K>` | the arena's `pending_retain_bands`, the owner's `pending_retain_bands`, the build owner's `bands_by_sliver`, the two arguments of `service`, the default `(0, usize::MAX)` | `LazyDemand::region`; the copies and the default are removed |
+| Which hosts have a demand no host took | the pipeline owner's `pending_lazy_hosts` | implied by the two sinks, then the build owner's set of ids, `affected_ids` and `manager_rcs` | one `SlotSet<RenderId>`, lent to the walk; an id leaves it when its demand is taken or its node is removed |
+| Which child sits at which key | the host's `LazyChildren<K>` | `SparseChildren::by_logical_index`, the tree slot, `CoreState::sliver_slot`, the parent data's `index`, `LogicalSlotMap` | the map, the two mirrors and the per-pass table of §4; the tree slot is 0 |
+| The semantic position of a list's child | the manager's `SemanticSetMapping` | the behaviour's `semantics` field, asked through `sliver_slot_for_child` | the manager composes `LazySlot::Index` from it; the behaviour's field and the trait method are removed |
+| The key kept outside the band | the render object, as part of the region it commits | the object's `kept_outside_band` field, `LazyMultiBoxRender::kept_outside_band()`, `KeptOutsideBand::index` | `IndexBand::keeping`; `KeptOutsideBand`, renamed `KeptOutsideRegion` with the map's method, keeps the held children and their resident |
+| A keep-alive lease and a pin | the build owner's `KeepAlive` table, by holder | none by position | unchanged |
+| The hosts a release lays out | the same table, by host element | `pin_watchers`, written on every service | written when the host's manager is registered, removed when the host unmounts |
+| The held and the pinned children of a service | resolved from the table and the tree on each service | two `SmallVec` of two inline entries, returned by value | two buffers the host keeps |
+| The pinned keys | derived by the host on each service | the host's `BTreeSet<usize>`, `PinnedChildren::indices` in each of six objects | a slice handed to `set_pinned`, and the object's `PinnedChildren<K>` |
+| An item's identity and its state | the view key and the element (ADR-0052) | `FindIndexByKey` twice, `FindIndexByKeyRef`, the reconcile's hash index over view keys | `FindKey<K>`; the hash index stays, since a view key is a value the application supplies |
+| The extent of a row or a column | the `Virtualizer` of the render object | none | unchanged (§7) |
+
+### §9 Failure paths
+
+- **The builder or `find_key` panics.** Each call is contained per key as on `main` (ADR-0052
+  items 4 and 5): the key gets the error view, the other keys of the pass are built, and the map
+  holds every child that mounted. The demand was taken before the first call, so a panic leaves
+  no wanted key behind to be built twice. A panic that is not contained, the mount of the error
+  view itself, leaves the service through the guard of §3, which finishes the merge.
+- **The layout unwinds or returns early.** §2 item 2: the demand of the last finished pass
+  stands. §2 item 4: an object that committed before the walk unwound is in the set, and is
+  served.
+- **The render object cannot be lent.** §2 item 7: `Served::Busy`, the keys and the id stay, and
+  a frame is owed.
+- **No host.** A render object laid out with no manager registered for its id (a host being
+  unmounted, a test that mounts the object alone) commits its demand. Its id stays in the set
+  while its node lives and the service passes over it, where `main` drops the request
+  (`child_requests.rs:204-215`). The demand is bounded by §2 item 6 and the set by the objects
+  alive.
+- **The host is replaced.** A new host element creates its own render object, so it has a new
+  `RenderId`, an empty map and a demand no pass has committed. The old node's removal takes its
+  id out of the set, and nothing of the old host's demand reaches the new one.
+- **A resident fails to update or mount.** `resident_slot(failed)` answers its position from the
+  map, the replacement mounts there, and `replace_resident(failed, replacement)` swaps the child
+  in the entry that holds `failed`. The entry is found by `ElementId`, so a child that moved
+  between the failure and its report is replaced where it now sits.
+- **More keys than a pass may want.** §2 item 6: `ChildLayout::Deferred`, the walk stops, the
+  pass is not settled, and the rest follows in later passes and frames.
+- **A lease ends while a layout or a service runs.** The mark is the one a pin's release makes
+  on `main` from the same places (an unmount inside a service, a `Drop` inside a rebuild): the
+  host is laid out again in the fixpoint or in the next frame, and a service that finds nothing
+  to evict answers `Settled`, so no release costs more than one pass of a host.
+- **Arithmetic.** A region is built from half-open ranges of `usize`; `IndexBand::keeping` and
+  `AxisRuns` store bounds and add nothing, and a count of keys is never formed. The projection
+  of §7 reads a field of the key. The arithmetic from an offset to an ordinal is the object's.
+
+### What acceptance writes, and what each change rewrites
+
+A `Proposed` record supersedes nothing. This record follows the protocol of the spec it
+belongs to (`docs/plans/specs/render-object-coverage/tasks.md`, "Execution rules"): the change
+that accepts it writes the `Supersedes:` and `Superseded-by:` pairs, leaves the text of each
+superseded section as it is, and adds one bullet per unbuilt section to
+[`docs/gaps.md`](../gaps.md#accepted-adr-sections-not-built-yet). The change that builds a
+section removes its bullet and rewrites the records it makes untrue.
+
+**The pairs the accepting change writes:**
+
+| Superseded | By | For |
+|---|---|---|
+| [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 | §2 | `request_child_build(logical_index)`, `emit_retain_band(first, last)` and the answers of `ChildLayout` |
+| ADR-0003 §3 | §3 | eviction by `SparseChildren::retain_band` over an index band |
+| [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 | §3, §4, §5 | the index-keyed map, `relocate_sparse_child` writing the tree slot, `sliver_slot`; the reconcile stands |
+| [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) items 1 and 2 | §3 | the members of `LazyMultiBoxRender` and the delegate `{ config, item_count, builder, find_index_by_key }` |
+| [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md), "Releasing the last hold does not itself schedule anything" | §6 | the release of a hold that is no pin; its other consequences stand, "The parked set is unbounded and user-controlled" among them |
+| [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) §1 | §6 | `set_pinned_indices(&mut self, &BTreeSet<usize>)`, a watch registered on each service, a mark for pins alone |
+
+**The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
+
+| Bullet | Removed by |
+|---|---|
+| ADR-0453 §1, the index forms: `LazyKey`, `KeyRegion`, `IndexBand` | the first change |
+| ADR-0453 §2: the demand, the set of hosts, the cap and `ChildLayout::Deferred` | the first change |
+| ADR-0453 §3: `LazyChildren<K>`, `LazyRender`, the key-free `ChildManager` | the first change |
+| ADR-0453 §4: `LazySlot`, `ChildPlace`, a lazy child's tree slot | the first change |
+| ADR-0453 §5: `FindKey<K>`, the reconcile over a key | the first change |
+| ADR-0453 §6: the watch, the release of a hold, `set_pinned`, the kept key in the region | the first change |
+| ADR-0453 §1 and §4, the cell forms: `CellIndex`, `CellRegion` and `LazySlot::Cell` have no render object | the second change |
+
+**The records the first change makes untrue and rewrites.** Their decisions stand; a sentence of
+each names a form that is gone:
+
+| Record | Sentence | What it becomes |
+|---|---|---|
+| [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 | `service_child_requests_evict_only` "applies the last pass's retain bands with no builds" while "the build requests stay queued"; `take_pending_child_requests` and `take_pending_retain_bands` | the pass applies the region of each demand not yet taken, and the wanted keys stay in the demand |
+| [ADR-0048](ADR-0048-frame-transaction-boundary.md), "Lazy delegates are bounded separately" (`:152-153`) | "A mounted-item builder records the host and logical index; `find_index_by_key` records the host with no index" | the builder records the host and the position, a `LazySlot`; the key lookup records the host with none |
+| ADR-0053 item 4 | "The frame owns the committed band" and "outside the last committed band" | the committed region |
+| ADR-0056 | `retain_band`, in "Holds gate band eviction only" and in "`ItemCount::Unknown` can strand a hold" | the eviction of §3 |
+| ADR-0265 §2 | "Each lazy sliver keeps a `PinnedChildren`", "every attached child whose index is pinned and outside the band" | `PinnedChildren<K>` and a key the region does not hold; the stuck header it sets apart is the region's kept key |
+| `crates/flui-view/ARCHITECTURE.md` | "Lazy collection declarations are independent of resident slots", "A lazy element keeps one set of children outside its band" | restated over `LazyChildren<K>`, the region and its kept key |
+| `crates/flui-objects/ARCHITECTURE.md` | the row of `RenderSliverFixedExtentList`, the table of malformed constraints ("empty retain band `(0, 0)`"), "Lazy slivers lay out a pinned child outside the band" | restated over the demand, `IndexBand` and `set_pinned` |
+| `crates/flui-rendering/ARCHITECTURE.md`, "Set positions belong to members and totals belong to collection containers" (`:404-410`) | "The sparse host stamps `SliverSlot { logical, semantic }` into each resident's parent data" | the lazy host stamps a `LazySlot`; for a list it holds the `SliverSlot` |
+| `crates/flui-app/Cargo.toml:216-218`, `crates/flui-runtime/Cargo.toml:132-133` | comments that name `push_pending_child_request_for_test` as the reason for the `testing` feature of flui-rendering | the reason that remains, or the edge goes if none does |
+| The module documentation of `child_manager.rs`, `sparse_children.rs`, `keep_alive.rs`, `context/layout.rs` and `sliver_grid.rs` (`:80-109`) | the index forms, the two sinks, the watch for pins, the window of a thousand | rewritten with the code |
+
+**The spec lines the accepting change edits,** since this record decides what they left
+*proposed*:
+
+| Line | It says | It becomes |
+|---|---|---|
+| `requirements.md`, the two-axis requirement; `design-parity.md`, "The two-axis viewport" | a vicinity "(column, row)", `Vicinity { column, row }`, "a small list of vicinity rectangles" | `CellIndex { row, column }` and a region that is a product of runs (§1) |
+| The same two | a released kept-alive child "is removed in the same pass" | it is removed in the frame its release schedules (§6) |
+| `requirements.md`, the acceptance rows | `harness_two_axis_viewport_keeps_a_pinned_vicinity` | `harness_two_axis_viewport_keeps_a_pinned_cell` |
+| The same | `harness_two_axis_viewport_swaps_children_moved_onto_each_other` and `harness_two_axis_viewport_removes_a_released_keep_alive_child` among the rows of the flui-objects harness | tests of the two-axis host in flui-view, where the map and a lease exist ("Confirmation") |
+| The same | the cost row, "children built and laid out are counted" | the harness row counts keys wanted and children laid out; the builds are held by the two perf scenarios of flui-widgets |
+| `tasks.md`, the task "The request strategy takes a key type": its tests | the three tests "in `flui-rendering`'s tests" | tests of flui-view, which owns the map; flui-rendering's are those of "Confirmation" |
+| The same task: its files | `context/layout.rs` "and the erased context behind them", `sliver_adaptor.rs`, `sparse_children.rs` | the file set of the first change below; `sparse_children.rs` is replaced by `lazy_children.rs` |
+| The same task | "The set kept outside the band … becomes a set of keys the retain set names" | the one index a list keeps is part of its region, and the held children stay resolved from their leases |
+| `tasks.md`, the task "Two-axis viewport": its files | no file of flui-rendering, and no test in flui-view | unchanged for flui-rendering, since the first change lands the cell forms there; it gains `crates/flui-view/tests/two_axis_host.rs` and the two perf scenarios with their baseline files |
+| `tasks.md`, "Order and parallelism" | `sliver_adaptor.rs` has one writer at a time, the key task "before or after" the item-effect task | the key task first: nothing but this record holds it back, and the item-effect task waits for two more. The two also meet in `band_parts.rs`, `sliver_list.rs`, `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs` and `sliver_grid.rs`, so the rule of one writer covers those five files too |
+
+### What each change builds
+
+1. **The key and the demand,** in one change, since the two entries every lazy object calls are
+   removed by it. Its files:
+   - flui-rendering: `lazy.rs` (new), `context/layout.rs`, `protocol/sliver_protocol.rs` (the
+     erased sliver context and `ChildLayout`) and the erased box context, `pipeline/owner.rs`,
+     `pipeline/owner/layout.rs`, `subtree_arena.rs`, `dirty_marks.rs`, `construction.rs` and the
+     removal of a node, `parent_data/lazy_slot.rs` (new), `parent_data/sliver_variants.rs`, the
+     parent data of a cell, and one paragraph of `ARCHITECTURE.md`.
+   - flui-view: `element/lazy_children.rs` (new, with its tests, in place of
+     `sparse_children.rs`), `element/lazy_render.rs` (new), `child_manager.rs`,
+     `sliver_adaptor.rs`, `sliver_tree.rs`, `sliver_varied_extent_list.rs`, `behavior.rs`,
+     `behavior_commons.rs`, `render_custody.rs`, `unified.rs`, `kind.rs`, `generic.rs`,
+     `view/view.rs`, `tree/element_tree/{mounting,render_children,global_key_retake,
+     inherited_scope}.rs`, `owner/build_owner/{child_requests,build_pass}.rs`,
+     `owner/keep_alive.rs`, `owner/recovered_panic.rs`, `inspect.rs`, and `ARCHITECTURE.md`.
+   - flui-objects: the seven files that call the two entries (`band_parts.rs`,
+     `carousel/render.rs`, `sliver_fixed_extent_list.rs`, `sliver_grid.rs`, `sliver_list.rs`,
+     `sliver_tree/mod.rs`, `sliver_varied_extent_list.rs`), `virtualized_band.rs`,
+     `logical_slot_map.rs`, `pinned.rs`, `answer_settlement.rs`, `sliver/mod.rs`, the harness
+     files of "Confirmation", and `ARCHITECTURE.md`.
+   - flui-widgets: `scroll/sliver_list.rs`, for its alias of the lookup.
+
+   It lands `CellIndex`, `CellRegion`, `AxisRuns`, `LazySlot::Cell` and the parent data of a cell
+   with no render object that uses them, because `LazySlot`'s `match` and `lazy_slot_of` name
+   every key and the frozen crate is then edited once. Their user is the second change, named
+   here as the follow-up. Its proof is every row of the lazy slivers' harness and every
+   lazy-list widget suite passing, with the expectations "Confirmation" lists as moved and no
+   other.
+2. **The two-axis viewport.** The `RenderBox` that implements `LazyRender<Key = CellIndex>`, its
+   element and its widget. It edits no file of flui-rendering.
+
+**The changelog fragment of the first change** (`changelog.d/<its branch>.md`), since it removes
+and renames public items:
+
+- `### Removed`: in flui-rendering, the layout context's `request_child_build` and
+  `emit_retain_band` and `PipelineOwner::take_pending_child_requests`,
+  `take_pending_retain_bands` and `push_pending_child_request_for_test`, with "state a demand:
+  `demand_pass`, `want`, `retain`" as the migration. In flui-view,
+  `ElementBase::child_sliver_slot` and `sliver_slot_for_child` and
+  `ElementBehavior::sliver_slot_for_child`, with "a lazy host states a child's position when it
+  mounts it; nothing asks an element for it"; and `LazyMultiBoxRender::set_pinned_indices` and
+  `kept_outside_band`, with `LazyRender::set_pinned` and `IndexBand::keeping`.
+- `### Changed`: `ElementBase::sliver_slot`, `set_sliver_slot` and `hosts_sparse_children` are
+  `lazy_slot`, `set_lazy_slot` and `hosts_lazy_children`; `LifecycleHook::LazyIndexLookup` is
+  `LazyKeyLookup`; `RecoveredAt::LazyDelegate` holds a `LazySlot`, and the `slot` an observer or
+  a recovered panic reports for a lazy child is 0, with its position in `lazy_slot`; a window
+  that lacks more than 1,000 children fills over several passes, and past 6,000 over several
+  frames.
+- `### Fixed`: a kept-alive child whose last hold is released leaves in the next frame, where it
+  stayed attached until the next scroll.
+
+### Consequences
+
+- Good, because a list's request path holds a `usize` by value from the layout to the map, with
+  no hash, no boxed key and no allocation in a settled pass.
+- Good, because a two-axis viewport uses the same demand, the same map, the same reconcile, the
+  same lease and the same pin as a list, and adds only its key and its region.
+- Good, because the requested keys and the kept region are one value with one owner, so the
+  orders of events that `main` answers with a default band cannot be written.
+- Good, because a demand its host could not read stays where it was stated, and a request that
+  `main` drops when no manager is registered is kept.
+- Good, because a child's position leaves the tree slot, which removes one of five copies and
+  the rule that kept it equal to the others.
+- Good, because a kept-alive child whose hold ends leaves in the next frame under every lazy
+  host, which closes a limit ADR-0056 left open.
+- Good, because the layout contexts, the erased contexts and the pipeline name no key, so a
+  render object that is not lazy sees one more entry and no type parameter.
+- Good, because the body of the service is compiled once per key type and no longer once per
+  render type.
+- Bad, because the first change edits every lazy render object at once: seven sites that ask
+  for a child and fourteen that state a band, in seven files of flui-objects, beside the files
+  of flui-rendering and flui-view "What each change builds" lists.
+- Bad, because a render object's layout borrows its demand for the length of a pass, so an
+  object that passed `&mut self` to its helpers splits its fields or takes the demand out for
+  the pass.
+- Bad, because a window that lacks more than 1,000 children fills over several passes, and one
+  that lacks more than 6,000 over several frames, where `main` builds all of them in one pass.
+  A shrink-wrapped grid of 10,001 tiles, which `sliver_grid.rs:87-89` measures at 0.3 s in one
+  frame, takes two.
+- Bad, because a building service copies the whole map into `spare`: a table of 40 rows by 20
+  columns is 800 residents of 24 bytes, 19 KB a service.
+- Bad, because the release of any lease lays out every lazy host of the tree once, as the
+  release of a pin does on `main`.
+- Bad, because an observer's `ElementMounted` and `ElementMoved`, the reconcile event and
+  `RecoveredAt::Substituted` report slot 0 for a lazy child, where `main` reports its index. The
+  position is in `lazy_slot`, which the two events of flui-foundation cannot carry.
+- Bad, because a demand stays in a render object whose host never serves it, up to
+  `MAX_WANTED_PER_PASS` committed keys, and its id stays in the pipeline's set.
+- Bad, because `CellIndex`, `CellRegion`, `LazySlot::Cell` and the parent data of a cell are
+  public before the object that uses them is on `main`.
+- Neutral, because a keyless child still keeps its position and not its item across an
+  insertion, as in ADR-0052.
+- Neutral, because `ChildLayout` gains an answer. It is `#[non_exhaustive]`, and each match on it
+  in flui-objects names the new answer (the table of §2) and no longer leaves it to a wildcard.
+
+### Confirmation
+
+By the compiler:
+
+- **§1.** `LazyKey` is sealed: a trybuild fixture of `crates/flui-rendering/tests/compile_fail/`
+  implements it outside the crate and does not compile. It has no `Hash` bound and `CellIndex`
+  derives none: a fixture that keys a `HashSet` by a `CellIndex` does not compile.
+- **§2.** `retain` takes the pass by value: a fixture that calls `want` after `retain` does not
+  compile, and one that commits a `CellRegion` for a `LazyDemand<usize>` does not either.
+  `request_child_build` and `emit_retain_band` no longer exist.
+- **§3.** `ChildManager::service` has no parameter that holds a key or a band.
+- **§4.** The `const` assertion on the size of `Option<LazySlot>`; `LazySlot` and `ChildLayout`
+  are `#[non_exhaustive]` under clippy's `exhaustive_enums`; `ElementBase::child_sliver_slot` no
+  longer exists, so no code can derive a position from a tree slot through it.
+
+By tests of `flui-rendering`, which owns the demand:
+
+| Decision | Test |
+|---|---|
+| §1, a region's membership, with an empty run and bounds at `usize::MAX` | `an_index_band_holds_its_run_and_its_kept_index`, `a_cell_region_holds_the_product_of_its_runs` |
+| §1, the order of a `CellIndex`; §4, the order of a `LazySlot` | `cell_indices_order_by_row_then_column`, `lazy_slots_order_by_index_or_by_row_then_column` |
+| §2 item 1 | `retain_drops_the_wanted_keys_its_region_does_not_hold`, `a_demand_is_taken_once_and_in_ascending_order` |
+| §2 item 2 | `a_pass_dropped_without_retain_leaves_the_last_demand`, with a child layout that unwinds as one of its cases |
+| §2 item 3 | `the_later_of_two_passes_is_the_demand` |
+| §2 item 4 | `a_committed_pass_names_its_host_once`, with a pass whose region equals the last and two passes before one read as cases; `a_walk_that_unwinds_keeps_the_hosts_it_recorded`; `a_removed_node_leaves_the_set_of_hosts` |
+| §2 item 5 | `an_unwired_pass_commits_nothing` |
+| §2 item 6 | `a_pass_past_its_cap_answers_deferred_and_records_nothing`, which asks key 1,001 and one more after it |
+| §2, the box context | `a_box_layout_states_a_demand` |
+| §4, the parent data | `lazy_slot_of_reads_an_index_and_a_cell_from_their_parent_data`, and `None` from any other parent data |
+| The first target | `a_demand_pass_records_keys_without_the_heap`, in a target whose allocator is `CountingAllocator` |
+
+By tests of `flui-view`, which owns the map:
+
+| Decision | Test |
+|---|---|
+| §3, a wanted key is built at its key | `a_keyed_request_builds_the_child_for_its_key` |
+| §3, the bound of the map | `a_retain_set_drops_only_the_children_outside_it` |
+| §3, the merge | `a_service_merges_new_children_between_its_residents`; `a_mount_that_unwinds_leaves_every_mounted_child_in_the_map` |
+| §2 item 7, a service that only evicts | `an_evict_only_service_leaves_the_wanted_keys_for_the_next_build` |
+| §2 item 7, an object that cannot be lent | `a_demand_whose_object_is_checked_out_is_served_by_the_next_service`, which also reads that a frame is owed |
+| §2 item 7, no manager | `a_host_without_a_manager_keeps_its_demand_until_one_registers` |
+| §4, the mount and the move | `a_moved_lazy_child_is_restamped_with_its_new_key`, `a_component_under_a_lazy_child_inherits_its_slot` |
+| §4, the retake and the order of render children | `a_keyed_child_grafted_into_a_lazy_host_takes_the_slot_its_host_states`, which reads the host's render children in key order after the graft; `a_subtree_moved_with_its_lazy_host_keeps_its_residents_slots` |
+| §4, the replacement | the existing `sparse_reconcile_containment_matrix`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
+| §5 item 1 | `a_held_child_outside_the_region_is_updated_by_a_reconcile` |
+| §5 item 3 | `two_keyed_children_moved_onto_each_other_are_swapped` |
+| §5 items 4 and 5 | `a_held_child_that_moved_is_held_at_its_new_key`, and the existing `keyed_lazy_items_mount_update_and_move_without_copying_a_key` |
+| §5 item 7 | `a_keyed_child_moved_outside_the_region_stays_only_under_a_lease`, with and without the lease |
+| §6, the pinned keys | `the_pinned_keys_follow_a_pinned_child_that_moved`, `a_pinned_child_inside_the_region_is_not_among_the_pinned_keys` |
+| §6, the kept key | `a_kept_key_is_built_and_kept_by_the_region_alone` |
+| §6, a release | `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves`, `a_release_that_leaves_its_holder_holding_marks_nothing`, `a_host_watches_from_its_mount_and_not_from_a_service` |
+| §9, the other failure paths | the existing `sparse_children_global_key_matrix` |
+| The second target | `a_settled_lazy_pass_allocates_nothing`, with three leases held and one pinned child as cases |
+
+`releasing_the_last_hold_lays_its_host_out_and_the_child_leaves` parks a held child outside the
+region, drops the lease, and pumps one frame. It scrolls nothing, resizes nothing and marks
+nothing itself, and asserts that the child's element and its render child are gone. Without the
+mark of §6 that frame lays nothing out and the child is still attached.
+
+By the harness of flui-objects, for the render objects alone:
+
+- **How it reads a demand.** A test plays the host: `run.update::<R>(id, |object|
+  object.demand_mut().take(&mut keys))`, through one helper of
+  `crates/flui-objects/tests/harness/`. Each of the six objects has the two inherent methods
+  `demand` and `demand_mut` that its `LazyRender` implementation forwards to. `take` is public
+  because the host is in another crate, and it is reached only through `&mut` on the object,
+  which outside a layout a checkout gives: a caller that takes a demand stands where the host
+  stands. It answers `None` when no pass committed since the last call, which is the drain the
+  tests below rely on, and a region is compared with `IndexBand::new(first..end)`.
+- **The sites that take the owner's buffers on `main`,** each moved to the helper:
+  `render_object_harness.rs:10750`; `harness_snapshot.rs:131-140`; `harness/tree_sliver.rs:388-398`;
+  `harness/varied_extent.rs:241-251`, `:952` and `:963`; `harness/sliver_geometry.rs:1619` and
+  `:1625`. Each of the four that read requests sorts them already, and two also drop repeats.
+  `take` answers keys sorted, without repeats and inside the region. The snapshot of
+  `harness_snapshot.rs` is the one expectation that can differ: it changes only where it holds
+  one index twice.
+- **`sliver_band_steady_scroll_allocates_zero_heap`** (`render_object_harness.rs:19147-19190`)
+  loses its lead sliver, which warms the arena's band vector (`:19164-19170`), and its two
+  drains per step (`:19181-19182`): no vector is left to warm, and nothing accumulates between
+  passes.
+- **The answer `Deferred`.** `a_lazy_object_past_its_cap_stops_asking_and_is_not_settled`, a
+  contract over the rows of the six lazy objects: a window that lacks 1,500 children wants
+  1,000, the object's walk stops there, and the list's `settled` and the grid's placement read
+  the pass as not settled.
+- **The two-axis viewport,** whose rows are the first tests of the cell forms through a render
+  object: `harness_two_axis_viewport_builds_only_the_visible_region`,
+  `harness_two_axis_viewport_builds_the_same_region_scrolling_either_way`,
+  `harness_two_axis_viewport_keeps_a_pinned_cell` and
+  `harness_two_axis_viewport_cost_does_not_grow_with_its_extent`. The last lays out 2,000 by 20
+  cells and 20,000 by 200 in one viewport, each with a pinned row and column and scrolled to its
+  end, and asserts that the keys the two take and the children the two lay out are equal in
+  number. flui-objects has no host, so it counts no build and holds no baseline file.
+
+By tests of the two-axis host in flui-view (`crates/flui-view/tests/two_axis_host.rs`), for the
+two rows that need a map and a lease:
+`harness_two_axis_viewport_swaps_children_moved_onto_each_other`, and
+`harness_two_axis_viewport_removes_a_released_keep_alive_child`, which has the steps of
+`releasing_the_last_hold_lays_its_host_out_and_the_child_leaves` over a cell and fails as that
+test does when no layout is scheduled. It then hit tests the place the cell had and reads no
+child there.
+
+By the suites whose expectations do not change, since a list keeps its behaviour: the rows of
+`family_sliver_lists`, `harness_lazy_slivers_keep_a_pinned_child_out_of_band`,
+`a_pinned_row_stays_announced_until_its_pin_is_released`,
+`a_row_keeps_its_state_when_rows_are_inserted_above_it`,
+`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it` and
+`evicting_keyed_residents_copies_no_key`. The expectations that do move are the three of §4
+that read a tree slot, the snapshot above if it holds a repeat, and any suite that mounts more
+than 1,000 lazy children in one pass; the pull request of the first change says why for each.
+
+By a test of flui-widgets through `flui_testing::scenario::Tester`:
+`a_window_past_the_cap_fills_over_passes_and_is_not_settled_before_it_is_full`, a shrink-wrapped
+grid of 2,500 tiles that is full after three passes of one frame, and one of 7,000 that is full
+in the second frame.
+
+By perf scenarios under `flui_testing::perf::Baselines`:
+
+- `lazy_list_settled_pass` in `crates/flui-view/tests/perf.rs`, added with 0 allocations and 0
+  reallocations;
+- `list_10k_scroll_warm`, whose file is lowered to the count the change measures, at most the
+  bar of "Targets";
+- `two_axis_scroll_to_end_small` and `two_axis_scroll_to_end_large` in
+  `crates/flui-widgets/tests/perf.rs`, 2,000 by 20 cells and 20,000 by 200, held together by
+  `Baselines::hold_scaling` with the cells built and the children laid out as their work
+  counters, so the large table must do and cost what the small one does.
+
+By the preflight's search for removed names, which finds none of `request_child_build`,
+`emit_retain_band`, `take_pending_child_requests`, `take_pending_retain_bands`,
+`push_pending_child_request_for_test`, `SparseChildren`, `set_pinned_indices`,
+`kept_outside_band`, `child_sliver_slot`, `sliver_slot_for_child`, `stamp_sliver_slot`,
+`hosts_sparse_children`, `enclosing_sparse_child`, `relocate_sparse_child`, `FindIndexByKey`,
+`LazyIndexLookup`, `LogicalSlotMap`, `UNBOUNDED_SENTINEL_WINDOW`, `watch_pins` or `pin_watchers`
+in `crates/`, `docs/` or an `ARCHITECTURE.md`, outside the sections this record supersedes,
+whose text stays. `find_index_by_key` stays, as the name of the builder methods (§5).
+
+§7 has no program: that `flui_rendering::virtualization` names no key is the import direction
+of ADR-0081 §5, which a reader holds.
+
+## Pros and cons of the options
+
+### 1. A typed position key as an associated type
+
+- Good, because a list's key is a `usize` in every signature it passes through, and the
+  compiler writes the index form.
+- Good, because the key type is fixed by the render contract: a host cannot build a cell for
+  an object that asked by index.
+- Good, because one host, one map, one reconcile, one lease and one pin serve both families.
+- Bad, because the host's map and the demand are generic, so each exists once per key type in
+  a binary that links both families.
+- Bad, because every lazy object changes with the entries it calls.
+
+### 2. A second request seam for boxes
+
+- Good, because no sliver file changes.
+- Bad, because the reconcile, the eviction, the lease, the pin, the failure containment and the
+  swap are written twice, and the next fix reaches one of them. That is "a rule written twice
+  so the copies disagree".
+- Bad, because the box seam would still need a key type of its own, so it saves none of §1.
+
+### 3. One `usize` for every lazy object
+
+Compose asks for every lazy child by an `Int` (`LazyLayoutMeasureScope.kt:50`, `:67`).
+
+- Good, because nothing in the request path, the host or the element changes.
+- Good, because a table whose two counts are known and whose product fits a `usize` is served
+  at once: 20,000 rows by 200 columns is four million.
+- Bad, because the product must fit. On a 64-bit target that takes two axes near 2^32, which no
+  table has. On wasm32, which FLUI builds for, it is 2^32 cells: a sheet of a million rows by
+  16,384 columns does not fit.
+- Bad, because an axis without a known count has no `columns` to multiply by, and a change of
+  the column count changes the key of every cell, where a `CellIndex` changes for the cells at
+  and after an inserted column.
+- Bad, because a band of the mapped index is whole rows: one band from the first visible cell
+  to the last keeps every column of every row between them, and a region that is a product of
+  runs becomes a list of bands, one per row.
+
+### 4. A lazy column of lazy rows
+
+- Good, because it needs no new type: each row is a list.
+- Bad, because a horizontal scroll lays out every visible row's list, each with its own demand,
+  host, map and service. The cost of a pass grows with the visible rows times the fixed cost
+  of a host.
+- Bad, because a pinned column, a cell that keeps its state across a row move and a hit order
+  across rows have no owner: each row knows only itself.
+
+### 5. An erased key
+
+Flutter's `ChildVicinity` is an object hashed on each lookup
+(`two_dimensional_viewport.dart:1835`, `:1870`); Compose's item key is `Any`
+(`LazyLayoutItemProvider.kt:77`).
+
+- Good, because the transport has one type for every key.
+- Bad, because a list pays a boxed key or a hash for each child it asks for, which the first
+  driver forbids.
+- Bad, because a key of the wrong type for its host is found by a failed downcast at run time.
+
+### 6. The item's identity as the name
+
+SwiftUI gives an application nothing else (`ForEach`); Compose keys its content by the item
+key and keeps the index for layout; TanStack keys its measurements by it.
+
+- Good, because state follows an item across any move with no callback from the application.
+- Bad, because a layout computes positions: it knows it lacks row 40, not which item row 40
+  shows. Every request would go through a table from position to identity, which is the
+  builder's own knowledge and exists only for the items already built.
+- Bad, because an identity is a value the application supplies, so it is hashed, and its
+  equality and hash are user code inside the request path.
+- Neutral, because the part of it that works is kept: the view key moves state among the
+  children a pass builds (§5).
+
+### 7. A type parameter on the layout context and the pipeline's sinks
+
+- Good, because the request stays a call on the context, as on `main`.
+- Bad, because the layout context, both erased contexts, the walk's arena and the pipeline
+  owner gain a parameter or an erased sink per key type, for every render object, lazy or not.
+
+### 8. An ordinal the render object mints
+
+- Good, because the sinks, the host's map, `SliverSlot` and the tree slot stay `usize`, and no
+  file of flui-rendering or of the element tree changes.
+- Good, because no product of two counts is formed, so it has none of option 3's limits.
+- Bad, because the table from a cell to its ordinal is a second map of which child sits where,
+  in the render object, beside the host's. The host evicts between passes and says nothing
+  back, so the object learns of an eviction by scanning its children at the next layout. Two
+  maps that disagree in that window are what Flutter's #138977 records.
+- Bad, because an ordinal freed by one cell and minted again for another names the old child in
+  the host until the host's next service: an identity that is reused, which wants a generation.
+- Bad, because the builder and `find_key` speak in cells, so the host translates an ordinal to
+  a cell before every build and a cell to an ordinal after every lookup, by a checkout of the
+  render object or by a copy of its table.
+- Bad, because the order of ordinals is the order they were minted in, not reading order, and
+  the kept cells are no band of ordinals: the region becomes a set the host walks.
+
+### 9. The render object owns its demand
+
+- Good, because the demand has one owner and the pipeline, the contexts and `dyn ChildManager`
+  name no key.
+- Good, because the buffers live as long as the object, so a pass allocates nothing once they
+  have grown.
+- Good, because the host reads a typed value through the typed access it already uses for the
+  item count and the pins (`update_render_object::<R>`).
+- Bad, because a pass borrows a field of the object while the object lays out its children.
+- Bad, because a demand no host serves stays in the object, and a checkout that fails needs the
+  answer of §2 item 7, where a request in the pipeline depends on no checkout.
+
+### 10. The sinks carry the key behind `dyn Any`
+
+- Good, because the request stays a call on the context.
+- Bad, because each pass boxes its keys or pushes into a buffer found by a downcast, and a
+  mismatch of key types is a run-time failure.
+- Bad, because the two sinks and their two drains stay.
+
+### 11. The sinks carry a key encoded into words
+
+- Good, because the sinks stay plain buffers.
+- Bad, because a `usize` pair for every list request doubles what the transport moves, and
+  the encoding is a convention each key type and each reader must share.
+- Bad, because a region does not encode into the two words of a band.
+
+### 12. A region and, apart from it, the keys wanted
+
+- Good, because it states what `main` computes: an authored-extent walk keeps the residents of
+  rows that take no room and asks for none of the absent ones.
+- Good, because the region is tested in constant time and never walked.
+- Bad, because a pass states two things, which §2 binds into one commit.
+
+### 13. The region alone
+
+Masonry's virtual scroll states a target range and its widget adds every index in it
+(`virtual_scroll.rs:196`, `:422`).
+
+- Good, because a pass states one thing.
+- Bad, because the host would build every absent key of the region: ten million rows of zero
+  extent in a band are ten million builds, where `main` builds none of them.
+- Bad, because the host would have to walk the region to find what is absent.
+
+### 14. A sorted buffer
+
+- Good, because a lookup is a binary search with no hash, a reconcile and a building service
+  reuse a kept buffer, and an ordered walk is a slice.
+- Bad, because a write is a pass over the whole buffer: a building service copies every
+  resident to add one.
+
+### 15. A `BTreeMap`
+
+- Good, because an insertion in the middle is logarithmic.
+- Bad, because a reconcile into a fresh map allocates its nodes on every rebuild, and a map of
+  tens of entries pays for a tree it does not need.
+
+### 16. A hash map
+
+- Good, because a lookup is constant time at any size.
+- Bad, because it hashes a key per lookup, has no order for the builds and the render
+  children, and its order of iteration is not the order of the keys.
+
+### 17. A sealed key trait
+
+- Good, because every comparison in the request path is framework code, and `LazySlot` can
+  name every key.
+- Good, because removing the seal later breaks no caller.
+- Bad, because a package cannot bring a lazy object with a key of its own.
+
+### 18. An open key trait
+
+- Good, because a package can define its own lazy layout and its key.
+- Bad, because `Ord` and `Debug` of the key become user code that runs while the host is
+  borrowed, each needing an answer for a panic and for re-entry.
+- Bad, because the element's slot can no longer be an enum of the keys.
+
+### 19. One enum of the positions
+
+- Good, because the slot is typed, three words, and written to parent data by a `match` the
+  compiler checks against the set of keys.
+- Good, because the order of a host's render children is the enum's `Ord`, with no downcast to
+  one parent-data type.
+- Bad, because `flui-rendering` names every key type in one enum.
+
+### 20. Two erased words and a function that writes them
+
+- Good, because a new key type touches no shared enum.
+- Bad, because each key type needs an encoding into two words with laws no compiler checks,
+  and each element carries a function pointer to decode it.
+
+### 21. A lazy child's tree slot names nothing
+
+- Good, because the position has one element-side copy, `lazy_slot`, with one writer, and
+  every reader takes it from there for a list and a table alike.
+- Good, because `ElementNode` keeps a one-word slot for every element of the tree.
+- Bad, because every reader of §4's table changes, and three expectations with them.
+- Bad, because the observer's events, which are defined below `flui-rendering`, report 0.
+
+### 22. The tree slot stays the position, a mirror the host writes
+
+- Good, because the readers, the observer's events and the three expectations stay as they are
+  for a list.
+- Bad, because a `CellIndex` has no `usize` to write there. A table's readers would take the
+  position from `lazy_slot` and a list's from the tree slot: two forms of one rule, and the
+  next reader copies the one that is wrong for half the hosts.
+- Bad, because a slot wide enough for a cell is three words more on every element, lazy or not.
+- Bad, because it is a third copy to refresh on every move, which is the copy `main` already
+  has to keep equal to `sliver_slot` by a rule (`render_children.rs:459-467`).
+
+## More information
+
+Sources, read at the pins of the header:
+
+- Flutter 3.50.3: `packages/flutter/lib/src/widgets/scroll_delegate.dart` (`SliverChildDelegate`
+  `:136`, `findIndexByKey` `:212`, `findChildIndexCallback` `:528`, `TwoDimensionalChildDelegate`
+  `:947`); `packages/flutter/lib/src/widgets/sliver.dart` (`SliverMultiBoxAdaptorElement` `:929`,
+  `performRebuild` `:969-1057`); `packages/flutter/lib/src/widgets/two_dimensional_viewport.dart`
+  (the element's maps `:267-272`, `_startLayout` `:331-334`, `_reuseChild` `:375-388`, the render
+  object's maps `:785-793`, `_cacheKeepAlives` `:1354-1367`, `buildOrObtainChildFor` `:1481`,
+  `ChildVicinity` `:1835-1873`).
+- Compose: `LazyLayoutItemProvider.kt` (`getKey` `:77`, `getIndex` `:88`, `findIndexByKey`
+  `:94-109`), `LazyLayoutKeyIndexMap.kt:52-95`, `LazyLayoutItemContentFactory.kt:40`,
+  `LazyLayoutMeasureScope.kt:50`, `:67`, `LazyLayoutPinnableItem.kt:90-99`.
+- Masonry: `masonry/src/widgets/virtual_scroll.rs` (`active_range` `:196`, `items` `:208`,
+  `add_child` `:422`, `remove_child` `:449`).
+- TanStack Virtual 3.21.0: `packages/virtual-core/src/index.ts` (`getItemKey` `:405`,
+  `itemSizeCache` `:540`, `elementsCache` `:715`).
+
+What this record states from reading and did not measure:
+
+- The transport allocations of a serviced pass on `main`, at least ten and at least six, are
+  counted from the code the context table cites, and that the measured frame of
+  `list_10k_scroll_warm` serves at least one pass of each kind is read from its test
+  (`crates/flui-widgets/tests/perf.rs:310-353`). The perf run of the first change is the
+  measurement; if it shows another number of passes, the bar of "Targets" is corrected with it
+  and never above 690.
+- `Option<LazySlot>` is three words on x86-64 with `rustc 1.100.0`. The `const` assertion is
+  what holds it on wasm32 and on a later toolchain.
+- No suite was found that mounts more than 1,000 lazy children in one pass, and not every suite
+  was read for it. `harness_varied_extent_list_of_zero_extents_builds_a_bounded_window`
+  (`crates/flui-objects/tests/harness/varied_extent.rs:827-828`) builds exactly a thousand.
+- The readers of a lazy child's tree slot are those a search for `child_sliver_slot`,
+  `sliver_slot_for_child`, `set_sliver_slot` and `node.slot` finds in `crates/flui-view/src` at
+  the commit of the context. A reader outside that crate, in a tool that reads the observer's
+  events, was not looked for.
+- The external sources were read at the pins of the header before the first design read and not
+  again for this revision.
+
+Revisit when:
+
+- a lazy object needs a key that is not an index or a cell (a signed index for a wheel that
+  loops, a path in a tree): a new implementation of `LazyKey` and a variant of `LazySlot`, or
+  the end of the seal;
+- a table merges cells, so that a cell is kept for a row or a column outside the runs:
+  `CellRegion` gains the form that names it;
+- a table's builder yields cells that are no members of its grid: `LazySlot::Cell` gains a
+  semantic position (§4);
+- an observer needs a lazy child's position in `ElementMounted`: the event gains a field of a
+  type flui-foundation can name;
+- a tree holds so many lazy hosts that one layout of each per released lease shows in a frame:
+  the table then needs to know the host of a holder, which it resolves through the tree today;
+- a window of more than 6,000 children must be full in its first frame: the cap, or the six
+  passes of ADR-0308, is what moves;
+- a sort of a measured list is shown to re-measure more than its band: that is the case an
+  extent cache keyed by item identity serves and a splice does not.
