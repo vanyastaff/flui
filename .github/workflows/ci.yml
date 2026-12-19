@@ -896,7 +896,8 @@ jobs:
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
       # exactly against `crates/flui-engine/tests/goldens/` (the engine's render
       # domains) and `tests/goldens/` (frames a `Tester` holds through the
-      # facade's `golden` feature). A frame that
+      # facade's `golden` feature; `examples/showcase/tests/goldens/` holds
+      # the README's pictures the same way). A frame that
       # differs writes its actual, expected and diff images, and a frame drawn
       # on an adapter other than the one `goldens.toml` names fails
       # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
@@ -915,6 +916,8 @@ jobs:
           cargo nextest run -p flui-engine --features testing --test golden \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --features golden --test golden \
+            --locked --no-fail-fast --test-threads 1
+          cargo nextest run -p flui-showcase --features golden --test showcase_it \
             --locked --no-fail-fast --test-threads 1
 
       - name: GPU readbacks on GL

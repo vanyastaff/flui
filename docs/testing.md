@@ -1617,6 +1617,10 @@ the renderer `Goldens::renderer` gives. A golden's name and the held frame are c
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
+The README's pictures are goldens of `examples/showcase` (its `showcase_it` suite, feature
+`golden`): the README links its PNGs, so a change that moves
+a showcase screen blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
+writes each screen there on any adapter, to look at a change before the golden is taken.
 
 `goldens.toml` names the canonical adapter: lavapipe's adapter name (its LLVM version and
 vector width), its driver info (the Mesa and LLVM versions), the backend and the rasteriser
@@ -1629,6 +1633,7 @@ reads the run's variables below for every holder. A frame drawn on any other ada
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's gpu part does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
+LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-showcase --features golden --test showcase_it --locked --no-fail-fast --test-threads 1   # the README's pictures, in the same step
 ```
 
 A frame that differs writes `<name>.actual.png`, `<name>.expected.png` and `<name>.diff.png`
@@ -1642,7 +1647,7 @@ reached its hold, and leaves a reference equal to the frame byte for byte untouc
 A rendering change that moves a golden blesses it in the same pull request, and the body says
 which image moved and why. When the CI image moves the rasteriser, every pull request fails as
 `CannotVerify` until one pull request that changes nothing else replaces `[adapter]` in every
-`goldens.toml` (the engine's and the facade's name one adapter) with the
+`goldens.toml` (the engine's, the facade's and the showcase's name one adapter) with the
 lines the failed run printed and takes the artifact's `<name>.actual.png` candidates as the
 references, renamed `<name>.png`.
 
