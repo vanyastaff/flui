@@ -10,7 +10,7 @@
   (one GPU context and its raster executor),
   [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   (four samples on a pass that draws a tessellated edge, `Samples::{One, Four}`),
-  [ADR-0461](ADR-0461-the-engines-memory-is-one-ledger-under-one-budget.md) (the executor's turn),
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) (the executor's turn),
   [gaps](../gaps.md#a-frame-can-still-build-a-pipeline)
 - **Revised:** 2026-12-19: rewritten to the decision as built. `SrcOver` keeps its own pipeline,
   so a family takes eight pipelines, not seven; the fold covers the shape and the three gradients;
