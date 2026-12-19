@@ -2062,9 +2062,11 @@ jobs:
           test -x "$tools/$NDK_CLANG$api-clang++"
           test -x "$tools/llvm-ar"
           triple=${NATIVE_TARGET//-/_}
-          echo "CC_$triple=$tools/$NDK_CLANG$api-clang" >> "$GITHUB_ENV"
-          echo "CXX_$triple=$tools/$NDK_CLANG$api-clang++" >> "$GITHUB_ENV"
-          echo "AR_$triple=$tools/llvm-ar" >> "$GITHUB_ENV"
+          {
+            echo "CC_$triple=$tools/$NDK_CLANG$api-clang"
+            echo "CXX_$triple=$tools/$NDK_CLANG$api-clang++"
+            echo "AR_$triple=$tools/llvm-ar"
+          } >> "$GITHUB_ENV"
         env:
           NDK_CLANG: ${{ matrix.ndk-clang }}
           NATIVE_TARGET: ${{ matrix.target }}
