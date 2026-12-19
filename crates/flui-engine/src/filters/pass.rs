@@ -198,10 +198,12 @@ mod tests {
         use crate::pipelines::{PipelineDevice, set::PipelineSet};
 
         let device = crate::tests::support::noop_device();
-        let pipelines = PipelineSet::new(
+        let mut set = PipelineSet::new(
             PipelineDevice::uncached(&device),
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
+        set.ensure_filters(&device);
+        let pipelines = set.filters();
 
         let nearest = &pipelines.color_matrix.sampler;
         assert_eq!(nearest, &pipelines.mode.sampler);

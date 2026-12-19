@@ -605,8 +605,8 @@ impl FramePainter {
     }
 
     /// The painter's library, to take what the context's warm-up built
-    /// ahead of the frames (ADR-0420 §2).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// ahead of the frames (ADR-0420 §2) and the programs it registered
+    /// (ADR-0456 §1).
     pub(crate) fn pipelines_mut(&mut self) -> &mut PipelineLibrary {
         &mut self.pipelines
     }
@@ -1250,27 +1250,6 @@ impl FramePainter {
     #[must_use]
     pub fn worker_recordings(&self) -> u64 {
         self.resources.scene3d().worker_recordings()
-    }
-
-    /// Validate and pre-compile `program` into this painter's AOT pipeline set.
-    ///
-    /// # Errors
-    /// [`Error::InvalidFragmentShader`](crate::Error::InvalidFragmentShader)
-    /// when `naga` rejects `program`.
-    #[cfg_attr(
-        not(feature = "testing"),
-        expect(
-            unreachable_pub,
-            reason = "FramePainter is re-exported by flui_engine::testing"
-        )
-    )]
-    pub fn precompile_fragment_program(
-        &mut self,
-        program: &flui_painting::paint::FragmentProgram,
-    ) -> crate::error::Result<()> {
-        self.pipelines
-            .current_mut()
-            .precompile(&self.device, program)
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).

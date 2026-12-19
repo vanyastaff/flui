@@ -17,7 +17,9 @@ use crate::pipelines::unit_quad::{
     ModuleQuadSpec, create_unit_quad_pipeline_from_module,
     create_unit_quad_pipeline_with_targets_from_module,
 };
-use crate::pipelines::variants::{CoverageShaderSources, Samples, select_coverage_blend};
+use crate::pipelines::variants::{
+    BlendPipeline, CoverageShaderSources, Samples, folded_blend_state, select_coverage_blend,
+};
 
 /// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
 /// `shaders/gradients/stops.wgsl`. Its 16 KiB rows are a multiple of the 256
@@ -90,6 +92,15 @@ pub(crate) enum GradientKind {
 impl GradientKind {
     pub(crate) const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Sweep];
 
+    /// This kind's position in [`Self::ALL`].
+    const fn index(self) -> usize {
+        match self {
+            Self::Linear => 0,
+            Self::Radial => 1,
+            Self::Sweep => 2,
+        }
+    }
+
     /// The folded, dual-source and isolation assemblies of this kind's shader.
     fn shader_sources(self) -> CoverageShaderSources {
         match self {
@@ -123,6 +134,9 @@ struct CompiledGradientShaders {
     folded: wgpu::ShaderModule,
     second_source: Option<wgpu::ShaderModule>,
     isolation: Option<wgpu::ShaderModule>,
+    /// The assembly of [`BlendPipeline::Folded`], compiled with the kind's
+    /// first folded pipeline.
+    folded_modes: Option<wgpu::ShaderModule>,
 }
 
 fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -163,7 +177,10 @@ pub(crate) struct GradientPipelines {
     layout: wgpu::PipelineLayout,
     surface_format: wgpu::TextureFormat,
     shaders: [CompiledGradientShaders; 3],
-    cache: FxHashMap<(GradientKind, BlendMode, Samples), wgpu::RenderPipeline>,
+    /// Whether the device folds [`crate::pipelines::variants::FOLDED_MODES`]
+    /// into one pipeline (ADR-0456 §2).
+    folds: bool,
+    cache: FxHashMap<(GradientKind, BlendPipeline, Samples), wgpu::RenderPipeline>,
     isolation_cache: FxHashMap<GradientKind, wgpu::RenderPipeline>,
     isolation_layout: Option<wgpu::PipelineLayout>,
     isolation_bind_group_layout: Option<wgpu::BindGroupLayout>,
@@ -213,6 +230,7 @@ impl GradientPipelines {
                 folded,
                 second_source,
                 isolation,
+                folded_modes: None,
             }
         };
 
@@ -243,6 +261,7 @@ impl GradientPipelines {
             layout,
             surface_format,
             shaders,
+            folds: second_source_available,
             cache: FxHashMap::with_capacity_and_hasher(48, rustc_hash::FxBuildHasher),
             isolation_cache: FxHashMap::with_capacity_and_hasher(4, rustc_hash::FxBuildHasher),
             isolation_layout,
@@ -252,21 +271,24 @@ impl GradientPipelines {
         };
 
         for kind in GradientKind::ALL {
-            let p = pipelines.create(gpu, kind, BlendMode::SrcOver, Samples::One);
-            pipelines
-                .cache
-                .insert((kind, BlendMode::SrcOver, Samples::One), p);
+            pipelines.ensure(gpu, kind, BlendMode::SrcOver, Samples::One);
         }
 
         pipelines
     }
 
+    /// How many pipelines of `kind` this cache holds, the isolation
+    /// pipeline apart.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn built(&self, kind: GradientKind) -> usize {
+        self.cache
+            .keys()
+            .filter(|(built, _, _)| *built == kind)
+            .count()
+    }
+
     fn shaders_for(&self, kind: GradientKind) -> &CompiledGradientShaders {
-        match kind {
-            GradientKind::Linear => &self.shaders[0],
-            GradientKind::Radial => &self.shaders[1],
-            GradientKind::Sweep => &self.shaders[2],
-        }
+        &self.shaders[kind.index()]
     }
 
     /// Ensure the pipeline for `(kind, mode)` at `samples` exists.
@@ -282,11 +304,12 @@ impl GradientPipelines {
             "advanced blend mode {mode:?} reached GradientPipelines; advanced \
              gradients must divert to DrawItem::AdvancedShape in dispatch_shader",
         );
-        if self.cache.contains_key(&(kind, mode, samples)) {
+        let blend = BlendPipeline::of_mode(mode, self.folds);
+        if self.cache.contains_key(&(kind, blend, samples)) {
             return;
         }
-        let pipeline = self.create(gpu, kind, mode, samples);
-        self.cache.insert((kind, mode, samples), pipeline);
+        let pipeline = self.create(gpu, kind, blend, samples);
+        self.cache.insert((kind, blend, samples), pipeline);
     }
 
     /// The pipeline for `(kind, mode)` at `samples`.
@@ -296,7 +319,8 @@ impl GradientPipelines {
         mode: BlendMode,
         samples: Samples,
     ) -> &wgpu::RenderPipeline {
-        self.cache.get(&(kind, mode, samples)).unwrap_or_else(|| {
+        let blend = BlendPipeline::of_mode(mode, self.folds);
+        self.cache.get(&(kind, blend, samples)).unwrap_or_else(|| {
             panic!(
                 "BUG: no cached {kind:?} gradient pipeline for {mode:?} at {samples:?}; call \
                  GradientPipelines::ensure before beginning the render pass"
@@ -329,11 +353,7 @@ impl GradientPipelines {
             self.isolation_bind_group_layout = Some(bgl);
             self.isolation_layout = Some(pl);
         }
-        let idx = match kind {
-            GradientKind::Linear => 0,
-            GradientKind::Radial => 1,
-            GradientKind::Sweep => 2,
-        };
+        let idx = kind.index();
         if self.shaders[idx].isolation.is_none() {
             self.shaders[idx].isolation =
                 Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -381,6 +401,7 @@ impl GradientPipelines {
             isolation_layout,
             isolation_bind_group_layout,
             // What `new` built, the same objects in both.
+            folds: _,
             layout: _,
             surface_format: _,
             isolation_viewport_layout: _,
@@ -389,6 +410,9 @@ impl GradientPipelines {
         for (mine, theirs) in self.shaders.iter_mut().zip(shaders) {
             if mine.isolation.is_none() {
                 mine.isolation = theirs.isolation;
+            }
+            if mine.folded_modes.is_none() {
+                mine.folded_modes = theirs.folded_modes;
             }
         }
         for (key, pipeline) in cache {
@@ -407,15 +431,39 @@ impl GradientPipelines {
     }
 
     fn create(
-        &self,
+        &mut self,
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
-        mode: BlendMode,
+        blend: BlendPipeline,
         samples: Samples,
     ) -> wgpu::RenderPipeline {
+        let index = kind.index();
+        if blend == BlendPipeline::Folded && self.shaders[index].folded_modes.is_none() {
+            self.shaders[index].folded_modes = Some(gpu.device().create_shader_module(
+                wgpu::ShaderModuleDescriptor {
+                    label: Some(kind.pipeline_label()),
+                    source: wgpu::ShaderSource::Wgsl(kind.shader_sources().folded_modes().into()),
+                },
+            ));
+        }
         let compiled = self.shaders_for(kind);
-        let selection =
-            select_coverage_blend(mode, &compiled.folded, compiled.second_source.as_ref());
+        let selection = match blend {
+            BlendPipeline::Fixed(mode) => {
+                select_coverage_blend(mode, &compiled.folded, compiled.second_source.as_ref())
+            }
+            BlendPipeline::Folded => crate::pipelines::variants::CoverageBlendSelection {
+                shader: compiled
+                    .folded_modes
+                    .as_ref()
+                    .expect("BUG: the folded shader is compiled above"),
+                blend_state: folded_blend_state(),
+                constants: &[],
+            },
+            // A gradient is never drawn without blending.
+            BlendPipeline::Opaque => {
+                select_coverage_blend(BlendMode::SrcOver, &compiled.folded, None)
+            }
+        };
         create_unit_quad_pipeline_from_module(
             gpu,
             self.surface_format,

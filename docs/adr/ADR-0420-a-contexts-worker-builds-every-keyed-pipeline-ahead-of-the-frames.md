@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the sentence that counts the key space as kinds times blend modes and for its deferred list's contents and counts: the families a segment's runs bind are built at two sample counts, and their four-sample pipelines join the list (ADR-0454 §1)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the sentence that counts the key space as kinds times blend modes and for its deferred list's contents and counts: the families a segment's runs bind are built at two sample counts, and their four-sample pipelines join the list (ADR-0454 §1); [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) for §2's first set (what a format's first frame waits for), its wasm32 clause and its rule that the worker's copy carries no program pipeline, and for the context's clause that leaves an application's programs to a headless precompile
 - **Supersedes:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a second
   format and the keyed variants, where a worker's panic lands, what a device rebuild orders, and
@@ -50,10 +50,8 @@ uncounted ones are the sites where nobody did. The pipeline cache saved between 
 the first set, so each launch compiled the rest again.
 
 The key space is closed: a set's pipelines are named by a small enum of kinds times 14
-fixed-function blend modes. Its one open part is an application's `FragmentProgram`s, which this
-record leaves as they are: a host that wants one built ahead calls
-`HeadlessRenderer::precompile_fragment_program`, and how a windowed application says so is a
-decision of its own (`docs/gaps.md`).
+fixed-function blend modes. Its one open part is an application's `FragmentProgram`s, which an
+application registers with the context (ADR-0456 §1).
 
 Scope: `flui-engine` (`pipelines/`, `gpu_context.rs`, `gpu_context/`, each pipeline site), `clippy.toml`. How does
 a frame of a window come to build no pipeline, and how does a build a frame does make stay
@@ -212,9 +210,8 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   filtered image, isolated and under the twelve modes other
   than `SrcOver` and `Plus`, which costs more than half of the list's time and is the rarest
   drawn. A gradient under a mode that needs the portable compositor is drawn isolated, so the list
-  holds no pipeline for it. On a device that can isolate, filter and blend from two sources the
-  list is 170 entries and 203 pipelines; where the device blends from one source it is 128 and
-  161.
+  holds no pipeline for it. The list's head, what it holds of the first set's former members and
+  its counts are ADR-0456's (§2, §3).
   A frame and the worker build an entry through the same builder, so the two cannot disagree on a
   pipeline's state. The order of the list is a judgement: no run of an application has recorded
   which pipelines its first seconds draw (option 4).
@@ -223,7 +220,8 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   set (`PipelineLibrary::adopt`, `PipelineSet::absorb`: the pipelines the held set lacks). It
   blocks only while the worker owes the library, or the set of the format this frame draws in; a
   set owed to another format does not hold it. The wait is for the whole first set, the
-  pipelines of it this frame does not draw with included. A deferred pipeline the worker has not
+  pipelines of it this frame does not draw with included; what the first set holds is
+  ADR-0456 §3's. A deferred pipeline the worker has not
   reached is built by the frame, counted (§1); the worker is not told, so it later builds its
   own, which the absorb drops.
 - **Pipelines cross by value; three handles are shared.** Orders and sets cross on
@@ -235,9 +233,10 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   submissions hold for a counter update; no lock is held across a pipeline's creation, and the
   frame path takes none of the worker's.
 - **`absorb` names every field**, in the set, in the program cache and in the clip mask cache: a
-  cache added to one of them is absorbed or does not compile. An application's program pipelines
-  stay with the frames' set: the worker's copy carries none, so a memory trim that lets them go
-  is not undone by a copy made earlier.
+  cache added to one of them is absorbed or does not compile. A program pipeline a frame built
+  for a program nobody registered stays with the frames' set: the worker's copy carries none, so
+  a memory trim that lets it go is not undone by a copy made earlier. A registered program's
+  pipelines are ADR-0456 §1's.
 - **The pipeline cache is saved after each hand-over.** The worker saves a set it has just built
   as soon as it has handed it over, again after each hand-over of a grown set, and before it
   waits for its next order when anything is unsaved. A run that ends after its first frame, or
@@ -245,9 +244,9 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
 - **A device rebuild orders again.** `GpuContext::install` drops the lost device's worker and
   calls `warm_slot` for every slot of the new device. Those orders cannot unwind the
   installation, so the slots the new device refused always reach their owners.
-- **wasm32** has no thread: the frame builds what it draws with, counted, and `warm_slot` creates
-  a window's two presentation pipelines at its attach, on the only thread. A warm-up cut into
-  slices between frames is not built (`docs/gaps.md`).
+- **wasm32** has no thread: `warm_slot` creates a window's two presentation pipelines at its
+  attach, on the only thread, and the sets' lists are built in slices between frames
+  (`GpuContext::step_warmup`, ADR-0456 §4).
 
 Failure paths:
 
@@ -255,7 +254,7 @@ Failure paths:
   channel closes. A frame that was waiting for the library or its format's first set resumes the
   panic (`PipelineWarmup::wait`), settles `Retry` as any panicking frame does (ADR-0305 §7), and
   the next frame builds what it needs itself. On the headless renderer the frame that waits is a
-  public call (`render`, `precompile_fragment_program`), which resumes the panic to its caller.
+  public call (`render`, `register_fragment_program`), which resumes the panic to its caller.
   A frame that waited for nothing finds the closed channel in `PipelineWarmup::poll`: the
   panic's text is copied, the payload discarded (`discard_payload`, ADR-0281) and the event
   logged inside a containment of its own, so a subscriber that panics again costs the log and
@@ -298,16 +297,16 @@ Failure paths:
 - Good, because a frame is served whatever path gave its slot a surface: the frame orders for
   itself, and a library or a set the context lost comes back from the worker.
 - Bad, because a window's context holds every keyed pipeline of its format where it held the
-  first set and what it drew: 148 with the library's downsampler on a device that isolates,
-  filters and blends from two sources, 127 where it blends from one. The driver memory of
+  first set and what it drew (ADR-0456 gives the counts). The driver memory of
   pipelines never drawn is not measured on any hardware driver, there is no bound on it, and
   nothing lets a keyed pipeline go: a critical memory trim lets go the presentation pipelines
-  and an application's program pipelines only (option 8; `docs/gaps.md`).
+  and the program pipelines of programs nobody registered only (option 8; `docs/gaps.md`).
 - Bad, because a frame that draws a deferred pipeline before the worker reaches it still builds
   it. The list's order (the background clear a window's first partial frame draws, clip masks,
   isolation, `Plus`) puts the likeliest first by judgement,
   and a draw through the isolated path could stand in for a blend mode not yet built (option 5).
-- Bad, because the first frame of a format waits for all 37 pipelines of its first set, where
+- Bad, because the first frame of a format waits for every pipeline of its first set (24,
+  ADR-0456 §3), where
   Impeller's waits for the ones it draws with (option 3), and that wait is in no counter.
 - Bad, because the worker is one more thread compiling during the application's start, at the
   default priority and on every native target, with no switch a host can turn. On a device with
@@ -519,7 +518,7 @@ the fourteen in one pipeline. The six that weight the source by the destination'
   measured. It is reasoned here, not built.
 
 Not chosen in this record, which decides when pipelines are built and not how many there are.
-The list of §2 is what it would shorten, and the count of §1 is what would show its effect.
+ADR-0456 §2 builds it, with `SrcOver` kept fixed-function, for the shape and the gradients.
 
 ### 8. Compile into the driver's cache and let the pipeline objects go
 
@@ -562,5 +561,4 @@ measure to take if a hardware driver's memory for the key space proves high (`do
   value kept; the size of a hardware driver's data for the whole key space is not measured.
 - Revisit when the key space stops being closed and small: a blend mode or a shader variant per
   material, or MSAA variants of the shape pipeline, would multiply the list, and option 4's
-  recorded keys then order or replace the list's tail. Revisit option 7 once a perf scenario
-  holds `pipeline_builds` and the list's time on a hardware driver is known.
+  recorded keys then order or replace the list's tail.

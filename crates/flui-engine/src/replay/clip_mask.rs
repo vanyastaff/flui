@@ -361,7 +361,6 @@ enum MembershipKind {
 }
 
 impl MembershipKind {
-    #[cfg(not(target_arch = "wasm32"))]
     const ALL: [Self; 3] = [Self::Rect, Self::Curved, Self::General];
 }
 
@@ -512,7 +511,6 @@ impl ClipMaskPipeline {
 
     /// Builds the membership pipelines still to be built, one per kind of
     /// geometry a mask holds, so no frame builds one (ADR-0420 §2).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn build_all(&self, gpu: crate::pipelines::PipelineDevice<'_>) {
         for kind in MembershipKind::ALL {
             if self.pipelines[kind as usize].get().is_none() {

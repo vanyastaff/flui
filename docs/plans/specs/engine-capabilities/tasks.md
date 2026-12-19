@@ -31,7 +31,7 @@
 | Задача | Требование | ADR | Состояние | Зависит от |
 |---|---|---|---|---|
 | T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) | код сделан и слит с main в PR #4097: проход с тесселированной геометрией рисуется при четырёх сэмплах через `RenderTarget::begin_pass` на вложении `SampleAttachments`, держателе книги памяти T13, с засевом при загрузке и понижением до одного сэмпла (`every_run_kind_draws_in_a_four_sample_pass`, `a_cached_chunk_draws_its_paths_at_four_samples`, `sample_attachments_are_shared_aged_and_bounded`, `tests/perf.rs`), эталоны на lavapipe обновлены; вложение по прямоугольнику частичного кадра (§3) строит T28, остаток Confirmation в записи «ADR-0454, four samples per pass» в `docs/gaps.md`, прогоны на устройствах в строке паритета `a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples` | нет |
-| T2. Сборка конвейеров вне кадра | EC2 | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md), частично заменяет ADR-0420 | запись предложена, код не начат | T1 |
+| T2. Сборка конвейеров вне кадра | EC2 | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md), частично заменяет ADR-0420 | код сделан на ветке `engine/pipeline-warmup`, запись `Implemented`: первый набор 24 конвейера вместо 36, семь режимов фигуры и градиентов в одном конвейере второго источника (8 конвейеров на семейство вместо 14), регистрация программ на контексте с переживанием урезания и пересборки, `GpuContext::step_warmup` на wasm32; не сделано: perf-сценарий окна и регистрация из `flui-app` (запись «A frame can still build a pipeline» в `docs/gaps.md`) | T1 |
 | T3. Эллиптические углы | EC3 | ADR-0427 | сделана: сплошная заливка (`EllipticalRectInstance`), градиенты, `ImageShader`, `FragmentProgram`, SDF-слот отсечения `clip_rrect` (`RRECT_ELLIPTICAL`, `clip_masks == 0`), обводка и `draw_drrect` проверены в `elliptical_corners.rs`; строка приближения удалена из `docs/gaps.md` | нет |
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
@@ -275,6 +275,27 @@
   7), о сборке на вебе между кадрами и о готовности по конвейеру и о варианте 4 ADR-0420 (записанные ключи) для конвейеров четырёх сэмплов; затем код.
 - **Проверка:** perf-сценарий окна держит `pipeline_builds` на нуле с первого кадра; тест
   программы, переживающей урезание памяти и пересборку устройства; замер «после».
+- **Состояние:** код и запись на ветке `engine/pipeline-warmup`. Подтверждение:
+  `a_two_source_device_draws_fourteen_modes_with_eight_pipelines`,
+  `folded_modes_match_the_coverage_correct_definition` (случай
+  `coverage_blend_reads_back_as_specified`), `gradients_read_back_as_specified`,
+  `building_every_deferred_pipeline_leaves_none_to_build`,
+  `registered_fragment_program_survives_trim_and_device_rebuild`,
+  `step_warmup_drains_deferred_list_in_bounded_slices`,
+  `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline`. Замер `first_frame`
+  (Windows 11, RTX 3070 Ti, Direct3D 12, пять холодных процессов): первый захват 18,0–29,3 с до,
+  5,8–6,2 с после (ADR-0456, More information). Не сделано: perf-сценарий окна с
+  `pipeline_builds` на нуле, память процесса и
+  разбивка по владельцам, регистрация программ из `flui-app`; всё это в записи «A frame can still
+  build a pipeline» в `docs/gaps.md`.
+- **Ловушки:** режим свёрнутого конвейера приходит с рисованием, у фигуры во втором слове
+  униформы отсечения, у градиента в битах 8..12 флагов экземпляра → `ClipUniform::for_key` и
+  `folded_mode_flags`, их держит `coverage_blend_reads_back_as_specified` и
+  `gradients_read_back_as_specified`; голова отложенного списка уходит контексту по одной записи
+  → `DeferredPipeline::hands_over_at_once`, держит `building_every_deferred_pipeline_leaves_none_to_build`;
+  регистрация ждёт наборы, которые воркер ещё должен, иначе набор, заказанный до неё, придёт без
+  программ → `take_owed` в `register_fragment_program`, держит
+  `registered_fragment_program_survives_trim_and_device_rebuild`.
 
 ### T3. Эллиптические углы
 

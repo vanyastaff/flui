@@ -23,6 +23,7 @@ use flui_painting::{
 
 use super::GpuContext;
 use super::tests::{context_or_skip, drawn_frame};
+use crate::ProgramPrecompileSpec;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::pipelines::WarmupScope;
 use crate::pipelines::variants::PORTER_DUFF_MODES;
@@ -289,6 +290,12 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         Rect::from_xywh(64.0, 64.0, 16.0, 16.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
     );
+    // An advanced blend composites through the filter pipelines, which the
+    // first set leaves to the list (ADR-0456 §3).
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
+        &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Multiply),
+    );
     // Each kind again beside a path, so its pass draws at four samples
     // (ADR-0454 §1): the four-sample twins of every mode's shape, composite
     // and gradients, and of the Y'CbCr texture.
@@ -365,23 +372,27 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context.slot_counters(slot).pipeline_builds
 }
 
-/// What ADR-0420 and `docs/gaps.md` state of a format's pipelines on a
-/// device that can isolate, filter and blend from two sources: the set a
-/// first frame draws with,
-/// the pipelines it leaves to first use, and the twelve of those a 3D scene
-/// draws with.
-const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 202;
+/// What ADR-0420, ADR-0456 and `docs/gaps.md` state of a format's pipelines
+/// on a device that can isolate, filter and blend from two sources: the set
+/// a first frame draws with, the pipelines it leaves to first use, and the
+/// twelve of those a 3D scene draws with.
+const FIRST_SET_PIPELINES: u32 = 24;
+const DEFERRED_PIPELINES: u32 = 172;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
-/// source: the 42 gradient pipelines of the seven replacing and masking
-/// modes, at one and four samples, are not built there, since those draws
-/// are isolated.
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES - 42;
-/// The shapes of the 13 modes other than `SrcOver` at one sample: a
-/// tessellated shape draws at four samples, so a frame asks for these only
-/// in a pass downgraded to one (ADR-0454 §3), which these frames never are.
-const DOWNGRADED_SHAPES: u32 = 13;
+/// source: the same count by another route. It builds a shape pipeline for
+/// each of the seven modes the two-source device folds into one (twelve
+/// more), and no gradient pipeline for the replacing and masking modes,
+/// whose draws it isolates, where the two-source device builds one folded
+/// and two fixed (twelve fewer).
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES;
+/// The shapes other than `SrcOver` at one sample: a tessellated shape draws
+/// at four samples, so a frame asks for these only in a pass downgraded to
+/// one (ADR-0454 §3), which these frames never are. Thirteen modes, seven of
+/// which fold into one pipeline where the device blends from two sources
+/// (ADR-0456 §2).
+const DOWNGRADED_SHAPES: u32 = 7;
+const ONE_SOURCE_DOWNGRADED_SHAPES: u32 = 13;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -407,7 +418,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     let program = program();
     warmed.warm_every_key(FORMAT);
     warmed
-        .precompile_fragment_program(&program)
+        .register_fragment_program(ProgramPrecompileSpec::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut warmed, slot, &every_cache_scene(&program)),
@@ -449,7 +460,7 @@ fn a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds() {
     let program = program();
     assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
     context
-        .precompile_fragment_program(&program)
+        .register_fragment_program(ProgramPrecompileSpec::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
@@ -690,7 +701,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     );
     warmed.warm_every_key(FORMAT);
     warmed
-        .precompile_fragment_program(&program)
+        .register_fragment_program(ProgramPrecompileSpec::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut warmed, slot, &every_cache_scene(&program)),
@@ -703,7 +714,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     let cards = builds_of(&mut cold, slot, &card_scene());
     assert_eq!(
         unwarmed + cards,
-        ONE_SOURCE_DEFERRED_PIPELINES - DOWNGRADED_SHAPES + 1,
+        ONE_SOURCE_DEFERRED_PIPELINES - ONE_SOURCE_DOWNGRADED_SHAPES + 1,
         "the unwarmed frames build the one-source list, and the program"
     );
 }
@@ -791,4 +802,127 @@ fn the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
     decode(&key, &stored)
         .expect("the stored value is an envelope for this adapter")
         .expect("the envelope holds the cache's data");
+}
+
+/// The program alone, over a rectangle under `SrcOver`: the draw a default
+/// [`ProgramPrecompileSpec`] builds for.
+fn program_scene(program: &FragmentProgram) -> Scene {
+    picture(|canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
+            &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
+        );
+    })
+}
+
+/// A registered program keeps its pipelines through a critical memory trim,
+/// which lets the pipelines of unregistered programs go, and its
+/// registration through a device rebuild: the rebuilt device's worker builds
+/// them into the library the next frame waits for (ADR-0456 §1). Once
+/// unregistered, the program is the frame's to build again.
+///
+/// Red-check: clear the registered pipelines in
+/// `FragmentProgramPipelines::reclaim` and the frame after the trim builds
+/// the program; build nothing for `DeferredPipeline::Programs` in the
+/// worker's answer and the frame after the rebuild does; keep the pipelines
+/// in `FragmentProgramPipelines::retain_registered` and the frame after the
+/// unregistration builds none.
+#[test]
+fn registered_fragment_program_survives_trim_and_device_rebuild() {
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    let program = program();
+    let scene = program_scene(&program);
+    context
+        .register_fragment_program(ProgramPrecompileSpec::new(program.clone()))
+        .expect("the program compiles");
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        0,
+        "the registration built the program ahead of the frame"
+    );
+
+    context.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        0,
+        "the trim kept the registered program's pipeline"
+    );
+
+    let adapter = context.adapter.clone();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: context.domain.device().features(),
+        ..Default::default()
+    }))
+    .expect("the adapter gives a second device");
+    let refused = context.install(adapter, device, queue);
+    assert!(refused.is_empty(), "the slot moves to the new device");
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        0,
+        "the new device's worker built the program into the library"
+    );
+
+    context.unregister_fragment_program(&program);
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        1,
+        "an unregistered program is built by the frame that draws it"
+    );
+}
+
+/// Where no worker builds them, `GpuContext::step_warmup` builds what the
+/// sets left to first use in slices: a call with no time to spare builds one
+/// entry of the list, the calls end with the list, and a frame through every
+/// cache then builds nothing (ADR-0456 §4).
+///
+/// Red-check: build the whole list in one call and the first call answers
+/// `false`; answer before building and the frame builds the key space; skip
+/// the formats after the first in `step_warmup` and the second slot's frame
+/// builds its set's list.
+#[test]
+fn step_warmup_drains_deferred_list_in_bounded_slices() {
+    let Some((mut context, slot, mut mint)) = context_and_slot() else {
+        return;
+    };
+    context.join_warmup();
+    context.refuse_worker_thread();
+    let program = program();
+    context
+        .register_fragment_program(ProgramPrecompileSpec::new(program.clone()))
+        .expect("the program compiles");
+    assert_eq!(
+        builds_of(&mut context, slot, &plain_scene()),
+        FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
+        "no worker: the frame builds its library"
+    );
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    lend_nv12_stream(&mut context, bgra);
+    assert_eq!(
+        builds_of(&mut context, bgra, &plain_scene()),
+        FIRST_SET_PIPELINES,
+        "the second format's frame builds its set"
+    );
+
+    let mut slices = 0_u32;
+    while context.step_warmup(web_time::Duration::ZERO) {
+        slices += 1;
+        assert!(slices < 1_000, "the list is bounded");
+    }
+    assert!(slices > 1, "the lists take more than one slice");
+    assert!(
+        !context.step_warmup(web_time::Duration::from_secs(60)),
+        "nothing is left to build"
+    );
+    for slot in [slot, bgra] {
+        assert_eq!(
+            builds_of(&mut context, slot, &every_cache_scene(&program)),
+            0
+        );
+        assert_eq!(builds_of(&mut context, slot, &card_scene()), 0);
+    }
 }

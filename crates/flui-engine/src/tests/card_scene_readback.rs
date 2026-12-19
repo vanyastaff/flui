@@ -141,7 +141,7 @@ fn card_scene3d_depth_intersection_wboit_fragment_shader_and_raycast() {
     )
     .expect("valid card fragment program");
     renderer
-        .precompile_fragment_program(&holo_prog)
+        .register_fragment_program(crate::ProgramPrecompileSpec::new(holo_prog.clone()))
         .expect("precompile card shader");
 
     let custom_card = Card3d::try_from_picture(

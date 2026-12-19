@@ -251,13 +251,31 @@ impl HeadlessRenderer {
         &self.adapter
     }
 
-    /// Validate and pre-compile `program` into the renderer's AOT pipeline
-    /// library ahead of frame execution.
+    /// Registers `spec`'s program with the renderer's context, which builds
+    /// its pipelines ahead of the captures that draw it and keeps them
+    /// through a memory trim and a device rebuild
+    /// ([`GpuContext::register_fragment_program`](crate::GpuContext::register_fragment_program)).
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active;
-    /// [`Error::InvalidFragmentShader`] when `naga` rejects `program`.
-    pub fn precompile_fragment_program(
+    /// [`Error::InvalidFragmentShader`] when `naga` rejects the program.
+    pub fn register_fragment_program(
+        &self,
+        spec: crate::pipelines::precompile::ProgramPrecompileSpec,
+    ) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.register_fragment_program(spec)
+    }
+
+    /// Lets go of `program`'s registration
+    /// ([`GpuContext::unregister_fragment_program`](crate::GpuContext::unregister_fragment_program)).
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn unregister_fragment_program(
         &self,
         program: &flui_painting::paint::FragmentProgram,
     ) -> Result<()> {
@@ -265,7 +283,8 @@ impl HeadlessRenderer {
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        capture.context.precompile_fragment_program(program)
+        capture.context.unregister_fragment_program(program);
+        Ok(())
     }
 
     /// Enables or disables per-pass `RenderGraph` GPU timestamp profiling.

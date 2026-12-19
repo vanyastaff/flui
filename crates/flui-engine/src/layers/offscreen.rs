@@ -146,13 +146,14 @@ impl GpuReplay {
                 .and_then(|()| self.admit_filter_composite(viewport_size, resources))
         });
         if prepared.is_ok() {
+            pipelines.ensure_filters(device);
             flush_advanced_layer(
                 blend_op,
                 backdrop_texture,
                 target,
                 surface_format,
                 viewport_size,
-                &pipelines.advanced_blend,
+                &pipelines.filters().advanced_blend,
                 resources,
                 device,
                 encoder,
@@ -358,6 +359,9 @@ impl GpuReplay {
             ))?;
         }
 
+        if !layer.filters.is_empty() {
+            pipelines.ensure_filters(device);
+        }
         let offscreen = fold_layer_filter_chain(
             &layer.filters,
             layer.stage,
@@ -442,7 +446,7 @@ fn fold_layer_filter_chain(
                 *matrix_values,
                 &acc.view,
                 &next,
-                &pipelines.color_matrix,
+                &pipelines.filters().color_matrix,
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -452,7 +456,7 @@ fn fold_layer_filter_chain(
                 *blend_mode,
                 &acc.view,
                 &next,
-                &pipelines.mode,
+                &pipelines.filters().mode,
                 resources.uniform_pool_mut(),
                 device,
                 encoder,
@@ -461,7 +465,7 @@ fn fold_layer_filter_chain(
                 *direction,
                 &acc.view,
                 &next,
-                &pipelines.gamma,
+                &pipelines.filters().gamma,
                 resources.uniform_pool_mut(),
                 device,
                 encoder,

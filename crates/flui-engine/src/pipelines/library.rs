@@ -7,7 +7,7 @@
 use std::cell::Cell;
 
 use crate::{
-    pipelines::{PipelineDevice, set::PipelineSet},
+    pipelines::{PipelineDevice, precompile::RegisteredPrograms, set::PipelineSet},
     resources::mipmap::GpuMipmapGenerator,
 };
 
@@ -118,7 +118,8 @@ impl PipelineLibrary {
             self.current = index;
             return;
         }
-        let set = PipelineSet::on_frame(device, self.sets[0].1.driver_cache.as_ref(), format);
+        let mut set = PipelineSet::on_frame(device, self.sets[0].1.driver_cache.as_ref(), format);
+        set.adopt_programs(&self.sets[0].1.programs);
         self.sets.push((format, set));
         self.current = self.sets.len() - 1;
     }
@@ -152,6 +153,35 @@ impl PipelineLibrary {
     #[cfg(test)]
     pub(crate) fn sets_built(&self) -> usize {
         self.sets.len()
+    }
+
+    /// Gives every set `programs` as the programs the context registered
+    /// (ADR-0456 §1), building nothing.
+    pub(crate) fn adopt_programs(&mut self, programs: &RegisteredPrograms) {
+        for (_, set) in &mut self.sets {
+            set.adopt_programs(programs);
+        }
+    }
+
+    /// Builds in every set the pipelines of the registered programs it does
+    /// not keep, ahead of the frames: a registration's work, not a frame's.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
+    /// when `naga` rejects a program.
+    pub(crate) fn build_programs(&mut self, device: &wgpu::Device) -> crate::error::Result<()> {
+        for (_, set) in &mut self.sets {
+            let counted = set.mid_frame_builds.get();
+            let built = set.build_programs(device);
+            set.mid_frame_builds.set(counted);
+            built?;
+        }
+        Ok(())
+    }
+
+    /// Every set this library holds, to build further.
+    pub(crate) fn sets_mut(&mut self) -> impl Iterator<Item = &mut PipelineSet> {
+        self.sets.iter_mut().map(|(_, set)| set)
     }
 
     pub(crate) fn reclaim_fragment_programs(&mut self) {

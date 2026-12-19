@@ -248,6 +248,7 @@ impl GpuReplay {
             return Ok(());
         };
         Self::admit_backdrop(op, &draw, resources)?;
+        pipelines.ensure_filters(device);
 
         let pad = draw
             .read
@@ -330,7 +331,7 @@ impl GpuReplay {
                     terminal: step.terminal,
                 },
                 chain::Gpu {
-                    pipelines,
+                    pipelines: pipelines.filters(),
                     resources,
                     device,
                     queue,

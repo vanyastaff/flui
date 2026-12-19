@@ -1,5 +1,5 @@
 //! The worker that builds a context's pipelines ahead of its frames
-//! (ADR-0420 §2).
+//! (ADR-0420 §2, ADR-0456).
 //!
 //! Driver compilation dominates a cold first frame: the eager set
 //! `PipelineSet::new` builds takes tens of milliseconds to hundreds on a
@@ -9,8 +9,10 @@
 //! device's `Arc`: for each format a slot names, first the set a first frame
 //! draws with, then, for a format that asks for it, every pipeline the set
 //! left to first use ([`PipelineSet::deferred`]), handing a copy of the set
-//! over as it grows. wasm32 has no thread to build on, and there the frame
-//! builds what it draws with.
+//! over as it grows. Each order carries the context's registered programs,
+//! whose pipelines the worker builds into a set before it answers with it.
+//! wasm32 has no thread to build on: there the context builds the same lists
+//! between frames (`GpuContext::step_warmup`).
 //!
 //! Pipelines cross between the two threads by value: orders go down one
 //! channel and what was built comes back on another, so the frame's thread
@@ -34,7 +36,8 @@ use crate::{
     device::domain::DeviceDomain,
     pipelines::{
         PipelineDevice, WarmupScope, deferred::DeferredPipeline, discard_logged,
-        library::PipelineLibrary, set::PipelineSet, store::PipelineStore,
+        library::PipelineLibrary, precompile::RegisteredPrograms, set::PipelineSet,
+        store::PipelineStore,
     },
 };
 
@@ -55,6 +58,9 @@ struct Order {
     format: wgpu::TextureFormat,
     scope: WarmupScope,
     start: WarmupStart,
+    /// The programs the context registered when it ordered, whose pipelines
+    /// the answer carries (ADR-0456 §1).
+    programs: RegisteredPrograms,
     #[cfg(test)]
     panics: bool,
     /// The last sender of the orders, which the worker drops as it starts
@@ -107,6 +113,8 @@ pub(crate) struct PipelineWarmup {
     /// The widest scope each format was ordered with: what the worker holds
     /// or is building, whatever the context has kept of it.
     ordered: Vec<(wgpu::TextureFormat, WarmupScope)>,
+    /// The programs the context registered, which each order carries.
+    programs: RegisteredPrograms,
     /// How many orders the worker was given, and how many it has reported
     /// built.
     #[cfg(test)]
@@ -138,6 +146,7 @@ impl PipelineWarmup {
                 owed: Vec::new(),
                 owes_library: false,
                 ordered: Vec::new(),
+                programs: Arc::from([]),
                 #[cfg(test)]
                 sent: 0,
                 #[cfg(test)]
@@ -147,6 +156,12 @@ impl PipelineWarmup {
                 #[cfg(test)]
                 panic_in_next_order: false,
             })
+    }
+
+    /// The programs the orders from now on carry: their pipelines are in
+    /// every set the worker answers with or hands over (ADR-0456 §1).
+    pub(crate) fn set_programs(&mut self, programs: &RegisteredPrograms) {
+        self.programs = Arc::clone(programs);
     }
 
     /// Makes the worker panic in the next order it is given.
@@ -180,6 +195,7 @@ impl PipelineWarmup {
             format,
             scope,
             start,
+            programs: Arc::clone(&self.programs),
             #[cfg(test)]
             panics: std::mem::take(&mut self.panic_in_next_order),
             #[cfg(test)]
@@ -207,6 +223,11 @@ impl PipelineWarmup {
         true
     }
 
+    /// Whether the worker takes orders: `false` once it has ended.
+    pub(crate) fn serves(&self) -> bool {
+        self.orders.is_some()
+    }
+
     /// Whether `format` is already ordered to `scope` or a wider one.
     pub(crate) fn covers(&self, format: wgpu::TextureFormat, scope: WarmupScope) -> bool {
         self.ordered
@@ -225,7 +246,6 @@ impl PipelineWarmup {
     }
 
     /// Whether a library or a set is ordered and not yet received.
-    #[cfg(test)]
     pub(crate) fn owes_a_first_set(&self) -> bool {
         self.owes_library || !self.owed.is_empty()
     }
@@ -438,6 +458,12 @@ fn work(
                     sets.len() - 1
                 }
             };
+            // The registered programs are part of what the answer carries:
+            // a frame after a device rebuild draws them with what the
+            // worker built.
+            let set = &mut sets[index].1;
+            set.adopt_programs(&order.programs);
+            set.build_deferred(device, DeferredPipeline::Programs);
             let set = &sets[index].1;
             let answer = answers_with_library.map(|with_library| {
                 if with_library {
@@ -485,7 +511,8 @@ fn work(
                 .saturating_add(set.build_deferred(device, which));
         }
         let finished = next.is_none() || held.left.is_empty();
-        if held.unsent > 0 && (finished || held.unsent >= HAND_OVER_EVERY) {
+        let at_once = next.is_some_and(DeferredPipeline::hands_over_at_once);
+        if held.unsent > 0 && (finished || at_once || held.unsent >= HAND_OVER_EVERY) {
             held.unsent = 0;
             let warmed = Warmed::Set(held.format, Box::new(set.clone()));
             if hand_over.send(warmed).is_err() {
@@ -568,8 +595,9 @@ mod tests {
     }
 
     /// How many times the worker hands a set over while it builds every
-    /// deferred pipeline of `set`: after each [`super::HAND_OVER_EVERY`]
-    /// pipelines, and once more for what is left when the list is done.
+    /// deferred pipeline of `set`: after each entry of the head of the list,
+    /// after each [`super::HAND_OVER_EVERY`] pipelines of the rest, and once
+    /// more for what is left when the list is done.
     fn hand_overs_of_a_key_space(set: &PipelineSet, domain: &DeviceDomain) -> usize {
         let mut set = set.clone();
         let deferred = set.deferred(domain.device());
@@ -577,7 +605,9 @@ mod tests {
         let (mut unsent, mut hand_overs) = (0, 0);
         for (index, which) in deferred.into_iter().enumerate() {
             unsent += set.build_deferred(domain.device(), which);
-            if unsent > 0 && (index == last || unsent >= super::HAND_OVER_EVERY) {
+            if unsent > 0
+                && (index == last || which.hands_over_at_once() || unsent >= super::HAND_OVER_EVERY)
+            {
                 unsent = 0;
                 hand_overs += 1;
             }
@@ -751,6 +781,7 @@ mod tests {
                     format,
                     scope,
                     start,
+                    programs: Arc::from([]),
                     panics: false,
                     closes: None,
                 })
@@ -828,6 +859,7 @@ mod tests {
                     format,
                     scope: WarmupScope::EveryKey,
                     start,
+                    programs: Arc::from([]),
                     panics: false,
                     closes: None,
                 })
@@ -860,6 +892,7 @@ mod tests {
                 format: FORMAT,
                 scope: WarmupScope::EveryKey,
                 start: WarmupStart::Library,
+                programs: Arc::from([]),
                 panics: false,
                 // The worker drops the last sender as it starts the set.
                 closes: Some(last),

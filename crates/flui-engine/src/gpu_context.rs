@@ -107,6 +107,10 @@ pub struct GpuContext {
     warmup: Option<crate::pipelines::warmup::PipelineWarmup>,
     #[cfg(not(target_arch = "wasm32"))]
     pipeline_store: Option<PipelineStore>,
+    /// The programs the application registered: kept through a memory trim
+    /// and a device rebuild, and given to every set and every warm-up order
+    /// (ADR-0456 §1).
+    programs: crate::pipelines::precompile::RegisteredPrograms,
     blit: Option<SurfaceBlitter>,
     slots: SlotTable,
     lineages: crate::record::cache::DrawnLineages<SlotId>,
@@ -270,6 +274,7 @@ impl GpuContext {
             warmup: None,
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_store: None,
+            programs: Arc::from([]),
             blit: None,
             slots: SlotTable::default(),
             lineages: crate::record::cache::DrawnLineages::new(),
@@ -1263,6 +1268,12 @@ impl RasterBackend for GpuContext {
         self.draw_clock = DrawClock::PerFrame;
         if drew {
             let _passed = self.with_scene_images(FramePainter::memory_pass);
+        }
+        // The web has no thread to warm pipelines on: each turn that drew
+        // builds a slice of what the sets left to first use (ADR-0456 §4).
+        #[cfg(target_arch = "wasm32")]
+        if drew {
+            let _left = self.step_warmup(warmup::STEP_AFTER_A_FRAME);
         }
     }
 

@@ -122,7 +122,9 @@ pub(crate) struct ClipUniform {
     pub(crate) radii: [f32; 4],
     /// Vertical semi-axes `[tl, tr, br, bl]`, in the same space as `bounds`.
     pub(crate) radii_y: [f32; 4],
-    /// `[kind, _, hard, _]`: 0 = none, 1 = rrect, 2 = rounded superellipse, 3 = elliptical rrect.
+    /// `[kind, folded mode, hard, _]`: 0 = none, 1 = rrect, 2 = rounded
+    /// superellipse, 3 = elliptical rrect; the folded mode is the number a
+    /// folded pipeline reads for the batch's blend mode (ADR-0456 §2).
     pub(crate) kind: [u32; 4],
     /// Device-to-clip-local linear part `[a, b, c, d]`, columns first.
     pub(crate) device_to_local: [f32; 4],
@@ -143,6 +145,17 @@ impl ClipUniform {
             device_to_local: [m[0], m[1], m[2], m[3]],
             local_origin: [m[4], m[5], 0.0, 0.0],
         }
+    }
+
+    /// This clip for a batch drawn with `key`, whose folded pipeline reads
+    /// the mode from it. A key that folds nothing leaves the slot `0`, so an
+    /// unclipped batch of it shares the unclipped bind group.
+    #[must_use]
+    pub(crate) fn for_key(mut self, key: crate::pipelines::variants::PipelineKey) -> Self {
+        if key.is_alpha_blended() {
+            self.kind[1] = crate::pipelines::variants::folded_mode_number(key.blend_mode());
+        }
+        self
     }
 }
 
