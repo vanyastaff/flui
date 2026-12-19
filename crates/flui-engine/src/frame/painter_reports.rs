@@ -80,6 +80,7 @@ struct PainterCounts {
     ktx2_images_refused: u64,
     color_glyphs_unplaced: u64,
     svg_glyphs_drawn_as_fallback: u64,
+    dashed_strokes_drawn_solid: u64,
     scene3d_viewports_clamped: u64,
 }
 
@@ -103,6 +104,9 @@ impl PainterCounts {
             svg_glyphs_drawn_as_fallback: self
                 .svg_glyphs_drawn_as_fallback
                 .saturating_sub(earlier.svg_glyphs_drawn_as_fallback),
+            dashed_strokes_drawn_solid: self
+                .dashed_strokes_drawn_solid
+                .saturating_sub(earlier.dashed_strokes_drawn_solid),
             scene3d_viewports_clamped: self
                 .scene3d_viewports_clamped
                 .saturating_sub(earlier.scene3d_viewports_clamped),
@@ -157,6 +161,10 @@ impl PainterReports {
             .totals
             .svg_glyphs_drawn_as_fallback
             .saturating_add(painter.take_svg_glyphs_drawn_as_fallback());
+        self.totals.dashed_strokes_drawn_solid = self
+            .totals
+            .dashed_strokes_drawn_solid
+            .saturating_add(painter.take_dashed_strokes_drawn_solid());
         self.totals.scene3d_viewports_clamped = self
             .totals
             .scene3d_viewports_clamped
@@ -190,6 +198,7 @@ impl PainterReports {
         recorded.ktx2_images_refused = since.ktx2_images_refused;
         recorded.color_glyphs_unplaced = since.color_glyphs_unplaced;
         recorded.svg_glyphs_drawn_as_fallback = since.svg_glyphs_drawn_as_fallback;
+        recorded.dashed_strokes_drawn_solid = since.dashed_strokes_drawn_solid;
         recorded.scene3d_viewports_clamped = since.scene3d_viewports_clamped;
         recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();

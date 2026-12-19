@@ -233,6 +233,13 @@ pub struct RasterCounters {
     /// keeps its refusal: context-wide work since the previous report,
     /// counted as [`Self::pipeline_builds`] is.
     pub svg_glyphs_drawn_as_fallback: u64,
+    /// Dashed strokes drawn solid: a dash pattern that is not valid (an
+    /// interval negative or not finite, none, or a sum of zero), or one that
+    /// cut more than 4096 dashes or walked more than 16384 intervals, each
+    /// counted when it is tessellated and not on a hit of the path cache.
+    /// Context-wide work since the previous report, counted as
+    /// [`Self::pipeline_builds`] is.
+    pub dashed_strokes_drawn_solid: u64,
     /// 3D viewports recorded at a side above the device's texture limit (at
     /// most 4096), each drawn smaller and magnified: a scene's viewport or a
     /// card's surface. Context-wide work since the previous report, counted
@@ -293,6 +300,9 @@ impl core::ops::AddAssign for RasterCounters {
         self.svg_glyphs_drawn_as_fallback = self
             .svg_glyphs_drawn_as_fallback
             .saturating_add(rhs.svg_glyphs_drawn_as_fallback);
+        self.dashed_strokes_drawn_solid = self
+            .dashed_strokes_drawn_solid
+            .saturating_add(rhs.dashed_strokes_drawn_solid);
         self.scene3d_viewports_clamped = self
             .scene3d_viewports_clamped
             .saturating_add(rhs.scene3d_viewports_clamped);

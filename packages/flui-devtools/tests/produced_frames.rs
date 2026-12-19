@@ -510,6 +510,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.chunks_left_out = 98;
     counters.color_glyphs_unplaced = 99;
     counters.svg_glyphs_drawn_as_fallback = 97;
+    counters.dashed_strokes_drawn_solid = 96;
     counters.scene3d_viewports_clamped = 98;
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
@@ -572,6 +573,11 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     assert_eq!(
         args["svg_glyphs_drawn_as_fallback"].as_u64(),
         Some(97),
+        "{args}"
+    );
+    assert_eq!(
+        args["dashed_strokes_drawn_solid"].as_u64(),
+        Some(96),
         "{args}"
     );
     assert_eq!(

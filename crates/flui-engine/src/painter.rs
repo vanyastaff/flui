@@ -1325,6 +1325,11 @@ impl FramePainter {
         )
     }
 
+    /// The dashed strokes the tessellator drew solid since the last call.
+    pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
+        self.batcher.tessellator.take_dashed_strokes_drawn_solid()
+    }
+
     /// The 3D viewports and card surfaces recorded above the size limit
     /// since the last call (ADR-0473 §4).
     pub(crate) fn take_scene3d_viewports_clamped(&mut self) -> u64 {

@@ -56,7 +56,7 @@
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана на native (ветка `engine/frame-gpu-errors`); половина wasm32 §1 открыта в `docs/gaps.md` | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | сделана (`GpuContext::draw_slot`, `OffscreenSlot::render`; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`) | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
-| T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
+| T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | сделана (ветка `engine/path-geometry`; проверка в разделе задачи) | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
 | T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
 | T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), построен | сделана: `Image::content`, формат пикселей это `Image::pixels` из T10 (`Rgba8` у KTX2); проверка в разделе задачи | нет |
@@ -1504,6 +1504,45 @@
   пунктир сверх предела считается в счётчиках; один путь при масштабах 0,005 и 0,0149 даёт два
   ключа; путь с
   координатой 1e39 отказан с `RecordError::Geometry`; атлас с `Src` и `Modulate` против формулы.
+- **Сделано:**
+  - пунктир режет `record/tessellator/dash.rs` (`DashCut`): штрих кривой это сама кривая,
+    разрезанная `split_range` на концах штриха и обведённая с допуском штриха; длину кривой
+    обход меряет по её сплющиванию с допуском заливки; все штрихи одним вызовом lyon; узор
+    начинается заново на каждом контуре, как в Skia и HTML canvas; нулевой штрих это точка под
+    круглым и квадратным концом (квадрат повёрнут по пути) и ничто под срезанным. Неверный узор,
+    больше 4096 штрихов или 16384 интервалов рисуют сплошную линию, считаются в
+    `RasterCounters::dashed_strokes_drawn_solid` и пишут трассу `debug`. `DashPattern::is_valid`
+    принимает правило SVG: интервалы конечны и не отрицательны, сумма конечна и больше нуля.
+    Тесты: `record::tessellator::tests::a_dash_of_a_curve_lies_on_the_curve`,
+    `a_dash_pattern_with_zero_negative_or_non_finite_entries`, `a_square_dot_is_turned_to_the_path`,
+    `each_contour_starts_the_dash_pattern_again`, `every_dash_of_a_stroke_is_stroked_in_one_call`,
+    `dashed_stroke_caps_emitted_segments_and_falls_back_to_solid_stroke`;
+    `tests::dashed_stroke_readback::a_dashed_curve_lies_within_its_solid_stroke` (поворот и
+    неравномерный масштаб) и `a_dashed_stroke_drawn_solid_is_reported`;
+  - ключ кэша путей держит узор штриха (отпечаток в `GeometryParams`, сам узор сравнивается
+    побитно), ширину, которой lyon обводит (у волосяной линии это пиксель при точном масштабе), и
+    корзину масштаба `round(log2(s) * 16)`; пунктир кэшируется на обоих маршрутах (сплошном и
+    шейдерном). Тесты: `record::path_cache::tests::a_scale_bucket_is_relative_to_the_scale`,
+    `a_stroke_key_holds_its_dash_pattern_and_its_hairline_width`,
+    `record::batches::paths::tests::a_dashed_stroke_is_cached_under_its_pattern`;
+  - `record::batches::paths::tessellate_outline` до lyon отказывает путь с координатой за `f32`
+    (`GeometryError::Unrepresentable`, «path coordinate past f32») и путь с числом команд больше
+    остатка бюджета элементов кадра (`RecordError::Limit`, «tessellated path commands») на всех
+    маршрутах (заливка, штрих, пунктир, шейдер, размытие маски). Тесты:
+    `a_path_coordinate_past_f32_is_refused_with_a_geometry_error` (поворот и неравномерный
+    масштаб), `a_path_past_the_element_budget_is_refused_before_lyon`;
+  - режим атласа сочетает цвет спрайта (назначение) с изображением (источник), как
+    `VertexBlendMode` (ADR-0457 §2), режим краски составляет результат: без цветов и при `Src`
+    это квады изображения, при `Modulate` квады с оттенком цвета, остальные режимы считает шейдер
+    изображения по сетке спрайтов, а `ShaderFillMesh::Textured::blend` и `image_shader.wgsl`
+    (`blend_composite`) принимают любой из 29 режимов. Цвет краски оттеняет квады, как у
+    `draw_image`; на сетке действует только её альфа. Эмиттер частиц передаёт `Modulate`. Тесты:
+    `tests::atlas_blend_readback::an_atlas_blend_mode_combines_each_colour_with_its_sprite` (`Src`,
+    `Modulate`, `Dst`, `SrcAtop`, `Multiply` против формулы под поворотом и неравномерным
+    масштабом), `the_paint_blend_mode_composites_the_atlas`;
+  - комментарии `painter/draw.rs`, `gradients.rs` и `state_stack.rs` уже исправлены в T1;
+    комментарии `paths.rs` о некэшируемом пунктире и `tessellator.rs` о грубом допуске пунктира
+    переписаны вместе с кодом.
 
 ### T28. Частичный кадр по цене повреждения
 

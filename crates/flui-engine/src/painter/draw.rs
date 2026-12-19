@@ -576,12 +576,15 @@ impl super::FramePainter {
         );
     }
 
+    /// Draws the sprites of `image`, each colour combined with its sprite by
+    /// `color_blend` and the result composited by `paint`'s blend mode.
     pub(crate) fn draw_atlas_painted(
         &mut self,
         image: &flui_painting::paint::Image,
         sprites: &[flui_foundation::geometry::Rect<f64>],
         transforms: &[flui_foundation::geometry::Matrix4],
         colors: Option<&[flui_painting::styling::Color]>,
+        color_blend: flui_painting::paint::BlendMode,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
         let super::RecordBorrows {
@@ -598,7 +601,7 @@ impl super::FramePainter {
             sprites,
             transforms,
             colors,
-            paint.map_or(flui_painting::paint::BlendMode::SrcOver, |p| p.blend_mode),
+            color_blend,
             paint,
         );
     }

@@ -524,6 +524,7 @@ mod tests {
             counters.color_glyphs_unplaced = base + 21;
             counters.scene3d_viewports_clamped = base + 22;
             counters.svg_glyphs_drawn_as_fallback = base + 23;
+            counters.dashed_strokes_drawn_solid = base + 24;
             counters
         };
 
@@ -578,6 +579,7 @@ mod tests {
         expected.color_glyphs_unplaced = 121 + 21;
         expected.scene3d_viewports_clamped = 122 + 22;
         expected.svg_glyphs_drawn_as_fallback = 123 + 23;
+        expected.dashed_strokes_drawn_solid = 124 + 24;
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 

@@ -1169,9 +1169,11 @@ pub(crate) enum ShaderFillMesh {
     Textured {
         vertices: Vec<TexturedMeshVertex>,
         indices: Vec<u32>,
-        /// How the vertex colours combine with the sample; `None` for a mesh
-        /// without colours, which draws the sample alone.
-        blend: Option<flui_painting::paint::VertexBlendMode>,
+        /// How the vertex colours (the destination) combine with the sample
+        /// (the source); `None` for a mesh without colours, which draws the
+        /// sample alone. A mesh's `VertexBlendMode` takes its Porter-Duff and
+        /// arithmetic modes, an atlas's colours any mode.
+        blend: Option<flui_painting::paint::BlendMode>,
     },
 }
 

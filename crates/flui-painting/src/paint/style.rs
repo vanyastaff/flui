@@ -61,10 +61,18 @@ impl DashPattern {
         self.intervals.iter().sum()
     }
 
-    /// Returns true if the pattern has valid intervals (non-empty, all positive).
+    /// Whether the intervals dash a stroke: at least one, each finite and not
+    /// negative, and a positive finite sum, as SVG's `stroke-dasharray` and
+    /// Skia's dash effect require. A zero-length dash draws a dot under a
+    /// round or square cap and nothing under a butt one. A stroke whose
+    /// pattern is not valid draws solid, and the engine counts it.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        !self.intervals.is_empty() && self.intervals.iter().all(|&v| v > 0.0)
+        let sum: f64 = self.intervals.iter().sum();
+        !self.intervals.is_empty()
+            && self.intervals.iter().all(|&v| v.is_finite() && v >= 0.0)
+            && sum.is_finite()
+            && sum > 0.0
     }
 }
 

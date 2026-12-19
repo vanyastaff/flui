@@ -379,13 +379,13 @@ impl Canvas {
 
     /// Draws multiple sprites from a texture atlas.
     ///
-    /// `sprites[i]` is drawn under `transforms[i]`; if `colors` is
-    /// `Some`, `colors[i]` tints the i-th sprite. The renderer
-    /// (`flui-engine`) walks these vectors with `zip`, which silently
-    /// truncates if lengths differ. A debug assertion catches the
-    /// shape mismatch up front during tests; the release path falls
-    /// through to `zip`'s truncation (cheaper than runtime checking
-    /// in the hot path).
+    /// `sprites[i]` is drawn under `transforms[i]`. If `colors` is `Some`,
+    /// `blend_mode` combines `colors[i]` with the i-th sprite, the sprite as
+    /// the source and the colour as the destination: `Modulate` tints the
+    /// sprite, `Src` draws it alone, `Dst` draws the colour where the sprite
+    /// lies. The paint's blend mode composites the result. The renderer
+    /// (`flui-engine`) draws nothing of an atlas whose lengths differ; a
+    /// debug assertion catches the mismatch here.
     pub fn draw_atlas(
         &mut self,
         image: Image,
