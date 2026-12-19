@@ -2047,8 +2047,9 @@ jobs:
           packages: clang llvm
           commands: clang clang-cl llvm-ar llvm-lib
 
-      # The C compiler is the NDK's wrapper for the API floor
-      # platform-support.toml states, the level an APK declares as minSdk.
+      # The C and C++ compilers are the NDK's wrappers for the API floor
+      # platform-support.toml states, the level an APK declares as minSdk;
+      # `--all-features` builds the C++ Tracy client (flui-engine's `tracy`).
       # armv7's wrapper names its triple `armv7a-…androideabi`, not the
       # Rust triple.
       - name: Configure bundled Android NDK
@@ -2058,9 +2059,11 @@ jobs:
           [ -n "$api" ] || { echo "::error::no [android] api in platform-support.toml"; exit 1; }
           tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$tools/$NDK_CLANG$api-clang"
+          test -x "$tools/$NDK_CLANG$api-clang++"
           test -x "$tools/llvm-ar"
           triple=${NATIVE_TARGET//-/_}
           echo "CC_$triple=$tools/$NDK_CLANG$api-clang" >> "$GITHUB_ENV"
+          echo "CXX_$triple=$tools/$NDK_CLANG$api-clang++" >> "$GITHUB_ENV"
           echo "AR_$triple=$tools/llvm-ar" >> "$GITHUB_ENV"
         env:
           NDK_CLANG: ${{ matrix.ndk-clang }}
