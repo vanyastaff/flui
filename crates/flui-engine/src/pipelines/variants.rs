@@ -229,12 +229,12 @@ pub(crate) fn folded_blend_state() -> wgpu::BlendState {
 /// `SrcOver` is exactly [`wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING`].
 ///
 /// Advanced (separable/non-separable, dst-reading) modes have no fixed-function
-/// blend state: shape records divert to `DrawItem::AdvancedShape` before a
-/// pipeline key is built (see `DrawBatcher::add_tessellated_with_key`), and
-/// [`PipelineVariants::get_or_create`] debug-asserts that no advanced key reaches the
-/// cache. Their arm below names them and maps a stray one to `SrcOver` in
-/// release rather than panicking, but that path is a routing logic error.
-pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
+/// blend state, and answer `None`: shape records divert to
+/// `DrawItem::AdvancedShape` before a pipeline key is built (see
+/// `DrawBatcher::add_tessellated_with_key`), and a shader fill draws `SrcOver`
+/// into an isolated target, so a caller names the routing that kept the mode
+/// away rather than drawing it as `SrcOver`.
+pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
     use wgpu::{BlendComponent, BlendFactor, BlendOperation, BlendState};
 
     // Helper: build a BlendState whose color and alpha components share the
@@ -252,7 +252,7 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
         },
     };
 
-    match mode {
+    Some(match mode {
         BlendMode::Clear => same(BlendFactor::Zero, BlendFactor::Zero),
         BlendMode::Src => same(BlendFactor::One, BlendFactor::Zero),
         BlendMode::Dst => same(BlendFactor::Zero, BlendFactor::One),
@@ -281,8 +281,6 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
                 operation: BlendOperation::Add,
             },
         },
-        // Advanced modes never reach here (mapped to SrcOver upstream). Fall
-        // back defensively rather than panicking.
         BlendMode::Screen
         | BlendMode::Overlay
         | BlendMode::Darken
@@ -297,8 +295,8 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
         | BlendMode::Hue
         | BlendMode::Saturation
         | BlendMode::Color
-        | BlendMode::Luminosity => BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-    }
+        | BlendMode::Luminosity => return None,
+    })
 }
 
 /// The `k` in a blend mode's destination factor `D = k * srcAlpha`, for the
@@ -398,7 +396,8 @@ pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
 /// only paired with that shader. `PipelineVariants` owns both halves of that
 /// pairing.
 pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
-    let folded = blend_state_for(mode);
+    let folded = blend_state_for(mode)
+        .expect("BUG: a mode with a coverage blend state has a fixed-function one");
     if destination_alpha_scale_for(mode).is_none() {
         return folded;
     }
@@ -508,7 +507,9 @@ pub(crate) fn select_coverage_blend<S>(
         },
         None => CoverageBlendSelection {
             shader: folded,
-            blend_state: blend_state_for(mode),
+            blend_state: blend_state_for(mode).expect(
+                "BUG: an advanced mode diverts to an isolated composite before a pipeline is selected",
+            ),
             constants: &[],
         },
     }
@@ -1068,25 +1069,12 @@ mod blend_logic {
                 CoverageClass::Masking => Some(([BlendFactor::SrcAlpha].as_slice(), Some(1.0))),
                 CoverageClass::Advanced => None,
             };
-            match expected {
-                None => {
-                    assert_eq!(
-                        state,
-                        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-                        "{mode:?} has no fixed-function state and falls back to SrcOver"
-                    );
-                    // The fallback is not the mode: a mode classified
-                    // Advanced by mistake would pass the arm above, so the
-                    // CPU blend must tell them apart.
-                    let (source, destination) = pairs[0];
-                    let fallback = fixed_function(mode, source, destination);
-                    let exact = premultiplied(source.blend(destination, mode), 1.0);
-                    assert!(
-                        !close(fallback, exact, 2.0 / 255.0),
-                        "{mode:?}: SrcOver {fallback:?} should differ from the mode's {exact:?}"
-                    );
+            match (expected, state) {
+                (None, state) => {
+                    assert_eq!(state, None, "{mode:?} has no fixed-function state");
                 }
-                Some((factors, scale)) => {
+                (Some(_), None) => panic!("{mode:?} is {class:?} and has a fixed-function state"),
+                (Some((factors, scale)), Some(state)) => {
                     assert!(
                         factors.contains(&state.color.dst_factor)
                             && factors.contains(&state.alpha.dst_factor),

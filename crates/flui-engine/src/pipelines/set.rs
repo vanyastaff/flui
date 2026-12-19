@@ -734,7 +734,7 @@ impl PipelineSet {
                 pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
                 shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
                 instance_layout: crate::record::effects::LinearGradientInstance::layout(),
-                blend: crate::pipelines::variants::blend_state_for(BlendMode::SrcOver),
+                blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
                 constants: &[],
             },
             translucent_depth_test(),

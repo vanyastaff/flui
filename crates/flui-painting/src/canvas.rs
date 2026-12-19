@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
 use crate::display_list::{
-    DisplayList, DrawOp, Paint, Payload, PayloadId, TransformRefusal, paint_finite,
+    DisplayList, DrawOp, Paint, PaintVerdict, Payload, PayloadId, TransformRefusal,
 };
 use crate::paint::Shader;
 
@@ -150,11 +150,11 @@ impl PaintIndex {
         self.buckets.entry(key).or_default().push(slot);
     }
 }
-/// A paint of the canvas's pool and whether its values are finite.
+/// A paint of the canvas's pool and the list's verdict on it.
 #[derive(Debug, Clone)]
 pub(crate) struct InternedPaint {
     paint: Arc<Paint>,
-    finite: bool,
+    verdict: PaintVerdict,
 }
 
 impl Canvas {
@@ -173,16 +173,17 @@ impl Canvas {
         }
     }
 
-    /// Records `op` under the current transform; an op that is not finite, or
-    /// one under a transform that is not finite or has a perspective row, is
-    /// refused by the list (ADR-0306 §4, ADR-0465 §2).
+    /// Records `op` under the current transform; an op that is not finite or
+    /// whose paint's gradient breaks its stops' rule, or one under a
+    /// transform that is not finite or has a perspective row, is refused by
+    /// the list (ADR-0306 §4, ADR-0465 §2).
     #[inline]
     pub(crate) fn record(&mut self, op: DrawOp) {
         let pool = &self.paint_pool;
         let last_index = self.last_paint_index;
         self.display_list
             .record(&self.transform, self.transform_refusal, op, |paint| {
-                pooled_paint_finite(pool, last_index, paint)
+                pooled_paint_verdict(pool, last_index, paint)
             });
     }
 
@@ -200,7 +201,7 @@ impl Canvas {
             self.transform_refusal,
             payload,
             op,
-            |paint| pooled_paint_finite(pool, last_index, paint),
+            |paint| pooled_paint_verdict(pool, last_index, paint),
         );
     }
 
@@ -231,7 +232,7 @@ impl Canvas {
             let arc = Arc::new(paint.clone());
             self.paint_pool.push(InternedPaint {
                 paint: Arc::clone(&arc),
-                finite: paint_finite(paint),
+                verdict: PaintVerdict::of(paint),
             });
             if let Ok(slot) = u32::try_from(index) {
                 index_table.insert(key, slot);
@@ -251,7 +252,7 @@ impl Canvas {
         let arc = Arc::new(paint.clone());
         self.paint_pool.push(InternedPaint {
             paint: Arc::clone(&arc),
-            finite: paint_finite(paint),
+            verdict: PaintVerdict::of(paint),
         });
         if index >= PAINT_INDEX_THRESHOLD {
             let mut index_table = PaintIndex::with_capacity(PAINT_INDEX_THRESHOLD * 2);
@@ -355,8 +356,9 @@ impl Canvas {
                 transform = refused.transform,
                 geometry = refused.geometry,
                 perspective = refused.perspective,
+                gradients = refused.gradients,
                 dropped_mask_filters = refused.dropped_mask_filters,
-                "Canvas refused ops for non-finite values or a perspective row (which a Transform3d layer draws), or kept draws without their mask filter: an image, an atlas, a vertex mesh, an arc or a double rounded rectangle draws sharp"
+                "Canvas refused ops for non-finite values, a gradient whose stops break their rule or a perspective row (which a Transform3d layer draws), or kept draws without their mask filter: an image, an atlas, a vertex mesh, an arc or a double rounded rectangle draws sharp"
             );
         }
 
@@ -446,21 +448,25 @@ impl AsRef<DisplayList> for Canvas {
     }
 }
 
-/// Whether `paint` is finite: every paint an op holds came from `pool`, so
-/// the verdict taken when it was interned answers in `O(1)` at `last_index`
-/// (or by reverse pointer scan if another entry was reused); a miss is checked
-/// as it stands.
+/// The list's verdict on `paint`: every paint an op holds came from `pool`,
+/// so the verdict taken when it was interned answers in `O(1)` at
+/// `last_index` (or by reverse pointer scan if another entry was reused); a
+/// miss is checked as it stands.
 #[inline]
-fn pooled_paint_finite(pool: &[InternedPaint], last_index: usize, paint: &Arc<Paint>) -> bool {
+fn pooled_paint_verdict(
+    pool: &[InternedPaint],
+    last_index: usize,
+    paint: &Arc<Paint>,
+) -> PaintVerdict {
     if let Some(last) = pool.get(last_index)
         && Arc::ptr_eq(&last.paint, paint)
     {
-        return last.finite;
+        return last.verdict;
     }
     pool.iter()
         .rev()
         .find(|interned| Arc::ptr_eq(&interned.paint, paint))
-        .map_or_else(|| paint_finite(paint), |interned| interned.finite)
+        .map_or_else(|| PaintVerdict::of(paint), |interned| interned.verdict)
 }
 
 #[inline]
@@ -649,7 +655,7 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Canvas, InternedPaint, PAINT_INDEX_THRESHOLD, PaintIndex};
+    use super::{Canvas, InternedPaint, PAINT_INDEX_THRESHOLD, PaintIndex, PaintVerdict};
     use crate::{DrawOp, paint::Paint, styling::Color};
     use flui_foundation::geometry::Rect;
 
@@ -737,12 +743,12 @@ mod tests {
         let p2 = Paint::fill(Color::GREEN);
         let pool = [
             InternedPaint {
+                verdict: PaintVerdict::of(&p0),
                 paint: Arc::new(p0.clone()),
-                finite: true,
             },
             InternedPaint {
+                verdict: PaintVerdict::of(&p1),
                 paint: Arc::new(p1.clone()),
-                finite: true,
             },
         ];
         let mut index = PaintIndex::with_capacity(2);

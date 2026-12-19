@@ -745,7 +745,10 @@ fn cropped_fragment_clip_origin_matches_attachment(
             .with_anti_alias(false)
             .with_blend_mode(BlendMode::Src);
         let bounds = if let Some(shader) = shader {
+            // The paint's alpha scales its shader: an opaque paint draws the
+            // gradient's `color` as the solid family draws it.
             paint = paint.with_shader(shader);
+            paint.color = Color::WHITE;
             Rect::from_xywh(9.0, 7.0, 12.0, 12.0)
         } else {
             Rect::from_xywh(10.0, 8.0, 10.0, 10.0)

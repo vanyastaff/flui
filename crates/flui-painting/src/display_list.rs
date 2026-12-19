@@ -28,8 +28,8 @@ pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
 pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
+pub(crate) use finite::{PaintVerdict, TransformRefusal};
 use finite::{RefusalReason, Replacement, payload_finite};
-pub(crate) use finite::{TransformRefusal, paint_finite};
 pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{
@@ -183,6 +183,7 @@ impl Inspect for DisplayList {
             out.field("refused_transform", &self.refused.transform);
             out.field("refused_geometry", &self.refused.geometry);
             out.field("refused_perspective", &self.refused.perspective);
+            out.field("refused_gradients", &self.refused.gradients);
             out.field("dropped_mask_filters", &self.refused.dropped_mask_filters);
         }
     }
@@ -228,11 +229,14 @@ impl DisplayList {
         self.commands.capacity()
     }
 
-    /// The ops refused at record, by reason: a value that is not finite
-    /// (ADR-0306 §4) or a transform with a perspective row (ADR-0465 §2);
-    /// and the draws kept whole whose paint's mask filter no engine route
-    /// draws: an image, an atlas, a vertex mesh, an arc or a double rounded
-    /// rectangle (ADR-0455 §2).
+    /// The ops refused at record, by reason: a value that is not finite or a
+    /// gradient whose stops break [`Shader::check_stops`] (ADR-0306 §4), or a
+    /// transform with a perspective row (ADR-0465 §2); and the draws kept
+    /// whole whose paint's mask filter no engine route draws: an image, an
+    /// atlas, a vertex mesh, an arc or a double rounded rectangle (ADR-0455
+    /// §2).
+    ///
+    /// [`Shader::check_stops`]: crate::paint::Shader::check_stops
     ///
     /// A refused draw is absent from the list, a refused clip clips
     /// everything until its scope's restore, a refused save-layer opens
@@ -338,18 +342,21 @@ impl DisplayList {
     /// Records `op` under `ctm`: the canvas's one way in.
     ///
     /// An op under a `ctm` the canvas refuses (`transform_refusal`, which it keeps
-    /// equal to [`TransformRefusal::of`] of `ctm`), or holding a non-finite value,
-    /// is refused by its kind and counted in [`Self::refused`] (ADR-0306 §4,
-    /// ADR-0465 §2); `paint_finite` answers for the op's paint. Nothing here
-    /// runs user code.
+    /// equal to [`TransformRefusal::of`] of `ctm`), holding a non-finite value,
+    /// or holding a paint whose gradient breaks [`Shader::check_stops`], is
+    /// refused by its kind and counted in [`Self::refused`] (ADR-0306 §4,
+    /// ADR-0465 §2); `verdict` answers for the op's paint. Nothing here runs
+    /// user code.
+    ///
+    /// [`Shader::check_stops`]: crate::paint::Shader::check_stops
     pub(crate) fn record(
         &mut self,
         ctm: &Matrix4,
         transform_refusal: Option<TransformRefusal>,
         op: DrawOp,
-        paint_finite: impl Fn(&Arc<Paint>) -> bool,
+        verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
     ) {
-        self.record_parts(ctm, transform_refusal, op, None, paint_finite);
+        self.record_parts(ctm, transform_refusal, op, None, verdict);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -362,18 +369,18 @@ impl DisplayList {
         transform_refusal: Option<TransformRefusal>,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
-        paint_finite: impl Fn(&Arc<Paint>) -> bool,
+        verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
     ) {
         let stored = payload.into_stored();
         match self.payloads.last() {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, transform_refusal, op, None, paint_finite);
+                self.record_parts(ctm, transform_refusal, op, None, verdict);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, transform_refusal, op, Some(stored), paint_finite);
+                self.record_parts(ctm, transform_refusal, op, Some(stored), verdict);
             }
         }
     }
@@ -386,16 +393,21 @@ impl DisplayList {
         transform_refusal: Option<TransformRefusal>,
         op: DrawOp,
         payload: Option<StoredPayload>,
-        paint_finite: impl Fn(&Arc<Paint>) -> bool,
+        verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
     ) {
         debug_assert_eq!(transform_refusal, TransformRefusal::of(ctm));
         // The transform is answered before the op's values, so an op under a
         // refused transform counts under the transform's reason whatever it
-        // holds, as `refuse_non_finite_draw` counts it.
+        // holds, as `refuse_non_finite_draw` counts it; a non-finite value is
+        // answered before a gradient's stops.
         let reason = if let Some(refusal) = transform_refusal {
             refusal.reason()
-        } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
+        } else if !op.is_finite(|paint| verdict(paint).finite)
+            || !payload.as_ref().is_none_or(payload_finite)
+        {
             RefusalReason::Geometry
+        } else if !op.every_paint(|paint| verdict(paint).stops_hold) {
+            RefusalReason::Gradient
         } else {
             if op.drops_mask_filter() {
                 self.refused.count_dropped_mask_filter();
@@ -411,7 +423,7 @@ impl DisplayList {
         // payload, so the refused op's is dropped.
         let transform = match reason {
             RefusalReason::Transform | RefusalReason::Perspective => IDENTITY,
-            RefusalReason::Geometry => ctm,
+            RefusalReason::Geometry | RefusalReason::Gradient => ctm,
         };
         match finite::replacement(op, reason) {
             Replacement::Omitted => self.refused.count(reason),

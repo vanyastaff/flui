@@ -204,7 +204,9 @@ impl RenderBox for RenderSkeleton {
             && let Some(shader) =
                 band.gradient(self.phase(), -anchor.offset, anchor.size, self.base)
         {
-            paint = paint.with_shader(shader);
+            // The band's own colours carry the base's alpha; the paint's
+            // alpha would scale them again.
+            paint = Paint::fill(Color::WHITE).with_shader(shader);
         }
         ctx.canvas()
             .draw_rrect(RRect::from_rect_circular(rect, self.radius(size)), &paint);
