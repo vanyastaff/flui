@@ -442,7 +442,7 @@ impl GradientPipelines {
             self.shaders[index].folded_modes = Some(gpu.device().create_shader_module(
                 wgpu::ShaderModuleDescriptor {
                     label: Some(kind.pipeline_label()),
-                    source: wgpu::ShaderSource::Wgsl(kind.shader_sources().folded_modes.into()),
+                    source: wgpu::ShaderSource::Wgsl(kind.shader_sources().folded_modes().into()),
                 },
             ));
         }

@@ -441,11 +441,33 @@ pub(crate) struct CoverageShaderSources {
     pub second_source: &'static str,
     /// Source and coverage on independent unblended attachments.
     pub isolation: &'static str,
-    /// The two blend sources of every mode of [`FOLDED_MODES`], chosen by
-    /// the draw's mode, for [`folded_blend_state`]. Requires
+    /// The `foldedBlendMode` function the folded-modes assembly reads the
+    /// draw's mode with ([`CoverageShaderSources::folded_modes`]).
+    pub folded_mode_reader: &'static str,
+}
+
+impl CoverageShaderSources {
+    /// The assembly of the two blend sources of every mode of
+    /// [`FOLDED_MODES`], chosen by the draw's mode, for
+    /// [`folded_blend_state`]. Requires
     /// [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles
     /// it.
-    pub folded_modes: &'static str,
+    ///
+    /// It is the second-source assembly with its entry point replaced, put
+    /// together when a folded pipeline is first built, so the binary carries
+    /// the text the two share once (ADR-0456 §2).
+    pub(crate) fn folded_modes(&self) -> String {
+        let shared = self
+            .second_source
+            .strip_suffix(crate::shaders::FRAGMENT_SECOND_SOURCE)
+            .expect("BUG: a second-source assembly ends with its entry point");
+        [
+            shared,
+            self.folded_mode_reader,
+            crate::shaders::FRAGMENT_FOLDED_MODES,
+        ]
+        .concat()
+    }
 }
 
 /// The shader assembly a blend mode must be drawn with, and the blend state and
@@ -504,7 +526,7 @@ pub(crate) struct PipelineVariants {
     /// The assembly of [`BlendPipeline::Folded`], compiled with the first
     /// folded pipeline; `None` on a device that does not fold.
     folded_modes_shader: Option<wgpu::ShaderModule>,
-    folded_modes_source: &'static str,
+    shader_sources: CoverageShaderSources,
     // Isolation has no blend state and draws into single-sample scratch.
     isolation: Option<RenderPipeline>,
     isolation_shader: Option<wgpu::ShaderModule>,
@@ -601,7 +623,7 @@ impl PipelineVariants {
         let mut variants = Self {
             cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
             folded_modes_shader: None,
-            folded_modes_source: shader_sources.folded_modes,
+            shader_sources,
             isolation: None,
             isolation_shader,
             isolation_source: shader_sources.isolation,
@@ -703,7 +725,7 @@ impl PipelineVariants {
             isolation_shader,
             folded_modes_shader,
             // What `new` built, the same objects in both.
-            folded_modes_source: _,
+            shader_sources: _,
             isolation_source: _,
             isolation_bind_group_layout: _,
             shader: _,
@@ -739,7 +761,7 @@ impl PipelineVariants {
             self.folded_modes_shader = Some(gpu.device().create_shader_module(
                 wgpu::ShaderModuleDescriptor {
                     label: Some("Shape Shader (folded Porter-Duff modes)"),
-                    source: wgpu::ShaderSource::Wgsl(self.folded_modes_source.into()),
+                    source: wgpu::ShaderSource::Wgsl(self.shader_sources.folded_modes().into()),
                 },
             ));
         }

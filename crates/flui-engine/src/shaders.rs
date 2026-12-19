@@ -72,7 +72,9 @@ macro_rules! coverage_shaders {
 // Coverage-correct assemblies
 //
 // Every shader whose blend mode is chosen per draw comes in four assemblies
-// differing only in the fragment entry point. A device without
+// differing only in the fragment entry point. The folded-modes one is not
+// stored: `CoverageShaderSources::folded_modes` puts it together from the
+// second-source one, so the binary carries their shared text once. A device without
 // `wgpu::Features::DUAL_SOURCE_BLENDING` cannot compile the second-source and
 // folded-modes ones at all: naga rejects `@blend_src` without the matching
 // validator capability. The owning pipeline cache picks between them per
@@ -109,8 +111,9 @@ macro_rules! clip_unclipped_prelude {
     };
 }
 
-/// Assemble the four variants of one coverage-correct shader from the module's
-/// own source.
+/// Assemble the three stored variants of one coverage-correct shader from the
+/// module's own source, and the line the folded-modes variant reads the draw's
+/// mode with.
 ///
 /// A macro rather than four hand-written `concat!` pairs because the order of
 /// the pieces is load-bearing in one non-obvious way — the `enable` directive
@@ -148,16 +151,7 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
             ),
-            folded_modes: concat!(
-                "enable dual_source_blending;\n",
-                clip_prelude!(),
-                wgsl_source!("include/clip_table.wgsl"),
-                wgsl_source!("include/coverage.wgsl"),
-                wgsl_source!("gradients/stops.wgsl"),
-                wgsl_source!($module),
-                "fn foldedBlendMode(input: VertexOutput) -> u32 { return gradientFoldedMode(input.clip_and_flags.y); }\n",
-                wgsl_source!("include/fragment_folded_modes.wgsl"),
-            ),
+            folded_mode_reader: "fn foldedBlendMode(input: VertexOutput) -> u32 { return gradientFoldedMode(input.clip_and_flags.y); }\n",
         }
     };
     ($module:literal, $vertex:literal) => {
@@ -183,14 +177,7 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
             ),
-            folded_modes: concat!(
-                "enable dual_source_blending;\n",
-                clip_prelude!(),
-                wgsl_source!("include/coverage.wgsl"),
-                wgsl_source!($module),
-                "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind.y; }\n",
-                wgsl_source!("include/fragment_folded_modes.wgsl"),
-            ),
+            folded_mode_reader: "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind.y; }\n",
         }
     };
 }
@@ -224,6 +211,14 @@ coverage_shaders! {
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 }
+
+/// The entry point that ends every second-source assembly, which
+/// `CoverageShaderSources::folded_modes` replaces with
+/// [`FRAGMENT_FOLDED_MODES`].
+pub(crate) const FRAGMENT_SECOND_SOURCE: &str = wgsl_source!("include/fragment_second_source.wgsl");
+
+/// The entry point of the folded-modes assemblies (ADR-0456 §2).
+pub(crate) const FRAGMENT_FOLDED_MODES: &str = wgsl_source!("include/fragment_folded_modes.wgsl");
 
 // Instanced rendering
 //
@@ -508,16 +503,19 @@ mod tests {
     use super::{COVERAGE_SHADERS, TEXTS};
 
     /// Every text a pipeline can compile, by the name a failure reports.
-    fn compiled_texts() -> Vec<(String, &'static str)> {
-        let mut texts: Vec<(String, &'static str)> = TEXTS
+    fn compiled_texts() -> Vec<(String, String)> {
+        let mut texts: Vec<(String, String)> = TEXTS
             .iter()
-            .map(|(name, text)| ((*name).to_owned(), *text))
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
             .collect();
         for (name, sources) in COVERAGE_SHADERS {
-            texts.push((format!("{name}.folded"), sources.folded));
-            texts.push((format!("{name}.second_source"), sources.second_source));
-            texts.push((format!("{name}.folded_modes"), sources.folded_modes));
-            texts.push((format!("{name}.isolation"), sources.isolation));
+            texts.push((format!("{name}.folded"), sources.folded.to_owned()));
+            texts.push((
+                format!("{name}.second_source"),
+                sources.second_source.to_owned(),
+            ));
+            texts.push((format!("{name}.folded_modes"), sources.folded_modes()));
+            texts.push((format!("{name}.isolation"), sources.isolation.to_owned()));
         }
         texts
     }
@@ -547,9 +545,9 @@ mod tests {
         use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
 
         for (name, text) in compiled_texts() {
-            let module = match wgpu::naga::front::wgsl::parse_str(text) {
+            let module = match wgpu::naga::front::wgsl::parse_str(&text) {
                 Ok(module) => module,
-                Err(error) => panic!("{name} does not parse:\n{}", error.emit_to_string(text)),
+                Err(error) => panic!("{name} does not parse:\n{}", error.emit_to_string(&text)),
             };
             let capabilities =
                 if name.ends_with(".second_source") || name.ends_with(".folded_modes") {
@@ -561,7 +559,7 @@ mod tests {
             if let Err(error) = validator.validate(&module) {
                 panic!(
                     "{name} fails naga validation:\n{}",
-                    error.emit_to_string(text)
+                    error.emit_to_string(&text)
                 );
             }
         }
@@ -579,7 +577,7 @@ mod tests {
 
         let mut glyph_shaders = Vec::new();
         for (name, text) in compiled_texts() {
-            let module = wgpu::naga::front::wgsl::parse_str(text).expect("every text parses");
+            let module = wgpu::naga::front::wgsl::parse_str(&text).expect("every text parses");
             for (_, constant) in module.constants.iter() {
                 if constant.name.as_deref() != Some("MSDF_PX_RANGE") {
                     continue;
@@ -727,7 +725,7 @@ mod tests {
         }
 
         for (name, text) in compiled_texts() {
-            let module = wgpu::naga::front::wgsl::parse_str(text).expect("valid WGSL");
+            let module = wgpu::naga::front::wgsl::parse_str(&text).expect("valid WGSL");
             for (_, func) in module.functions.iter() {
                 let fn_name = func.name.as_deref().unwrap_or("<unnamed>");
                 check_block(&name, fn_name, &module, func, &func.body, false);

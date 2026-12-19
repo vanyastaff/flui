@@ -188,7 +188,7 @@ mod tests {
         // The folded assemblies switch on the modes the record encodes with
         // `folded_mode_number` (ADR-0456 §2).
         for (shader, sources) in shaders::COVERAGE_SHADERS {
-            assert_numbers_match(shader, sources.folded_modes, false);
+            assert_numbers_match(shader, &sources.folded_modes(), false);
         }
     }
 

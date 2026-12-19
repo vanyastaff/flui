@@ -545,11 +545,15 @@ mod tests {
             wgpu::TextureFormat::Rgba8Unorm,
         );
 
-        // `SrcOver` uses the pre-baked one-sample `texture_premul` and filtered
-        // `SrcOver` entry with zero mid-frame builds.
+        // `SrcOver` uses the pre-baked one-sample `texture_premul` with zero
+        // mid-frame builds; the filtered `SrcOver` composite heads the
+        // warm-up's list instead (ADR-0456 §3), so a frame that reaches it
+        // first builds it once.
         set.ensure_texture_composite(&device, BlendMode::SrcOver, Samples::One);
-        let _ = set.filtered_texture_composite(&device, BlendMode::SrcOver);
         assert_eq!(set.take_pipeline_builds(), 0);
+        let _ = set.filtered_texture_composite(&device, BlendMode::SrcOver);
+        let _ = set.filtered_texture_composite(&device, BlendMode::SrcOver);
+        assert_eq!(set.take_pipeline_builds(), 1);
         assert_eq!(
             set.texture_composite_for(BlendMode::SrcOver, Samples::One),
             &set.runs(Samples::One).texture_premul
@@ -611,6 +615,7 @@ mod tests {
         }
 
         let on_frame = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
-        assert_eq!(on_frame.take_pipeline_builds(), 36);
+        // The first set of a device that isolates and filters (ADR-0456 §3).
+        assert_eq!(on_frame.take_pipeline_builds(), 24);
     }
 }
