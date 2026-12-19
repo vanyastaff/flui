@@ -74,8 +74,11 @@ Chosen option: 2, because the cause is not the executor but a frame that showed 
 such sink (a dead executor, an occluded window, a hidden Wayland surface) is the same condition at
 the runner. Option 1 spins; option 3 fixes one sink and leaves the occluded window spinning.
 
-**0. `Fifo` is the default present mode, and the event loop waits.** `select_present_mode` picks
-`Fifo`; `Mailbox` is not reachable from `flui-app`. Every native owner loop blocks until it is
+**0. `Fifo` is the default present mode, and the event loop waits.** A window's slot configures
+`Fifo` unless the application asks for another swap mode (`AppConfig::swap_mode`, ADR-0462), which
+the slot resolves against the surface (`SwapChoice::resolve`); a present that then does not wait
+for the refresh paces the next frame the window still wants by the fallback deadline below
+(ADR-0462 §2). Every native owner loop blocks until it is
 woken or its wake deadline falls due (ADR-0044 §7), so no loop polls.
 `AppConfig::target_fps` is advisory; nothing paces from it. The
 swapchain's `desired_maximum_frame_latency` is the typed `FrameLatency` setting, `Balanced` (2,

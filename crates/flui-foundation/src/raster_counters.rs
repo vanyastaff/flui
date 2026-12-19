@@ -195,6 +195,11 @@ pub struct RasterCounters {
     /// keeps its refusal: context-wide work since the previous report,
     /// counted as [`Self::pipeline_builds`] is.
     pub svg_glyphs_drawn_as_fallback: u64,
+    /// 3D viewports recorded at a side above the device's texture limit (at
+    /// most 4096), each drawn smaller and magnified: a scene's viewport or a
+    /// card's surface. Context-wide work since the previous report, counted
+    /// as [`Self::pipeline_builds`] is.
+    pub scene3d_viewports_clamped: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
     pub glyph_atlas_occupancy_permille: u16,
@@ -250,6 +255,9 @@ impl core::ops::AddAssign for RasterCounters {
         self.svg_glyphs_drawn_as_fallback = self
             .svg_glyphs_drawn_as_fallback
             .saturating_add(rhs.svg_glyphs_drawn_as_fallback);
+        self.scene3d_viewports_clamped = self
+            .scene3d_viewports_clamped
+            .saturating_add(rhs.scene3d_viewports_clamped);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
             .max(rhs.glyph_atlas_occupancy_permille);
@@ -296,11 +304,14 @@ pub enum MemoryHolderKind {
     SceneMeshes,
     /// The target textures of offscreen slots, the retained class.
     OffscreenTargets,
+    /// The resolved images of still 3D scenes each window keeps between
+    /// frames, the cache class.
+    SceneImages,
 }
 
 impl MemoryHolderKind {
     /// How many holders there are.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
 
     /// Every holder, in the order [`EngineMemory::holder`] stores them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -317,6 +328,7 @@ impl MemoryHolderKind {
         Self::ColorLuts,
         Self::SceneMeshes,
         Self::OffscreenTargets,
+        Self::SceneImages,
     ];
 
     const fn index(self) -> usize {
@@ -334,6 +346,7 @@ impl MemoryHolderKind {
             Self::ColorLuts => 10,
             Self::SceneMeshes => 11,
             Self::OffscreenTargets => 12,
+            Self::SceneImages => 13,
         }
     }
 
@@ -355,6 +368,7 @@ impl MemoryHolderKind {
             Self::ColorLuts => "color_luts",
             Self::SceneMeshes => "scene_meshes",
             Self::OffscreenTargets => "offscreen_targets",
+            Self::SceneImages => "scene_images",
         }
     }
 }

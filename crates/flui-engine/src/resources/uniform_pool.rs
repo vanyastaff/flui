@@ -302,10 +302,7 @@ impl MemoryHolder for UniformPool {
         self.ring_capacity = 0;
         self.cpu_staging.clear();
         self.cpu_staging.shrink_to_fit();
-        Evicted {
-            bytes,
-            invalidates: false,
-        }
+        Evicted { bytes }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {

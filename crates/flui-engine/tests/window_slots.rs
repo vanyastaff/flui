@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    Error, FrameLatency, PendingSurface, RasterExecutor, RasterSender, SurfaceFactory,
+    Error, FrameLatency, PendingSurface, RasterExecutor, RasterSender, SurfaceFactory, SwapMode,
     device::DeviceHealth,
     executor::{
         FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
@@ -240,9 +240,12 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     );
 }
 
-/// The display colour and the latency coalesce in the slot's inbox: the
-/// backend sees each kind's latest value once, before the frame of the same
-/// turn, and a colour change repaints the frame in full.
+/// The display colour, the latency and the swap mode coalesce in the slot's
+/// inbox: the backend sees each kind's latest value once, before the frame of
+/// the same turn, and a colour change repaints the frame in full.
+///
+/// Red-check: drop the swap mode from the executor's turn and the backend is
+/// never asked for `Newest`.
 #[test]
 fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     let mut rig = rig();
@@ -255,8 +258,10 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     for change in [
         SlotChange::DisplayColor(first),
         SlotChange::FrameLatency(FrameLatency::Low),
+        SlotChange::SwapMode(SwapMode::Tearing),
         SlotChange::DisplayColor(latest),
         SlotChange::FrameLatency(FrameLatency::Balanced),
+        SlotChange::SwapMode(SwapMode::Newest),
     ] {
         assert_eq!(
             rig.send(RasterCommand::Configure { slot, change }),
@@ -271,10 +276,70 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
         rig.backend.calls()[before..],
         [
             SlotCall::FrameLatency(slot, FrameLatency::Balanced),
+            SlotCall::SwapMode(slot, SwapMode::Newest),
             SlotCall::DisplayColor(slot, latest),
             SlotCall::Render(slot, DamageRegion::Full(FullReason::SurfaceChanged)),
         ]
     );
+}
+
+/// A settlement carries the backend's grant only for a frame that presented
+/// (ADR-0462 §3): a frame that showed nothing asks the backend for none and
+/// carries none, and a grant read that panics is held as the slot's failure
+/// while the frame still settles presented, with no grant.
+///
+/// Red-check: read the grant for every verdict, and the frame that showed
+/// nothing trips the armed panic; leave the read uncontained, and the turn
+/// unwinds with the frame unsettled.
+#[test]
+fn a_settlement_carries_the_grant_of_a_presented_frame_alone() {
+    use flui_engine::{PresentGrant, PresentedMode, executor::PresentOutcome};
+
+    let grants = |rig: &Rig, slot| {
+        let mut settled = Vec::new();
+        rig.sender.drain_outcomes(slot, &mut settled);
+        settled
+            .into_iter()
+            .map(|settlement| (settlement.status, settlement.grant))
+            .collect::<Vec<(FrameStatus, Option<PresentGrant>)>>()
+    };
+    let mut rig = rig();
+    let (slot, generation) = rig.sized_window();
+    let grant = PresentGrant::new(SwapMode::Tearing, PresentedMode::Mailbox, false);
+    rig.backend.answer_present_grant(Some(grant));
+
+    let _ = rig.frame(slot, generation, 0);
+    let _ = rig.executor.step();
+    assert_eq!(grants(&rig, slot), [(FrameStatus::Presented, Some(grant))]);
+
+    rig.backend.panic_in_next_present_grant();
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
+    let _ = rig.frame(slot, generation, 1);
+    let _ = rig.executor.step();
+    let unshown = grants(&rig, slot);
+    assert_eq!(unshown.len(), 1);
+    assert_ne!(unshown[0].0, FrameStatus::Presented);
+    assert_eq!(
+        unshown[0].1, None,
+        "a frame that showed nothing has no grant"
+    );
+    assert!(
+        rig.sender.take_failure(slot).is_none(),
+        "the grant of a frame that showed nothing is never read"
+    );
+
+    let _ = rig.frame(slot, generation, 2);
+    let _ = rig.executor.step();
+    assert_eq!(
+        grants(&rig, slot),
+        [(FrameStatus::Presented, None)],
+        "a grant read that panicked leaves the presented frame settled"
+    );
+    assert!(matches!(
+        rig.sender.take_failure(slot),
+        Some(SlotFailure::Panicked(_))
+    ));
 }
 
 /// A window slot that dropped a surface lost for good asks its owner for a
@@ -410,6 +475,14 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         self.inner.set_frame_latency(slot, latency);
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_engine::SwapMode) {
+        self.inner.set_swap_mode(slot, mode);
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<flui_engine::PresentGrant> {
+        self.inner.present_grant(slot)
     }
 
     fn apply_textures(

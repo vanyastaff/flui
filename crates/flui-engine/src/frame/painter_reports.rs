@@ -80,6 +80,7 @@ struct PainterCounts {
     ktx2_images_refused: u64,
     color_glyphs_unplaced: u64,
     svg_glyphs_drawn_as_fallback: u64,
+    scene3d_viewports_clamped: u64,
 }
 
 impl PainterCounts {
@@ -102,6 +103,9 @@ impl PainterCounts {
             svg_glyphs_drawn_as_fallback: self
                 .svg_glyphs_drawn_as_fallback
                 .saturating_sub(earlier.svg_glyphs_drawn_as_fallback),
+            scene3d_viewports_clamped: self
+                .scene3d_viewports_clamped
+                .saturating_sub(earlier.scene3d_viewports_clamped),
         }
     }
 }
@@ -153,6 +157,10 @@ impl PainterReports {
             .totals
             .svg_glyphs_drawn_as_fallback
             .saturating_add(painter.take_svg_glyphs_drawn_as_fallback());
+        self.totals.scene3d_viewports_clamped = self
+            .totals
+            .scene3d_viewports_clamped
+            .saturating_add(painter.take_scene3d_viewports_clamped());
     }
 
     /// Adds `builds` pipelines a frame built outside the painter (the
@@ -182,6 +190,7 @@ impl PainterReports {
         recorded.ktx2_images_refused = since.ktx2_images_refused;
         recorded.color_glyphs_unplaced = since.color_glyphs_unplaced;
         recorded.svg_glyphs_drawn_as_fallback = since.svg_glyphs_drawn_as_fallback;
+        recorded.scene3d_viewports_clamped = since.scene3d_viewports_clamped;
         recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;

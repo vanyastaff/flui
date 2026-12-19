@@ -48,7 +48,7 @@
 | T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `filter_chain::lower`, `backdrop::Geometry::plan` по цепочке, `chain::apply`, `pass_target_sizes`, `chain_cost`; проверка в разделе задачи | T29 |
 | T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
 | T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
-| T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
+| T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), выполнен | код сделан на ветке `engine/swap-mode` (`surface::pacing::SwapChoice`, `swap_mode_tests`, `a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing`); прогоны на устройствах открыты (строки `swap-mode-*` в `platform-parity.toml`); перевод хостов на растровый поток не начат | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), принят | сделана (`resources::glyph_coverage::tests`, `painter::tests::glyph_coverage`, `painter::tests::colour_glyph_route`, `tests::colour_glyph_readback`, `text_zoom_readback` с эмодзи; строка паритета `text-weight-against-the-platforms-text`; золотые кадры текста ниже) | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), построен | сделана на ветке `engine/svg-glyphs`: `glyphs::svg` (документ, преобразование, растр), порядок COLR, SVG, страйк, контур, `has_svg`, счётчик `svg_glyphs_drawn_as_fallback`; проверка в разделе задачи | T20, T43 |
@@ -70,10 +70,10 @@
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`; тесты в разделе T40, «Проверка») | T29 |
-| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | в работе: заряд, порядок по такту и страницы атласа построены в T13; остались поколения §3 вместо эпохи | T13 |
+| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | сделана на ветке `engine/texture-cache-generations`: поколения §3 вместо эпохи при вытеснении, привязки изображений по ключу и поколению | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
-| T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), предложен | не начата | T13 |
+| T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), реализован | сделана (`scene3d/kept.rs`, `gpu_context/scene_images.rs`; модуль `gpu_context/scene_image_tests.rs`, `tests/scene3d_composite_readback.rs`, строка `content_hash_follows_equality_and_every_builder`) | T13 |
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
 | T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | сделана (`subpixelShape`, `bandCoverage` в `include/sdf.wgsl`, `band_sides_stay_apart` в `bands.rs`; тесты `tests/thin_shape_coverage.rs`, `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`, модуль `painter/tests/thin_early_z.rs`) | нет |
@@ -100,7 +100,7 @@
 | 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | G: запись принята, код и тесты на ветке `engine/frame-gpu-errors`; wasm32 открыт | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
 | 5 | Бэкенды | 21 | M46 | T32 | D: запись не нужна, код T32 | KEEP | нет |
-| 6 | Поверхности и показ | 22 | M43–M45 | T19 | E: запись предложена | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
+| 6 | Поверхности и показ | 22 | M43–M45 | T19 | G: запись выполнена, код на ветке `engine/swap-mode`; прогоны на устройствах открыты | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
 | 7 | Шейдеры, кэш конвейеров, прогрев | 10, 14 | M48 | T2, T26 | D: новая запись не нужна | IMPROVE (одна нумерация смешивания) | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) |
 | 8 | Граф сцены у движка | 3 | M34 | T34 | E: запись предложена | IMPROVE (швы обхода) | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md) |
 | 9 | Запись и воспроизведение | 4 | нет | T35, T13 | D: новая запись не нужна, инвалидация в ADR-0461 | IMPROVE | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §3 |
@@ -113,12 +113,12 @@
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
-| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T30 и T41 не начаты | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
+| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T41 сделана на ветке `engine/texture-cache-generations`; T30 не начата | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
 | 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); ADR-0476 построена, T22 сделана; остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
 | 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись предложена | REPLACE (путь приложения) | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md) |
-| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | E: запись предложена | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
+| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | G: код и тесты на ветке `engine/kept-scene3d` | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
 
 ### Матрица 2027 года
 
@@ -606,7 +606,7 @@
   - бюджет на кэш и переходный класс: больше из 256 МиБ и `ш × в × b × 12` по показанным окнам,
     или `GpuContext::set_memory_budget` и `HeadlessRenderer::set_memory_budget`; вытеснение
     одним порядком `memory::evict_to` в проходе кадра и на границе куска для кэша путей, с
-    `Evicted { bytes, invalidates }` и пропуском держателя без прогресса;
+    `Evicted { bytes }` и пропуском держателя без прогресса;
   - один проход `FramePainter::memory_pass` из `finish_frame` и из `draw_slot` для кадра без
     покраски; `ReclaimMode`, `end_frame_maintenance`, `settle_recording_cache`,
     `reclaim_transient_pools` ушли; простой освобождает переходный класс, `Moderate` ещё кэш до
@@ -1012,10 +1012,11 @@
 ### T19. Режим показа от приложения и растровый поток хостов
 
 - **Что:** код ADR-0462: `SwapMode` (`Paced`, `Adaptive`, `Newest`, `Tearing`), `PresentGrant` и
-  `PresentedMode` в `flui_foundation::present`; разрешение в слоте по `FramePacing`, предложенным
-  режимам и периоду обновления, со спуском по строке при отказе конфигурации или показа;
-  `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
-  `RasterBackend::set_swap_mode`; выдача в расчёте кадра и `FrameRequest::present_grant`;
+  `PresentedMode` в корне `flui_foundation`; разрешение в слоте по `FramePacing`, предложенным
+  режимам и периоду обновления, со спуском по строке при отказе конфигурации, названном в ошибке
+  режимом; `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
+  `RasterBackend::set_swap_mode`; выдача в расчёте кадра (`FrameOutcome::grant`),
+  `FrameRequest::present_grant` и `WindowHandle::present_grant`;
   пейсер по сроку обновления у хоста для `Mailbox` и `Immediate` на окне с темпом дисплея.
   Отдельно прогон темпа двух окон на Windows и macOS, по которому `desktop_placement` переводит
   хост на растровый поток (цель EC18); прогоны, которых требует `docs/gaps.md` до перевода хоста:
@@ -1044,9 +1045,37 @@
     не задаёт: `SlotConfig` при прикреплении (`raster_host/slot_lifecycle.rs:97`), копия веб-
     раннера (`runner/web.rs:187,258,464,509`) и `set_swap_mode` при смене; пропущенный путь
     молча теряет настройку, и ни один тест на `HeadlessHost` его не видит
-    → `app_swap_mode_reaches_the_slot_through_the_desktop_attach_and_the_web_runner`.
+    → `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`,
+    `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`;
+  - потерянная или устаревшая поверхность под `Immediate` не отказ режима: отказ только в ошибке,
+    назвавшей режим, иначе слот навсегда теряет режим после первой потери поверхности
+    → `a_surface_lost_under_immediate_keeps_immediate_after_recovery`,
+    `only_an_error_naming_the_present_mode_refuses_it`;
+  - срок обновления после показа без ожидания взводится только пока окно хочет кадр и до
+    показа первого кадра окна, иначе неподвижное окно гоняет лишний кадр, а паника в показе
+    оставляет кадр без темпа
+    → `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`.
 - **Проверка:** раздел Confirmation ADR-0462; прогоны выше становятся строками
   `platform-parity.toml`.
+- **Состояние:** код ADR-0462 сделан на ветке `engine/swap-mode`; каждая ловушка держится
+  названным тестом, и каждый тест падает со снятым исправлением (снятия в отчёте ветки):
+  `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`,
+  `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested` и
+  `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`,
+  `a_surface_lost_under_immediate_keeps_immediate_after_recovery` и
+  `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`
+  (`crates/flui-engine/src/gpu_context/swap_mode_tests.rs`),
+  `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`
+  (`crates/flui-app/src/app/runner/raster_host/tests.rs`),
+  `a_desktop_windows_grant_reaches_the_application_through_its_handle` и
+  `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`
+  (`crates/flui-app/src/app/runner/frame_driver/tests.rs`); таблица разрешения
+  `a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`. Период обновления не
+  исключает `Mailbox` и `Immediate`: хост берёт период дисплея или 60 Гц, как запасной путь
+  ADR-0353. Открыто: прогоны на устройствах (строки `swap-mode-tearing-on-windows`,
+  `swap-mode-newest-on-x11`, `swap-mode-tearing-on-macos`, `swap-mode-adaptive-on-android`),
+  смена режима окна после открытия (запись в `docs/gaps.md`), прогон темпа двух окон и перевод
+  `desktop_placement` на растровый поток.
 
 ### T20. Гамма и контраст текста, маршрут цветных глифов
 
@@ -1187,8 +1216,8 @@
 - **Защита глифов:** общий атлас окон освобождает место в порядке `DrawAtlas::addRect` Skia
   (ADR-0480): свободное место страницы, иначе рост страницы, на пределе устройства самые давно
   использованные глифы прежних кадров, иначе глиф теряется на кадр. До предела ничего не
-  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи (любое
-  вытеснение сбрасывает эпоху и с ней все записи). ADR-0480 заменяет правило ADR-0067 и пункт
+  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи
+  (вытеснение глифа снимает записи, которые его называют, по поколению ADR-0461 §3). ADR-0480 заменяет правило ADR-0067 и пункт
   ADR-0305 §1 об атласе глифов и взвешивает отвергнутые: вытеснение до роста, вытеснение
   состарившихся до роста, порог по штампу старейшего показанного кадра, тот же порог с
   вытеснением на пределе, списки последнего кадра каждого слота и вторую страницу каждого вида
@@ -2049,6 +2078,35 @@
 - **Не здесь:** ключ без клона `Image` (пиксели CPU держит ключ) и загрузка больших изображений
   частями через кадры требуют решения о владельце пикселей и о том, что рисует кадр до конца
   загрузки; ни ADR-0461, ни ADR-0457 этого не решают.
+- **Сделано:** `Generation` (`resources/generation.rs`) у записи кэша текстур, страницы атласа
+  изображений и слота атласа глифов; запись кэша записей хранит поколение каждого изображения
+  (`CachedImageDraw::generation`) и глифа (`glyph_placements`), сращивание сверяет их через
+  `TextureCache::retain` и `GlyphAtlas::retain`. `MemoryHolder::follow_invalidation`,
+  `Evicted::invalidates`, `bind_group_epoch` и `take_slots_lost` ушли; эпоха записей растёт
+  только при смене источника шрифтов и панике растра. `ImageBindGroupCache` ключует привязку
+  ключом и поколением, страницу `PageGeneration` (свой тип, не спутать с поколением записи);
+  `FramePainter::follow_eviction` снимает привязки ушедших размещений. Исчерпанный счётчик
+  поколений отказывает `TextureLoadError::GenerationsSpent(IdExhausted)`. Тесты в
+  `tests/texture_generations.rs` идут через `RetainedCapture`:
+  - `an_image_animated_over_a_full_budget_keeps_the_other_recordings`: 60 кадров нового
+    изображения 300×300 при бюджете на полтора изображения, каждый кадр 8 попаданий и 1 запись,
+    число записей кэша неизменно, изображение прошлого кадра вытеснено;
+  - `the_image_not_drawn_longest_is_evicted_first`: из трёх изображений уходит второе, хотя
+    первое загружено раньше;
+  - `an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`: значок 8×8 заряжает
+    страницу 2048² целиком, заряд и общая группа привязки страницы уходят со страницей;
+  - `a_recording_over_an_image_placed_again_records_again_and_draws_it`: значок атласа, чьи
+    тексели занял другой значок, и отдельная текстура, загруженная заново, дают запись заново
+    и красный пиксель;
+  - `a_draw_of_another_placement_takes_no_texture`: `get_at` со старым поколением не отвечает;
+  - `a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`: текст в
+    кэше записей после сброса атласа глифов, с глифами, поставленными заново другим куском до
+    него, и без, записывается заново и рисует как свежий рендерер;
+  - `a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`;
+  - `image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation`,
+    `a_mint_never_hands_out_a_generation_twice`;
+  - `an_evicted_images_bind_group_does_not_keep_its_texture_alive` держит, что вытеснение не
+    двигает эпоху записей.
 
 ### T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа
 
@@ -2100,11 +2158,14 @@
 
 ### T44. 3D в 2D-кадре: удержанная сцена, точное составление
 
+- **Статус:** сделана.
 - **Что:** код ADR-0473: `Scene3d::content_hash`, ключ `SceneImageKey` (содержимое, логический и
   пиксельный размер, формат), поиск в `prepare_scene3d`, приём на втором рендере подряд, кэш
-  образов у слота окна держателем `Holder::SceneImages` в классе кэша книги ADR-0461; осевая
-  сцена в покое на целых пикселях с `FilterMode::Nearest`; поле `SpatialOp::opacity` удалено;
-  оба места зажима считаются в `scene3d_viewports_clamped`.
+  образов у слота окна держателем `MemoryHolderKind::SceneImages` в классе кэша книги ADR-0461;
+  осевая сцена на сетке устройства (в покое или при движении чистым сдвигом) на целых пикселях
+  с `FilterMode::Nearest`, при движущемся масштабе, повороте или сдвиге осей линейно; поле
+  `SpatialOp::opacity` удалено; все три места зажима (вьюпорт сцены, поверхность карточки,
+  живая поверхность материала) считаются в `scene3d_viewports_clamped`.
 - **До кода:** ловушки чтения ADR-0473; каждая держится названным тестом или комментарием:
   - частичный кадр, чьё повреждение не достаёт сцены, её не обходит; образ не освобождается
     в таком кадре → `a_still_scene_runs_no_pass_under_overlapping_damage`;
@@ -2117,9 +2178,34 @@
   - текстура образа принадлежит кэшу, а не пулу: путь ошибки не возвращает её в пул, пока ключ
     на неё указывает → комментарий у выдачи образа в `scene3d/kept.rs`;
   - XOR равных отпечатков даёт ноль: свёрток отпечатков нет, ключ хранит хэш содержимого и
-    сравнение `PartialEq` при попадании → `an_equal_rebuilt_scene_hits`.
+    сравнение `PartialEq` при попадании → `an_equal_rebuilt_scene_hits`;
+  - после кадра с ошибкой GPU или раскруткой пейнтера нет, а образы у слотов остаются: книга,
+    оставленная пейнтером, читает кэши слотов на месте, и `Critical` их освобождает →
+    `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`.
 - **Проверка:** тесты раздела подтверждения ADR-0473; строка `design.md` направления 24 о прямом
   пути переписана на эту запись.
+- **Доказательство:** модуль `gpu_context/scene_image_tests.rs`:
+  `a_still_scene_runs_no_pass_on_a_track_frame`,
+  `a_still_scene_runs_no_pass_under_overlapping_damage`, `an_equal_rebuilt_scene_hits`,
+  `a_changed_camera_renders_again`, `a_new_logical_size_renders_again`,
+  `an_orbiting_scene_is_never_admitted`, `a_failed_frame_keys_nothing`,
+  `an_unwound_frame_keys_nothing`, `an_incomplete_render_is_never_kept`,
+  `a_scene_with_a_display_list_surface_is_never_kept`, `two_windows_keep_their_own_images`,
+  `the_ledger_counts_the_kept_images_under_their_holder`,
+  `a_budget_eviction_renders_the_scene_again`,
+  `eviction_takes_the_image_used_longest_ago_across_slots`,
+  `an_idle_image_ages_out_and_one_in_use_stays`,
+  `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`,
+  `a_detached_slots_images_retire_through_the_ledger`, `a_new_device_drops_the_kept_images`,
+  `a_clamped_scene_is_counted_each_frame_and_warned_once`; модуль `scene3d/kept/tests.rs`:
+  `a_key_collision_misses`, `a_scene_drawn_twice_in_a_frame_renders_once`; считывание
+  `tests/scene3d_composite_readback.rs`: `an_axis_aligned_scene_composites_pixel_exact_at_rest`,
+  `a_scene_under_a_device_scale_composites_pixel_exact_at_rest`,
+  `a_sliding_scene_composites_pixel_exact`, `a_scene_under_a_moving_scale_composites_linear`,
+  `a_scene_past_the_size_limit_composites_linear`, `a_kept_image_composites_what_its_render_drew`;
+  строка `content_hash_follows_equality_and_every_builder` в
+  `flui-painting/tests/scene3d_contract.rs`. Каждый тест падает, когда его строка возвращена к
+  прежней. Комментарий у выдачи образа: `SceneImageCache::look_up` и `ResolvedImage::give_back`.
 
 ### T45. Одно покрытие полупрозрачного штриха
 

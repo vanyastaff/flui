@@ -44,12 +44,14 @@
 //! 4. else nowhere: the glyph is dropped for this frame.
 //!
 //! Eviction happens only at the limit, so windows that share a page below it
-//! never evict each other's glyphs, and the recordings they keep survive the
-//! other windows' frames: an eviction is reported by
-//! [`GlyphAtlas::take_slots_lost`], and the painter then retires every kept
-//! recording. Step 3 can evict every slot it may and still find no rectangle
-//! for the glyph, when the freed rectangles are scattered: the glyph is
-//! dropped and the evictions stand. The current frame's slots are never
+//! never evict each other's glyphs. Each placement carries a [`Generation`]
+//! (ADR-0461 §3), and a kept recording holds the generation of every glyph it
+//! placed: its splice finds a glyph evicted or placed again since by
+//! [`GlyphAtlas::retain`], and records again, while the recordings that name
+//! none of the evicted glyphs splice on. Step 3 can evict every slot it may
+//! and still find no rectangle for the glyph, when the freed rectangles are
+//! scattered: the glyph is dropped and the evictions stand. A page that grows
+//! keeps every slot's texels and generation. The current frame's slots are never
 //! evicted: one painter records one frame at a time, and an instance it
 //! recorded names its slot's texels until the frame submits. An earlier
 //! frame's slot may be: the upload into its texels is written at the next
@@ -68,6 +70,7 @@
 
 use std::sync::Arc;
 
+use super::generation::{Generation, GenerationMint};
 use super::glyph_coverage::CoverageTable;
 use etagere::{AllocId, BucketedAtlasAllocator, size2};
 use flui_foundation::MemoryHolderKind;
@@ -151,6 +154,9 @@ impl GlyphSlot {
 struct AtlasNode<K> {
     key: K,
     slot: GlyphSlot,
+    /// This placement of the glyph: a key evicted and placed again, or
+    /// placed again after a reset, answers a new one (ADR-0461 §3).
+    generation: Generation,
     /// `None` for an empty glyph, which occupies no atlas space.
     alloc: Option<AllocId>,
     last_used: u64,
@@ -627,10 +633,10 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     dropped: DroppedBytes,
     /// Whether a glyph was dropped this frame because a page could not grow.
     reported_full: bool,
-    /// Whether a slot was freed (evicted, or the atlas reset) since
-    /// [`Self::take_slots_lost`] last read it: a key placed again after that
-    /// may sit at other texels than an instance recorded before it holds.
-    slots_lost: bool,
+    /// The generations of the glyphs the atlas places. Not reset with the
+    /// atlas, so a key placed after a reset never answers the generation it
+    /// had before.
+    generations: GenerationMint,
     /// The keys [`Self::slot`] placed since [`Self::log_slots`] began a log,
     /// and whether one could not be placed.
     slot_log: SlotLog<R::Key>,
@@ -722,7 +728,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             initial_bytes,
             dropped: DroppedBytes::default(),
             reported_full: false,
-            slots_lost: false,
+            generations: GenerationMint::default(),
             slot_log: SlotLog::default(),
             #[cfg(test)]
             held_full: false,
@@ -798,7 +804,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     fn insert_node(
         &mut self,
         key: R::Key,
-        slot: GlyphSlot,
+        (slot, generation): (GlyphSlot, Generation),
         alloc: Option<AllocId>,
         color_page: bool,
     ) {
@@ -806,6 +812,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         let node = AtlasNode {
             key,
             slot,
+            generation,
             alloc,
             last_used: self.frame,
             prev: None,
@@ -834,13 +841,15 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         slot
     }
 
-    /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`.
+    /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`,
+    /// under a new generation. An atlas whose generations are spent places nothing.
     fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
         #[cfg(test)]
         {
             self.churn.misses += 1;
         }
 
+        let generation = self.generations.next().ok()?;
         let image = self.rasterizer.rasterize(key)?;
         let kind = GlyphSlotKind::from_content(image.content());
         let color_page = kind.uses_color_page();
@@ -853,7 +862,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                 pad: 0,
                 kind,
             };
-            self.insert_node(key, slot, None, color_page);
+            self.insert_node(key, (slot, generation), None, color_page);
             return Some(slot);
         }
 
@@ -875,7 +884,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot.pad,
             image.data(),
         );
-        self.insert_node(key, slot, Some(allocation.id), color_page);
+        self.insert_node(key, (slot, generation), Some(allocation.id), color_page);
         Some(slot)
     }
 
@@ -942,10 +951,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             {
                 self.last_eviction_probes = probes;
             }
-            let _ = probes;
-            if evicted > 0 {
-                self.slots_lost = true;
-            }
+            // An evicted key placed again takes a new generation, which tells
+            // the recordings that hold its old one.
+            let _ = (probes, evicted);
             #[cfg(test)]
             {
                 self.churn.evictions += evicted as u64;
@@ -998,8 +1006,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     }
 
     /// Give back every glyph and both pages' textures: the pages start again at
-    /// their first size and each glyph is rasterized and placed anew when a run
-    /// next asks for it. The rasterizer, with the faces registered on it, stays.
+    /// their first size and each glyph is rasterized and placed anew, under a
+    /// new generation, when a run next asks for it. The rasterizer, with the
+    /// faces registered on it, stays.
     ///
     /// Call between frames, after the last submit: no recorded run still names a
     /// slot, and dropping a texture only schedules the GPU free once the
@@ -1022,7 +1031,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             &self.coverage_view,
         );
         self.reported_full = false;
-        self.slots_lost = true;
     }
 
     /// Counts `glyphs` colour glyphs drawn at rest whose device-size image
@@ -1042,11 +1050,6 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn set_coverage_table(&self, table: &CoverageTable) {
         table.write(&self.queue, &self.coverage_table);
-    }
-
-    /// Whether a slot was freed since the last call, which clears it.
-    pub(crate) fn take_slots_lost(&mut self) -> bool {
-        std::mem::take(&mut self.slots_lost)
     }
 
     /// Starts a log of the keys [`Self::slot`] places, dropping any earlier
@@ -1071,27 +1074,53 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         page_permille(&self.mask).max(page_permille(&self.color))
     }
 
-    /// The distinct keys placed since [`Self::log_slots`], ending the log;
-    /// `None` when a glyph asked for in that time missed because its page was
-    /// full, so
-    /// what was drawn without it is not to be kept.
-    pub(crate) fn take_slot_log(&mut self) -> Option<Vec<R::Key>> {
+    /// The distinct keys placed since [`Self::log_slots`], each with the
+    /// generation of its placement, ending the log; `None` when a glyph asked
+    /// for in that time missed because its page was full, so what was drawn
+    /// without it is not to be kept. The current frame's slots are never
+    /// evicted, so every logged key is still placed.
+    pub(crate) fn take_slot_log(&mut self) -> Option<Vec<(R::Key, Generation)>> {
         let log = &mut self.slot_log;
         let active = std::mem::take(&mut log.active);
-        (active && !log.dropped).then(|| log.keys.drain().collect::<Vec<R::Key>>())
+        if !active || log.dropped {
+            return None;
+        }
+        let arena = &self.arena;
+        log.keys
+            .drain()
+            .map(|key| {
+                let &idx = arena.entries.get(&key)?;
+                let node = arena.nodes[idx as usize].as_ref()?;
+                Some((key, node.generation))
+            })
+            .collect::<Option<Vec<(R::Key, Generation)>>>()
     }
 
-    /// Marks every key of `keys` used this frame, as drawing them does, so no
-    /// later allocation this frame evicts them. `false` when one of them is no
-    /// longer placed: nothing recorded against it can be drawn.
-    pub(crate) fn retain(&mut self, keys: &[R::Key]) -> bool {
-        keys.iter().all(|key| {
+    /// Marks every glyph of `placements` used this frame, as drawing them
+    /// does, so no later allocation this frame evicts them. `false` when one
+    /// of them is no longer placed at its generation: evicted, or placed
+    /// again since at other texels, so nothing recorded against it can be
+    /// drawn (ADR-0461 §3).
+    pub(crate) fn retain(&mut self, placements: &[(R::Key, Generation)]) -> bool {
+        placements.iter().all(|(key, generation)| {
             let Some(&idx) = self.arena.entries.get(key) else {
                 return false;
             };
-            let _ = self.touch_node(idx);
-            true
+            let placed = self.arena.nodes[idx as usize]
+                .as_ref()
+                .is_some_and(|node| node.generation == *generation);
+            if placed {
+                let _ = self.touch_node(idx);
+            }
+            placed
         })
+    }
+
+    /// The generation `key` is placed at, without marking it used.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn generation_of(&self, key: R::Key) -> Option<Generation> {
+        let &idx = self.arena.entries.get(&key)?;
+        Some(self.arena.nodes[idx as usize].as_ref()?.generation)
     }
 
     /// How many glyphs the atlas holds, both pages, empty glyphs included.
@@ -1198,7 +1227,6 @@ impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
         self.reset();
         Evicted {
             bytes: held.saturating_sub(self.page_bytes()),
-            invalidates: true,
         }
     }
 }
@@ -1353,20 +1381,29 @@ mod rasterizer_tests {
             },
         );
 
+        let logged_keys = |atlas: &mut GlyphAtlas<Sized>| {
+            atlas.take_slot_log().map(|log| {
+                let mut keys: Vec<u32> = log.into_iter().map(|(key, _)| key).collect();
+                keys.sort_unstable();
+                keys
+            })
+        };
         atlas.log_slots();
         atlas.slot(2).expect("a one-texel glyph is placed");
         atlas.slot(2).expect("a one-texel glyph is placed");
         atlas.slot(3).expect("a one-texel glyph is placed");
-        let mut keys = atlas.take_slot_log().expect("every glyph was placed");
-        keys.sort_unstable();
-        assert_eq!(keys, [2, 3], "each placed glyph once");
+        assert_eq!(
+            logged_keys(&mut atlas),
+            Some(vec![2, 3]),
+            "each placed glyph once"
+        );
 
         for (row, key) in [("wider than the device", 0), ("no bitmap", 1)] {
             atlas.log_slots();
             atlas.slot(2).expect("a one-texel glyph is placed");
             assert!(atlas.slot(key).is_none(), "{row}: precondition: not placed");
             assert_eq!(
-                atlas.take_slot_log(),
+                logged_keys(&mut atlas),
                 Some(vec![2]),
                 "{row}: a miss that repeats every frame keeps the log"
             );
@@ -1620,11 +1657,7 @@ mod rasterizer_tests {
                 );
                 assert_eq!(atlas.page_bytes(), grown, "{row}");
             } else {
-                assert_eq!(
-                    (evicted.bytes, evicted.invalidates),
-                    (grown - first, true),
-                    "{row}: the growth goes whole"
-                );
+                assert_eq!(evicted.bytes, grown - first, "{row}: the growth goes whole");
                 let _ = ledger.measure(&mut [&mut atlas]);
                 ledger.sweep(done, done);
                 let memory = ledger.measure(&mut [&mut atlas]);
@@ -1635,6 +1668,51 @@ mod rasterizer_tests {
                 );
             }
         }
+    }
+
+    /// A glyph keeps its generation while its page grows, and takes a new one
+    /// when it is placed again after the atlas let it go: a recording that
+    /// holds the old one no longer retains it.
+    ///
+    /// Red-check: let `retain` ignore the generation, and the glyph placed
+    /// again is retained under the generation of its first placement.
+    #[test]
+    fn a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it() {
+        /// Every key is a 700-texel square, so a few grow the first page.
+        struct Tiles;
+        impl GlyphRasterizer for Tiles {
+            type Key = usize;
+
+            fn rasterize(&mut self, _key: usize) -> Option<GlyphImage> {
+                GlyphImage::try_new(0, 0, 700, 700, GlyphContent::Mask, vec![255; 700 * 700]).ok()
+            }
+        }
+
+        let mut atlas = atlas(Tiles);
+        let first = atlas.page_bytes();
+        assert!(atlas.slot(0).is_some(), "the glyph is placed");
+        let placed = atlas.generation_of(0).expect("the glyph is placed");
+        let mut key = 1;
+        while atlas.page_bytes() == first {
+            assert!(atlas.slot(key).is_some(), "tile {key} is placed");
+            key += 1;
+        }
+        assert_eq!(
+            atlas.generation_of(0),
+            Some(placed),
+            "a grown page keeps the glyph's placement"
+        );
+        assert!(atlas.retain(&[(0, placed)]), "and a recording retains it");
+
+        atlas.reset();
+        assert!(atlas.slot(0).is_some(), "the glyph is placed again");
+        let again = atlas.generation_of(0).expect("the glyph is placed");
+        assert_ne!(again, placed, "a new placement, a new generation");
+        assert!(
+            !atlas.retain(&[(0, placed)]),
+            "the first placement's generation is not retained"
+        );
+        assert!(atlas.retain(&[(0, again)]));
     }
 
     #[test]
@@ -1672,14 +1750,13 @@ mod rasterizer_tests {
             Arc::new(queue),
             CountedTile { calls: [0; 16] },
         );
-        let _ = atlas.take_slots_lost();
-
         // Place one glyph per frame until the 512x512 page overflows and triggers
         // its first generational LRU eviction.
         let mut overflow_key = None;
         for key in 0..16 {
+            let evictions = atlas.churn().evictions;
             assert!(atlas.slot(key).is_some(), "slot {key} placed");
-            if atlas.take_slots_lost() {
+            if atlas.churn().evictions > evictions {
                 overflow_key = Some(key);
                 break;
             }
@@ -1785,11 +1862,11 @@ mod rasterizer_tests {
             .map(|(key, _)| *key)
             .expect("the page holds glyphs");
             let before = atlas.slot(held).expect("the held glyph is placed");
-            let _ = atlas.take_slots_lost();
+            let evictions = atlas.churn().evictions;
 
             let tall = atlas.slot(0);
             assert!(
-                atlas.take_slots_lost(),
+                atlas.churn().evictions > evictions,
                 "{row}: the older glyphs were evicted"
             );
             assert_eq!(
@@ -1876,7 +1953,8 @@ mod rasterizer_tests {
         }
         // Frame 4: touch glyph 0 via `slot` and glyph 1 via `retain`, leaving glyph 2 as the oldest!
         assert!(atlas.slot(0).is_some());
-        assert!(atlas.retain(&[1]));
+        let placed = atlas.generation_of(1).expect("glyph 1 is placed");
+        assert!(atlas.retain(&[(1, placed)]));
         atlas.next_draw();
 
         // Frame 5: placing glyph 4 overflows 512x512 and must evict glyph 2 first, keeping 0, 1, 3.

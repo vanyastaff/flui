@@ -141,6 +141,18 @@ impl RasterSlot {
         SlotFrame::new(self.host.clone(), self.address, self.size)
     }
 
+    /// Whether the window's frames are paced by the refresh deadline: its
+    /// surface is paced by the display and its last frame presented in a mode
+    /// whose present does not wait (ADR-0462 §2).
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self) -> bool {
+        self.host.paces_by_refresh(self.address)
+    }
+
     /// Report the first panic of the window's frames since the last report
     /// to `ui_runtime`, which hands it to the application's frame-failure
     /// handler, then resume a panic of the work that met the host busy (a

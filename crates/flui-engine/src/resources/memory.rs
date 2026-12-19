@@ -128,20 +128,17 @@ impl DrawTick {
     }
 }
 
-/// What one eviction step released: the bytes, and whether a recording
-/// that drew an evicted entry must be recorded again.
+/// What one eviction step released. A kept recording over an evicted image
+/// or glyph is not dropped with it: the entry's generation tells its next
+/// splice (ADR-0461 §3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Evicted {
     pub(crate) bytes: u64,
-    pub(crate) invalidates: bool,
 }
 
 impl std::ops::AddAssign for Evicted {
     fn add_assign(&mut self, rhs: Self) {
         self.bytes = self.bytes.saturating_add(rhs.bytes);
-        if rhs.invalidates {
-            self.invalidates = true;
-        }
     }
 }
 
@@ -161,6 +158,12 @@ impl DroppedBytes {
     /// Takes the bytes of `class` noted so far.
     pub(crate) fn take(&mut self, class: MemoryClass) -> u64 {
         std::mem::take(&mut self.0[class.index()])
+    }
+
+    /// The bytes noted so far, of every class.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn total(&self) -> u64 {
+        self.0.iter().sum()
     }
 }
 
@@ -182,16 +185,7 @@ impl HolderReport<'_> {
     /// `holder` dropped `dropped` since its last report: each class is
     /// retired until the last submission the ledger saw completes.
     pub(crate) fn dropped(&mut self, holder: MemoryHolderKind, dropped: &mut DroppedBytes) {
-        // Every submission the ledger saw has completed: nothing reads them.
-        let idle = self.ledger.last_submitted <= self.ledger.last_completed;
-        for class in MemoryClass::ALL {
-            let bytes = std::mem::take(&mut dropped.0[class.index()]);
-            if bytes > 0 && !idle {
-                let charge = self.ledger.charge(holder, class, bytes);
-                let after = self.ledger.last_submitted;
-                self.ledger.retire(charge, after);
-            }
-        }
+        self.ledger.retire_dropped(holder, dropped);
     }
 }
 
@@ -244,10 +238,6 @@ pub(crate) trait MemoryHolder {
         let _ = class;
         None
     }
-
-    /// Another holder evicted texels a kept entry of this one may sample:
-    /// those entries go too, in the same step of the order.
-    fn follow_invalidation(&mut self) {}
 }
 
 /// The engine's book of memory: the charges no holder counts itself, the
@@ -352,6 +342,21 @@ impl MemoryLedger {
             return;
         }
         self.retiring.push((after, charge));
+    }
+
+    /// Retires `dropped`, the GPU objects `holder` let go of, until the last
+    /// submission the ledger saw completes; when every submission it saw has
+    /// completed, nothing reads them and nothing is charged.
+    pub(crate) fn retire_dropped(&mut self, holder: MemoryHolderKind, dropped: &mut DroppedBytes) {
+        let idle = self.last_submitted <= self.last_completed;
+        for class in MemoryClass::ALL {
+            let bytes = std::mem::take(&mut dropped.0[class.index()]);
+            if bytes > 0 && !idle {
+                let charge = self.charge(holder, class, bytes);
+                let after = self.last_submitted;
+                self.retire(charge, after);
+            }
+        }
     }
 
     /// Releases every retired charge whose submission is at or before
@@ -593,10 +598,10 @@ fn subtract_from(
 /// Evicts across `holders` in the ledger's one order until the bytes still
 /// held, the retiring ones aside, are at most `target`: transient before
 /// cache, and within a class the entry the oldest draw used first, never
-/// one the current draw used. An eviction that changes texels a kept entry
-/// may sample drops those entries in the same step, so the order counts
-/// them gone before it evicts more. Stops when no holder has an entry left
-/// to evict.
+/// one the current draw used. An eviction of texels a kept recording
+/// samples leaves the recording: its next splice finds the entry's
+/// generation changed and records again (ADR-0461 §3). Stops when no holder
+/// has an entry left to evict.
 pub(crate) fn evict_to(
     ledger: &mut MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
@@ -634,11 +639,6 @@ pub(crate) fn evict_to(
             if step.bytes == 0 {
                 stalled |= 1 << index;
             }
-            if step.invalidates {
-                for holder in holders.iter_mut() {
-                    holder.follow_invalidation();
-                }
-            }
             evicted += step;
         }
     }
@@ -649,18 +649,12 @@ pub(crate) fn evict_to(
 pub(crate) fn evict_aged(ledger: &MemoryLedger, holders: &mut [&mut dyn MemoryHolder]) -> Evicted {
     let mut evicted = Evicted::default();
     let now = ledger.tick();
-    for index in 0..holders.len() {
+    for holder in holders.iter_mut() {
         for class in [MemoryClass::Transient, MemoryClass::Cache] {
-            let Some(age) = holders[index].max_age(class) else {
+            let Some(age) = holder.max_age(class) else {
                 continue;
             };
-            let step = holders[index].evict_oldest(class, now.before(age), u64::MAX);
-            if step.invalidates {
-                for holder in holders.iter_mut() {
-                    holder.follow_invalidation();
-                }
-            }
-            evicted += step;
+            evicted += holder.evict_oldest(class, now.before(age), u64::MAX);
         }
     }
     evicted
@@ -676,14 +670,8 @@ pub(crate) fn evict_class(
 ) -> Evicted {
     let mut evicted = Evicted::default();
     let after = ledger.tick().next();
-    for index in 0..holders.len() {
-        let step = holders[index].evict_oldest(class, after, u64::MAX);
-        if step.invalidates {
-            for holder in holders.iter_mut() {
-                holder.follow_invalidation();
-            }
-        }
-        evicted += step;
+    for holder in holders.iter_mut() {
+        evicted += holder.evict_oldest(class, after, u64::MAX);
     }
     evicted
 }
@@ -734,8 +722,6 @@ mod tests {
         gpu: bool,
         entries: Vec<(DrawTick, u64)>,
         dropped: DroppedBytes,
-        invalidates: bool,
-        invalidated: bool,
     }
 
     impl Holder {
@@ -746,8 +732,6 @@ mod tests {
                 gpu: false,
                 entries: Vec::new(),
                 dropped: DroppedBytes::default(),
-                invalidates: false,
-                invalidated: false,
             }
         }
     }
@@ -780,22 +764,11 @@ mod tests {
             while evicted.bytes < need && self.entries.first().is_some_and(|(t, _)| *t < before) {
                 let (_, bytes) = self.entries.remove(0);
                 evicted.bytes += bytes;
-                evicted.invalidates = self.invalidates;
                 if self.gpu {
                     self.dropped.add(self.class, bytes);
                 }
             }
             evicted
-        }
-
-        fn follow_invalidation(&mut self) {
-            // A holder whose eviction invalidates is what the others
-            // sample, not one of them.
-            if self.invalidates {
-                return;
-            }
-            self.invalidated = true;
-            self.entries.clear();
         }
     }
 
@@ -946,35 +919,6 @@ mod tests {
         assert_eq!(ledger.measure(&mut [&mut pool]).transient, 200);
         ledger.sweep(SubmissionSerial::new(7), SubmissionSerial::new(7));
         assert_eq!(ledger.measure(&mut [&mut pool]).transient, 100);
-    }
-
-    /// An eviction that invalidates kept entries drops them in the same step,
-    /// so the order stops as soon as the bytes fit and evicts no more images
-    /// than the budget needs.
-    ///
-    /// Red-check: follow the invalidation only after the order, and it
-    /// evicts all three images.
-    #[test]
-    fn an_invalidating_eviction_drops_its_dependents_before_the_order_goes_on() {
-        let mut ledger = MemoryLedger::new(Some(300));
-        let mut images = Holder::new(MemoryClass::Cache, MemoryHolderKind::Images);
-        images.invalidates = true;
-        images
-            .entries
-            .extend([(DrawTick(0), 10), (DrawTick(1), 10), (DrawTick(2), 10)]);
-        let mut recordings = Holder::new(MemoryClass::Cache, MemoryHolderKind::Recordings);
-        recordings.entries.push((DrawTick(4), 300));
-        for _ in 0..5 {
-            ledger.advance_tick();
-        }
-        let evicted = evict_to(&mut ledger, &mut [&mut images, &mut recordings], 300);
-        assert!(evicted.invalidates);
-        assert!(recordings.invalidated && recordings.entries.is_empty());
-        assert_eq!(
-            images.entries.len(),
-            2,
-            "one image went, and the recordings with it"
-        );
     }
 
     /// A painter dropped after a panic takes its holders along: what they

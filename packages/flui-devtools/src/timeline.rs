@@ -808,6 +808,7 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["chunks_left_out"] = json!(raster.chunks_left_out);
         args["color_glyphs_unplaced"] = json!(raster.color_glyphs_unplaced);
         args["svg_glyphs_drawn_as_fallback"] = json!(raster.svg_glyphs_drawn_as_fallback);
+        args["scene3d_viewports_clamped"] = json!(raster.scene3d_viewports_clamped);
         args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
         args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
         args["inbox_wait_us"] = json!(raster.inbox_wait_us);

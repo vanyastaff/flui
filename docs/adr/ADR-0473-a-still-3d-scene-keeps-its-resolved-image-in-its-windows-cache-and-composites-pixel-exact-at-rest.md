@@ -1,6 +1,6 @@
 # ADR-0473: A still 3D scene keeps its resolved image in its window's cache, and composites pixel-exact at rest
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Implemented (2026-12-18)
 - **Date:** 2026-12-17
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (a scene is prepared on an encode worker, or in place by the walk),
@@ -26,7 +26,7 @@ At `origin/main`:
 | A scene's material may draw a 2D display list, which may hold an external texture (`Scene3d::has_texture`) | `crates/flui-painting/src/scene3d/scene.rs:625-637` |
 | An axis-aligned scene composites with a linear filter at its float origin | `scene3d.rs:244-266` |
 | `SpatialOp::opacity` is always `1.0` | `scene3d/record.rs:199` |
-| A side above `min(max_texture_dimension_2d, 4096)` is clamped, in two places, and the image is drawn magnified | `scene3d/record.rs:55-68,214` |
+| A side above `min(max_texture_dimension_2d, 4096)` is clamped, in three places (a scene's viewport, a card's surface, a material's live picture surface), and the image is drawn magnified | `scene3d/record.rs:55-68,109-110,214` |
 
 So an unchanged scene runs all its passes again on every full frame, which any animated track
 elsewhere in the window causes, and on every partial frame whose damage reaches it: a hover or a
@@ -70,7 +70,7 @@ in `engine/src/flutter/flow/raster_cache.h:141` on `master`).
 
 Only a `Scene3d` takes part when every material draws an `Image` or a solid colour, and the
 device draws 3D. A scene with a 2D display-list surface, a layer surface or an external texture
-renders every frame, as today, and so does a card scene.
+renders every frame, and so does a card scene.
 
 ```rust
 // crates/flui-engine/src/scene3d/kept.rs
@@ -92,7 +92,7 @@ scene with `PartialEq`, so a hash collision renders again.
 
 - **The lookup is in `prepare_scene3d`,** which both paths call. A hit skips the shadow, PBR and
   WBOIT passes and returns the kept image to composite.
-- **Admission on the second render.** A miss renders as today. Its key is remembered for the
+- **Admission on the second render.** A miss renders the scene. Its key is remembered for the
   slot, and the image is admitted only when that key was also rendered in the slot's previous
   frame that walked the scene. A still scene renders twice, then hits; a scene whose camera moves
   every frame is never admitted.
@@ -104,16 +104,23 @@ scene with `PartialEq`, so a hash collision renders again.
   variant, `SceneImages`.
   They age by `DrawTick` like other cache entries (120 ticks), a hit marks the tick, and the
   budget evicts the oldest first. A scene that a partial frame does not walk keeps its image.
+  Each draw or memory pass of the painter lends it every slot's cache, and takes them back on
+  every exit. While no painter exists, after a frame that faulted or unwound, the ledger that
+  painter left reads the caches in place: the engine's memory still counts them, and a
+  `Critical` notice or an out-of-memory fault still releases them.
 - **Dropped on loss.** A device loss drops them all; a format change leaves them to miss and age
   out.
 
 ### §3. Pixel-exact at rest
 
-When the scene's transform is at rest on the device grid (ADR-0425's `Direct` grid) and
-axis-aligned, its quad is snapped as ADR-0425 snaps content edges: both edges are rounded to whole
-device pixels. The scene renders at the snapped size and composites with `FilterMode::Nearest`.
-Under motion it keeps the linear, mapped composite, so a sliding scene does not step by whole
-pixels.
+When the scene's transform keeps ADR-0425's `Direct` grid, at rest or moving by a pure
+translation, its quad is snapped as ADR-0425 snaps content edges: both edges are rounded to whole
+device pixels. The scene renders at the snapped size and composites with `FilterMode::Nearest`. A
+moving pure translation moves the snapped quad by the whole device pixels of ADR-0425's carry, so
+a sliding scene stays sharp and steps by whole pixels, as the 2D content beside it does. A moving
+scale, rotation or shear takes the grid off, and the scene composites through the linear, mapped
+path. A quad wider or taller than the size limit (§4) is not snapped: its image, drawn at the
+limit, is magnified linearly.
 
 ### §4. Opacity and the size limit
 
@@ -121,9 +128,10 @@ pixels.
   layer, as it does for every other draw.
 - **The size limit** stays `min(max_texture_dimension_2d, 4096)` a side. A 4096² scene at MSAA 4
   in `Rgba16Float` already needs 512 MiB for its multisampled colour. Tiling, which ADR-0457 uses
-  for oversized images, would need a frustum per tile and a shadow map each. Each clamp, at both
-  sites, counts under `scene3d_viewports_clamped` in the frame report, and the first clamp warns
-  once per slot.
+  for oversized images, would need a frustum per tile and a shadow map each. Each clamp, at each
+  of its three sites (a scene's viewport, a card's surface, a material's live picture surface),
+  counts under `scene3d_viewports_clamped` in the frame report, and the first clamp warns once
+  per slot.
 
 ### Targets
 
@@ -132,7 +140,9 @@ pixels.
 | 3D passes in a full frame forced by a track elsewhere, over a still admitted scene | 0 | `a_still_scene_runs_no_pass_on_a_track_frame` |
 | 3D passes in a partial frame whose damage overlaps a still admitted scene | 0 | `a_still_scene_runs_no_pass_under_overlapping_damage` |
 | Images kept for a scene whose camera changes every frame | 0 | `an_orbiting_scene_is_never_admitted` |
-| An axis-aligned scene at rest at a fractional origin and size against its own render | equal texel for texel | `an_axis_aligned_scene_composites_pixel_exact_at_rest` |
+| An axis-aligned scene at rest at a fractional origin and size against its own render | equal texel for texel | `an_axis_aligned_scene_composites_pixel_exact_at_rest`, `a_scene_under_a_device_scale_composites_pixel_exact_at_rest` |
+| A scene sliding by a pure translation against its own render | equal texel for texel | `a_sliding_scene_composites_pixel_exact` |
+| A kept image's composite against the frame that rendered it | equal texel for texel | `a_kept_image_composites_what_its_render_drew` |
 
 ### Consequences
 
@@ -151,11 +161,22 @@ pixels.
 - `a_changed_camera_renders_again` and `a_new_logical_size_renders_again`: the same pixel size at a
   different logical size misses.
 - `an_orbiting_scene_is_never_admitted`.
-- `a_failed_frame_keys_nothing`, and a scene that skipped a material is not admitted.
+- `a_failed_frame_keys_nothing` and `an_unwound_frame_keys_nothing`; `an_incomplete_render_is_never_kept`,
+  a row for each check of a complete render.
+- `a_key_collision_misses` and `a_scene_drawn_twice_in_a_frame_renders_once`.
 - `a_scene_with_a_display_list_surface_is_never_kept`.
 - `two_windows_keep_their_own_images`.
-- `a_budget_eviction_renders_the_scene_again`.
-- `an_axis_aligned_scene_composites_pixel_exact_at_rest`, and `a_moving_scene_composites_linear`.
+- `the_ledger_counts_the_kept_images_under_their_holder`,
+  `a_budget_eviction_renders_the_scene_again`,
+  `eviction_takes_the_image_used_longest_ago_across_slots` and
+  `an_idle_image_ages_out_and_one_in_use_stays`.
+- `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`.
+- `a_detached_slots_images_retire_through_the_ledger` and `a_new_device_drops_the_kept_images`.
+- `an_axis_aligned_scene_composites_pixel_exact_at_rest`,
+  `a_scene_under_a_device_scale_composites_pixel_exact_at_rest`,
+  `a_sliding_scene_composites_pixel_exact`, `a_scene_under_a_moving_scale_composites_linear` and
+  `a_scene_past_the_size_limit_composites_linear`.
+- `a_kept_image_composites_what_its_render_drew`.
 - `a_clamped_scene_is_counted_each_frame_and_warned_once`.
 
 ## Pros and cons of the options

@@ -22,19 +22,19 @@ use crate::{
     },
     record::command_ir::DrawItem,
     replay::{GpuReplay, ReplayContext},
-    resources::{GpuResources, texture_pool::PooledTexture},
+    resources::GpuResources,
 };
 
-use super::SpatialPayload;
+use super::{ResolvedImage, SpatialPayload};
 
 /// The scenes of one submit whose recordings went to the encode worker,
 /// and where their buffers go in the frame.
 #[derive(Default)]
 pub(crate) struct ScenesAhead {
     tickets: SmallVec<[Ticket; CAPACITY]>,
-    /// Each prepared scene's index in the walk's items and the texture it
+    /// Each prepared scene's index in the walk's items and the image it
     /// resolves into, in item order.
-    prepared: SmallVec<[(usize, PooledTexture); CAPACITY]>,
+    prepared: SmallVec<[(usize, ResolvedImage); CAPACITY]>,
     /// The position after the buffer that holds the scenes' live surfaces.
     position: Option<usize>,
 }
@@ -42,7 +42,7 @@ pub(crate) struct ScenesAhead {
 impl ScenesAhead {
     /// The texture the scene at `index` of the walk's items was prepared
     /// into, if it was prepared ahead.
-    pub(crate) fn take_prepared(&mut self, index: usize) -> Option<PooledTexture> {
+    pub(crate) fn take_prepared(&mut self, index: usize) -> Option<ResolvedImage> {
         let position = self.prepared.iter().position(|(at, _)| *at == index)?;
         Some(self.prepared.remove(position).1)
     }
@@ -120,7 +120,7 @@ pub(crate) fn join_scenes_ahead(
     // A scene the walk never reached (it failed first) gives its texture
     // back: the frame that prepared it is discarded with its encoder.
     for (_, resolved) in ahead.prepared {
-        resources.layer_texture_pool_mut().release(resolved);
+        resolved.give_back(resources.layer_texture_pool_mut());
     }
     let Some(mut position) = ahead.position else {
         return;

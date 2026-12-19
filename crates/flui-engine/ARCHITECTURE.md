@@ -79,13 +79,13 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Concern | Files | What lives there |
 |---|---|---|
 | Entry points | `gpu_context.rs`, `gpu_context/`, `device/adapter.rs`, `device/probe.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1) and its `SlotTable`; `SurfaceFactory`, the owner thread's `!Send` maker of `PendingSurface`s; `WindowSlot`, a window's surface, configuration and frame protocol; `OffscreenSlot`, a read-back texture and its frame protocol; the acquire and present path behind the `SurfaceAcquireBackend` seam; adapter and device negotiation (`GpuCapabilities`); `HeadlessRenderer`, a context with offscreen slots that rasterises a scene to bytes |
-| Window ownership | `surface/target.rs`, `surface/lease.rs`, `surface/pacing.rs` | The owned `'static` handle source a surface is created over; the lease that drops the surface before its target; the present mode a pacing picks |
+| Window ownership | `surface/target.rs`, `surface/lease.rs`, `surface/pacing.rs` | The owned `'static` handle source a surface is created over; the lease that drops the surface before its target; the present mode a swap mode and a pacing pick |
 | Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§8): slot ids, closed commands, per-slot inboxes and settlements, the inline step and the raster thread (`ExecutorHandle`), `RasterBackend`, `PresentOutcome`, `RasterCounters`, the device request a worker answers |
 | Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/routing.rs`, `layers/offscreen.rs`, `layers/compositor.rs`, `layers/image_filter.rs` | Iterative traversal; per-variant lowering of `Layer`; `DrawCommand` routing to the painter; offscreen layers and their composite |
 | Recording | `painter.rs`, `painter/`, `record/` | `FramePainter`, `DrawBatcher` (`record/batches/`), the Command IR (`record/command_ir.rs`), the state stack and `Ctm`, clip chains, the recording cache, the path cache and tessellator |
 | Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/`, `shaders.rs`, `shaders/` | Command IR to wgpu encoding; the root and attachment pixel spaces; pipeline variants, the one creation seam, the warm-up worker and the stored pipeline cache (ADR-0420); WGSL |
 | Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/path_shadow.rs`, `record/plane_map.rs`, `painter/projective.rs`, `painter/backdrop.rs` | Blur, morphology, resample (`filters/resample/homography.rs` for a projective map, ADR-0437), colour matrices and LUTs, fragment programs, destination-reading blends, path shadows (ADR-0428) |
-| Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438) |
+| Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438); a still scene's resolved image kept in its window slot's cache, lent to the shared painter per draw (`scene3d/kept.rs`, `gpu_context/scene_images.rs`, ADR-0473) |
 | Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
 | GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
 | GPU frame time and work | `device/timer.rs`, `device/pass_profiler.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `FrameGpuTimer` (ADR-0388); `GpuPassProfiler`; `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
@@ -351,8 +351,8 @@ The executor keeps one `DeviceRebuilds` (`Healthy`, `Rebuilding`, `GivenUp`) and
 given up after `REBUILD_ATTEMPTS_AT_CAP` failures at the cap
 ([ADR-0267](../../docs/adr/ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)).
 While the device is lost every frame settles `FrameStatus::DeviceLost`. A rebuild uploads each
-slot's external textures again on the new device (`SlotRecord::leave_device` keeps the images),
-replaces the pipeline store with a cold cache and restarts the painter's reports.
+slot's external textures again on the new device (`SlotRecord::leave_device` keeps their images
+and drops the slot's kept 3D scene images, `a_new_device_drops_the_kept_images`), replaces the pipeline store with a cold cache and restarts the painter's reports.
 
 ### Memory ledger
 
@@ -363,7 +363,13 @@ Each holder the painter owns (the layer texture, buffer and uniform pools, the i
 glyph atlas, the recording and path caches, the colour LUTs, the 3D caches, the early-Z
 attachments) keeps a running count of its bytes by class, changed where it makes or drops an
 entry, and reports it when the ledger measures; what it drops retires until the last submission
-completes. A window's retained target and spare and the offscreen slots' targets are `Charge`
+completes. One holder the painter does not own: each window slot keeps its still 3D scenes'
+images (`SceneImageCache`, ADR-0473), and the GPU context lends every slot's cache to the
+painter's `SceneImageHolder` for each draw and memory pass and takes them back on every exit
+(`gpu_context/scene_images.rs`). With no painter, after a frame that faulted or unwound, the
+ledger the torn painter left reads the slots' caches in place (`UnlentCaches`), so
+`GpuContext::memory` counts them and a `Critical` give-back releases them
+(`a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`). A window's retained target and spare and the offscreen slots' targets are `Charge`
 tokens, handed back through the ledger, retired until the submission that may read their object
 completes, never released on drop. The classes are pinned (lent to the open frame), cache,
 transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
@@ -374,8 +380,9 @@ transient; a draw that cannot fit without its own entries runs over and reports
 
 - **One clock.** `DrawTick` advances once per executor turn that draws
   (`RasterBackend::begin_turn`), per frame otherwise; entries record the tick of their last use,
-  and ages are in ticks: 120 for idle layer textures, the uniform ring and cached paths, 60 for the
-  3D scenes' attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
+  and ages are in ticks: 120 for idle layer textures, the uniform ring, cached paths and kept 3D
+  scene images (`an_idle_image_ages_out_and_one_in_use_stays`), 60 for the 3D scenes'
+  attachments (`the_slots_one_turn_draws_share_one_draw_tick`). In a turn the memory
   pass runs once, at `RasterBackend::end_turn`, after every window drew
   (`a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`);
   a window frame that ends with no damage still closes its frame's memory
@@ -384,10 +391,12 @@ transient; a draw that cannot fit without its own entries runs over and reports
   what the current tick used, across every holder; it runs in `FramePainter::memory_pass` and at
   each chunk boundary (`FramePainter::hold_budget`,
   `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`).
-- **What follows an eviction.** An eviction of texels a recording may sample advances the
-  recording cache's epoch before the order goes on, and the replay's image bind groups follow the
-  texture cache's bind-group epoch in the same pass
-  (`an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
+- **What follows an eviction.** An eviction tells no other holder: a kept recording over an
+  evicted image or glyph misses at its next splice by the generation it holds (ADR-0461 §3), and
+  the others stay (`an_image_animated_over_a_full_budget_keeps_the_other_recordings`). The
+  replay's image bind groups whose placement went are dropped in the same pass
+  (`FramePainter::follow_eviction`,
+  `an_evicted_images_bind_group_does_not_keep_its_texture_alive`).
 - **A torn painter.** A painter a panic or a refused frame lets go hands on
   `MemoryLedger::survivor`, which the context sweeps until the next painter takes it
   (`a_failed_or_unwound_frame_leaves_only_what_is_still_held`).
@@ -409,8 +418,8 @@ of the ledger with a target:
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
   pipelines and the image textures, so the next frame refills the pools and records nothing again
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
-  not a `Moderate` reclaim, which may evict images and so advance the recording epoch, making a
-  caret blink after an idle stretch record and upload the whole scene.
+  not a `Moderate` reclaim, which may evict images and so make the recordings over them record
+  again, making a caret blink after an idle stretch record and upload what the scene draws.
 - **A draw is one that reached the painter** (`Drawn::painted`): shown, panicked, or refused with
   its surface kept. A frame of a hidden slot or one the surface turned away is none
   (`a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter`).
@@ -510,12 +519,14 @@ chunk replays it instead of recording again.
   the recording's `GridExtent`, and charges the frame's `RecordingBudget`. One recording serves a
   chunk scrolled under a fixed clip (`scroll_one_row_under_fixed_clip`) and one drawn under two
   clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
-- **Invalidation.** Whatever moves texels a recording names (a glyph slot evicted, an atlas
-  reset, a font-source switch, an image evicted, a reclaim) advances the epoch, which drops every
-  entry, as a raster panic does (ADR-0304 §10). ADR-0461 §3's per-entry generations, which keep
-  the recordings an eviction does not touch, are not built yet. The target format is not an input: no recording
-  names a pipeline. A hit marks its glyphs used (`GlyphAtlas::retain`); a glyph gone since is a
-  miss. An admitted capture that is refused starts its key over.
+- **Invalidation.** A recording holds the generation of each glyph and image it placed
+  (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
+  `TextureCache::retain`); one evicted, or placed again since by an atlas reset, a repack or the
+  atlas's own LRU, is a miss, and the recording is made again
+  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`). The epoch advances only
+  for a font-source switch, whose new atlas packs from its first texel, and for a raster panic
+  (ADR-0304 §10); either drops every entry. The target format is not an input: no recording
+  names a pipeline. An admitted capture that is refused starts its key over.
 - **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
   entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,
@@ -1208,10 +1219,22 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   and `SurfaceLease` drops the surface before the target (`surface_factory_rejects_borrowed_window`,
   `drop_order_is_surface_before_target`). The factory refuses a target on another display before
   wgpu sees it. A slot attaches unconfigured and its first size configures it.
-- **Pacing picks the present mode** (`surface::pacing::present_mode`,
+- **The swap mode and the pacing pick the present mode** (`surface::pacing::SwapChoice`,
+  [ADR-0462](../../docs/adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md),
   [ADR-0356](../../docs/adr/ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)):
-  `Fifo` where the display paces, `Mailbox` or else `Immediate` where the compositor does, read
-  once from `SurfaceTarget::frame_pacing`.
+  where the display paces, the first mode of the application's `SwapMode` row the surface offers
+  (`Paced` `[Fifo]`, `Adaptive` `[FifoRelaxed, Fifo]`, `Newest` `[Mailbox, Fifo]`, `Tearing`
+  `[Immediate, Mailbox, Fifo]`); where the compositor does, `[Mailbox, Immediate, Fifo]` whatever
+  was asked. Who paces is read once from `SurfaceTarget::frame_pacing`. The slot owns the
+  choice: a configure in a mode other than `Fifo` runs inside a validation error scope, and an
+  error that names the present mode (wgpu's `UnsupportedPresentMode`) drops that mode for the
+  slot's life, so every configuration after (a resize, a latency change, a restore, a rebuilt
+  device) resolves without it; that refusal is no frame fault. Any other configure error (a lost,
+  outdated or invalid surface) keeps the mode and configures once more outside the scope, so it
+  takes the path a `Fifo` configure's does, and a present is never scoped. The slot commits a
+  configuration and its choice only once the surface took them, so an unwinding configure leaves
+  the slot naming what the surface holds. Each presented frame's `FrameOutcome::grant` names the
+  grant.
 - **Acquisition escalates.** `Outdated`, `Lost` and `Validation` reconfigure and ask once more,
   and the second answer is the frame's. `surface::present::acquire_surface_texture_with` decides
   what that answer is: a texture with what its surface is owed once it is presented

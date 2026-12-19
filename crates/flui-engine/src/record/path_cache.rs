@@ -585,11 +585,8 @@ impl<S: BuildHasher> MemoryHolder for PathCache<S> {
         }
         let need = usize::try_from(need).unwrap_or(usize::MAX);
         let freed = self.evict_before(before.count(), need);
-        // The batcher copies an entry's geometry into its own buffers, so
-        // an eviction leaves no recording pointing at it.
         Evicted {
             bytes: freed as u64,
-            invalidates: false,
         }
     }
 

@@ -52,7 +52,8 @@ fn counters(base: u64) -> RasterCounters {
     counters.chunks_left_out = base + 21;
     counters.first_left_out = Some(left_out(base));
     counters.color_glyphs_unplaced = base + 22;
-    counters.svg_glyphs_drawn_as_fallback = base + 23;
+    counters.scene3d_viewports_clamped = base + 23;
+    counters.svg_glyphs_drawn_as_fallback = base + 24;
     counters
 }
 
@@ -97,7 +98,8 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     // The first region left out: the earlier side's, not the later one's.
     expected.first_left_out = Some(left_out(100));
     expected.color_glyphs_unplaced = 122 + 22;
-    expected.svg_glyphs_drawn_as_fallback = 123 + 23;
+    expected.scene3d_viewports_clamped = 123 + 23;
+    expected.svg_glyphs_drawn_as_fallback = 124 + 24;
     assert_eq!(sum, expected);
 
     // A side with none takes the other's first.

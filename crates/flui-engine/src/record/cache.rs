@@ -18,11 +18,17 @@
 //! then sits under the entry's scissor and clip alone.
 //!
 //! What the IR bakes from outside the chunk is in its key: the device
-//! transform (`RasterKey`), the size of the target (`AmbientKey`) and the painter's resources (`ResourceEpoch`): a
-//! glyph texel or an image's atlas rectangle is valid only while no slot the
-//! recording names was freed since. The scissor and clip are not, so one
-//! recording serves a chunk scrolled under a fixed clip and a chunk drawn
-//! under two clips.
+//! transform (`RasterKey`), the size of the target (`AmbientKey`) and the
+//! painter's resources as a whole (`ResourceEpoch`), which a new glyph atlas
+//! or a raster panic replaces. A glyph texel or an image's atlas rectangle is
+//! valid only while its slot holds the placement the recording drew: the
+//! recording keeps the [`Generation`] of each glyph and image it names, and
+//! its splice checks each against the atlas and the texture cache (ADR-0461
+//! §3), so an eviction leaves every recording that does not name what went.
+//! The scissor and clip are not in the key, so one recording serves a chunk
+//! scrolled under a fixed clip and a chunk drawn under two clips.
+//!
+//! [`Generation`]: crate::resources::generation::Generation
 
 pub(crate) mod admission;
 mod capture;
@@ -662,12 +668,6 @@ impl MemoryHolder for RecordingCache {
         report.held(MemoryHolderKind::Recordings, MemoryClass::Cache, bytes);
     }
 
-    /// An evicted image or glyph slot may sit under a kept recording's
-    /// texels: every recording goes, and later ones key a new epoch.
-    fn follow_invalidation(&mut self) {
-        self.advance_epoch();
-    }
-
     /// Ages the candidates the last draw did not draw, and starts `now`.
     fn begin_draw(&mut self, now: DrawTick) {
         if now.count() != self.frame {
@@ -700,11 +700,8 @@ impl MemoryHolder for RecordingCache {
             self.evict(oldest);
         }
         self.release_if_empty();
-        // A recording names no GPU object: dropping one leaves every other
-        // recording valid.
         Evicted {
             bytes: u64::try_from(held - self.bytes).unwrap_or(u64::MAX),
-            invalidates: false,
         }
     }
 }
@@ -820,7 +817,7 @@ mod tests {
             runs: Vec::new(),
             clip: ResolvedClip::NONE,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
-            glyph_keys: Vec::new(),
+            glyph_placements: Vec::new(),
             glyph_extent: None,
             bytes: bytes
                 .checked_sub(super::ENTRY_OVERHEAD)

@@ -663,7 +663,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let extra = state.hold_failure(failure);
             let frame = state.frame.take().map(|(frame, _queued_at)| frame);
             if let Some(frame) = frame.as_ref() {
-                state.settle(frame, FrameStatus::Failed, None, None);
+                state.settle(frame, FrameStatus::Failed, None, None, None);
             }
             drop(state);
             (frame, extra)
@@ -1121,7 +1121,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // deadline, then returned) no further backend call of this service
         // runs: the owner gave its windows up (ADR-0305 §9).
         let died = || shared.health() == ExecutorHealth::Died;
-        let (size, generation, restoring, visibility, color, latency, frame, queued_at) = {
+        let (
+            size,
+            generation,
+            restoring,
+            visibility,
+            color,
+            (latency, swap_mode),
+            frame,
+            queued_at,
+        ) = {
             let mut state = slot.inbox.lock();
             // While a newer `Lifecycle::Restore` is queued (not yet drained by
             // this turn), leave pending resize and frames for that surface in
@@ -1140,7 +1149,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 restoring,
                 state.visibility.take(),
                 state.color.take(),
-                state.latency.take(),
+                (state.latency.take(), state.swap_mode.take()),
                 frame,
                 queued_at,
             )
@@ -1169,6 +1178,17 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let mut caught = FirstPanic::new();
             if caught
                 .contain(|| backend.set_frame_latency(slot.id, latency))
+                .is_none()
+            {
+                hold_panic(&slot.inbox, caught, first);
+            }
+        }
+        if let Some(mode) = swap_mode
+            && !died()
+        {
+            let mut caught = FirstPanic::new();
+            if caught
+                .contain(|| backend.set_swap_mode(slot.id, mode))
                 .is_none()
             {
                 hold_panic(&slot.inbox, caught, first);
@@ -1403,6 +1423,22 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 caught.into_payload().map(SlotFailure::Panicked),
             ),
         };
+        // What a presented frame was presented with (ADR-0462 §3), read
+        // before the lock as every backend call here is.
+        let mut caught = FirstPanic::new();
+        let granted = if verdict == FrameStatus::Presented {
+            caught.contain(|| backend.present_grant(slot.id))
+        } else {
+            Some(None)
+        };
+        let discarded_grant = match granted {
+            Some(_) => None,
+            None => join(
+                &mut failure,
+                caught.into_payload().map(SlotFailure::Panicked),
+            ),
+        };
+        let granted = granted.flatten();
         let extra = {
             let mut state = slot.inbox.lock();
             // The answer counts only while no newer size was sent since the
@@ -1426,7 +1462,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     at: sampling.at,
                 });
             }
-            state.settle(&frame, verdict, counters.as_ref(), fault);
+            state.settle(&frame, verdict, counters.as_ref(), fault, granted);
             extra
         };
         // A frame shown with a track still moving stays with the slot, which draws it again
@@ -1449,6 +1485,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         retire(None, discarded_after, first);
         retire(None, discarded_gpu_times, first);
         retire(None, discarded_notice, first);
+        retire(None, discarded_grant, first);
         report_each([resize_report, textures_report, render_report], first);
         Serviced {
             settled: 1,
@@ -1735,7 +1772,7 @@ fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
         state.phase = SlotPhase::Detached;
         let frame = state.frame.take().map(|(frame, _queued_at)| frame);
         if let Some(frame) = frame.as_ref() {
-            state.settle(frame, FrameStatus::Failed, None, None);
+            state.settle(frame, FrameStatus::Failed, None, None, None);
         }
         state.in_flight = 0;
         frame

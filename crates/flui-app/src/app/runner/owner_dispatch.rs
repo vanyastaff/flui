@@ -663,6 +663,18 @@ pub(super) fn dispatch_platform_frame(
 ) -> flui_platform::FrameOutcome {
     use flui_runtime::owner::Delivery;
 
+    // The window's grant rides its next frame request (ADR-0462 §3): every
+    // native window's frame comes through here, and the platform knows no
+    // swapchain to fill it from.
+    let grant = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|runtime| runtime.raster_host.present_grant(dispatcher.address))
+    });
+    let request = match grant {
+        Some(grant) => request.present_grant(grant),
+        None => request,
+    };
     let turn = OwnerTurn::Presentation(dispatcher, RuntimeTask::Frame(binding, request));
     match dispatch_owner_turn_delivery(turn) {
         Ok(Delivery::Driven | Delivery::Queued) => flui_platform::FrameOutcome::Produced,

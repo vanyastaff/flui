@@ -440,9 +440,37 @@ evidence = "Windows reads the active mode's rational rate. Windows run (same ses
 [[group.section.row]]
 id = "present-mode-queue-depth-vrr-and-tearing-control"
 feature = 'Present mode, queue depth, VRR and tearing control'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "na", headless = "na" }
-note = "The engine chooses each surface's present mode from what paces it (`Fifo` where the display does, `Mailbox` or else `Immediate` on Wayland, whose compositor does: ADR-0356), and the queue depth is the application's `FrameLatency`; nothing lets the platform layer or the app choose a present mode, variable-refresh behaviour or tearing. A Wayland window on the GL fallback, and possibly a hidden X11 window, can still wait on its present ([gaps](gaps.md#no-present-mode-queue-depth-vrr-or-tearing-control))."
-evidence = 'A surface target says who paces it (`SurfaceTarget::frame_pacing`, `Compositor` on Wayland) and the engine presents in `Fifo` where the display paces and in `Mailbox`, else `Immediate`, where the compositor does, and the swap chain asks for the frames `FrameLatency` sets. Windows needs `DXGI_FEATURE_PRESENT_ALLOW_TEARING` and `DXGI_PRESENT_ALLOW_TEARING`, which can only be used with sync interval 0; Wayland has `wp_tearing_control_v1`, `fifo-v1` and `commit-timing-v1`; the default DXGI queue of up to three frames costs about 16–32 ms of input latency in another framework ([libsdl-org/SDL#15656](https://github.com/libsdl-org/SDL/issues/15656)). Reading and requesting the rate is the row above; this row is the control over how frames are presented.'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "na" }
+note = "The application asks for a swap mode (`AppConfig::swap_mode`: `Paced`, `Adaptive`, `Newest`, `Tearing`) and a queue depth (`FrameLatency`); the engine grants the closest present mode each surface offers, falls to the next mode for the slot's life when the surface refuses one, and the window's handle reports what its last presented frame was granted (`WindowHandle::present_grant`, ADR-0462). A Wayland surface, which its compositor paces, presents as ADR-0356 orders whatever is asked. Held by headless tests only; the run each host owes is a row below. A Wayland window on the GL fallback, and possibly a hidden X11 window, can still wait on its present ([gaps](gaps.md#present-mode-and-tearing-control-has-run-on-no-device))."
+evidence = 'A surface target says who paces it (`SurfaceTarget::frame_pacing`, `Compositor` on Wayland). Where the display paces, `Paced` takes `[Fifo]`, `Adaptive` `[FifoRelaxed, Fifo]`, `Newest` `[Mailbox, Fifo]` and `Tearing` `[Immediate, Mailbox, Fifo]`, the first the surface offers (`a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`); where the compositor paces, every mode takes `[Mailbox, Immediate, Fifo]`. A configure the surface refuses for its present mode falls to the next mode, is no frame fault, and the slot keeps the fallen mode through a resize, a latency change, a restore and a rebuilt device; a lost or invalid surface drops nothing (`a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`, `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`, `a_surface_lost_under_immediate_keeps_immediate_after_recovery`, on the no-op backend of wgpu). The desktop host paces a window granted `Mailbox` or `Immediate` by the refresh deadline while it wants a frame (`a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`), and the grant reaches the handle of the window (`a_desktop_windows_grant_reaches_the_application_through_its_handle`); the swap chain asks for the frames `FrameLatency` sets. VRR follows `Tearing` on Direct3D 12, whose `Immediate` presents with `DXGI_PRESENT_ALLOW_TEARING`. Windows needs `DXGI_FEATURE_PRESENT_ALLOW_TEARING` and `DXGI_PRESENT_ALLOW_TEARING`, which can only be used with sync interval 0; Wayland has `wp_tearing_control_v1`, `fifo-v1` and `commit-timing-v1`; the default DXGI queue of up to three frames costs about 16–32 ms of input latency in another framework ([libsdl-org/SDL#15656](https://github.com/libsdl-org/SDL/issues/15656)). Reading and requesting the rate is the row above; this row is the control over how frames are presented.'
+
+[[group.section.row]]
+id = "swap-mode-tearing-on-windows"
+feature = 'Swap mode `Tearing` on Windows: a tearing adapter and WARP'
+status = { windows = "partial", macos = "na", wayland = "na", x11 = "na", ios = "na", android = "na", web = "na", headless = "na" }
+note = "Built and held by headless tests (the present-mode row above); not run on Windows. Owed: a window asking `Tearing` on an adapter that reports `DXGI_FEATURE_PRESENT_ALLOW_TEARING`, granted `Immediate` with `may_tear`, its frame interval at the refresh period; and on WARP, which reports no tearing, the mode granted (`Mailbox` where `Immediate` is not offered or its configure is refused) with no frame fault."
+evidence = "No run."
+
+[[group.section.row]]
+id = "swap-mode-newest-on-x11"
+feature = 'Swap mode `Newest` on X11: `Mailbox`'
+status = { windows = "na", macos = "na", wayland = "na", x11 = "partial", ios = "na", android = "na", web = "na", headless = "na" }
+note = "Built and held by headless tests; not run on an X server. Owed: a window asking `Newest` on a Vulkan driver offering `Mailbox`, granted `Mailbox`, its frame interval at the refresh period with the host's refresh deadline as the only pacer."
+evidence = "No run."
+
+[[group.section.row]]
+id = "swap-mode-tearing-on-macos"
+feature = 'Swap mode `Tearing` on macOS: `Immediate`'
+status = { windows = "na", macos = "partial", wayland = "na", x11 = "na", ios = "na", android = "na", web = "na", headless = "na" }
+note = "Built and type-checked; not run on macOS. Owed: a window asking `Tearing`, granted `Immediate` (`displaySyncEnabled = false`), its frame interval at the refresh period, AppKit's display pass and the host's refresh deadline pacing it."
+evidence = "No run."
+
+[[group.section.row]]
+id = "swap-mode-adaptive-on-android"
+feature = 'Swap mode `Adaptive` on Android: `FifoRelaxed`'
+status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "na", android = "partial", web = "na", headless = "na" }
+note = "Built and type-checked; not run on a device. Owed: a window asking `Adaptive` on a Vulkan driver offering `FifoRelaxed`, granted it with `may_tear`, its frame interval at the refresh period under the Choreographer."
+evidence = "No run."
 
 [[group.section.row]]
 id = "hdr-wide-gamut-and-colour-management-surface-colour-space-sdr-hdr-headroom-display-profile-changes"

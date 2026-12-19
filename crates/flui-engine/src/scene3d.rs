@@ -12,6 +12,7 @@ mod dfg;
 pub(crate) use dfg::sample_dfg;
 mod cards;
 mod frame_data;
+mod kept;
 mod lighting;
 mod pbr;
 mod pipelines;
@@ -21,6 +22,7 @@ mod resources;
 mod uniforms;
 
 pub(crate) use ahead::{ScenesAhead, join_scenes_ahead};
+pub(crate) use kept::{ResolvedImage, SceneImageCache, SceneImageHolder, UnlentCaches};
 pub(crate) use pipelines::Scene3dPipelines;
 pub(crate) use record::record_spatial_draw;
 pub(crate) use recording::Scene3dRecording;
@@ -82,10 +84,11 @@ pub(crate) enum SpatialPayload {
 }
 
 /// A scene whose live surfaces are rasterized and whose passes are prepared:
-/// the texture its passes resolve into, and the recording that encodes them,
-/// `None` when the device draws no 3D and the texture was cleared instead.
+/// the image its passes resolve into, and the recording that encodes them,
+/// `None` when the device draws no 3D and the texture was cleared instead, or
+/// when the image is one its slot kept (ADR-0473).
 pub(crate) struct PreparedScene3d {
-    pub(crate) resolved: PooledTexture,
+    pub(crate) resolved: ResolvedImage,
     pub(crate) recording: Option<Scene3dRecording>,
 }
 
@@ -107,18 +110,28 @@ pub(crate) struct SpatialOp {
     pub(crate) viewport_px: (u32, u32),
     /// Logical `(width, height)` of `dst` for camera aspect/perspective calibration.
     pub(crate) logical_size: (f64, f64),
-    pub(crate) opacity: f32,
+    /// Whether the quad lies on whole device pixels at the viewport's size, on the
+    /// device grid at rest or under a moving pure translation: the image composites
+    /// texel for texel, sampled nearest. A moving scale, rotation or shear takes the
+    /// grid off, and the image composites through the linear, mapped path
+    /// (ADR-0473 §3).
+    pub(crate) pixel_exact: bool,
+    /// How many of the op's textures (its viewport, its cards' surfaces, its
+    /// materials' live picture surfaces) were recorded smaller than asked, at the
+    /// size limit; counted each time the op is drawn (ADR-0473 §4).
+    pub(crate) clamped: u32,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
     pub(crate) attachment_to_root: [f64; 6],
 }
 
 impl SpatialOp {
-    /// Whether replay draws the op: a viewport of some extent at some
-    /// opacity. The walk and the preparation ahead of it both ask this.
+    /// Whether replay draws the op: a viewport of some extent. A group's
+    /// opacity reaches a scene through its layer. The walk and the preparation
+    /// ahead of it both ask this.
     pub(crate) fn draws_anything(&self) -> bool {
         let (vp_w, vp_h) = self.viewport_px;
-        vp_w != 0 && vp_h != 0 && self.opacity > 0.0
+        vp_w != 0 && vp_h != 0
     }
 
     fn viewport(&self) -> SpatialViewport {
@@ -168,16 +181,19 @@ impl GpuReplay {
     pub(crate) fn replay_spatial(
         &mut self,
         op: &mut SpatialOp,
-        prepared: Option<PooledTexture>,
+        prepared: Option<ResolvedImage>,
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
         if !op.draws_anything() {
             if let Some(resolved) = prepared {
-                ctx.resources.layer_texture_pool_mut().release(resolved);
+                resolved.give_back(ctx.resources.layer_texture_pool_mut());
             }
             return Ok(());
+        }
+        if op.clamped > 0 {
+            note_clamped(ctx.resources, op.clamped);
         }
         let vp = op.viewport();
 
@@ -215,14 +231,14 @@ impl GpuReplay {
                     card_surfaces,
                     card_surface_indices,
                 },
-            ) => self.render_card_scene3d_to_transient(
+            ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
                 group,
                 card_surfaces,
                 card_surface_indices,
                 vp,
                 segment_pool,
                 ctx,
-            )?,
+            )?),
         };
 
         let viewport_size = ctx.viewport_size;
@@ -258,8 +274,14 @@ impl GpuReplay {
                 crate::replay::GroupCompositeSpec {
                     bounds,
                     uv: [0.0, 0.0, 1.0, 1.0],
-                    foreground_sampling: wgpu::FilterMode::Linear,
-                    opacity: op.opacity,
+                    // On whole pixels at the image's size, each pixel takes its
+                    // texel; between pixels, the image is resampled.
+                    foreground_sampling: if op.pixel_exact {
+                        wgpu::FilterMode::Nearest
+                    } else {
+                        wgpu::FilterMode::Linear
+                    },
+                    opacity: 1.0,
                     tint: [1.0, 1.0, 1.0],
                     mode: BlendMode::SrcOver,
                     clip: op.clip.as_ref(),
@@ -277,7 +299,7 @@ impl GpuReplay {
                 },
                 target,
             );
-            resources.layer_texture_pool_mut().release(resolved_1x);
+            resolved_1x.give_back(resources.layer_texture_pool_mut());
             return composited;
         }
 
@@ -304,17 +326,16 @@ impl GpuReplay {
         self.viewport_bind_group = match binding {
             Ok(bg) => bg,
             Err(err) => {
-                resources.layer_texture_pool_mut().release(resolved_1x);
+                resolved_1x.give_back(resources.layer_texture_pool_mut());
                 return Err(err);
             }
         };
 
-        let o = op.opacity.clamp(0.0, 1.0);
         self.texture_batch.clear();
         let quad_inst = TextureInstance::with_uv_tint_f32(
             Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
             [0.0, 0.0, 1.0, 1.0],
-            [o, o, o, o],
+            [1.0; 4],
         )
         .with_quad(
             [op.origin_and_x[0], op.origin_and_x[1]],
@@ -342,7 +363,7 @@ impl GpuReplay {
                 encoder,
             },
         );
-        resources.layer_texture_pool_mut().release(resolved_1x);
+        resolved_1x.give_back(resources.layer_texture_pool_mut());
         if !chain.is_unclipped()
             && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
         {
@@ -411,6 +432,22 @@ impl GpuReplay {
                 Err(error)
             }
         }
+    }
+}
+
+/// Counts `textures` of a drawn op recorded at the size limit; the first of the
+/// drawing slot warns.
+fn note_clamped(resources: &mut GpuResources, textures: u32) {
+    resources
+        .scene3d_mut()
+        .count_viewports_clamped(u64::from(textures));
+    if resources.scene_images_mut().drawing_mut().first_clamp() {
+        tracing::warn!(
+            event = "scene3d_viewport_clamped",
+            textures,
+            "a 3D viewport or 2D surface is larger than the texture size limit \
+             (at most 4096 a side): it is drawn smaller and magnified"
+        );
     }
 }
 

@@ -308,6 +308,18 @@ impl FramePainter {
         &mut self.resources.memory
     }
 
+    /// The scene image caches the painter draws and ages with: the slots'
+    /// ones the GPU context lends, and its own (ADR-0473).
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
+        self.resources.scene_images_mut()
+    }
+
+    /// The frame's last submission succeeded and no fault was captured: the
+    /// scene images it admitted are kept.
+    pub(crate) fn commit_scene_images(&mut self) {
+        self.resources.scene_images_mut().drawing_mut().commit();
+    }
+
     /// Finish a caller-owned frame after submitting its final encoder.
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
@@ -317,6 +329,8 @@ impl FramePainter {
     /// passes can still reference resources used by earlier passes.
     pub fn finish_frame(&mut self) {
         self.resources.pass_profiler_mut().abort_frame();
+        // A frame that did not commit keys nothing (ADR-0473 §2).
+        self.resources.scene_images_mut().drawing_mut().discard();
         self.retire_prepared_after_external_submit();
         self.replay
             .finish_external_frame(self.resources.layer_texture_pool_mut());
@@ -641,6 +655,21 @@ impl FramePainter {
     #[cfg(test)]
     pub(crate) fn mark_image_atlas_full(&mut self) {
         self.resources.texture_cache_mut().mark_atlas_full();
+    }
+
+    /// Gives back every glyph, as a `Critical` reclaim or the budget's order
+    /// does, and keeps the recordings: a kept recording over a glyph finds
+    /// it gone, or placed again under a new generation, at its splice.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reset_glyph_atlas(&mut self) {
+        self.glyph_atlas.reset();
+    }
+
+    /// How many atlas pages the replay keeps a shared bind group for.
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_atlas_page_bind_group_count(&self) -> usize {
+        self.replay.cached_atlas_page_bind_group_count()
     }
 
     /// The glyph atlas's misses and evictions since it was made.
@@ -1225,14 +1254,6 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// Advances the resource epoch when the glyph atlas freed a slot since
-    /// the last look: a key placed again may sit at other texels.
-    fn sync_resource_epoch(&mut self) {
-        if self.glyph_atlas.take_slots_lost() {
-            self.recording_cache.advance_epoch();
-        }
-    }
-
     /// Whether a paragraph recorded now leaves out the glyphs outside the
     /// active scissor: not while a chunk is captured, whose recording holds
     /// every glyph and is culled at each splice (ADR-0306 §2).
@@ -1367,6 +1388,24 @@ impl FramePainter {
                 .rasterizer_mut()
                 .take_svg_glyphs_drawn_as_fallback(),
         )
+    }
+
+    /// The 3D viewports and card surfaces recorded above the size limit
+    /// since the last call (ADR-0473 §4).
+    pub(crate) fn take_scene3d_viewports_clamped(&mut self) -> u64 {
+        self.resources.scene3d_mut().take_viewports_clamped()
+    }
+
+    /// `rect`'s edges on whole device pixels, when the drawing transform is
+    /// at rest on the device grid (ADR-0425).
+    pub(crate) fn fit_device_edges(
+        &self,
+        rect: flui_foundation::geometry::Rect<f64>,
+    ) -> Option<flui_foundation::geometry::Rect<f64>> {
+        self.state
+            .fit_edges(rect)
+            .ok()
+            .map(|fitted| fitted.device())
     }
 
     /// The IR recorded so far this frame, as bytes a test compares.

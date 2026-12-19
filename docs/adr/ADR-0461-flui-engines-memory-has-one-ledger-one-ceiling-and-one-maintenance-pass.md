@@ -120,14 +120,15 @@ Each charge has one class:
 - **Pinned:** what the open frame reads, the layer textures the pool lends it, and what every
   frame binds, the glyph atlas's pages at their first size.
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
-  pages' growth past their first size, colour LUTs, 3D meshes.
+  pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
+  window keeps (ADR-0473).
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the layer texture
   pool's idle textures, the early-Z depth attachments, the 3D scenes' attachments.
 - **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
   through the painter's ledger when it makes them, and the offscreen slots' targets. ADR-0464's
   single retained image is not built yet; when it is, it is the one image of this class.
 
-`flui_foundation::MemoryHolderKind` names the thirteen holders, and each count and charge names
+`flui_foundation::MemoryHolderKind` names the fourteen holders, and each count and charge names
 one. The device domain counts prepared objects and admits submissions; it counts no bytes, so a
 retained target is charged once, to `RetainedImages`. A frame's `DrawItem` metadata and the
 segment pool are CPU scratch, outside the ledger, and released under `Critical`
@@ -216,24 +217,24 @@ takes one order, `memory::evict_to`, across every holder: transient before cache
 first, never an entry used at the current tick, so a chunk boundary takes what earlier draws
 left, from whichever holder holds it, and never what the open frame drew or will reuse. It asks
 each holder, through `MemoryHolder`, for its oldest entry and to `evict_oldest(class, before,
-need)`, which answers `Evicted { bytes, invalidates }`; a holder that answers no bytes is skipped
+need)`, which answers `Evicted { bytes }`; a holder that answers no bytes is skipped
 for the rest of the order, and the order ends when the budget holds or no holder has an older
 entry. An atlas evicts by page: the glyph atlas resets whole, only once it grew past its first
 pages, and the image atlas's pages go with their last entry.
 
-An eviction that changes texels a kept recording may sample (an image, a glyph page) answers
-`invalidates`, and before the order goes on every holder follows it
-(`MemoryHolder::follow_invalidation`): the recording cache advances its epoch, which drops every
-kept recording, so the order measures again without them and evicts no more than it must. After
-the order the replay's image bind groups follow the texture cache's bind-group epoch, so no
-binding keeps an evicted texture alive. **Not built yet:** every image entry and glyph slot
-carries a `Generation` that changes whenever its texels can change (eviction, a re-placement by
-the atlas's own LRU, an atlas reset; a glyph page that grows keeps every slot's texels); a
-recording stores the generation of each image and glyph it names, and a splice checks each
-against its holder: all present at the same generation, the recording is spliced and each entry
-is marked used at the current tick; otherwise it records again. The replay's image bind groups
-are keyed by key and generation. That form replaces the epoch, and an animated image then no
-longer empties the recording cache each frame ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+An eviction tells no other holder. Every image entry, image atlas page and glyph slot carries a
+`Generation` (`resources/generation.rs`), minted when it is placed, so it changes whenever its
+texels can change: an eviction, a repack of the image atlas, a re-placement by the glyph atlas's
+own LRU, a glyph atlas reset; a glyph page that grows keeps every slot's texels and generation.
+A recording stores the generation of each image and glyph it names, and a splice checks each
+against its holder (`TextureCache::retain`, `GlyphAtlas::retain`): all present at the same
+generation, the recording is spliced and each entry is marked used at the current tick;
+otherwise it records again. An eviction leaves the recording cache's epoch, so an animated image
+evicts only its own earlier frames and every other kept recording still splices; the epoch
+advances only when the glyph atlas is replaced for a new font source and when a raster panic
+drops the recordings. The replay's image bind groups are keyed by key and generation, an atlas
+page's by the page's generation, and after each eviction the bindings whose placement went are
+dropped (`FramePainter::follow_eviction`), so no binding keeps an evicted texture alive.
 
 Two other forms of invalidation were weighed: a reverse index from each key to the recordings
 that name it, which misses the slots an atlas evicts in its own allocation path and pushes a
@@ -323,8 +324,8 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   clock and one order decide what goes.
 - Good, because `Critical` frees every byte a frame can rebuild while the visible frame stays.
 - Bad, because the ledger counts what the engine asked for, not what the driver holds.
-- Bad, because until the generations of §3 are built, an image eviction drops every kept
-  recording, shapes' and text's included.
+- Bad, because a kept recording over an evicted image or glyph keeps its bytes until the order
+  evicts it in turn: nothing removes it when its image goes, and its splice misses.
 - Bad, because the hard limit refuses only a frame's foreground attachments: a mask, a layer
   texture or a filter's scratch past it is still made, and the frame runs over and reports it.
 - Bad, because a window that draws under `Critical` holds its spare again from the frame after
@@ -342,7 +343,6 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   `the_budget_is_the_applications_or_the_larger_of_the_floor_and_the_windows`,
   `pinned_and_retained_bytes_leave_the_caches_less_room`,
   `an_evicted_gpu_object_stays_counted_until_its_submission_completes`,
-  `an_invalidating_eviction_drops_its_dependents_before_the_order_goes_on`,
   `the_survivor_of_a_panicked_painter_retires_what_its_holders_held` and
   `the_whole_past_the_hard_limit_refuses_the_frame`.
 - A count lives as long as the memory: `a_dropped_target_keeps_its_charge_until_its_submissions_retire`,
@@ -372,7 +372,21 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   keeps recordings, glyphs, images and pipelines
   (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`).
 - Bindings and recordings: `an_evicted_images_bind_group_does_not_keep_its_texture_alive`, which
-  also holds that the eviction advances the recording epoch; float images at their own size:
+  also holds that the eviction leaves the recording epoch;
+  `image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation`; an image
+  animated for 60 frames over the budget keeps the other recordings
+  (`an_image_animated_over_a_full_budget_keeps_the_other_recordings`, by the hits of every
+  frame); a recording over an image placed again since, on the atlas over another image's texels
+  and standalone, records again and draws it
+  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`), and a replayed draw of
+  another placement takes no texture (`a_draw_of_another_placement_takes_no_texture`); a glyph
+  placed again takes a new generation and a grown page keeps it
+  (`a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`), and a kept text
+  recording records again once its glyphs were evicted or placed again
+  (`a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`); the image no
+  draw used longest goes first (`the_image_not_drawn_longest_is_evicted_first`), and an atlas page
+  is charged, and its bind group goes with it
+  (`an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`); float images at their own size:
   `a_float_image_is_charged_at_eight_bytes_a_pixel`.
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes

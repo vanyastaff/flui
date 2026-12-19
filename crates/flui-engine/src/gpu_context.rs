@@ -69,6 +69,7 @@ mod faults;
 mod offscreen;
 mod rebuild;
 mod refusal;
+mod scene_images;
 mod slots;
 mod textures;
 mod warmup;
@@ -357,7 +358,7 @@ impl GpuContext {
             &self.gpu(),
             surface,
             (config.surface_color, config.display_color),
-            config.frame_latency,
+            (config.frame_latency, config.swap_mode),
             config.may_show_material,
         )?;
         window.set_shown(config.visibility.is_shown());
@@ -414,7 +415,14 @@ impl GpuContext {
             textures,
             gpu_timer,
             unread_counters,
+            scene_images,
         } = record;
+        // The scene images retire through the ledger, the painter's or the one
+        // a torn painter left, after the submissions that may read them.
+        match self.painter.as_mut() {
+            Some(painter) => painter.scene_images_mut().drop_detached(scene_images),
+            None => self.retire_unlent_cache(scene_images),
+        }
         // The retained images' charges leave with them, each counted until
         // the submissions that may read its image complete.
         if let (Some(window), Some(ledger)) = (target.window_mut(), self.ledger_mut()) {
@@ -614,6 +622,8 @@ impl GpuContext {
         // returns it through `keep_pipelines`, which keeps its ledger.
         let mut caught = FirstPanic::new();
         let lent = caught.contain(|| {
+            // Lent before the draw begins, so the draw's tick stamps them.
+            scene_images::lend(&mut self.slots, &mut painter, Some(slot));
             self.begin_draw(&mut painter);
             #[cfg(test)]
             assert!(
@@ -628,6 +638,7 @@ impl GpuContext {
             self.lend_textures(slot, &mut painter)
         });
         let Some(own_textures) = lent else {
+            scene_images::take_back(&mut self.slots, &mut painter);
             self.blit = Some(blit);
             self.keep_pipelines(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
@@ -724,6 +735,7 @@ impl GpuContext {
         #[cfg(test)]
         self.take_back_submit_faults(&mut painter);
         self.take_back_textures(slot, &mut painter, own_textures);
+        scene_images::take_back(&mut self.slots, &mut painter);
         let Some(rendered) = rendered else {
             self.keep_pipelines(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
@@ -785,11 +797,11 @@ impl GpuContext {
     pub fn memory(&mut self) -> flui_foundation::EngineMemory {
         self.settle_windows();
         self.sweep_kept_memory();
-        match (self.painter.as_mut(), self.kept_memory.as_ref()) {
-            (Some(painter), _) => painter.memory_snapshot(),
-            (None, Some(kept)) => kept.snapshot(),
-            (None, None) => MemoryLedger::new(self.memory_budget).snapshot(),
+        if let Some(memory) = self.with_scene_images(FramePainter::memory_snapshot) {
+            return memory;
         }
+        self.unlent_memory()
+            .unwrap_or_else(|| MemoryLedger::new(self.memory_budget).snapshot())
     }
 
     /// Releases the charges a panicked painter's ledger retired whose
@@ -870,13 +882,13 @@ impl GpuContext {
         self.settle_windows();
     }
 
-    /// Gives back the memory `level` takes: the painter's holders through
-    /// the ledger's order (`FramePainter::reclaim`), the blitter's, and the
+    /// Gives back the memory `level` takes: the painter's holders and the
+    /// slots' scene images through the ledger's order (`FramePainter::reclaim`),
+    /// the scene images alone while no painter exists, the blitter's, and the
     /// charges whose submissions completed once the device is polled.
     pub(super) fn give_back_memory(&mut self, level: MemoryPressureLevel) {
-        if let Some(painter) = self.painter.as_mut() {
-            painter.reclaim(level);
-        }
+        let _reclaimed = self.with_scene_images(|painter| painter.reclaim(level));
+        self.reclaim_unlent_scene_images(level);
         if let Some(blit) = self.blit.as_mut() {
             blit.reclaim(level);
         }
@@ -968,6 +980,12 @@ impl GpuContext {
     }
 
     fn gpu(&self) -> SlotDevice<'_> {
+        #[cfg(test)]
+        return SlotDevice {
+            any_surface: self.faults.any_surface,
+            ..slot_device(&self.adapter, &self.domain)
+        };
+        #[cfg(not(test))]
         slot_device(&self.adapter, &self.domain)
     }
 
@@ -1011,6 +1029,8 @@ pub(super) fn slot_device<'a>(
         adapter,
         device: domain.device(),
         queue: domain.queue(),
+        #[cfg(test)]
+        any_surface: false,
     }
 }
 
@@ -1134,6 +1154,19 @@ impl RasterBackend for GpuContext {
         }
     }
 
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
+        if let Some((window, gpu)) = self.window_slot(slot) {
+            window.set_swap_mode(&gpu, mode);
+        }
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<flui_foundation::PresentGrant> {
+        match &self.slots.get(slot)?.target {
+            ContextSlot::Window(window) => window.present_grant(),
+            ContextSlot::Offscreen(_) => None,
+        }
+    }
+
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
         let shown = visibility.is_shown();
         if let Some(record) = self.slots.get_mut(slot) {
@@ -1228,8 +1261,8 @@ impl RasterBackend for GpuContext {
         let drew = matches!(self.draw_clock, DrawClock::PerTurn { advanced: true });
         // A draw outside a turn (an immediate render) is a draw of its own.
         self.draw_clock = DrawClock::PerFrame;
-        if drew && let Some(painter) = self.painter.as_mut() {
-            painter.memory_pass();
+        if drew {
+            let _passed = self.with_scene_images(FramePainter::memory_pass);
         }
     }
 
@@ -1325,10 +1358,14 @@ mod layer_walk_tests;
 mod memory_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod refusal_tests;
+#[cfg(all(test, feature = "testing"))]
+mod scene_image_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod sequence_tests;
 #[cfg(all(test, feature = "testing"))]
 mod shared_glyph_atlas_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod swap_mode_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
