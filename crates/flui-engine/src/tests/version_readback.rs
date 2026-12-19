@@ -3649,8 +3649,11 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         }
         let first = first.expect("every chunk is kept within a few frames");
         // Full from here on: each recording the cell adds pushes one out.
-        // The budget bounds every class, the frame's own targets included.
-        capture.set_memory_budget(first.memory.total());
+        // The budget bounds every class, the frame's own targets included:
+        // the first frames' bytes and the two retained images the frames
+        // from the warm-up on keep, which no order evicts.
+        let retained_images = 2 * u64::from(SIDE) * u64::from(SIDE) * 4;
+        capture.set_memory_budget(first.memory.total() + retained_images);
         capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         capture
             .render_scene(&Scene::from_version(owner.current().clone()))

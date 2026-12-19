@@ -377,6 +377,7 @@ fn a_colour_glyph_keeps_its_edge_in_a_four_sample_pass() {
         "precondition: the glyph takes the field route"
     );
     let draw = |painter: &mut FramePainter| {
+        painter.scale(1.0, OFF_GRID_SCALE_Y);
         painter.draw_paragraph(&text, at, Color::BLACK);
         ("colour glyph", Compare::Whole)
     };
@@ -402,9 +403,13 @@ fn a_colour_glyph_keeps_its_edge_in_a_four_sample_pass() {
     assert!(inked > 1000, "precondition: the glyph inks, {inked} pixels");
 }
 
+/// The vertical scale the colour glyph tests draw under: a non-uniform scale
+/// keeps a colour glyph off the device grid (ADR-0471 §2), so it draws as a
+/// quad scaled from the slot's canonical 48 px bitmap.
+const OFF_GRID_SCALE_Y: f32 = 1.05;
+
 /// The 66 px COLRv1 "A" of the colour glyph tests: past the grid route's
-/// 64 device px, so the glyph is a quad scaled from the slot's canonical
-/// 48 px bitmap.
+/// 64 device px.
 fn colour_glyph_text(fonts: &flui_painting::FontCollection) -> Arc<flui_painting::ShapedParagraph> {
     fonts
         .register_font(flui_painting::testing::colrv1_gradient_font())
@@ -415,8 +420,8 @@ fn colour_glyph_text(fonts: &flui_painting::FontCollection) -> Arc<flui_painting
     paragraph(fonts, "A", style)
 }
 
-/// The glyph instances `text` records at `at` in a frame of their own, under
-/// `clip` when there is one.
+/// The glyph instances `text` records at `at` under the off-grid scale, in a
+/// frame of their own, under `clip`, in device pixels, when there is one.
 fn recorded_glyphs(
     painter: &mut FramePainter,
     text: &flui_painting::ShapedParagraph,
@@ -427,6 +432,7 @@ fn recorded_glyphs(
     if let Some(clip) = clip {
         painter.clip_rect(clip, flui_painting::paint::Clip::HardEdge);
     }
+    painter.scale(1.0, OFF_GRID_SCALE_Y);
     painter.draw_paragraph(text, at, Color::BLACK);
     let glyphs = painter.current_glyph_instances().to_vec();
     painter.finish_frame();
@@ -1056,8 +1062,8 @@ fn an_unwound_frames_texture_creations_reach_no_later_frame() {
 }
 
 /// A frame reports the multisample attachment it creates, the next frame of
-/// the same size reuses it, and after `IDLE_EVICTION_DRAWS` frames that take
-/// none it is dropped, so a path frame creates it again.
+/// the same size reuses it, and after more than `IDLE_EVICTION_DRAWS` frames
+/// that take none it is dropped, so a path frame creates it again.
 #[test]
 fn a_frame_reports_the_attachment_it_creates_and_the_cache_ages_it_out() {
     let Some((device, queue)) =
@@ -1091,7 +1097,7 @@ fn a_frame_reports_the_attachment_it_creates_and_the_cache_ages_it_out() {
         0,
         "the next one takes it from the cache"
     );
-    for _ in 0..crate::resources::sample_attachments::IDLE_EVICTION_DRAWS {
+    for _ in 0..=crate::resources::sample_attachments::IDLE_EVICTION_DRAWS {
         painter.begin_frame().expect("an idle frame begins");
         painter.finish_frame();
     }
