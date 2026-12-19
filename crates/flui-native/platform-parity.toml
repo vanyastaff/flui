@@ -508,6 +508,13 @@ note = "A window's GPU context builds every keyed pipeline of its working format
 evidence = "`gpu_context::warm_up_tests`, `gpu_context::tests` and `pipelines::warmup::tests` on lavapipe, 2026-12-08: the first frames of a warmed format through every cache build no pipeline, on a device with and without the second blend source; a second format's set is built ahead of its first frame; a library the context lost comes back from the worker; a scripted window on wgpu's no-op backend is ordered its working format and its presentation pipelines; a device rebuild orders the new device's pipelines."
 
 [[group.section.row]]
+id = "a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples"
+feature = 'A 2D pass that draws a tessellated edge draws at four samples'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = "A pass whose runs hold a tessellated edge draws at four samples on a `TRANSIENT_ATTACHMENT` attachment that loads `Clear`, stores `Discard` and resolves into the target's image; every other pass draws at one sample, and a pass that cannot take four samples is downgraded and counted (ADR-0454). Run on lavapipe and on a Windows development machine's GPU only. Owed: on a tile-based GPU (an Apple GPU, a Mali or an Adreno device), a path frame read back and the memory a transient attachment saves against a stored one; the `path_scene` measurement of `crates/flui-engine/benches/render_throughput.rs` on Direct3D 12 at 1920x1080 and 3840x2160 against ADR-0454's Confirmation; a path frame on WebGPU and on WebGL2 in a browser."
+evidence = "`every_run_kind_draws_in_a_four_sample_pass`, `crates/flui-engine/src/tests/sample_pass_readback.rs`, `crates/flui-engine/src/tests/path_coverage_readback.rs` and the engine goldens on lavapipe (CI run 50460987992, 2026-12-19) and on a Windows development machine's GPU (2026-12-19)."
+
+[[group.section.row]]
 id = "a-gpu-surface-a-producer-lends-is-sampled-without-a-copy"
 feature = 'A GPU surface a producer lends (a decoded video frame, a camera frame) is sampled without a copy'
 status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "na" }
